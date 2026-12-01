@@ -315,6 +315,19 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
             assert index > fake_model.requests[-1].human_index
 
 
+async def test_the_models_answer_is_a_reply_to_the_persons_message(stand_args, fake_model):
+    """The owner's live run of 2026-12-01: answers came as plain messages. OpenClaw replies only when told to
+    (channels.telegram.replyToMode); Core passes the reply on to the person's own message."""
+    async with live_stand(*stand_args, model=fake_model) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        update = live.telegram.add_text(MEMBER, "reply to me")
+        await wait_until(lambda: any("STUB:" in text for text in live.sent()), timeout=60)
+        [item] = [item for item in live.telegram.sent if "STUB:" in item["params"].get("text", "")]
+        reply = item["params"].get("reply_parameters")
+        reply = json.loads(reply) if isinstance(reply, str) else reply
+        assert reply is not None and reply["message_id"] == update["message"]["message_id"]
+
+
 async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlier(stand_args, fake_model):
     """Stage 2c-2's reader rests on this (plan rev 7, R5-I1): Core, with the credentials it has, resets a DM session
     through the gateway (`sessions.reset` is operator.admin), and the session's next turn carries nothing of the

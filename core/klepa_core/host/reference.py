@@ -97,6 +97,9 @@ FIXED: dict[str, Any] = {
     "channels.telegram.groupPolicy": "disabled",
     "channels.telegram.streaming.mode": "off",
     "channels.telegram.linkPreview": False,
+    # the owner's live run of 2026-12-01: an answer is a reply to the person's message (OpenClaw's default is "off");
+    # "first": the first part of a long answer replies, the rest follow it. Core still checks the target (spec 4.2).
+    "channels.telegram.replyToMode": "first",
     "channels.telegram.configWrites": False,
     "channels.telegram.reactionNotifications": "off",
     "channels.telegram.ackReaction": "",
