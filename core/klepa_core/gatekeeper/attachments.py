@@ -40,7 +40,6 @@ BUTTON_TTL_SECONDS = 24 * 3600.0  # a reading ends within its readers' limits, f
 TICK_SECONDS = 0.5
 LABEL_CHARS = 40
 PROGRESS_AT_ONCE = 2  # more units than this left at the hand-off: the mark shows at once
-PROGRESS_AFTER_SECONDS = 30.0  # any unit still unread this long after the hand-off: the mark shows
 PROGRESS_EVERY_SECONDS = 15.0  # the count is edited at most this often
 PROGRESS_WINDOW_SECONDS = 3600.0  # a batch handed off longer ago gets no new mark (the reader's backfill of old ones)
 UNQUEUED_GRACE_SECONDS = 60.0  # a unit the reader has not queued this long after the hand-off counts as not read
@@ -341,26 +340,28 @@ class Attachments:
                 self._count(row)
 
     def _show_reading(self) -> None:
-        """A handed-off batch with much left to read in the background, or a unit still unread 30 s on."""
+        """A handed-off batch with much left to read in the background. One with a photo or two pages left shows
+        nothing, even while it waits behind another file's reading: the model saw them itself (the owner's re-check
+        of 2026-12-01)."""
         now = self.clock()
         rows = self.conn.execute(
             # update_id is max(previous + 1, unix time): every batch issued within the window has one at least its
             # start, so the primary key bounds the read (review 1's M10, the final review's I3); CROSS JOIN keeps
             # SQLite from scanning host_message first
-            "SELECT m.*, u.issued_at FROM host_update u CROSS JOIN host_message m ON m.id = u.host_message_id "
+            "SELECT m.* FROM host_update u CROSS JOIN host_message m ON m.id = u.host_message_id "
             "WHERE u.update_id >= ? AND u.issued_at >= ? AND m.kind='attachment' AND m.interim_key IS NULL "
             "AND m.cancelled_at IS NULL ORDER BY m.id",
             (int(now - PROGRESS_WINDOW_SECONDS), now - PROGRESS_WINDOW_SECONDS),
         ).fetchall()
         for row in rows:
             units = self._units(row)
-            late = now - float(row["issued_at"]) >= PROGRESS_AFTER_SECONDS
-            if units.pending > PROGRESS_AT_ONCE or (units.pending and late):
+            if units.pending > PROGRESS_AT_ONCE:
                 self._show(row, units)
 
     def _units(self, row: sqlite3.Row) -> Units:
         """The batch's background readings as they stand: a unit without a reading is still to be queued before the
-        hand-off and for a minute after it, then counts as not read."""
+        hand-off and for a minute after it, then counts as read when it has a text and as not read otherwise (a
+        thin text layer the reader takes as well never counts as read first, so the count never goes back)."""
         issued = self.conn.execute("SELECT issued_at FROM host_update WHERE host_message_id=?", (row["id"],)).fetchone()
         grace_over = issued is not None and self.clock() - float(issued[0]) >= UNQUEUED_GRACE_SECONDS
         rows = self.conn.execute(
@@ -372,7 +373,7 @@ class Attachments:
         done = failed = pending = 0
         for unit in rows:
             state = unit["state"]
-            if state == "done" or (state is None and unit["has_text"]):
+            if state == "done" or (state is None and grace_over and unit["has_text"]):
                 done += 1
             elif state in ("failed", "cancelled") or (state is None and grace_over):
                 failed += 1
