@@ -48,6 +48,16 @@ files = { one = "got {n} file", other = "got {n} files" }
 [cancel]
 words = ["Cancel", "stop"]
 
+[progress]
+reading = "reading {done} of {total} {of_units}"
+read = "read {total} {units}"
+partly = "read {done} of {total} {of_units}, {failed} not"
+stopped = "stopped at {done} of {total} {of_units}"
+pages = { one = "page", other = "pages" }
+pages_of = { one = "page", other = "pages" }
+photos = { one = "photo", other = "photos" }
+photos_of = { one = "photo", other = "photos" }
+
 [spaces]
 shared_folder = "Shared"
 private_keywords = ["just for me"]
@@ -222,6 +232,45 @@ def test_english_service_texts():
     ],
 )
 def test_incomplete_service_texts_are_refused(tmp_path, mutation, message):
+    (tmp_path / "xx.toml").write_text(mutation(COMPLETE), encoding="utf-8")
+    with pytest.raises(LocaleError, match=message):
+        load_locale("xx", directory=tmp_path)
+
+
+def test_progress_texts_choose_the_plural_form_of_the_total():
+    ru, en = load_locale("ru"), load_locale("en")
+    assert ru.progress("read", total=21) == "📄 разобрала 21 страницу"
+    assert ru.progress("read", total=22) == "📄 разобрала 22 страницы"
+    assert ru.progress("read", total=27) == "📄 разобрала 27 страниц"
+    assert ru.progress("reading", done=10, total=21) == "📄 разбираю: 10 из 21 страницы…"
+    assert ru.progress("read", total=6, photos=True) == "📄 разобрала 6 фото"
+    assert ru.progress("partly", done=25, total=27, failed=2) == (
+        "📄 разобрала 25 из 27 страниц, 2 не смогла. Файл сохранён."
+    )
+    assert en.progress("read", total=1) == "📄 read 1 page"
+
+
+def test_every_locale_has_every_progress_text_and_form():
+    for code in available_locales():
+        locale = load_locale(code)
+        for key in ("reading", "read", "partly", "stopped"):
+            for total in (1, 2, 5, 21):
+                for photos in (False, True):
+                    text = locale.progress(key, total=total, done=1, failed=1, photos=photos)
+                    assert str(total) in text
+                    assert "{" not in text
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (lambda t: t.replace('pages_of = { one = "page", other = "pages" }\n', ""), r"progress\.pages_of"),
+        (lambda t: t.replace('photos = { one = "photo", other = "photos" }', 'photos = { one = "photo" }'), "photos"),
+        (lambda t: t.replace('read = "read {total} {units}"', 'read = "read {units}"'), r"progress\.read"),
+        (lambda t: t.replace('stopped = "stopped at {done} of {total} {of_units}"\n', ""), r"progress\.stopped"),
+    ],
+)
+def test_a_locale_missing_a_progress_text_or_form_is_refused(tmp_path, mutation, message):
     (tmp_path / "xx.toml").write_text(mutation(COMPLETE), encoding="utf-8")
     with pytest.raises(LocaleError, match=message):
         load_locale("xx", directory=tmp_path)

@@ -6,6 +6,7 @@ and chooses the plural form; it holds no words of its own.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -108,6 +109,16 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_reading_stuck": (),
     "alert_reader_reset_failed": (),
 }
+# Background reading's progress (2026-12-01): each text and the fields it must name; units after a number ("21
+# pages") and after "of N" ("of 21 pages"), whose form some languages choose by N differently.
+PROGRESS_FIELDS: dict[str, tuple[str, ...]] = {
+    "reading": ("done", "total", "of_units"),
+    "read": ("total", "units"),
+    "partly": ("done", "total", "of_units", "failed"),
+    "stopped": ("done", "total", "of_units"),
+}
+PROGRESS_UNITS = ("pages", "pages_of", "photos", "photos_of")
+_PROGRESS_ALL = ("done", "total", "failed", "units", "of_units")
 _CODE = re.compile(r"^[a-z]{2,3}$")
 
 
@@ -155,12 +166,26 @@ class Locale:
     shared_folder: str
     private_keywords: tuple[str, ...]
     cancel_words: tuple[str, ...] = ()  # a message of only one of these cancels the reading of a file (spec 6.1)
+    progress_texts: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    progress_units: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)
 
     def text(self, key: str) -> str:
         return self.texts[key]
 
     def service_text(self, key: str, **fields: object) -> str:
         return self.service[key].format(**fields)
+
+    def progress(self, key: str, *, total: int, done: int = 0, failed: int = 0, photos: bool = False) -> str:
+        """A background reading's mark: its pages or photos counted, in the form `total` takes."""
+        category = plural_category(self.plural, total)
+        kind = "photos" if photos else "pages"
+        return self.progress_texts[key].format(
+            done=done,
+            total=total,
+            failed=failed,
+            units=self.progress_units[kind][category],
+            of_units=self.progress_units[kind + "_of"][category],
+        )
 
     def receipt(self, kinds: Sequence[str]) -> str:
         n = len(kinds)
@@ -234,6 +259,25 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     words = cancel.get("words")
     if not isinstance(words, list) or not words or not all(is_text(w) for w in words):
         raise fail("cancel.words must be a non-empty list of words")
+    progress = raw.get("progress") or {}
+    for key, fields in PROGRESS_FIELDS.items():
+        template = progress.get(key)
+        if not is_text(template):
+            raise fail(f"missing progress.{key}")
+        for name in fields:
+            if "{" + name + "}" not in template:
+                raise fail(f"progress.{key} needs {{{name}}}")
+        try:
+            template.format(**dict.fromkeys(_PROGRESS_ALL, "x"))
+        except (KeyError, IndexError, ValueError):
+            raise fail(f"progress.{key} has an unknown placeholder") from None
+    for unit in PROGRESS_UNITS:
+        forms = progress.get(unit)
+        if not isinstance(forms, dict):
+            raise fail(f"missing progress.{unit}")
+        for category in PLURAL_RULES[rule][0]:
+            if not is_text(forms.get(category)):
+                raise fail(f"progress.{unit} needs {category}")
     service = raw.get("service") or {}
     for key, fields in SERVICE_FIELDS.items():
         template = service.get(key)
@@ -258,4 +302,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         shared_folder=spaces["shared_folder"],
         private_keywords=tuple(keywords),
         cancel_words=tuple(word.casefold() for word in words),
+        progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
+        progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
     )
