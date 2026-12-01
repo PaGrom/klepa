@@ -134,17 +134,45 @@ class Attachments:
         if cancelled != 1:
             return False
         records = [record["id"] for record in self._records(host_message_id)]
-        self.conn.executemany(  # nor is any of it read in the background (the final review's I5): a running reading's
-            # turn is refused its tools, and the reader retires its message
-            "UPDATE reading SET state = 'cancelled', host_message_id = NULL, ended_at = ? "
-            "WHERE evidence_id = ? AND state IN ('queued', 'running')",
-            [(now, record) for record in records],
-        )
+        self._cancel_readings(records, now)  # nor is any of it read in the background (the final review's I5)
         running = self.jobs.cancel(records) if self.jobs is not None else []
         if running and self.stop_reading is not None:
             self.stop_reading(running)
         self.events.log("attachment_cancelled", {"host_message_id": host_message_id, "files": len(records)})
         self.queue.wake()
+        self.wake.set()
+        return True
+
+    def _cancel_readings(self, records: Collection[str], now: float) -> int:
+        """The records' background readings end: a running reading's turn is refused its tools, and the reader
+        retires its message. Returns how many were still to read."""
+        cancelled = 0
+        for record in records:
+            cancelled += self.conn.execute(
+                "UPDATE reading SET state = 'cancelled', host_message_id = NULL, ended_at = ? "
+                "WHERE evidence_id = ? AND state IN ('queued', 'running')",
+                (now, record),
+            ).rowcount
+        return cancelled
+
+    def stop_reading_of(self, host_message_id: int) -> bool:
+        """Cancel pressed after the batch reached the model (2026-12-01): the rest of its background reading stops;
+        the model's answer and what was read stay, and the mark says how far it got. False when the batch is not
+        with the host, its mark is not showing, or nothing was left to read."""
+        row = self.conn.execute(
+            "SELECT m.* FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.id=? AND m.interim_state='shown' AND m.cancelled_at IS NULL",
+            (host_message_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        records = [record["id"] for record in self._records(host_message_id)]
+        with transaction(self.conn):
+            stopped = self._cancel_readings(records, self.clock())
+        if not stopped:
+            return False
+        self._edit(row, "progress_stopped" if self._units(row).total > 1 else "interim_cancelled")
+        self.events.log("reading_stopped", {"host_message_id": host_message_id, "readings": stopped})
         self.wake.set()
         return True
 
@@ -253,7 +281,8 @@ class Attachments:
         if not claimed:
             return False
         targets = [int(part) for part in str(row["action"])[len(_CANCEL) :].split(",") if part.isdigit()]
-        results = [self.cancel(target) for target in targets]  # every one of them, not the first only
+        # every one of them, not the first only; one already with the model stops its background reading
+        results = [self.cancel(target) or self.stop_reading_of(target) for target in targets]
         done = any(results)
         if done and str(row["outbound_key"]).startswith("cancel_which:"):
             assert c.chat_id is not None
