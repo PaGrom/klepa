@@ -577,3 +577,56 @@ def test_without_a_reader_the_interim_is_as_before(setup):
     clock.advance(60)
     attachments.tick()
     assert outbound(conn, f"interim:{message}") is None
+
+
+async def test_cancel_after_the_hand_off_stops_the_rest_and_keeps_what_was_read(bg):
+    attachments, queue, conn, _clock, api = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ev1", range(1, 11))
+    conn.execute("UPDATE reading SET state='running' WHERE evidence_id='ev1' AND page=11")
+    await attachments.press(press_of(conn, f"interim:{message}", 777))
+    assert api.answered == [("cb", None)]
+    states = dict(conn.execute("SELECT state, COUNT(*) FROM reading GROUP BY state").fetchall())
+    assert states == {"done": 10, "cancelled": 17}
+    assert outbound(conn, f"interim_edit:{message}")[2] == {
+        "text": "Stopped: read 10 of 27 pages. The file is saved.",
+        "message_id": 777,
+    }
+    row = conn.execute("SELECT interim_state, cancelled_at FROM host_message WHERE id=?", (message,)).fetchone()
+    assert (row["interim_state"], row["cancelled_at"]) == ("stopped", None)  # the model's answer stands
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"].startswith("Stopped")  # one final edit
+
+
+def test_the_cancel_word_never_stops_background_reading(bg):
+    attachments, queue, conn, _clock, _ = bg
+    scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    assert attachments.cancel_word(OWNER, 50, "cancel") is False  # the person's word to the model
+    assert conn.execute("SELECT COUNT(*) FROM reading WHERE state='queued'").fetchone()[0] == 27
+
+
+async def test_cancel_pressed_after_the_end_or_twice_does_nothing(bg):
+    attachments, queue, conn, _clock, api = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    press = press_of(conn, f"interim:{message}", 777)
+    await attachments.press(press)
+    await attachments.press(press)
+    assert api.answered == [("cb", None), ("cb", "This button no longer works.")]
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'interim_edit:%'").fetchone()[0] == 1
+    other = scan(queue, conn, 3, "ev2", message_id=20)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{other}", 778)
+    read(conn, "ev2", [1, 2, 3])
+    attachments.tick()
+    await attachments.press(press_of(conn, f"interim:{other}", 778))
+    assert api.answered[-1] == ("cb", "This button no longer works.")
+    assert conn.execute("SELECT COUNT(*) FROM reading WHERE evidence_id='ev2' AND state='done'").fetchone()[0] == 3
