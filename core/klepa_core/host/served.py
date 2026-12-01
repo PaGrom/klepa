@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from ..names import sanitize_original_name
 
 OPEN, CLOSE = "⟦", "⟧"
+LOOSE_SECONDS = 600.0  # photos the person sent alone this soon before a photo sent alone are named to the model
 MAX_TEXT_CHARS = 12_000  # of all the files' texts in one message: some four thousand tokens
 TRANSCRIPT_CHARS = 8_000  # of one recording: about ten minutes of speech
 BEGINNING_CHARS = 3_000  # of one document: its beginning; the rest is read with get, page by page
@@ -157,9 +158,15 @@ def _body(item: Item, budget: int) -> tuple[str, str]:
 
 
 def attachment_text(
-    captions: Sequence[str], items: Sequence[Item], *, forwarded_mark: str | None = None, draft: Draft | None = None
+    captions: Sequence[str],
+    items: Sequence[Item],
+    *,
+    forwarded_mark: str | None = None,
+    draft: Draft | None = None,
+    loose: Sequence[str] = (),
 ) -> str:
-    """The served text of a batch: the caption, then each file between its marks, then the draft its images make."""
+    """The served text of a batch: the caption, then each file between its marks, then the draft its images make, then
+    the person's loose photos its one photo may join (the owner's choice of 2026-12-01)."""
     lines: list[str] = []
     if forwarded_mark:
         lines.append(forwarded_mark)
@@ -181,7 +188,22 @@ def attachment_text(
         lines += [f"{OPEN}{prefix} · {head}:{CLOSE}", body, f"{OPEN}end of the {label(item)}{CLOSE}"]
     if draft is not None:
         lines.append(f"{OPEN}document draft {draft.id} · {_draft(draft)}{CLOSE}")
+    images = [item.record_id for item in items if item.reader == "image"]
+    if loose and len(images) == 1:
+        lines.append(f"{OPEN}loose photos · {_loose(loose, images[0])}{CLOSE}")
     return "\n".join(lines)
+
+
+def _loose(records: Sequence[str], image: str) -> str:
+    named = ", ".join(f"record {record}" for record in records)
+    return (
+        f"photos the person sent alone in the last {int(LOOSE_SECONDS // 60)} minutes, in no document yet, in the "
+        f"order they came: {named}. If the image above (record {image}) and some of them are pages of one document, as "
+        "what they show says (a text that runs on, page numbers, one form), pass "
+        f"{MAKE_PDF} with no draft, add with their records and the image's in the order their content shows, and a "
+        "short title naming the document; Core sends the person the PDF after your answer. A single page makes no PDF "
+        f"unless the person asks; otherwise leave them as they are; {NEVER}"
+    )
 
 
 NEVER = (
