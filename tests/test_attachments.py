@@ -371,3 +371,209 @@ async def test_cancelling_a_batch_cancels_its_readings_and_none_is_queued_after(
     reader.backfill()
     queued = {row[0] for row in conn.execute("SELECT evidence_id FROM reading WHERE state = 'queued'")}
     assert queued == {"ph2"}  # the other batch, not cancelled, is read
+
+
+# ---- background reading (2026-12-01): the interim answer follows a batch's readings ---------------------------------
+@pytest.fixture
+def bg(setup, core_db):
+    """Attachments where a reader reads photos and scanned pages in the background (stage 2c-2)."""
+    cfg, conn, _ = core_db
+    _, queue, conn, clock, api, stopped = setup
+    events = EventLog(conn)
+    attachments = Attachments(
+        conn,
+        queue,
+        Outbox(conn, None, events, clock=clock),
+        api,
+        cfg.locale,
+        events,
+        jobs=Jobs(conn, events, clock=clock),
+        stop_reading=stopped.extend,
+        background=True,
+        clock=clock,
+    )
+    return attachments, queue, conn, clock, api
+
+
+def scan(queue, conn, pages, record_id="ev1", *, message_id=10):
+    """A PDF whose job is done and whose `pages` scanned pages wait for the reader."""
+    record(conn, record_id, chat_id=OWNER, message_id=message_id, kind="file", name="scan.pdf")
+    job_of(conn, record_id, "pdf", "done")
+    conn.executemany(
+        "INSERT INTO scan_page(evidence_id, page) VALUES (?, ?)", [(record_id, n) for n in range(1, pages + 1)]
+    )
+    queue_readings(conn, [(record_id, n) for n in range(1, pages + 1)])
+    return queue.enqueue_attachment(OWNER, [(message_id, message_id, record_id)])
+
+
+def photos(queue, conn, count, *, first=10, readings=True):
+    """An album of photos, drawn, each waiting for the reader."""
+    items = []
+    for n in range(count):
+        record_id = f"ph{first + n}"
+        record(conn, record_id, chat_id=OWNER, message_id=first + n, kind="photo")
+        job_of(conn, record_id, "image", "done")
+        items.append((first + n, first + n, record_id))
+        if readings:
+            queue_readings(conn, [(record_id, 1)])
+    return queue.enqueue_attachment(OWNER, items)
+
+
+def queue_readings(conn, units):
+    conn.executemany(
+        "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES (?, ?, 'shared', 'queued', 0)",
+        units,
+    )
+
+
+def read(conn, record_id, pages, state="done"):
+    conn.executemany(
+        "UPDATE reading SET state=? WHERE evidence_id=? AND page=?", [(state, record_id, n) for n in pages]
+    )
+
+
+def hand_off(queue):
+    """The host takes the batch (getUpdates)."""
+    assert queue.serve(None, 100, lambda *_: True)
+
+
+def edits(conn, message):
+    rows = conn.execute(
+        "SELECT payload FROM outbound WHERE idempotency_key LIKE ? ORDER BY id", (f"interim_%:{message}%",)
+    ).fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+def test_a_scan_with_many_pages_left_shows_progress_at_the_hand_off(bg):
+    attachments, queue, conn, _, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    method, _, payload = outbound(conn, f"interim:{message}")
+    assert (method, payload["text"], payload["reply_to"]) == ("sendMessage", "📄 reading: 0 of 27 pages…", 10)
+    assert payload["reply_markup"]["inline_keyboard"][0][0]["text"] == "Cancel"
+
+
+def test_two_pages_or_a_single_photo_read_in_time_show_nothing(bg):
+    attachments, queue, conn, clock, _ = bg
+    two = scan(queue, conn, 2)
+    hand_off(queue)
+    attachments.tick()
+    clock.advance(20)
+    read(conn, "ev1", [1, 2])
+    clock.advance(15)
+    attachments.tick()
+    assert outbound(conn, f"interim:{two}") is None
+    one = photos(queue, conn, 1, first=20)
+    hand_off(queue)
+    clock.advance(29)
+    attachments.tick()
+    assert outbound(conn, f"interim:{one}") is None
+    clock.advance(1)
+    attachments.tick()
+    assert outbound(conn, f"interim:{one}")[2]["text"] == "📄 reading…"  # one unit: no count
+
+
+def test_progress_is_edited_at_most_every_fifteen_seconds_and_keeps_cancel(bg):
+    attachments, queue, conn, clock, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    markup = outbound(conn, f"interim:{message}")[2]["reply_markup"]
+    clock.advance(5)
+    read(conn, "ev1", [1, 2, 3])
+    attachments.tick()
+    assert edits(conn, message) == []
+    clock.advance(10)
+    attachments.tick()
+    assert edits(conn, message) == [{"text": "📄 reading: 3 of 27 pages…", "message_id": 777, "reply_markup": markup}]
+    clock.advance(30)
+    attachments.tick()
+    assert len(edits(conn, message)) == 1  # nothing new read: no edit
+
+
+@pytest.mark.parametrize(
+    ("failed", "said"),
+    [(0, "📄 read 27 pages"), (2, "📄 read 25 of 27 pages; 2 I couldn't read. The file is saved.")],
+)
+def test_the_end_says_how_many_were_read(bg, failed, said):
+    attachments, queue, conn, clock, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ev1", range(1, 28 - failed))
+    read(conn, "ev1", range(28 - failed, 28), "failed")
+    clock.advance(1)
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2] == {"text": said, "message_id": 777}
+    state = conn.execute("SELECT interim_state FROM host_message WHERE id=?", (message,)).fetchone()[0]
+    assert state == ("partly" if failed else "read")
+
+
+def test_an_album_counts_photos(bg):
+    attachments, queue, conn, _, _ = bg
+    message = photos(queue, conn, 6)
+    hand_off(queue)
+    attachments.tick()
+    assert outbound(conn, f"interim:{message}")[2]["text"] == "📄 reading: 0 of 6 photos…"
+    confirm(conn, f"interim:{message}", 777)
+    for n in range(10, 16):
+        read(conn, f"ph{n}", [1])
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "📄 read 6 photos"
+
+
+def test_a_batch_handed_off_over_an_hour_ago_gets_no_mark(bg):
+    attachments, queue, conn, clock, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    clock.advance(3601)
+    attachments.tick()
+    assert outbound(conn, f"interim:{message}") is None
+
+
+def test_a_restart_resumes_the_same_mark(bg, core_db):
+    attachments, queue, conn, clock, api = bg
+    cfg = core_db[0]
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ev1", [1, 2])
+    events = EventLog(conn)
+    again = Attachments(
+        conn, queue, Outbox(conn, None, events, clock=clock), api, cfg.locale, events, background=True, clock=clock
+    )
+    again.tick()
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'interim:%'").fetchone()[0] == 1
+    assert [edit["text"] for edit in edits(conn, message)] == ["📄 reading: 2 of 27 pages…"]
+
+
+def test_a_unit_never_queued_ends_as_not_read(bg):
+    attachments, queue, conn, clock, _ = bg
+    message = photos(queue, conn, 3, readings=False)
+    queue_readings(conn, [("ph10", 1), ("ph11", 1)])
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ph10", [1])
+    read(conn, "ph11", [1])
+    clock.advance(59)
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}") is None  # the reader may still queue it
+    clock.advance(1)
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == (
+        "📄 read 2 of 3 photos; 1 I couldn't read. The file is saved."
+    )
+
+
+def test_without_a_reader_the_interim_is_as_before(setup):
+    attachments, queue, conn, clock, *_ = setup
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    clock.advance(60)
+    attachments.tick()
+    assert outbound(conn, f"interim:{message}") is None

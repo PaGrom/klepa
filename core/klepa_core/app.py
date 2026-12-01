@@ -452,6 +452,7 @@ def _attachments(
         events,
         jobs=None if processing is None else processing.jobs,
         stop_reading=None if processing is None or not workers else processing.stop_reading,
+        background=host.reader is not None,
     )
     queue = host.queue
 

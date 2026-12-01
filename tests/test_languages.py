@@ -171,3 +171,17 @@ def test_a_reading_saves_a_dense_cyrillic_page_in_one_part(core_db, tmp_path):
     with pytest.raises(ToolRefused, match="shorter part"):
         save(box, "p1", "Ж" * 6500, call="save2")
     assert asyncio  # the tool runs in its own loop
+
+
+def test_russian_progress_takes_the_form_of_its_number():
+    """Background reading's mark (2026-12-01): "21 страницу", "22 страницы", "из 21 страницы"."""
+    ru = load_locale("ru")
+    assert ru.progress("read", total=21) == "📄 разобрала 21 страницу"
+    assert ru.progress("read", total=22) == "📄 разобрала 22 страницы"
+    assert ru.progress("read", total=27) == "📄 разобрала 27 страниц"
+    assert ru.progress("reading", done=10, total=21) == "📄 разбираю: 10 из 21 страницы…"
+    assert ru.progress("read", total=6, photos=True) == "📄 разобрала 6 фото"
+    assert ru.progress("partly", done=25, total=27, failed=2) == (
+        "📄 разобрала 25 из 27 страниц, 2 не смогла. Файл сохранён."
+    )
+    assert ru.progress("stopped", done=10, total=27) == "Остановила: разобрала 10 из 27 страниц. Файл сохранён."
