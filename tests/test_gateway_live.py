@@ -929,6 +929,28 @@ async def test_readings_save_what_the_model_read_and_never_carry_an_earlier_one(
         assert not [text for text in live.sent() if "words on" in text]  # a reader's turn reaches nobody
 
 
+async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args, fake_model, tmp_path):
+    """The owner's live run of 2026-12-01: a file read in the background showed nothing. An album of three photos
+    gets Core's mark at the hand-off, counting its photos, and the mark ends saying all three were read."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    async with live_stand(*stand_args, model=fake_model, extra=readers) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        for colour in ("red", "green", "blue"):
+            live.telegram.add_photo(MEMBER, page_photo(f"page {colour}", colour), media_group_id="album")
+        await wait_until(lambda: "📄 reading: 0 of 3 photos…" in live.sent(), timeout=120)
+        await wait_until(lambda: any(e["text"] == "📄 read 3 photos" for e in live.telegram.edited), timeout=240)
+        saved = query(live.cfg, "SELECT 1 FROM evidence_text WHERE saved_by_reading IS NOT NULL")
+        assert len(saved) == 3
+        assert [text for text in live.sent() if text.startswith("📄 reading")] == ["📄 reading: 0 of 3 photos…"]
+
+
 async def test_a_day_of_pictures_never_makes_a_request_carry_them_all(stand_args, fake_model, tmp_path):
     """Stage 2c-2, review 4's C2: the history window (dmHistoryLimit 3: up to 6 turns in a request) drops older
     turns' pictures, whatever the day brings."""
