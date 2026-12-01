@@ -47,9 +47,9 @@ read = "📄 pročitala sam {total} {units}"
 partly = "📄 pročitala sam {done} od {total} {of_units}, {failed} nisam uspela. Fajl je sačuvan."
 stopped = "Zaustavila sam: pročitala sam {done} od {total} {of_units}. Fajl je sačuvan."
 pages = { one = "stranu", few = "strane", other = "strana" }
-pages_of = { one = "strane", few = "strana", other = "strana" }
+pages_of = { one = "strane", few = "strane", other = "strana" }
 photos = { one = "fotografiju", few = "fotografije", other = "fotografija" }
-photos_of = { one = "fotografije", few = "fotografija", other = "fotografija" }
+photos_of = { one = "fotografije", few = "fotografije", other = "fotografija" }
 
 [spaces]
 shared_folder = "Zajedničko"

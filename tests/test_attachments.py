@@ -630,3 +630,78 @@ async def test_cancel_pressed_after_the_end_or_twice_does_nothing(bg):
     await attachments.press(press_of(conn, f"interim:{other}", 778))
     assert api.answered[-1] == ("cb", "This button no longer works.")
     assert conn.execute("SELECT COUNT(*) FROM reading WHERE evidence_id='ev2' AND state='done'").fetchone()[0] == 3
+
+
+# ---- the final review's fixes (2026-12-01) ---------------------------------------------------------------------------
+def test_a_mixed_batch_whose_other_file_failed_never_says_all_was_read(bg):
+    """Review I1: three photos and a voice note whose transcription failed end as not read, not "read 3 photos"."""
+    attachments, queue, conn, _clock, _ = bg
+    items = []
+    for n in range(3):
+        record(conn, f"ph{n}", chat_id=OWNER, message_id=10 + n, kind="photo")
+        job_of(conn, f"ph{n}", "image", "done")
+        queue_readings(conn, [(f"ph{n}", 1)])
+        items.append((10 + n, 10 + n, f"ph{n}"))
+    record(conn, "vo", chat_id=OWNER, message_id=13, kind="voice")
+    job_of(conn, "vo", "voice", "failed")
+    items.append((13, 13, "vo"))
+    message = queue.enqueue_attachment(OWNER, items)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    for n in range(3):
+        read(conn, f"ph{n}", [1])
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "I couldn't read it. The file is saved."
+
+
+def test_a_late_progress_edit_never_lands_after_the_end(bg):
+    """Review I2: a progress edit waiting to retry is withdrawn once a newer edit of the mark is due."""
+    attachments, queue, conn, clock, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ev1", [1, 2, 3])
+    clock.advance(15)
+    attachments.tick()
+    conn.execute("UPDATE outbound SET state='RETRY_WAIT' WHERE idempotency_key LIKE 'interim_progress:%'")
+    read(conn, "ev1", range(4, 28))
+    attachments.tick()
+    states = dict(conn.execute("SELECT idempotency_key, state FROM outbound WHERE idempotency_key LIKE 'interim_%'"))
+    assert states[f"interim_progress:{message}:3"] == "FAILED"  # withdrawn
+    assert states[f"interim_edit:{message}"] == "PENDING"
+
+
+def test_the_tick_with_a_reader_never_scans_every_message(bg):
+    """Review I3 (and review 1's M10): with a reader the tick still finds its rows by index."""
+    attachments, *_ = bg
+    conn = attachments.conn
+    statements = []
+    conn.set_trace_callback(statements.append)
+    attachments.tick()
+    conn.set_trace_callback(None)
+    for statement in statements:
+        if statement.lstrip().upper().startswith("SELECT"):
+            plan = [str(row[3]) for row in conn.execute("EXPLAIN QUERY PLAN " + statement)]
+            full = [
+                step for step in plan if step.startswith(("SCAN m", "SCAN u", "SCAN host_")) and "INDEX" not in step
+            ]
+            assert not full, plan
+
+
+async def test_cancel_before_the_reader_queued_anything_still_stops_it(bg):
+    """Review I4: the mark shows at the hand-off, perhaps before the reader's backfill queued the pages; Cancel then
+    marks them cancelled, so the backfill never reads them."""
+    attachments, queue, conn, _clock, api = bg
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="scan.pdf")
+    job_of(conn, "ev1", "pdf", "done")
+    conn.executemany("INSERT INTO scan_page(evidence_id, page) VALUES ('ev1', ?)", [(n,) for n in range(1, 28)])
+    message = queue.enqueue_attachment(OWNER, [(10, 10, "ev1")])
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    await attachments.press(press_of(conn, f"interim:{message}", 777))
+    assert api.answered == [("cb", None)]
+    assert conn.execute("SELECT COUNT(*) FROM reading WHERE state='cancelled'").fetchone()[0] == 27
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Stopped: read 0 of 27 pages. The file is saved."
