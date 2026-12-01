@@ -93,6 +93,10 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         ("channels.telegram.dmPolicy", "allowlist"),
         ("channels.telegram.groupPolicy", "disabled"),
         ("channels.telegram.linkPreview", False),
+        (
+            "channels.telegram.replyToMode",
+            "first",
+        ),  # the owner's live run of 2026-12-01: an answer replies to its message
         ("channels.telegram.configWrites", False),
         ("proxy.loopbackMode", "gateway-only"),
         ("messages.queue.mode", "followup"),
