@@ -8,16 +8,22 @@ message: the button goes and the text says how it went (the owner's choice of 20
 by a message of only a cancel word, ends the batch's jobs at once, past the chat's queue: the batch never reaches the
 host, and the person hears that the file is kept. While several batches of a chat are read, the word gets a question
 with a button for each.
+
+With a reader (stage 2c-2, the owner's choice of 2026-12-01) the same message also follows the batch's background
+readings, its photos and scanned pages, for large or complex files only: it counts them as they are read, at most once
+every 15 s, and says at the end how many were read.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import Any
 
 from ..db import transaction
@@ -33,8 +39,24 @@ INTERIM_AFTER_SECONDS = 2.0  # a reading that ends sooner gets no interim answer
 BUTTON_TTL_SECONDS = 24 * 3600.0  # a reading ends within its readers' limits, far within a day
 TICK_SECONDS = 0.5
 LABEL_CHARS = 40
+PROGRESS_AT_ONCE = 2  # more units than this left at the hand-off: the mark shows at once
+PROGRESS_AFTER_SECONDS = 30.0  # any unit still unread this long after the hand-off: the mark shows
+PROGRESS_EVERY_SECONDS = 15.0  # the count is edited at most this often
+PROGRESS_WINDOW_SECONDS = 3600.0  # a batch handed off longer ago gets no new mark (the reader's backfill of old ones)
+UNQUEUED_GRACE_SECONDS = 60.0  # a unit the reader has not queued this long after the hand-off counts as not read
 _RECORDINGS = frozenset({"voice", "audio", "video"})  # records whose reading is listening
 _CANCEL = "cancel:"
+
+
+@dataclass(frozen=True)
+class Units:
+    """A batch's background readings: each scanned page of its PDFs and each of its photos."""
+
+    total: int = 0
+    done: int = 0
+    failed: int = 0  # failed, cancelled, or never queued
+    pending: int = 0
+    photos: bool = False  # every unit is a photo
 
 
 class Attachments:
@@ -51,6 +73,7 @@ class Attachments:
         stop_reading: Callable[[Collection[int]], None] | None = None,
         clock: Callable[[], float] = time.time,
         interim_after: float = INTERIM_AFTER_SECONDS,
+        background: bool = False,
     ) -> None:
         self.conn = conn
         self.queue = queue
@@ -62,6 +85,8 @@ class Attachments:
         self.stop_reading = stop_reading  # the worker's: kills the reader of a cancelled job
         self.clock = clock
         self.interim_after = interim_after
+        self.background = background  # a reader reads photos and scanned pages after the hand-off
+        self._progress: dict[int, tuple[int, float]] = {}  # batch -> the count last shown, and when
         # The family may write in any of the languages Klepa speaks: a cancel word of each of them counts.
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
@@ -256,16 +281,90 @@ class Attachments:
         for row in due:
             if not self.queue.ready(row):  # one that ended sooner gets no interim answer
                 self._show(row)
+        if self.background:
+            self._show_reading()
         shown = self.conn.execute("SELECT * FROM host_message WHERE interim_state='shown'").fetchall()
         for row in shown:
             final = self._final(row)
             if final is not None:
                 self._edit(row, final)
+            elif self.background:
+                self._count(row)
 
-    def _show(self, row: sqlite3.Row) -> None:
+    def _show_reading(self) -> None:
+        """A handed-off batch with much left to read in the background, or a unit still unread 30 s on."""
+        now = self.clock()
+        rows = self.conn.execute(
+            "SELECT m.*, u.issued_at FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.kind='attachment' AND m.interim_key IS NULL AND m.cancelled_at IS NULL AND u.issued_at >= ? "
+            "ORDER BY m.id",
+            (now - PROGRESS_WINDOW_SECONDS,),
+        ).fetchall()
+        for row in rows:
+            units = self._units(row)
+            late = now - float(row["issued_at"]) >= PROGRESS_AFTER_SECONDS
+            if units.pending > PROGRESS_AT_ONCE or (units.pending and late):
+                self._show(row, units)
+
+    def _units(self, row: sqlite3.Row) -> Units:
+        """The batch's background readings as they stand: a unit without a reading is still to be queued before the
+        hand-off and for a minute after it, then counts as not read."""
+        issued = self.conn.execute("SELECT issued_at FROM host_update WHERE host_message_id=?", (row["id"],)).fetchone()
+        grace_over = issued is not None and self.clock() - float(issued[0]) >= UNQUEUED_GRACE_SECONDS
+        rows = self.conn.execute(
+            "SELECT u.photo, r.state, EXISTS (SELECT 1 FROM evidence_text t WHERE t.evidence_id = u.evidence_id "
+            "AND t.page = u.page) AS has_text FROM ("
+            "SELECT s.evidence_id, s.page, 0 AS photo FROM host_message_item i "
+            "JOIN scan_page s ON s.evidence_id = i.evidence_id WHERE i.host_message_id = ? "
+            "UNION SELECT j.evidence_id, 1, 1 FROM host_message_item i JOIN job j ON j.evidence_id = i.evidence_id "
+            "WHERE i.host_message_id = ? AND j.kind = 'image' "
+            "AND NOT EXISTS (SELECT 1 FROM scan_page s WHERE s.evidence_id = j.evidence_id)"
+            ") u LEFT JOIN reading r ON r.evidence_id = u.evidence_id AND r.page = u.page",
+            (row["id"], row["id"]),
+        ).fetchall()
+        done = failed = pending = 0
+        for unit in rows:
+            state = unit["state"]
+            if state == "done" or (state is None and unit["has_text"]):
+                done += 1
+            elif state in ("failed", "cancelled") or (state is None and grace_over):
+                failed += 1
+            else:
+                pending += 1
+        return Units(len(rows), done, failed, pending, bool(rows) and all(unit["photo"] for unit in rows))
+
+    def _count(self, row: sqlite3.Row) -> None:
+        """The mark's count, edited when more was read, at most every 15 s; its Cancel button stays."""
+        key = str(row["interim_key"])
+        message_id = self.outbox.message_id(key)
+        if message_id is None:
+            return  # not sent yet: Telegram's id for it comes in a moment
+        units = self._units(row)
+        now = self.clock()
+        last = self._progress.get(int(row["id"]))
+        if last is None:
+            if units.done == 0:
+                return
+        elif units.done == last[0] or now - last[1] < PROGRESS_EVERY_SECONDS:
+            return
+        sent = self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
+        markup = None if sent is None else json.loads(sent[0]).get("reply_markup")
+        text = self._reading_text(units)
+        self.outbox.enqueue_edit(
+            f"interim_progress:{row['id']}:{units.done}", int(row["chat_id"]), message_id, text, reply_markup=markup
+        )
+        self._progress[int(row["id"])] = (units.done, now)
+
+    def _reading_text(self, units: Units) -> str:
+        return self.locale.progress("reading", total=units.total, done=units.done, photos=units.photos)
+
+    def _show(self, row: sqlite3.Row, units: Units | None = None) -> None:
         key = f"interim:{row['id']}"
         action_id = secrets.token_hex(16)  # 128 bits
         text = self.locale.text("interim_listening" if self._listening(int(row["id"])) else "interim_reading")
+        if units is not None and units.total > 1:
+            text = self._reading_text(units)
+            self._progress[int(row["id"])] = (units.done, self.clock())
         markup = {"inline_keyboard": [[{"text": self.locale.text("cancel_button"), "callback_data": action_id}]]}
         button = [(action_id, _CANCEL + str(row["id"]), "")]
         with transaction(self.conn):
@@ -280,6 +379,14 @@ class Attachments:
             return "interim_cancelled"
         if not self.queue.ready(row):
             return None
+        if self.background:
+            units = self._units(row)
+            if units.pending:
+                return None  # read in the background still
+            if units.total > 1:
+                return "progress_partly" if units.failed else "progress_read"
+            if units.failed:
+                return "interim_unread"
         states = [record["state"] for record in self._records(int(row["id"]))]
         if any(state in (None, "failed", "cancelled") for state in states):  # None: a kind no reader reads
             return "interim_unread"
@@ -295,7 +402,7 @@ class Attachments:
         chat_id = int(row["chat_id"])
         with transaction(self.conn):
             if message_id is not None:
-                self.outbox.enqueue_edit(f"interim_edit:{row['id']}", chat_id, message_id, self.locale.text(final))
+                self.outbox.enqueue_edit(f"interim_edit:{row['id']}", chat_id, message_id, self._final_text(row, final))
             else:
                 self.outbox.withdraw(key)  # one that never left never will; one whose outcome is unknown stays so
                 if final == "interim_cancelled":  # nothing Core can edit says the cancel was taken: a reply does
@@ -303,11 +410,25 @@ class Attachments:
                         f"cancelled:{row['id']}", chat_id, self.locale.text(final), reply_to=int(row["message_id"])
                     )
             self.conn.execute(
-                "UPDATE host_message SET interim_state=? WHERE id=?", (final.removeprefix("interim_"), row["id"])
+                "UPDATE host_message SET interim_state=? WHERE id=?",
+                (final.removeprefix("interim_").removeprefix("progress_"), row["id"]),
             )
+            self._progress.pop(int(row["id"]), None)
             self.conn.execute(
                 "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL", (utc_now_iso(), key)
             )
+
+    def _final_text(self, row: sqlite3.Row, final: str) -> str:
+        if not final.startswith("progress_"):
+            return self.locale.text(final)
+        units = self._units(row)
+        return self.locale.progress(
+            final.removeprefix("progress_"),
+            total=units.total,
+            done=units.done,
+            failed=units.failed,
+            photos=units.photos,
+        )
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

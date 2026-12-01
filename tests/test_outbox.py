@@ -253,3 +253,20 @@ async def test_a_document_core_made_goes_out_with_its_caption(fake_tg, api, outb
     await outbox.send_due()
     [sent] = fake_tg.documents
     assert (sent["name"], sent["params"]["caption"]) == ("Document.pdf", "pages: 2")
+
+
+async def test_an_edit_may_keep_its_buttons(fake_tg, api, outbox_factory):
+    """A background reading's progress keeps its Cancel button (2026-12-01)."""
+    outbox = outbox_factory(api)
+    markup = {"inline_keyboard": [[{"text": "Cancel", "callback_data": "x" * 32}]]}
+    assert outbox.enqueue_edit("edit:2", OWNER, 777, "📄 reading: 3 of 27 pages…", reply_markup=markup) is True
+    await outbox.send_due()
+    assert fake_tg.edited == [
+        {
+            "chat_id": OWNER,
+            "message_id": 777,
+            "text": "📄 reading: 3 of 27 pages…",
+            "link_preview_options": {"is_disabled": True},
+            "reply_markup": markup,
+        }
+    ]

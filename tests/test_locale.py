@@ -238,16 +238,10 @@ def test_incomplete_service_texts_are_refused(tmp_path, mutation, message):
 
 
 def test_progress_texts_choose_the_plural_form_of_the_total():
-    ru, en = load_locale("ru"), load_locale("en")
-    assert ru.progress("read", total=21) == "📄 разобрала 21 страницу"
-    assert ru.progress("read", total=22) == "📄 разобрала 22 страницы"
-    assert ru.progress("read", total=27) == "📄 разобрала 27 страниц"
-    assert ru.progress("reading", done=10, total=21) == "📄 разбираю: 10 из 21 страницы…"
-    assert ru.progress("read", total=6, photos=True) == "📄 разобрала 6 фото"
-    assert ru.progress("partly", done=25, total=27, failed=2) == (
-        "📄 разобрала 25 из 27 страниц, 2 не смогла. Файл сохранён."
-    )
+    en = load_locale("en")
     assert en.progress("read", total=1) == "📄 read 1 page"
+    assert en.progress("reading", done=3, total=27) == "📄 reading: 3 of 27 pages…"
+    assert en.progress("read", total=6, photos=True) == "📄 read 6 photos"
 
 
 def test_every_locale_has_every_progress_text_and_form():

@@ -195,14 +195,18 @@ class BotApi:
         """Take the buttons off one of Core's messages; its text or picture stays."""
         await self.call("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id}, timeout=30)
 
-    async def edit_message_text(self, chat_id: int, message_id: int, text: str) -> None:
+    async def edit_message_text(
+        self, chat_id: int, message_id: int, text: str, *, reply_markup: dict[str, Any] | None = None
+    ) -> None:
         """Rewrite one of Core's own messages. Without reply_markup Telegram drops its buttons."""
-        params = {
+        params: dict[str, Any] = {
             "chat_id": chat_id,
             "message_id": message_id,
             "text": text,
             "link_preview_options": {"is_disabled": True},
         }
+        if reply_markup is not None:
+            params["reply_markup"] = reply_markup
         await self.call("editMessageText", params, timeout=30)
 
     async def send_chat_action(self, chat_id: int, action: str) -> None:

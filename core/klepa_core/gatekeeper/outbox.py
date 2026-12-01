@@ -108,10 +108,14 @@ class Outbox:
         self._wake.set()
         return cursor.rowcount == 1
 
-    def enqueue_edit(self, key: str, chat_id: int, message_id: int, text: str) -> bool:
-        """Rewrite a message Core sent, by Telegram's id for it; its buttons go."""
+    def enqueue_edit(
+        self, key: str, chat_id: int, message_id: int, text: str, reply_markup: dict[str, Any] | None = None
+    ) -> bool:
+        """Rewrite a message Core sent, by Telegram's id for it; its buttons go unless `reply_markup` keeps them."""
         now = utc_now_iso()
-        payload = {"text": text, "message_id": message_id}
+        payload: dict[str, Any] = {"text": text, "message_id": message_id}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state,
                    created_at, updated_at)
@@ -225,7 +229,9 @@ class Outbox:
     async def _edit(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.api is not None
         try:
-            await self.api.edit_message_text(chat_id, payload["message_id"], payload["text"])
+            await self.api.edit_message_text(
+                chat_id, payload["message_id"], payload["text"], reply_markup=payload.get("reply_markup")
+            )
         except BadRequest as exc:
             if "not modified" not in exc.description.lower():  # already says so: the edit is done
                 raise
