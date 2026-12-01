@@ -41,6 +41,16 @@ one_voice = "🎧 получила голосовое"
 voices = "🎧 получила голосовые: {n}"
 files = { one = "📄 получила {n} файл", few = "📄 получила {n} файла", many = "📄 получила {n} файлов" }
 
+[progress]
+reading = "📄 разбираю: {done} из {total} {of_units}…"
+read = "📄 разобрала {total} {units}"
+partly = "📄 разобрала {done} из {total} {of_units}, {failed} не смогла. Файл сохранён."
+stopped = "Остановила: разобрала {done} из {total} {of_units}. Файл сохранён."
+pages = { one = "страницу", few = "страницы", many = "страниц" }
+pages_of = { one = "страницы", few = "страниц", many = "страниц" }
+photos = { one = "фото", few = "фото", many = "фото" }
+photos_of = { one = "фото", few = "фото", many = "фото" }
+
 [spaces]
 shared_folder = "Общее"
 private_keywords = ["только для меня", "только мне", "лично", "личное", "личный", "личная", "личные", "личных",

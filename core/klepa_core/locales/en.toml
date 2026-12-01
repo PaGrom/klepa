@@ -41,6 +41,16 @@ one_voice = "🎧 got the voice message"
 voices = "🎧 got {n} voice messages"
 files = { one = "📄 got {n} file", other = "📄 got {n} files" }
 
+[progress]
+reading = "📄 reading: {done} of {total} {of_units}…"
+read = "📄 read {total} {units}"
+partly = "📄 read {done} of {total} {of_units}; {failed} I couldn't read. The file is saved."
+stopped = "Stopped: read {done} of {total} {of_units}. The file is saved."
+pages = { one = "page", other = "pages" }
+pages_of = { one = "page", other = "pages" }
+photos = { one = "photo", other = "photos" }
+photos_of = { one = "photo", other = "photos" }
+
 [spaces]
 shared_folder = "Shared"
 private_keywords = ["just for me", "only for me", "private", "personal"]
