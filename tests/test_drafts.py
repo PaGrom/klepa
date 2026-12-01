@@ -14,7 +14,7 @@ from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.drafts import HOLD_SECONDS, NOTE, DraftRefused, Drafts
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.queue import OFFER_SECONDS, HostQueue
+from klepa_core.host.queue import LOOSE_SECONDS, OFFER_SECONDS, HostQueue
 from klepa_core.processing.readers import OutputTooLarge, ReaderFailed
 
 SPACES = ("shared", "personal:owner")
@@ -345,6 +345,69 @@ async def test_a_photo_sent_alone_after_an_hour_or_by_another_person_is_offered_
     d.drafts.tick()
     assert draft_of(d, lone) is None
     assert pages(d, draft_of(d, first)) == ["ev10", "ev11"]
+
+
+def loose(records, image):
+    """The mark of the person's photos sent alone a little before, in no document yet."""
+    return (
+        f"⟦loose photos · photos the person sent alone in the last {int(LOOSE_SECONDS // 60)} minutes, in no document "
+        f"yet, in the order they came: {', '.join(f'record {r}' for r in records)}. "
+        f"If the image above (record {image}) "
+        "and some of them are pages of one document, as what they show says (a text that runs on, page numbers, one "
+        "form), pass klepa__make_pdf with no draft, add with their records and the image's in the order their content "
+        "shows, and a short title naming the document; Core sends the person the PDF after your answer. A single page "
+        f"makes no PDF unless the person asks; otherwise leave them as they are; {NEVER}⟧"
+    )
+
+
+async def test_pages_sent_one_by_one_are_named_to_the_model_which_makes_their_pdf(d):
+    """The owner's live run of 2026-12-01: two documents of two pages each, every page sent as a message of its own,
+    made no PDF. The owner's choice: Core names the person's loose photos to the model, which joins them by what they
+    show (14 s between the pages of one document, 48 s between the documents: time alone cannot tell)."""
+    first = album(d, b"one")
+    d.drafts.tick()
+    d.clock.advance(14)
+    second = album(d, b"two", first=20)
+    d.drafts.tick()
+    texts = [update["message"]["text"] for update in served(d)]
+    assert "loose photos" not in texts[0]  # nothing before it
+    assert texts[1].endswith(loose(["ev10"], "ev20"))
+    assert (draft_of(d, first), draft_of(d, second)) == (None, None)  # Core joins nothing itself
+    result = d.drafts.change(
+        "owner", OWNER, SPACES, draft_id=None, order=None, add=["ev10", "ev20"], reply_to=20, title="Autobiography"
+    )
+    assert result["records"] == ["ev10", "ev20"]
+    await d.drafts.run_once()
+    assert d.renderer.calls[-1] == ("pdf", [b"one", b"two"])
+    d.clock.advance(48)
+    third = album(d, b"form one", first=30)
+    d.drafts.tick()
+    assert "loose photos" not in served(d)[-1]["message"]["text"]  # the first two are a document now
+    assert draft_of(d, third) == result["draft"]  # and the new photo is offered to it, as before
+
+
+async def test_loose_photos_are_the_persons_own_recent_single_ones_never_an_albums_or_a_cancelled_one(d):
+    album(d, b"old")
+    d.drafts.tick()
+    d.clock.advance(LOOSE_SECONDS + 1)
+    album(d, b"page a", b"page b", first=20)  # an album: its draft offers its pages
+    d.drafts.tick()
+    declined(d, draft_of(d, 2), message_id=20)
+    album(d, b"theirs", chat_id=MEMBER, first=30, prefix="m")
+    cancelled = album(d, b"cancelled", first=40)
+    d.conn.execute("UPDATE host_message SET cancelled_at=1, answered_at=1 WHERE id=?", (cancelled,))
+    album(d, b"kept", first=50)
+    d.drafts.tick()
+    d.clock.advance(5)
+    album(d, b"last", first=60)
+    d.drafts.tick()
+    texts = [update["message"]["text"] for update in served(d)]
+    assert texts[-1].endswith(loose(["ev50"], "ev60"))
+    d.clock.advance(5)
+    album(d, b"an album", b"of two", first=70)  # an album gets its draft's mark, not the loose photos
+    d.drafts.tick()
+    texts = [update["message"]["text"] for update in served(d)]
+    assert "loose photos" not in texts[-1]
 
 
 async def test_an_album_sent_soon_after_is_a_document_of_its_own(d):

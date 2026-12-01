@@ -25,7 +25,16 @@ from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..processing.jobs import KINDS, job_kind
 from .peers import Peers
-from .served import BEGINNING_CHARS, RECORDINGS, TRANSCRIPT_CHARS, Draft, Item, attachment_text, clean
+from .served import (
+    BEGINNING_CHARS,
+    LOOSE_SECONDS,
+    RECORDINGS,
+    TRANSCRIPT_CHARS,
+    Draft,
+    Item,
+    attachment_text,
+    clean,
+)
 
 MAX_UPDATES = 100
 ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
@@ -49,6 +58,7 @@ FORWARDED_MARK = "[forwarded message]"
 
 MayServe = Callable[[int, str], bool]
 OFFER_SECONDS = 3600.0  # photos sent this soon after the chat's document draft changed are offered to it as pages
+LOOSE_MAX = 10  # at most this many, the latest
 FRAGMENT_CHARS = 4000  # a text this long is joined with the next message (OpenClaw since 2026.9.4, Telegram ingress)
 KEEP_DIGESTS = 1000
 
@@ -323,7 +333,43 @@ class HostQueue:
             )
         ]
         mark = FORWARDED_MARK if row["forwarded"] else None
-        return attachment_text(captions, self._items(int(row["id"])), forwarded_mark=mark, draft=self._draft(row))
+        items = self._items(int(row["id"]))
+        return attachment_text(
+            captions, items, forwarded_mark=mark, draft=self._draft(row), loose=self._loose(row, items)
+        )
+
+    def _loose(self, row: sqlite3.Row, items: Sequence[Item]) -> tuple[str, ...]:
+        """The owner's choice of 2026-12-01 (live run of 2c-2): the pages of a document sent one by one make no draft,
+        so a batch of one photo names the photos the same person sent alone in the minutes before it, in no document
+        yet (no open, building or made draft holds them), for the model to join by what they show. Core joins nothing
+        itself: 14 s between pages and 48 s between documents cannot be told apart by time."""
+        if not self.drafts or row["draft_revision"] is not None:
+            return ()
+        images = [item for item in items if item.reader == "image"]
+        if len(images) != 1:
+            return ()
+        person = self.conn.execute(
+            "SELECT authenticated_subject FROM evidence WHERE id=?", (images[0].record_id,)
+        ).fetchone()
+        rows = self.conn.execute(
+            "SELECT e.id, e.kind, e.mime, e.original_name FROM host_message m "
+            "JOIN host_message_item i ON i.host_message_id = m.id JOIN evidence e ON e.id = i.evidence_id "
+            "WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.id < ? AND m.created_at >= ? "
+            "AND m.draft_checked = 1 AND m.draft_revision IS NULL AND m.cancelled_at IS NULL "
+            "AND e.authenticated_subject = ? AND e.id != ? "
+            "AND NOT EXISTS (SELECT 1 FROM draft_page p JOIN draft r ON r.id = p.draft_id AND r.revision = p.revision "
+            "WHERE p.evidence_id = e.id AND r.state IN ('open', 'building', 'done')) "
+            "ORDER BY m.id, i.position",
+            (
+                int(row["chat_id"]),
+                int(row["id"]),
+                float(row["created_at"]) - LOOSE_SECONDS,
+                str(person[0]),
+                images[0].record_id,
+            ),
+        ).fetchall()
+        records = [str(r["id"]) for r in rows if job_kind(r["kind"], r["mime"], r["original_name"]) == "image"]
+        return tuple(dict.fromkeys(records))[-LOOSE_MAX:]
 
     def latest_document(self, chat_id: int, before: int | None = None) -> sqlite3.Row | None:
         """The chat's latest draft that is a document, changed less than an hour ago (older than draft `before`):
