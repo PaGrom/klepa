@@ -538,12 +538,20 @@ async def test_a_message_in_the_middle_of_a_turn_gets_its_own_turn(stand_args, f
     )
     async with live_stand(*stand_args, model=fake_model) as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
-        live.telegram.add_text(MEMBER, "first")
+        first = live.telegram.add_text(MEMBER, "first")
         await wait_until(lambda: any(r.human == "first" for r in fake_model.requests), timeout=30)
-        live.telegram.add_text(MEMBER, "second")
+        second = live.telegram.add_text(MEMBER, "second")
         await wait_until(lambda: "STUB: second" in live.sent(), timeout=60)
         answers = [text for text in live.sent() if text.startswith("STUB: ")]
         assert answers == ["STUB: first", "STUB: second"], answers
+        # each answer replies to its own message, the queued one too (the owner's check of 2026-12-01)
+        replies = {}
+        for item in live.telegram.sent:
+            reply = item["params"].get("reply_parameters")
+            reply = json.loads(reply) if isinstance(reply, str) else reply
+            replies[item["params"].get("text", "")] = None if reply is None else reply["message_id"]
+        assert replies["STUB: first"] == first["message"]["message_id"]
+        assert replies["STUB: second"] == second["message"]["message_id"]
         rows = query(live.cfg, "SELECT data FROM event_log WHERE kind='turn_registered'")
         people = [json.loads(row["data"]) for row in rows if not json.loads(row["data"])["probe"]]
         assert len([entry for entry in people if not entry.get("model_probe")]) == 2

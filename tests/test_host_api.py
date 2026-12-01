@@ -281,6 +281,52 @@ async def test_replies_point_only_into_the_same_chat(gatekeeper):
     assert status == 400
 
 
+def run(outbox, run_id, peer=OWNER):
+    """A turn of the model in the person's chat, as the plugin registers it."""
+    host = {OWNER: HOST_OWNER, MEMBER: HOST_MEMBER}[peer]
+    outbox.turns.prompt_built(run_id, "boot-aaaaaaaa", peer, peer)
+    return outbox.turns.start(run_id, "boot-aaaaaaaa", peer, peer, f"agent:main:telegram:direct:{host}")
+
+
+async def test_an_answer_without_a_target_replies_to_the_message_its_turn_answers(gatekeeper, fake_tg):
+    """The owner's check of 2026-12-01: a message sent while the model answered the one before is queued by the
+    gateway, which then replies to nothing. Core knows the turn's message: the first part of the answer replies to it,
+    the rest follow; a target the host names is kept."""
+    host_api, queue, journal, outbox, *_, conn = gatekeeper
+    issue(queue, journal, 1, OWNER, 10)
+    await call(host_api, "getUpdates", {"timeout": 0})
+    assert run(outbox, "run-1").registered
+    for text in ("first part", "second part"):
+        assert (await call(host_api, "sendMessage", {"chat_id": HOST_OWNER, "text": text}))[0] == 200
+    outbox.turns.replied("run-1", True)
+    queue.mark_answered(OWNER)
+    issue(queue, journal, 2, OWNER, 11)
+    await call(host_api, "getUpdates", {"timeout": 0})
+    assert run(outbox, "run-2").registered
+    assert (await call(host_api, "sendMessage", {"chat_id": HOST_OWNER, "text": "queued one"}))[0] == 200
+    params = {"chat_id": HOST_OWNER, "text": "named", "reply_parameters": {"message_id": 10}}
+    assert (await call(host_api, "sendMessage", params))[0] == 200
+    payloads = [
+        json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound WHERE origin='host' ORDER BY id")
+    ]
+    assert {p["text"]: p["reply_to"] for p in payloads} == {
+        "first part": 10,
+        "second part": None,
+        "queued one": 11,
+        "named": 10,
+    }
+
+
+async def test_without_a_live_turn_an_answer_replies_to_nothing(gatekeeper, fake_tg):
+    host_api, queue, journal, outbox, *_ = gatekeeper
+    issue(queue, journal, 1, OWNER, 10)
+    await call(host_api, "getUpdates", {"timeout": 0})
+    assert (await call(host_api, "sendMessage", {"chat_id": HOST_OWNER, "text": "a"}))[0] == 200
+    await outbox.release_due()
+    [sent] = fake_tg.sent
+    assert "reply_parameters" not in sent["params"]
+
+
 @pytest.mark.parametrize(
     ("params", "description"),
     [

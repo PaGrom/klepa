@@ -404,7 +404,7 @@ sequenceDiagram
 **The gatekeeper's API** (`host/api.py`). The host talks to a Telegram-shaped API on `127.0.0.1` with a fake token:
 - the fake token holds 256 random bits and is made once per installation in `keys/host-bot.token` (0600). It is a secret of its own and never the real one;
 - the methods are an exact allow-list: `getUpdates`, `getMe`, `sendChatAction` and `sendMessage`, plus `deleteWebhook`, `deleteMyCommands` and `setMyCommands`, which are answered here and never passed on;
-- `sendMessage` keeps `chat_id`, `text`, `parse_mode` (HTML only) and a reply to an issued message or to the host's own message in the same chat. Everything else is dropped, and link previews are always off. The gateway is set to reply (`channels.telegram.replyToMode` `first`; OpenClaw's own default is off): an answer comes as a reply to the person's message, the first part of a long one;
+- `sendMessage` keeps `chat_id`, `text`, `parse_mode` (HTML only) and a reply to an issued message or to the host's own message in the same chat. Everything else is dropped, and link previews are always off. The gateway is set to reply (`channels.telegram.replyToMode` `first`; OpenClaw's own default is off): an answer comes as a reply to the person's message, the first part of a long one. A turn the gateway queued (a message sent while the model answered the one before) names no target, so when the host names none Core replies the first part of a turn's answer to the person's message that turn answers;
 - editing, deleting, pinning, reactions, copies, forwards, files and every other method are refused;
 - the `Host` header must be exactly the gatekeeper's address, so no web page can reach the port through DNS rebinding, and what only browsers send is refused: `Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Dest`, `Sec-Fetch-User`. `Sec-Fetch-Mode` alone passes, because Node's fetch, which the host uses, sends it with every request;
 - one long poll at a time: a second one gets 409, and the owner gets an alert;
@@ -759,7 +759,7 @@ flowchart LR
   - S43 — commands never reach the gateway;
   - S18 — a search through Core's signed tool; another member's personal records stay theirs, even when both ask at once; a direct call through `/tools/invoke` runs nothing;
   - S29 — a reply full of `MEDIA:`, image links, hidden links, e-mail addresses and @mentions reaches the person as inactive text, and the gateway asks the network for nothing;
-  - S31 — a message sent while the model thinks gets its own turn; S32 — a turn cut by a crash is answered once after the restart;
+  - S31 — a message sent while the model thinks gets its own turn, and each answer replies to its own message; S32 — a turn cut by a crash is answered once after the restart;
   - the model's error: a refused token stops the host at the gate with an alert; a provider busy for 100 seconds at the start lets the host run without waking the owner; in a person's turn the person reads Core's words and the owner gets one alert;
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
   - `send_original` — Core sends the person their file, with its name and its exact bytes; when the stored file is gone, the person hears so;
