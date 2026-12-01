@@ -41,6 +41,7 @@ ALLOWED_METHODS = frozenset(
 LOCAL_METHODS = frozenset({"deletewebhook", "deletemycommands", "setmycommands"})
 MAX_BODY_BYTES = 64 * 1024
 MAX_SOURCE_CHARS = 4 * MAX_TEXT_UNITS  # markup and entities included; checked before the text is parsed
+REPLIED_KEPT = 1000  # the turns whose answer has replied already: the newest kept
 MAX_POLL_SECONDS = 50
 MAX_CONNECTIONS = 32  # the host keeps a few
 REFUSED_LOG_SECONDS = 60.0
@@ -126,6 +127,7 @@ class HostApi:
         self.api = api
         self.events = events
         self.alerts = alerts
+        self._replied: dict[int, None] = {}  # host_message ids of turns whose first part went out
         self.clock = clock
         self.mono = mono
         self._runner: web.AppRunner | None = None
@@ -332,6 +334,21 @@ class HostApi:
             return target
         raise BadParams("message to be replied not found")
 
+    def _default_reply(self, chat_id: int, reply_to: int | None) -> int | None:
+        """The first part of a turn's answer replies to the person's message the turn answers when the host named no
+        target (its queued turns name none); later parts follow it. A target the host named is kept."""
+        target = self.outbox.turns.reply_target(chat_id)
+        if target is None:
+            return reply_to
+        turn_message, message_id = target
+        first = turn_message not in self._replied
+        self._replied[turn_message] = None
+        while len(self._replied) > REPLIED_KEPT:
+            del self._replied[next(iter(self._replied))]
+        if reply_to is None and first and self.queue.issued_in_chat(chat_id, message_id):
+            return message_id
+        return reply_to
+
     def _not_taken(self, chat_id: int, reason: str, description: str) -> BadParams:
         """An answer for a member that the gatekeeper will not take: the person may be left without one, so the
         owner hears of it, at most once an hour."""
@@ -384,6 +401,7 @@ class HostApi:
         elif self.outbox.waiting(chat_id) >= MAX_WAITING_PER_CHAT:
             raise self._not_taken(chat_id, "too_many_waiting", "too many messages wait in this chat")
         else:
+            reply_to = self._default_reply(chat_id, reply_to)
             message_id = self.outbox.accept(chat_id, clean.html, reply_to)
         message = {"message_id": message_id, "date": int(self.clock()), "chat": {"id": host_id, "type": "private"}}
         return _ok(message | {"text": clean.plain})

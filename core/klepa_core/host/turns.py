@@ -160,6 +160,19 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
 
+    def reply_target(self, chat_id: int) -> tuple[int, int] | None:
+        """The person's message the newest live turn in a chat answers, as (its host_message id, its message id): an
+        answer the host sends without a target replies to it (the owner's check of 2026-12-01: the gateway's queued
+        turns reply to nothing). None for a probe's or a reading's turn, or without one."""
+        active = self.active_message(chat_id)
+        if active is None:
+            return None
+        row = self.conn.execute(
+            "SELECT message_id FROM host_message WHERE id=? AND kind NOT IN ('probe', 'model_probe', 'reading')",
+            (active,),
+        ).fetchone()
+        return None if row is None else (active, int(row[0]))
+
     def active_message(self, chat_id: int) -> int | None:
         """The issued message of the newest live turn in a chat: the host's writing there answers it."""
         row = self.conn.execute(
