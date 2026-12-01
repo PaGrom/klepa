@@ -325,7 +325,8 @@ async def test_the_models_answer_is_a_reply_to_the_persons_message(stand_args, f
         [item] = [item for item in live.telegram.sent if "STUB:" in item["params"].get("text", "")]
         reply = item["params"].get("reply_parameters")
         reply = json.loads(reply) if isinstance(reply, str) else reply
-        assert reply is not None and reply["message_id"] == update["message"]["message_id"]
+        assert reply is not None
+        assert reply["message_id"] == update["message"]["message_id"]
 
 
 async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlier(stand_args, fake_model):
