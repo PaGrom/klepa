@@ -454,24 +454,44 @@ def test_a_scan_with_many_pages_left_shows_progress_at_the_hand_off(bg):
     assert payload["reply_markup"]["inline_keyboard"][0][0]["text"] == "Cancel"
 
 
-def test_two_pages_or_a_single_photo_read_in_time_show_nothing(bg):
+def test_two_pages_or_a_single_photo_show_nothing_even_waiting_behind_another_file(bg):
     attachments, queue, conn, clock, _ = bg
-    two = scan(queue, conn, 2)
+    long = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
-    clock.advance(20)
-    read(conn, "ev1", [1, 2])
-    clock.advance(15)
+    assert outbound(conn, f"interim:{long}") is not None
+    two = scan(queue, conn, 2, "ev2", message_id=20)
+    hand_off(queue)
+    one = photos(queue, conn, 1, first=30)
+    hand_off(queue)
+    clock.advance(600)  # the reader is still on the long scan
     attachments.tick()
     assert outbound(conn, f"interim:{two}") is None
-    one = photos(queue, conn, 1, first=20)
+    assert outbound(conn, f"interim:{one}") is None  # the model saw the photo itself: nothing to wait for
+
+
+def test_a_page_with_a_text_layer_counts_as_read_only_once_the_reader_left_it(bg):
+    attachments, queue, conn, clock, _ = bg
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="scan.pdf")
+    job_of(conn, "ev1", "pdf", "done")
+    conn.executemany("INSERT INTO scan_page(evidence_id, page) VALUES (?, ?)", [("ev1", n) for n in range(1, 28)])
+    conn.executemany(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES ('ev1', ?, 'x', 'pdf', 0)",
+        [(7,), (8,)],
+    )
+    queue_readings(conn, [("ev1", n) for n in range(1, 28) if n not in (7, 8)])
+    message = queue.enqueue_attachment(OWNER, [(10, 10, "ev1")])
     hand_off(queue)
-    clock.advance(29)
     attachments.tick()
-    assert outbound(conn, f"interim:{one}") is None
-    clock.advance(1)
+    assert outbound(conn, f"interim:{message}")[2]["text"] == "📄 reading: 0 of 27 pages…"
+    confirm(conn, f"interim:{message}", 777)
+    queue_readings(conn, [("ev1", 7), ("ev1", 8)])  # the reader takes the thin text layers too
+    clock.advance(15)
     attachments.tick()
-    assert outbound(conn, f"interim:{one}")[2]["text"] == "📄 reading…"  # one unit: no count
+    assert edits(conn, message) == []  # nothing read yet: the count never goes back
+    read(conn, "ev1", range(1, 28))
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "📄 read 27 pages"
 
 
 def test_progress_is_edited_at_most_every_fifteen_seconds_and_keeps_cancel(bg):
