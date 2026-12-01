@@ -44,6 +44,15 @@ PROGRESS_AFTER_SECONDS = 30.0  # any unit still unread this long after the hand-
 PROGRESS_EVERY_SECONDS = 15.0  # the count is edited at most this often
 PROGRESS_WINDOW_SECONDS = 3600.0  # a batch handed off longer ago gets no new mark (the reader's backfill of old ones)
 UNQUEUED_GRACE_SECONDS = 60.0  # a unit the reader has not queued this long after the hand-off counts as not read
+# A batch's background readings: each scanned page of its PDFs, and each photo (an image's one page); two parameters,
+# the batch's host_message id twice.
+_UNITS = (
+    "SELECT s.evidence_id, s.page, 0 AS photo FROM host_message_item i "
+    "JOIN scan_page s ON s.evidence_id = i.evidence_id WHERE i.host_message_id = ? "
+    "UNION SELECT j.evidence_id, 1, 1 FROM host_message_item i JOIN job j ON j.evidence_id = i.evidence_id "
+    "WHERE i.host_message_id = ? AND j.kind = 'image' "
+    "AND NOT EXISTS (SELECT 1 FROM scan_page s WHERE s.evidence_id = j.evidence_id)"
+)
 _RECORDINGS = frozenset({"voice", "audio", "video"})  # records whose reading is listening
 _CANCEL = "cancel:"
 
@@ -167,8 +176,19 @@ class Attachments:
         if row is None:
             return False
         records = [record["id"] for record in self._records(host_message_id)]
+        now = self.clock()
         with transaction(self.conn):
-            stopped = self._cancel_readings(records, self.clock())
+            stopped = self._cancel_readings(records, now)
+            # a unit the reader's backfill has not queued yet is cancelled before it is (the final review's I4)
+            stopped += self.conn.execute(
+                "INSERT OR IGNORE INTO reading(evidence_id, page, space_id, state, queued_at, ended_at) "
+                f"SELECT u.evidence_id, u.page, e.space_id, 'cancelled', ?, ? FROM ({_UNITS}) u "
+                "JOIN evidence e ON e.id = u.evidence_id "
+                "WHERE NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = u.evidence_id "
+                "AND r.page = u.page) AND NOT EXISTS (SELECT 1 FROM evidence_text t "
+                "WHERE t.evidence_id = u.evidence_id AND t.page = u.page)",
+                (now, now, host_message_id, host_message_id),
+            ).rowcount
         if not stopped:
             return False
         self._edit(row, "progress_stopped" if self._units(row).total > 1 else "interim_cancelled")
@@ -324,10 +344,13 @@ class Attachments:
         """A handed-off batch with much left to read in the background, or a unit still unread 30 s on."""
         now = self.clock()
         rows = self.conn.execute(
-            "SELECT m.*, u.issued_at FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.kind='attachment' AND m.interim_key IS NULL AND m.cancelled_at IS NULL AND u.issued_at >= ? "
-            "ORDER BY m.id",
-            (now - PROGRESS_WINDOW_SECONDS,),
+            # update_id is max(previous + 1, unix time): every batch issued within the window has one at least its
+            # start, so the primary key bounds the read (review 1's M10, the final review's I3); CROSS JOIN keeps
+            # SQLite from scanning host_message first
+            "SELECT m.*, u.issued_at FROM host_update u CROSS JOIN host_message m ON m.id = u.host_message_id "
+            "WHERE u.update_id >= ? AND u.issued_at >= ? AND m.kind='attachment' AND m.interim_key IS NULL "
+            "AND m.cancelled_at IS NULL ORDER BY m.id",
+            (int(now - PROGRESS_WINDOW_SECONDS), now - PROGRESS_WINDOW_SECONDS),
         ).fetchall()
         for row in rows:
             units = self._units(row)
@@ -341,14 +364,9 @@ class Attachments:
         issued = self.conn.execute("SELECT issued_at FROM host_update WHERE host_message_id=?", (row["id"],)).fetchone()
         grace_over = issued is not None and self.clock() - float(issued[0]) >= UNQUEUED_GRACE_SECONDS
         rows = self.conn.execute(
-            "SELECT u.photo, r.state, EXISTS (SELECT 1 FROM evidence_text t WHERE t.evidence_id = u.evidence_id "
-            "AND t.page = u.page) AS has_text FROM ("
-            "SELECT s.evidence_id, s.page, 0 AS photo FROM host_message_item i "
-            "JOIN scan_page s ON s.evidence_id = i.evidence_id WHERE i.host_message_id = ? "
-            "UNION SELECT j.evidence_id, 1, 1 FROM host_message_item i JOIN job j ON j.evidence_id = i.evidence_id "
-            "WHERE i.host_message_id = ? AND j.kind = 'image' "
-            "AND NOT EXISTS (SELECT 1 FROM scan_page s WHERE s.evidence_id = j.evidence_id)"
-            ") u LEFT JOIN reading r ON r.evidence_id = u.evidence_id AND r.page = u.page",
+            "SELECT u.evidence_id, u.page, u.photo, r.state, EXISTS (SELECT 1 FROM evidence_text t "
+            f"WHERE t.evidence_id = u.evidence_id AND t.page = u.page) AS has_text FROM ({_UNITS}) u "
+            "LEFT JOIN reading r ON r.evidence_id = u.evidence_id AND r.page = u.page",
             (row["id"], row["id"]),
         ).fetchall()
         done = failed = pending = 0
@@ -361,6 +379,32 @@ class Attachments:
             else:
                 pending += 1
         return Units(len(rows), done, failed, pending, bool(rows) and all(unit["photo"] for unit in rows))
+
+    def _others_ended(self, host_message_id: int) -> str | None:
+        """The batch's files that are no background reading (a recording, a digital PDF): how they ended, as the
+        interim answer of 2b-2 says it, or None when each was read (the final review's I1)."""
+        states = [
+            r["state"]
+            for r in self.conn.execute(
+                "SELECT j.state FROM host_message_item i LEFT JOIN job j ON j.evidence_id = i.evidence_id "
+                "WHERE i.host_message_id = ? AND COALESCE(j.kind, '') != 'image' "
+                "AND NOT EXISTS (SELECT 1 FROM scan_page s WHERE s.evidence_id = i.evidence_id)",
+                (host_message_id,),
+            )
+        ]
+        if any(state in (None, "failed", "cancelled") for state in states):
+            return "interim_unread"
+        if any(state in ("queued", "running") for state in states):
+            return "interim_later"
+        return None
+
+    def _withdraw_progress(self, host_message_id: int) -> None:
+        """A progress edit still waiting to go never lands after a newer edit of the mark (the final review's I2)."""
+        for (key,) in self.conn.execute(
+            "SELECT idempotency_key FROM outbound WHERE idempotency_key LIKE ? AND state IN ('PENDING', 'RETRY_WAIT')",
+            (f"interim_progress:{host_message_id}:%",),
+        ).fetchall():
+            self.outbox.withdraw(str(key))
 
     def _count(self, row: sqlite3.Row) -> None:
         """The mark's count, edited when more was read, at most every 15 s; its Cancel button stays."""
@@ -379,6 +423,7 @@ class Attachments:
         sent = self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
         markup = None if sent is None else json.loads(sent[0]).get("reply_markup")
         text = self._reading_text(units)
+        self._withdraw_progress(int(row["id"]))
         self.outbox.enqueue_edit(
             f"interim_progress:{row['id']}:{units.done}", int(row["chat_id"]), message_id, text, reply_markup=markup
         )
@@ -412,6 +457,9 @@ class Attachments:
             units = self._units(row)
             if units.pending:
                 return None  # read in the background still
+            other = self._others_ended(int(row["id"])) if units.total else None
+            if other is not None:
+                return other
             if units.total > 1:
                 return "progress_partly" if units.failed else "progress_read"
             if units.failed:
@@ -430,6 +478,7 @@ class Attachments:
         message_id = self.outbox.message_id(key)
         chat_id = int(row["chat_id"])
         with transaction(self.conn):
+            self._withdraw_progress(int(row["id"]))
             if message_id is not None:
                 self.outbox.enqueue_edit(f"interim_edit:{row['id']}", chat_id, message_id, self._final_text(row, final))
             else:

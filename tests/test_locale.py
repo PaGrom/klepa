@@ -268,3 +268,11 @@ def test_a_locale_missing_a_progress_text_or_form_is_refused(tmp_path, mutation,
     (tmp_path / "xx.toml").write_text(mutation(COMPLETE), encoding="utf-8")
     with pytest.raises(LocaleError, match=message):
         load_locale("xx", directory=tmp_path)
+
+
+def test_serbian_counts_take_the_paucal_after_od():
+    """Review: "od 3 strane", "od 3 fotografije" (the final review's minor, re-graded: text people read)."""
+    sr = load_locale("sr")
+    assert sr.progress("reading", done=1, total=3).endswith("od 3 strane…")
+    assert sr.progress("reading", done=1, total=3, photos=True).endswith("od 3 fotografije…")
+    assert sr.progress("reading", done=1, total=7).endswith("od 7 strana…")
