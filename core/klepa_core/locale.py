@@ -262,7 +262,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
-        if not is_text(template):
+        if not isinstance(template, str) or not is_text(template):
             raise fail(f"missing progress.{key}")
         for name in fields:
             if "{" + name + "}" not in template:
