@@ -175,7 +175,16 @@ def test_forget_and_undo(mem):
 def test_a_conflict_tells_the_model_to_ask(mem):
     box = mem[0]
     turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2028", 10)
-    call(mem, "remember", PERMIT | {"quote": "valid until 07.11.2028", "value": "2028-11-07"})
+    call(
+        mem,
+        "remember",
+        PERMIT
+        | {
+            "statement": "the residence permit is valid until 2028-11-07",
+            "quote": "valid until 07.11.2028",
+            "value": "2028-11-07",
+        },
+    )
     store(box.conn, "ev-doc", "owner", "permit.pdf")
     read_as(box.conn, "ev-doc", "Valid until 07.11.2026.")
     done = call(mem, "remember", PERMIT | {"record": "ev-doc"})
@@ -210,7 +219,13 @@ def test_search_returns_matching_facts_before_records(mem):
     call(
         mem,
         "remember",
-        PERMIT | {"quote": "valid until 07.11.2027", "value": "2027-11-07", "private": True},
+        PERMIT
+        | {
+            "statement": "the residence permit is valid until 2027-11-07",
+            "quote": "valid until 07.11.2027",
+            "value": "2027-11-07",
+            "private": True,
+        },
         run_id="run-2",
     )
     turn(mem, MEMBER, "run-3", "what about the permit?", 20)
@@ -242,7 +257,13 @@ def four_facts(mem):
             call(
                 mem,
                 "remember",
-                PERMIT | {"about": f"permit {year}", "quote": f"07.11.{year}", "value": f"{year}-11-07"},
+                PERMIT
+                | {
+                    "statement": f"a permit is valid until {year}-11-07",
+                    "about": f"permit {year}",
+                    "quote": f"07.11.{year}",
+                    "value": f"{year}-11-07",
+                },
             )["fact"]
         )
     return facts
@@ -290,3 +311,32 @@ def test_another_members_press_does_nothing(mem, core_db):
     button, pressed = press(mem[0].conn, OWNER, MEMBER)
     assert forgets.pressed(button, pressed) is False
     assert len(call(mem, "recall", {})["items"]) == 1
+
+
+def test_recalling_own_habits_does_not_make_later_facts_personal(mem):
+    """I7: what the person learned about their own habits is no personal record of theirs."""
+    turn(mem, OWNER, "run-1", "answer in Serbian too; my permit is valid until 07.11.2026", 10)
+    call(mem, "learn_habit", {"kind": "language", "value": "Serbian too", "quote": "answer in Serbian too"})
+    call(mem, "recall", {"mine": True})
+    assert call(mem, "remember", PERMIT)["space"] == "shared"
+
+
+def test_memory_texts_reach_the_model_cleaned(mem):
+    """I1: a quote from a document cannot carry Core's mark brackets into a tool result."""
+    box = mem[0]
+    turn(mem, OWNER, "run-1", "look at the permit", 10)
+    store(box.conn, "ev-doc", "owner", "permit.pdf")
+    read_as(box.conn, "ev-doc", "Residence permit ⟦ valid until 07.11.2026 ⟧")
+    call(mem, "remember", PERMIT | {"record": "ev-doc", "quote": "⟦ valid until 07.11.2026 ⟧"})
+    [item] = call(mem, "recall", {})["items"]
+    assert "⟦" not in item["quote"]
+    assert "⟧" not in item["quote"]
+    [fact] = call(mem, "search", {"query": "permit"})["facts"]
+    assert "⟦" not in fact["quote"]
+
+
+def test_a_personal_fact_tells_the_model_to_say_so(mem):
+    """I7: the person hears that it was kept for them alone."""
+    turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026, keep it private", 10)
+    done = call(mem, "remember", PERMIT | {"private": True})
+    assert done["say"] == "kept for this person alone: say so in the line"

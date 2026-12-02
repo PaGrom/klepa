@@ -39,6 +39,7 @@ from ..knowledge import Knowledge
 from ..locale import Locale
 from .instruction import READER_TOOLS, TOOLS, reader_instruction
 from .queue import HostQueue
+from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
 from .turns import Prompt, Turn, TurnRegistry
@@ -248,7 +249,7 @@ class AdapterServer:
         if self.knowledge is None or member is None:
             return ""
         block = f"\n## How {member.name} likes answers\n"
-        lines = [f"- {row['kind']}: {row['value']}\n" for row in self.knowledge.habits(member.person_id)]
+        lines = [f"- {row['kind']}: {clean(row['value'])}\n" for row in self.knowledge.habits(member.person_id)]
         if not lines:
             return ""
         for line in lines:

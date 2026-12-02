@@ -32,6 +32,18 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _WORD = re.compile(r"\w+")
 
 
+_MARKUP = re.compile(r"[#*`<>\[\]{}|\\]|https?:|www\.|klepa__", re.IGNORECASE)
+
+
+def _plain(value: str) -> bool:
+    """One line of words: no control or line-separator character, no markup, link or tool's name, not empty."""
+    if not value.strip() or not _WORD.search(value):
+        return False
+    if any(char.isspace() and char != " " for char in value) or any(ord(char) < 32 for char in value):
+        return False
+    return _MARKUP.search(value) is None
+
+
 class Refused(Exception):
     """A write Core does not make; its text is safe to show the model."""
 
@@ -71,6 +83,11 @@ def _numbers(text: str) -> set[str]:
     return {run.lstrip("0") or "0" for run in _DIGITS.findall(text)}
 
 
+def _date_numbers(value: str | None) -> set[str]:
+    """A date's numbers as a statement may write them (7 for 07): its value's own digits, without leading zeros."""
+    return set() if value is None else _numbers(value)
+
+
 def _backs(quote: str, kind: str | None, value: str) -> bool:
     """The quote holds the value: each of its numbers (a date's day and year), or the words of a value without any."""
     date = _ISO_DATE.fullmatch(value.strip()) if kind == "date" else None
@@ -107,11 +124,18 @@ class Knowledge:
         call_id: str | None = None,
     ) -> Remembered:
         self._check_quote(quote, source)
+        if field_kind is not None and not (field_value or "").strip():
+            raise Refused("a field needs its value")  # the final review's I5
         if field_value is not None and not _backs(quote, field_kind, field_value):
             raise Refused("the value is not in the quote")
+        if not _numbers(statement) <= _numbers(quote) | _numbers(field_value or "") | _date_numbers(field_value):
+            raise Refused("the statement holds a number the quote does not")  # the final review's I3
         status = "confirmed" if isinstance(source, MessageSource) else "extracted"
         with transaction(self.conn):
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
+            same = self._same_statement(entity_id, field_kind, space, statement)
+            if same is not None:  # the final review's I4: a fact without a field, known already
+                return Remembered("same", str(same["key"]), int(same["version"]))
             current = None
             if entity_id is not None and field_kind is not None:
                 current = self.conn.execute(
@@ -121,14 +145,24 @@ class Knowledge:
                     "ORDER BY id DESC LIMIT 1",
                     (entity_id, field_kind, space),
                 ).fetchone()
-            if current is not None and normalize(current["field_value"] or "") == normalize(field_value or ""):
+            equal = current is not None and normalize(current["field_value"] or "") == normalize(field_value or "")
+            if current is not None and equal and not (status == "confirmed" and current["status"] == "extracted"):
                 return Remembered("same", str(current["key"]), int(current["version"]))
+            if current is not None and status == "extracted" and current["status"] == "confirmed":
+                known = self.conn.execute(  # the final review's I6: the same conflict once
+                    "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
+                    "AND status != 'hidden'",
+                    (current["id"],),
+                ).fetchall()
+                for row in known:
+                    if normalize(row["field_value"] or "") == normalize(field_value or ""):
+                        return Remembered("same", str(row["key"]), int(row["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
             if current is not None:
                 if status == "extracted" and current["status"] == "confirmed":
                     conflict, result = int(current["id"]), "conflict"
-                else:
+                else:  # a person's word, also on the same value read before (I2), or a newer record
                     key, version, result = str(current["key"]), int(current["version"]) + 1, "updated"
             row = self._insert_fact(
                 key,
@@ -150,8 +184,29 @@ class Knowledge:
             if result == "updated":
                 assert current is not None
                 self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, current["id"]))
+                # the person's new word settles the conflicts beside the old one too (the final review's I6)
+                self.conn.execute(
+                    "UPDATE fact SET superseded_by = ? WHERE conflict_with = ? AND superseded_by IS NULL",
+                    (row, current["id"]),
+                )
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
         return Remembered(result, key, version)
+
+    def _same_statement(
+        self, entity_id: str | None, field_kind: str | None, space: str, statement: str
+    ) -> sqlite3.Row | None:
+        if field_kind is not None:
+            return None
+        wanted = normalize(statement)
+        for row in self.conn.execute(
+            "SELECT key, version, statement FROM fact WHERE field_kind IS NULL AND entity_id IS ? AND space_id = ? "
+            "AND superseded_by IS NULL AND status != 'hidden'",
+            (entity_id, space),
+        ):
+            if normalize(row["statement"]) == wanted:
+                found: sqlite3.Row = row
+                return found
+        return None
 
     def _insert_fact(
         self,
@@ -347,7 +402,11 @@ class Knowledge:
             raise Refused("a habit is about language, length, format, naming or tone")
         if len(value) > HABIT_MAX:
             raise Refused(f"a habit is at most {HABIT_MAX} characters")
+        if not _plain(value):  # the final review's C1: a habit lands in the system prompt
+            raise Refused("a habit is one plain line of words")
         self._check_quote(quote, source)
+        if not _backs(quote, None, value):
+            raise Refused("the value is not in the quote")
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO habit(person_id, kind, value, quote, source_chat_id, source_message_id, created_at) "
@@ -381,7 +440,9 @@ class Knowledge:
     def saw_own_personal(self, person: str, since: float) -> bool:
         return (
             self.conn.execute(
-                "SELECT 1 FROM disclosure_log WHERE person_id = ? AND space_id = ? AND at >= ? LIMIT 1",
+                # records and facts: a person's own habits are no personal record (the final review's I7)
+                "SELECT 1 FROM disclosure_log WHERE person_id = ? AND space_id = ? AND at >= ? AND kind != 'habit' "
+                "LIMIT 1",
                 (person, f"personal:{person}", since),
             ).fetchone()
             is not None
