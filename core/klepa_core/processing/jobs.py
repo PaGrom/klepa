@@ -85,12 +85,16 @@ def remove(folder: Path) -> None:
     folder it took the owner's rights from, a file or folder it marked unchangeable. Those are given back and the
     removal tried once more; OSError when that is not enough."""
     tried: set[str] = set()
+    top = os.path.abspath(folder)
 
     def give_back(function: Callable[..., object], path: str, error: BaseException) -> None:
         if not isinstance(error, PermissionError) or path in tried:
             raise error
         tried.add(path)
-        for target in (os.path.dirname(path), path):
+        parent = os.path.dirname(os.path.abspath(path))
+        # only inside the folder removed: its parent is Core's own, never the reader's (stage 2b-1's deferred minor)
+        inside = parent == top or parent.startswith(top + os.sep)
+        for target in (parent, path) if inside else (path,):
             _unlock(target)
         if function in (os.lstat, os.open, os.scandir):  # a folder it could not enter: removed on its own
             shutil.rmtree(path, onexc=give_back)
@@ -238,18 +242,21 @@ class Jobs:
     def cancel(self, evidence_ids: Collection[str]) -> list[int]:
         """The person cancelled the reading of these originals: their queued and running jobs end 'cancelled' now,
         and the records stay as they were stored. Returns the jobs that were running: the worker stops their readers."""
-        marks = ",".join("?" * len(evidence_ids))
         with transaction(self.conn):
-            rows = self.conn.execute(
-                f"SELECT id, evidence_id, state FROM job WHERE evidence_id IN ({marks}) "
-                "AND state IN ('queued', 'running')",
-                list(evidence_ids),
-            ).fetchall()
-            for row in rows:
-                self.conn.execute("UPDATE job SET state='cancelled', ended_at=? WHERE id=?", (self.clock(), row["id"]))
-                self.conn.execute(
-                    "UPDATE evidence SET state='stored' WHERE id=? AND state='processing'", (row["evidence_id"],)
-                )
+            return self.cancel_rows(evidence_ids)
+
+    def cancel_rows(self, evidence_ids: Collection[str]) -> list[int]:
+        """`cancel` in the caller's transaction: a press's claim and its batch's cancel go with it, or none does."""
+        marks = ",".join("?" * len(evidence_ids))
+        rows = self.conn.execute(
+            f"SELECT id, evidence_id, state FROM job WHERE evidence_id IN ({marks}) AND state IN ('queued', 'running')",
+            list(evidence_ids),
+        ).fetchall()
+        for row in rows:
+            self.conn.execute("UPDATE job SET state='cancelled', ended_at=? WHERE id=?", (self.clock(), row["id"]))
+            self.conn.execute(
+                "UPDATE evidence SET state='stored' WHERE id=? AND state='processing'", (row["evidence_id"],)
+            )
         if rows:
             self.events.log("jobs_cancelled", {"jobs": [int(row["id"]) for row in rows]})
         return [int(row["id"]) for row in rows if row["state"] == "running"]

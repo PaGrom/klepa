@@ -167,7 +167,12 @@ def test_the_word_cancels_the_one_file_being_read_and_core_answers_it(setup):
     assert attachments.cancel_word(OWNER, 11, "  Cancel! ") is True
     assert stopped == [conn.execute("SELECT id FROM job").fetchone()[0]]
     method, _, payload = outbound(conn, f"cancelled:{OWNER}:11")
-    assert (method, payload["text"], payload["reply_to"]) == ("sendMessage", "Cancelled. The file is saved.", 11)
+    # stage 2b-2's deferred minor: the answer names the file, as a file read already may reach the model after it
+    assert (method, payload["text"], payload["reply_to"]) == (
+        "sendMessage",
+        "Cancelled: 🎧 voice message. The file is saved.",
+        11,
+    )
 
 
 def test_the_word_is_the_persons_when_nothing_is_read_or_it_says_more(setup):
@@ -848,3 +853,25 @@ async def test_a_forget_button_goes_to_memory(setup):
     await attachments.press(press_of(conn, "forget:run-1", 555))
     assert seen == [("forget:run-1", OWNER)]
     assert api.answered == [("cb", None)]
+
+
+async def test_a_press_that_fails_midway_cancels_nothing_and_its_button_still_works(setup, monkeypatch):
+    """Stage 2b-2's deferred minor: the press's claim, the batch's cancel and its jobs' cancel are one transaction."""
+    attachments, queue, conn, clock, *_ = setup
+    message = batch(queue, conn)
+    clock.advance(2.5)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+
+    def broken(*_):
+        raise RuntimeError("crash")
+
+    monkeypatch.setattr(attachments.jobs, "cancel_rows", broken)
+    with pytest.raises(RuntimeError):
+        await attachments.press(press_of(conn, f"interim:{message}", 777))
+    assert conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NOT NULL").fetchone()[0] == 0
+    assert conn.execute("SELECT cancelled_at FROM host_message WHERE id=?", (message,)).fetchone()[0] is None
+    assert conn.execute("SELECT state FROM job").fetchone()[0] == "running"
+    monkeypatch.undo()
+    await attachments.press(press_of(conn, f"interim:{message}", 777))
+    assert conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"

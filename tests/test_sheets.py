@@ -117,3 +117,12 @@ def test_the_text_stops_just_past_what_core_keeps(tmp_path, monkeypatch):
     code, text = read(xlsx(tmp_path / "bills.xlsx"), tmp_path)
     assert code == 0
     assert len(text.encode()) == 21
+
+
+@pytest.mark.filterwarnings("ignore:Duplicate name")
+@pytest.mark.parametrize("member", ["xl/sharedStrings.xml", "xl/workbook.xml"])
+def test_a_member_that_declares_a_doctype_is_refused(tmp_path, member):
+    """Stage 2b-1's deferred minor: a real xlsx or ods never declares a DOCTYPE, so one that does, with entities that
+    would expand, is no spreadsheet."""
+    bomb = '<?xml version="1.0"?><!DOCTYPE sst [<!ENTITY a "aaaaaaaaaa">]><sst><si><t>&a;</t></si></sst>'
+    assert read(xlsx(tmp_path / "doctype.xlsx", **{member: bomb}), tmp_path)[0] == sheets.NOT_A_SPREADSHEET

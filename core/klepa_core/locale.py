@@ -34,6 +34,7 @@ TEXT_KEYS = (
     "interim_unread",
     "interim_later",
     "interim_cancelled",
+    "cancelled_named",
     "cancel_button",
     "cancel_which",
     "cancel_all",
@@ -54,6 +55,7 @@ TEXT_KEYS = (
     "forget_done",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "cancelled_named": ("what",),
     "original_failed": ("name",),
     "draft_built": ("n",),
     "draft_name": ("date",),

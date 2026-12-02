@@ -131,32 +131,44 @@ class Attachments:
         """End a batch's reading: its jobs are cancelled and it never reaches the host. False when it reached the host
         already or was cancelled before. `word`: the chat and message of the cancel word that asked for it, kept with
         the cancel and Core's answer to it, so a word replayed after a crash is known as Core's."""
-        now = self.clock()
         with transaction(self.conn):
-            cancelled = self.conn.execute(
-                "UPDATE host_message SET cancelled_at=?, answered_at=COALESCE(answered_at, ?) WHERE id=? "
-                "AND kind='attachment' AND cancelled_at IS NULL "
-                "AND id NOT IN (SELECT host_message_id FROM host_update)",
-                (now, now, host_message_id),
-            ).rowcount
-            if cancelled == 1 and word is not None:
-                chat_id, message_id = word
-                self._keep_word(chat_id, message_id)
-                interim = self.conn.execute("SELECT interim_key FROM host_message WHERE id=?", (host_message_id,))
-                if interim.fetchone()[0] is None:  # no interim answer to edit: Core answers the word itself
-                    text = self.locale.text("interim_cancelled")
-                    self.outbox.enqueue_text(f"cancelled:{chat_id}:{message_id}", chat_id, text, reply_to=message_id)
-        if cancelled != 1:
+            running = self._cancel_in(host_message_id, word)
+        if running is None:
             return False
+        self._cancelled(running)
+        return True
+
+    def _cancel_in(self, host_message_id: int, word: tuple[int, int] | None = None) -> list[int] | None:
+        """`cancel` in the caller's transaction (stage 2b-2's deferred minor: the batch's cancel and its jobs' cancel
+        go together, or neither does): the jobs that were running, or None when nothing was cancelled."""
+        now = self.clock()
+        cancelled = self.conn.execute(
+            "UPDATE host_message SET cancelled_at=?, answered_at=COALESCE(answered_at, ?) WHERE id=? "
+            "AND kind='attachment' AND cancelled_at IS NULL "
+            "AND id NOT IN (SELECT host_message_id FROM host_update)",
+            (now, now, host_message_id),
+        ).rowcount
+        if cancelled != 1:
+            return None
+        if word is not None:
+            chat_id, message_id = word
+            self._keep_word(chat_id, message_id)
+            row = self.conn.execute("SELECT * FROM host_message WHERE id=?", (host_message_id,)).fetchone()
+            if row["interim_key"] is None:  # no interim answer to edit: Core answers the word itself, naming the file
+                text = self.locale.text("cancelled_named").format(what=self._label(row))
+                self.outbox.enqueue_text(f"cancelled:{chat_id}:{message_id}", chat_id, text, reply_to=message_id)
         records = [record["id"] for record in self._records(host_message_id)]
         self._cancel_readings(records, now)  # nor is any of it read in the background (the final review's I5)
-        running = self.jobs.cancel(records) if self.jobs is not None else []
+        running = self.jobs.cancel_rows(records) if self.jobs is not None else []
+        self.events.log("attachment_cancelled", {"host_message_id": host_message_id, "files": len(records)})
+        return running
+
+    def _cancelled(self, running: list[int]) -> None:
+        """After the cancel's transaction: the worker stops the readers, and the queue and the ticks look again."""
         if running and self.stop_reading is not None:
             self.stop_reading(running)
-        self.events.log("attachment_cancelled", {"host_message_id": host_message_id, "files": len(records)})
         self.queue.wake()
         self.wake.set()
-        return True
 
     def _cancel_readings(self, records: Collection[str], now: float, *, error: str | None = None) -> int:
         """The records' background readings end: a running reading's turn is refused its tools, and the reader
@@ -301,16 +313,22 @@ class Attachments:
             self.events.log("press_answer_failed", {"error": type(exc).__name__})
 
     def _cancel_pressed(self, row: sqlite3.Row, c: Classified) -> bool:
-        """A cancel button: it and the others on its message are spent, and its batches cancelled."""
-        claimed = self.conn.execute(
-            "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
-            (utc_now_iso(), row["outbound_key"]),
-        ).rowcount
-        if not claimed:
-            return False
+        """A cancel button: it and the others on its message are spent, and its batches cancelled, in one transaction
+        (stage 2b-2's deferred minor: a crash leaves the button and the batches as they were)."""
         targets = [int(part) for part in str(row["action"])[len(_CANCEL) :].split(",") if part.isdigit()]
+        with transaction(self.conn):
+            claimed = self.conn.execute(
+                "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
+                (utc_now_iso(), row["outbound_key"]),
+            ).rowcount
+            if not claimed:
+                return False
+            cancels = {target: self._cancel_in(target) for target in targets}
+        for running in cancels.values():
+            if running is not None:
+                self._cancelled(running)
         # every one of them, not the first only; one already with the model stops its background reading
-        results = [self.cancel(target) or self.stop_reading_of(target) for target in targets]
+        results = [cancels[target] is not None or self.stop_reading_of(target) for target in targets]
         done = any(results)
         if done and str(row["outbound_key"]).startswith("cancel_which:"):
             assert c.chat_id is not None

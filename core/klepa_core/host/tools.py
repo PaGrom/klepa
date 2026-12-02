@@ -373,7 +373,7 @@ def _record(box: ToolBox, caller: Caller, record_id: str, tool: str | None = Non
     return row
 
 
-_TEXT_STATUS = {"done": "read", "queued": "reading", "running": "reading", "failed": "failed", "cancelled": "none"}
+_TEXT_STATUS = {"done": "read", "queued": "reading", "running": "reading", "failed": "failed", "cancelled": "cancelled"}
 
 
 def _text_status(box: ToolBox, job: sqlite3.Row | None) -> str:
@@ -871,7 +871,8 @@ TOOLS = (
         "says what part of the original the text leaves out), reading (it is being read: usually seconds, long "
         "recordings and scans take minutes), waiting (it is not read until the owner installs what reading it "
         "needs), failed (it could not be read; the original is kept and can be sent), none (a file of this kind is "
-        "not read), being_read (a photo the model reads in the background: look at it with view_page now), picture "
+        "not read), cancelled (the person stopped its reading: the original is kept and can be sent), being_read "
+        "(a photo the model reads in the background: look at it with view_page now), picture "
         "(a photo whose text could not be read: look at it). being_read on a PDF lists its scanned pages still read.",
         {
             "id": {"type": "string"},
