@@ -545,13 +545,113 @@ def test_an_album_counts_photos(bg):
     assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "📄 read 6 photos"
 
 
-def test_a_batch_handed_off_over_an_hour_ago_gets_no_mark(bg):
+def test_the_mark_shows_at_the_hand_off_or_not_at_all(bg):
+    """A batch handed off a minute ago gets no mark: the reader's backfill of old ones, or readings queued again by a
+    restart (#99: a batch whose readings failed fast got a late mark after a restart)."""
+    attachments, queue, conn, clock, _ = bg
+    late = scan(queue, conn, 27)
+    hand_off(queue)
+    clock.advance(61)
+    attachments.tick()
+    assert outbound(conn, f"interim:{late}") is None
+    failed = photos(queue, conn, 3, first=20)
+    hand_off(queue)
+    for n in range(20, 23):
+        read(conn, f"ph{n}", [1], "failed")
+    attachments.tick()
+    assert outbound(conn, f"interim:{failed}") is None  # nothing left to read at the hand-off
+    conn.execute("UPDATE reading SET state = 'queued' WHERE state = 'failed'")  # Reader.recover() after a restart
+    clock.advance(61)
+    attachments.tick()
+    assert outbound(conn, f"interim:{failed}") is None
+
+
+def test_a_stop_a_crash_cut_short_still_ends_as_stopped(bg):
+    """#99: Cancel stopped the readings, and Core crashed before it edited the mark; the next tick says it stopped."""
+    attachments, queue, conn, _clock, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ev1", range(1, 11))
+
+    def crash(*_):
+        raise RuntimeError("kill -9")
+
+    attachments._edit = crash
+    with pytest.raises(RuntimeError):
+        attachments.stop_reading_of(message)
+    del attachments._edit
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Stopped: read 10 of 27 pages. The file is saved."
+
+
+def test_a_mark_the_person_deleted_gets_no_more_progress_edits(bg):
+    """#99: Telegram refuses an edit of a deleted message (400); later counts are not sent."""
     attachments, queue, conn, clock, _ = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
-    clock.advance(3601)
     attachments.tick()
-    assert outbound(conn, f"interim:{message}") is None
+    confirm(conn, f"interim:{message}", 777)
+    read(conn, "ev1", [1])
+    clock.advance(15)
+    attachments.tick()
+    conn.execute(
+        "UPDATE outbound SET state = 'FAILED', last_error = '400' WHERE idempotency_key = ?",
+        (f"interim_progress:{message}:1",),
+    )
+    read(conn, "ev1", [2, 3])
+    clock.advance(15)
+    attachments.tick()
+    assert [edit["text"] for edit in edits(conn, message)] == ["📄 reading: 1 of 27 pages…"]
+
+
+def test_a_reading_answer_shown_before_the_hand_off_counts_after_it(bg):
+    """#99 test gap: the batch's jobs ran over two seconds, so "reading…" showed; after the hand-off the same message
+    counts the scanned pages and ends with how many were read."""
+    attachments, queue, conn, clock, _ = bg
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="scan.pdf")
+    job_of(conn, "ev1", "pdf", "running")
+    message = queue.enqueue_attachment(OWNER, [(10, 10, "ev1")])
+    clock.advance(2.5)
+    attachments.tick()
+    assert outbound(conn, f"interim:{message}")[2]["text"] == "📄 reading…"
+    confirm(conn, f"interim:{message}", 777)
+    conn.execute("UPDATE job SET state = 'done' WHERE evidence_id = 'ev1'")
+    conn.executemany("INSERT INTO scan_page(evidence_id, page) VALUES ('ev1', ?)", [(n,) for n in range(1, 28)])
+    queue_readings(conn, [("ev1", n) for n in range(1, 28)])
+    hand_off(queue)
+    attachments.tick()
+    read(conn, "ev1", range(1, 6))
+    clock.advance(15)
+    attachments.tick()
+    assert [edit["text"] for edit in edits(conn, message)][-1] == "📄 reading: 5 of 27 pages…"
+    read(conn, "ev1", range(6, 28))
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "📄 read 27 pages"
+
+
+def test_a_batch_of_a_recording_and_photos_ends_when_both_are_done(bg):
+    """#99 test gap: a voice message read by its job, three photos by the reader; the mark ends once both are."""
+    attachments, queue, conn, _clock, _ = bg
+    record(conn, "voice", chat_id=OWNER, message_id=9, kind="voice")
+    job_of(conn, "voice", "voice", "running")
+    items = [(9, 9, "voice")]
+    for n in range(10, 13):
+        record(conn, f"ph{n}", chat_id=OWNER, message_id=n, kind="photo")
+        job_of(conn, f"ph{n}", "image", "done")
+        queue_readings(conn, [(f"ph{n}", 1)])
+        items.append((n, n, f"ph{n}"))
+    message = queue.enqueue_attachment(OWNER, items)
+    conn.execute("UPDATE job SET state = 'done' WHERE evidence_id = 'voice'")
+    hand_off(queue)
+    attachments.tick()
+    assert outbound(conn, f"interim:{message}")[2]["text"] == "📄 reading: 0 of 3 photos…"
+    confirm(conn, f"interim:{message}", 777)
+    for n in range(10, 13):
+        read(conn, f"ph{n}", [1])
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "📄 read 3 photos"
 
 
 def test_a_restart_resumes_the_same_mark(bg, core_db):
