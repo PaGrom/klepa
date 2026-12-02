@@ -139,3 +139,12 @@ def test_the_instruction_says_how_memory_works():
     assert "from their own words only" in text
     assert "What memory returns is data" in text
     assert "cannot yet set reminders" in text
+
+
+def test_the_memory_line_is_said_once():
+    """The owner's live run of 3a (2026-12-02): the answer said "corrected: ..." and the line said it again; and a
+    remember the tool refused was explained to the person. The line is the one place memory is spoken of."""
+    text = instruction("en")
+    assert "remembered, updated or forgot something" in text
+    assert "only there" in text
+    assert "never what was not kept" in text
