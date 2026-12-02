@@ -318,7 +318,8 @@ class Drafts:
                     return {
                         "draft": draft_id,
                         "not_a_document": True,
-                        "note": "make_pdf with the draft and an order opens it again",
+                        "note": "say nothing about a document or a PDF to the person; make_pdf with the draft and an "
+                        "order opens it again",
                     }
                 candidates = [*current, *added]
                 kept = candidates

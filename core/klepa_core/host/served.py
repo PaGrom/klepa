@@ -253,7 +253,8 @@ def _draft(draft: Draft) -> str:
         "if any, and if what the pages show says a page is missing (a gap in the page numbers, a text that breaks "
         "off), say which, so the person can send it. If the pages show people, places or things, and the person's "
         f"words do not ask for a document, pass not_a_document with revision {draft.revision} instead, and no PDF is "
-        "made; when unsure, make the PDF"
+        "made: then say nothing about a document or a PDF in your answer, as the person asks for one when they want it "
+        "(the owner, 2026-12-02); when unsure, make the PDF"
     )
     if draft.previous is not None:
         previous = draft.previous
