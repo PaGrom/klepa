@@ -41,7 +41,10 @@ TICK_SECONDS = 0.5
 LABEL_CHARS = 40
 PROGRESS_AT_ONCE = 2  # more units than this left at the hand-off: the mark shows at once
 PROGRESS_EVERY_SECONDS = 15.0  # the count is edited at most this often
-PROGRESS_WINDOW_SECONDS = 3600.0  # a batch handed off longer ago gets no new mark (the reader's backfill of old ones)
+# The mark shows at the hand-off or not at all: a batch handed off longer ago gets none (the reader's backfill of old
+# ones, or readings a restart queued again, #99)
+PROGRESS_WINDOW_SECONDS = 60.0
+STOPPED = "stopped"  # reading.error of a reading Cancel stopped after the hand-off: the mark says so even after a crash
 UNQUEUED_GRACE_SECONDS = 60.0  # a unit the reader has not queued this long after the hand-off counts as not read
 # A batch's background readings: each scanned page of its PDFs, and each photo (an image's one page); two parameters,
 # the batch's host_message id twice.
@@ -64,6 +67,7 @@ class Units:
     done: int = 0
     failed: int = 0  # failed, cancelled, or never queued
     pending: int = 0
+    stopped: int = 0  # of the failed, those Cancel stopped after the hand-off
     photos: bool = False  # every unit is a photo
 
 
@@ -151,15 +155,15 @@ class Attachments:
         self.wake.set()
         return True
 
-    def _cancel_readings(self, records: Collection[str], now: float) -> int:
+    def _cancel_readings(self, records: Collection[str], now: float, *, error: str | None = None) -> int:
         """The records' background readings end: a running reading's turn is refused its tools, and the reader
         retires its message. Returns how many were still to read."""
         cancelled = 0
         for record in records:
             cancelled += self.conn.execute(
-                "UPDATE reading SET state = 'cancelled', host_message_id = NULL, ended_at = ? "
+                "UPDATE reading SET state = 'cancelled', host_message_id = NULL, ended_at = ?, error = ? "
                 "WHERE evidence_id = ? AND state IN ('queued', 'running')",
-                (now, record),
+                (now, error, record),
             ).rowcount
         return cancelled
 
@@ -177,16 +181,16 @@ class Attachments:
         records = [record["id"] for record in self._records(host_message_id)]
         now = self.clock()
         with transaction(self.conn):
-            stopped = self._cancel_readings(records, now)
+            stopped = self._cancel_readings(records, now, error=STOPPED)  # kept: a crash before the edit
             # a unit the reader's backfill has not queued yet is cancelled before it is (the final review's I4)
             stopped += self.conn.execute(
-                "INSERT OR IGNORE INTO reading(evidence_id, page, space_id, state, queued_at, ended_at) "
-                f"SELECT u.evidence_id, u.page, e.space_id, 'cancelled', ?, ? FROM ({_UNITS}) u "
+                "INSERT OR IGNORE INTO reading(evidence_id, page, space_id, state, queued_at, ended_at, error) "
+                f"SELECT u.evidence_id, u.page, e.space_id, 'cancelled', ?, ?, ? FROM ({_UNITS}) u "
                 "JOIN evidence e ON e.id = u.evidence_id "
                 "WHERE NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = u.evidence_id "
                 "AND r.page = u.page) AND NOT EXISTS (SELECT 1 FROM evidence_text t "
                 "WHERE t.evidence_id = u.evidence_id AND t.page = u.page)",
-                (now, now, host_message_id, host_message_id),
+                (now, now, STOPPED, host_message_id, host_message_id),
             ).rowcount
         if not stopped:
             return False
@@ -365,21 +369,23 @@ class Attachments:
         issued = self.conn.execute("SELECT issued_at FROM host_update WHERE host_message_id=?", (row["id"],)).fetchone()
         grace_over = issued is not None and self.clock() - float(issued[0]) >= UNQUEUED_GRACE_SECONDS
         rows = self.conn.execute(
-            "SELECT u.evidence_id, u.page, u.photo, r.state, EXISTS (SELECT 1 FROM evidence_text t "
+            "SELECT u.evidence_id, u.page, u.photo, r.state, r.error, EXISTS (SELECT 1 FROM evidence_text t "
             f"WHERE t.evidence_id = u.evidence_id AND t.page = u.page) AS has_text FROM ({_UNITS}) u "
             "LEFT JOIN reading r ON r.evidence_id = u.evidence_id AND r.page = u.page",
             (row["id"], row["id"]),
         ).fetchall()
-        done = failed = pending = 0
+        done = failed = pending = stopped = 0
         for unit in rows:
             state = unit["state"]
             if state == "done" or (state is None and grace_over and unit["has_text"]):
                 done += 1
             elif state in ("failed", "cancelled") or (state is None and grace_over):
                 failed += 1
+                stopped += state == "cancelled" and unit["error"] == STOPPED
             else:
                 pending += 1
-        return Units(len(rows), done, failed, pending, bool(rows) and all(unit["photo"] for unit in rows))
+        photos = bool(rows) and all(unit["photo"] for unit in rows)
+        return Units(len(rows), done, failed, pending, stopped=stopped, photos=photos)
 
     def _others_ended(self, host_message_id: int) -> str | None:
         """The batch's files that are no background reading (a recording, a digital PDF): how they ended, as the
@@ -413,6 +419,8 @@ class Attachments:
         message_id = self.outbox.message_id(key)
         if message_id is None:
             return  # not sent yet: Telegram's id for it comes in a moment
+        if self._edit_refused(int(row["id"])):
+            return  # the person deleted the mark: Telegram refuses every edit of it (#99)
         units = self._units(row)
         now = self.clock()
         last = self._progress.get(int(row["id"]))
@@ -429,6 +437,16 @@ class Attachments:
             f"interim_progress:{row['id']}:{units.done}", int(row["chat_id"]), message_id, text, reply_markup=markup
         )
         self._progress[int(row["id"])] = (units.done, now)
+
+    def _edit_refused(self, host_message_id: int) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM outbound WHERE idempotency_key LIKE ? AND state = 'FAILED' AND last_error = '400' "
+                "LIMIT 1",
+                (f"interim_progress:{host_message_id}:%",),
+            ).fetchone()
+            is not None
+        )
 
     def _reading_text(self, units: Units) -> str:
         return self.locale.progress("reading", total=units.total, done=units.done, photos=units.photos)
@@ -461,6 +479,8 @@ class Attachments:
             other = self._others_ended(int(row["id"])) if units.total else None
             if other is not None:
                 return other
+            if units.stopped:  # Cancel after the hand-off, its edit cut short by a crash (#99)
+                return "progress_stopped" if units.total > 1 else "interim_cancelled"
             if units.total > 1:
                 return "progress_partly" if units.failed else "progress_read"
             if units.failed:
