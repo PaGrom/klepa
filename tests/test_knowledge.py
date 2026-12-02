@@ -1,0 +1,218 @@
+"""Stage 3a: Klepa's memory (knowledge.py). A fact is kept only with a quote found in its source and the values the
+quote holds; a person's word outranks what was read in a record, and a record against a person's word is a conflict
+kept beside it; habits are each person's own."""
+
+import pytest
+
+from helpers import Clock
+from klepa_core.events import EventLog
+from klepa_core.knowledge import Knowledge, MessageSource, RecordSource, Refused
+
+DOC = RecordSource("ev1", 1, "Residence permit. Valid until 07.11.2026. Holder: the owner.")
+NEWER = RecordSource("ev2", 1, "Residence permit, extended. Valid until 07.11.2027.")
+SAID = MessageSource(42, 7, "my permit is valid until 07.11.2028, remember it")
+
+
+@pytest.fixture
+def memory(core_db):
+    _, conn, _ = core_db
+    clock = Clock()
+    return Knowledge(conn, EventLog(conn), clock=clock), conn, clock
+
+
+def permit(memory, source, quote, value, *, space="shared", external=None):
+    knowledge = memory[0]
+    return knowledge.remember(
+        person="owner",
+        space=space,
+        statement="the owner's residence permit is valid until " + value,
+        source=source,
+        quote=quote,
+        entity="the owner's residence permit",
+        entity_type="document",
+        field_kind="date",
+        field_value=value,
+        external=isinstance(source, RecordSource) if external is None else external,
+    )
+
+
+def test_a_fact_with_its_quote_in_the_source_is_remembered_and_recalled(memory):
+    knowledge, conn, _ = memory
+    done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    assert (done.status, done.version) == ("remembered", 1)
+    [item] = knowledge.recall(["shared"], about="residence permit")
+    assert item["statement"].endswith("2026-11-07")
+    assert item["status"] == "extracted"
+    assert item["quote"] == "Valid until 07.11.2026"
+    assert item["source"] == {"record": "ev1", "page": 1}
+    row = conn.execute("SELECT derived_under_external FROM fact").fetchone()
+    assert row[0] == 1
+    assert conn.execute("SELECT data FROM event_log WHERE kind = 'memory_fact'").fetchone() is not None
+
+
+def test_a_quote_not_in_the_source_is_refused(memory):
+    with pytest.raises(Refused, match=r"^the quote is not in the source$"):
+        permit(memory, DOC, "Valid until 07.11.2030", "2030-11-07")
+
+
+def test_a_number_the_quote_does_not_hold_is_refused(memory):
+    knowledge = memory[0]
+    source = MessageSource(42, 8, "please remember the passport number")
+    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+        knowledge.remember(
+            person="owner",
+            space="shared",
+            statement="the owner's passport number is 768778191",
+            source=source,
+            quote="remember the passport number",
+            entity="the owner's passport",
+            entity_type="document",
+            field_kind="id",
+            field_value="768778191",
+            external=False,
+        )
+
+
+def test_a_date_needs_its_day_and_year_in_the_quote(memory):
+    worded = RecordSource("ev3", 1, "It is valid until 7 November 2026 and no longer.")
+    assert permit(memory, worded, "valid until 7 November 2026", "2026-11-07").status == "remembered"
+    vague = RecordSource("ev4", 1, "It is valid until November 2026.")
+    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+        permit(memory, vague, "valid until November 2026", "2026-11-07")
+
+
+def test_a_long_quote_is_refused(memory):
+    text = "x" * 400
+    with pytest.raises(Refused, match=r"^the quote is longer than 300 characters$"):
+        permit(memory, RecordSource("ev5", 1, text), text, "x")
+
+
+def test_the_same_value_again_is_same_and_writes_nothing(memory):
+    _, conn, _ = memory
+    permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    again = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    assert again.status == "same"
+    assert conn.execute("SELECT COUNT(*) FROM fact").fetchone()[0] == 1
+
+
+def test_a_persons_word_updates_an_extracted_fact(memory):
+    knowledge, _, _ = memory
+    first = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    said = permit(memory, SAID, "valid until 07.11.2028", "2028-11-07")
+    assert (said.status, said.key, said.version) == ("updated", first.key, 2)
+    [item] = knowledge.recall(["shared"], about="residence permit")
+    assert item["status"] == "confirmed"
+    assert item["source"] == {"chat": 42, "message": 7}
+
+
+def test_a_newer_record_updates_an_extracted_fact(memory):
+    first = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    newer = permit(memory, NEWER, "Valid until 07.11.2027", "2027-11-07")
+    assert (newer.status, newer.key, newer.version) == ("updated", first.key, 2)
+
+
+def test_a_record_against_a_confirmed_fact_is_a_conflict_kept_beside_it(memory):
+    knowledge, _, _ = memory
+    said = permit(memory, SAID, "valid until 07.11.2028", "2028-11-07")
+    newer = permit(memory, NEWER, "Valid until 07.11.2027", "2027-11-07")
+    assert newer.status == "conflict"
+    assert newer.key != said.key
+    items = knowledge.recall(["shared"], about="residence permit")
+    assert len(items) == 2
+    conflict = next(item for item in items if item["id"] == f"fact:{newer.key}")
+    assert conflict["conflict"] == f"fact:{said.key}"
+
+
+def test_forget_hides_and_restore_brings_back(memory):
+    knowledge, conn, _ = memory
+    done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    knowledge.forget(["shared"], "owner", f"fact:{done.key}")
+    assert knowledge.recall(["shared"]) == []
+    knowledge.restore(["shared"], "owner", f"fact:{done.key}")
+    assert len(knowledge.recall(["shared"])) == 1
+    kinds = [row[0] for row in conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'memory_%' ORDER BY id")]
+    assert kinds == ["memory_fact", "memory_hidden", "memory_restored"]
+    with pytest.raises(Refused):
+        knowledge.forget(["personal:owner"], "owner", f"fact:{done.key}")  # not in the caller's spaces
+
+
+def test_another_persons_habit_cannot_be_forgotten(memory):
+    knowledge, _, _ = memory
+    habit = knowledge.learn_habit(
+        person="member",
+        kind="length",
+        value="short answers",
+        quote="short answers",
+        source=MessageSource(43, 1, "short answers please"),
+    )
+    with pytest.raises(Refused):
+        knowledge.forget(["shared", "personal:owner"], "owner", f"habit:{habit}")
+    assert len(knowledge.habits("member")) == 1
+
+
+def test_a_new_habit_of_a_kind_supersedes_the_old(memory):
+    knowledge, _, _ = memory
+    knowledge.learn_habit(
+        person="owner", kind="length", value="short", quote="short", source=MessageSource(42, 1, "keep it short")
+    )
+    knowledge.learn_habit(
+        person="owner",
+        kind="length",
+        value="detailed",
+        quote="detailed",
+        source=MessageSource(42, 2, "more detailed now"),
+    )
+    assert [row["value"] for row in knowledge.habits("owner")] == ["detailed"]
+
+
+def test_a_habit_quote_must_be_in_the_message(memory):
+    knowledge, _, _ = memory
+    with pytest.raises(Refused, match=r"^the quote is not in the source$"):
+        knowledge.learn_habit(
+            person="owner", kind="tone", value="formal", quote="be formal", source=MessageSource(42, 3, "hello")
+        )
+
+
+def test_recall_shows_only_the_given_spaces(memory):
+    knowledge, _, _ = memory
+    permit(memory, SAID, "valid until 07.11.2028", "2028-11-07", space="personal:owner")
+    assert knowledge.recall(["shared", "personal:member"]) == []
+    assert len(knowledge.recall(["shared", "personal:owner"])) == 1
+
+
+def test_recall_lists_the_persons_habits_with_person(memory):
+    knowledge, _, _ = memory
+    knowledge.learn_habit(
+        person="owner",
+        kind="language",
+        value="also in Serbian",
+        quote="also in Serbian",
+        source=MessageSource(42, 4, "answer also in Serbian"),
+    )
+    items = knowledge.recall(["shared"], person="owner")
+    assert [(item["kind"], item["value"]) for item in items] == [("habit", "also in Serbian")]
+
+
+def test_facts_matching_finds_by_the_beginning_of_a_word(memory):
+    knowledge, _, _ = memory
+    permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    assert len(knowledge.facts_matching(["shared"], ["permi"], 5)) == 1
+    assert knowledge.facts_matching(["shared"], ["passport"], 5) == []
+
+
+def test_saw_own_personal_counts_only_since_the_given_time(memory):
+    knowledge, _, clock = memory
+    knowledge.disclose(person="owner", run_id="r1", tool="get", kind="record", item="ev9", space="personal:owner")
+    assert knowledge.saw_own_personal("owner", clock() - 1) is True
+    assert knowledge.saw_own_personal("owner", clock() + 1) is False
+    knowledge.disclose(person="owner", run_id="r1", tool="get", kind="record", item="ev8", space="shared")
+    assert knowledge.saw_own_personal("member", 0) is False
+
+
+def test_entities_are_found_by_name_or_alias_across_case(memory):
+    knowledge, conn, _ = memory
+    first = knowledge.entity_id("Rex", "pet", "shared")
+    assert knowledge.entity_id("rex", "pet", "shared") == first
+    conn.execute("UPDATE entity SET aliases = ? WHERE id = ?", ('["Rexy"]', first))
+    assert knowledge.entity_id("REXY", "pet", "shared") == first
+    assert first.startswith("pet:")
