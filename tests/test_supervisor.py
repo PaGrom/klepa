@@ -630,3 +630,16 @@ def test_the_probe_waits_longer_only_for_a_gateway_that_replaces_a_dead_one():
         assert timing.probe_budget(reason) == timing.probe_after_exit
     for reason in (None, "start", "resume"):
         assert timing.probe_budget(reason) == timing.probe
+
+
+def test_a_rejected_version_names_what_was_found_and_what_was_wanted(make, core_db):
+    """The final review of 1c-2's deferred minor: heartbeat:version said that the version differs, not which."""
+    import json
+
+    _, conn, _ = core_db
+    supervisor, _, _ = make()
+    supervisor.expect = Expectations(version="2026.10.33")
+    supervisor.on_heartbeat("boot-aaaaaaaa", FULL | {"version": "2026.9.4"})
+    row = conn.execute("SELECT data FROM event_log WHERE kind='heartbeat_rejected'").fetchone()
+    data = json.loads(row[0])
+    assert (data["version"], data["wanted_version"]) == ("2026.9.4", "2026.10.33")

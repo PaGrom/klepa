@@ -77,7 +77,7 @@ def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(mak
         notice = row.fetchone()
         assert (notice["chat_id"], json.loads(notice["payload"])["text"]) == (
             MEMBER,
-            cfg.locale.text("original_failed").format(name="scan.pdf"),
+            cfg.locale.text("original_failed").format(name="<code>scan.pdf</code>"),  # HTML: never a link
         )
     finally:
         journal.close()

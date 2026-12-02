@@ -367,10 +367,15 @@ const BLOCK_WRAPPER = /^Your message could not be sent: ([\s\S]*?)(?: \(blocked 
  * copy), and the real gateway's tests check those sentences at every OpenClaw release. */
 export function failureKind(error: unknown): string {
   const text = typeof error === "string" ? error : "";
-  // auth: the owner must log in again (a refused, scope-less or expired token, or the account's billing)
+  // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
-  const access = /doesn't have the access OpenClaw needs|Your AI session expired|reported a billing problem/i;
+  const access = /doesn't have the access OpenClaw needs|Your AI session expired/i;
   if (auth.test(text) || access.test(text)) return "auth";
+  // kinds that tell the owner what to do (the final review of 2a): the account, the conversation, the disk, the model
+  if (/reported a billing problem|HTTP 402/i.test(text)) return "billing";
+  if (/couldn't accept this (?:conversation|request)/i.test(text)) return "context";
+  if (/couldn't save your conversation|permission to save your conversation/i.test(text)) return "storage";
+  if (/This model was not found/i.test(text)) return "model";
   if (/HTTP 429|rate limit|needs a short break/i.test(text)) return "rate_limit";
   if (/timed? ?out|took too long/i.test(text)) return "timeout";
   const provider = /HTTP 5\d\d|The AI service is (?:busy|having trouble)|is at capacity|Couldn't (?:reach|connect to) the AI/;

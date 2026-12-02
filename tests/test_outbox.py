@@ -173,7 +173,7 @@ async def test_the_person_hears_when_their_original_could_not_be_sent(fake_tg, a
     assert state(outbox, "k")["state"] == "FAILED"  # Core's own text that failed is not told
     notices = outbox.conn.execute("SELECT idempotency_key, chat_id, payload FROM outbound WHERE state='PENDING'")
     assert [(row["idempotency_key"], row["chat_id"], json.loads(row["payload"])["text"]) for row in notices] == [
-        ("failed:original:r:1", OWNER, "could not send Διαβατήριο scan.pdf")
+        ("failed:original:r:1", OWNER, "could not send <code>Διαβατήριο scan.pdf</code>")
     ]
 
 
@@ -284,3 +284,14 @@ async def test_a_restarted_send_loop_resolves_a_send_it_left_in_flight(outbox_fa
     stop.set()
     await outbox.run(stop)
     assert state(outbox, "k7")["state"] == "UNKNOWN"
+
+
+async def test_a_file_name_in_cores_notice_is_never_a_link(fake_tg, api, outbox_factory):
+    """The final review of 2a's deferred minor: Telegram links a name such as evil.com/x.pdf in plain text; the notice
+    goes as HTML with the name, escaped, in a code span."""
+    outbox = outbox_factory(api)
+    tell_failed_original(outbox, "could not send {name}", "original:r:2", OWNER, {"name": "evil.com/<b>x</b>.pdf"})
+    await outbox.send_due()
+    params = fake_tg.sent[-1]["params"]
+    assert params["parse_mode"] == "HTML"
+    assert params["text"] == "could not send <code>evil.com/&lt;b&gt;x&lt;/b&gt;.pdf</code>"

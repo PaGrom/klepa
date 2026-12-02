@@ -278,6 +278,7 @@ def _host(
     tools = ToolBox(conn, key, persons, names, outbox, cfg.incoming_dir, readable=readable)
     tools.readers = peers.reader_peers()
     tools.model = cfg.host.model  # named in what the model reads (extractor "model <id>")
+    tools.blocked = supervisor.turns_blocked
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     # send_original answers once Core has queued the file: a send that then fails is told to the person.

@@ -561,3 +561,14 @@ async def test_a_failing_forget_question_skips_no_alert(server):
     await adapter.turn_start("run-1", H_MEMBER)
     await adapter.turn_reply("run-1", error=True, error_kind="rate_limit")
     assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "rate_limit"})]
+
+
+async def test_a_billing_failure_is_no_token_alert_and_its_text_says_what_to_check(server):
+    """The final review of 2a's deferred minor: a billing problem was told as a token to log in again."""
+    adapter_server, adapter, _, journal = server
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    await adapter.prompt_built("run-1", H_MEMBER)
+    await adapter.turn_start("run-1", H_MEMBER)
+    await adapter.turn_reply("run-1", error=True, error_kind="billing")
+    assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "billing"})]
+    assert "credit" in adapter_server.locale.service_text("alert_host_turn_failed", reason="billing")

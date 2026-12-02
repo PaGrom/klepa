@@ -193,6 +193,8 @@ class ToolBox:
         self.pictures: Pictures | None = None  # pages shown as pictures (stage 2c-2): None where Core draws none
         self.readers: Mapping[int, str] = {}  # reader peer -> space (stage 2c-2): the senders of background readings
         self.model = "model"  # the gateway's model, named in what it reads (extractor "model <id>")
+        # the supervisor's: while the owner has paused Klepa or the host is held, no tool does anything (2a's minor)
+        self.blocked: Callable[[], bool] = lambda: False
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.forgets: Forgets | None = None  # what a turn asks to forget beyond the few, at the person's button
@@ -205,6 +207,8 @@ class ToolBox:
         tool = self.tools.get(name)
         if tool is None:
             raise ToolRefused("no such tool")
+        if self.blocked():
+            raise ToolRefused("Klepa is paused: nothing is done now")
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
