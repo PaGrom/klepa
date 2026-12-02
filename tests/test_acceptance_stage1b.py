@@ -142,6 +142,36 @@ async def test_revoked_family_bot_token_alerts_the_owner(fake_tg, service_tg, ma
     assert "Unauthorized" in next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Telegram refuses"))
 
 
+CONFLICT = "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running"
+
+
+async def test_a_single_conflict_after_a_lost_poll_alerts_nobody(
+    fake_tg, service_tg, make_config, install, monkeypatch
+):
+    """The owner's alert of 2026-12-02: the network dropped Core's long poll, Telegram still held it, and the next poll
+    got one Conflict. Core's own request, gone a moment later: logged, never an alert."""
+    from klepa_core.gatekeeper import service as service_module
+
+    monkeypatch.setattr(service_module, "CONFLICT_RETRY_SECONDS", 0.05)
+    cfg = service_cfg(make_config, install, fake_tg, service_tg)
+    fake_tg.fail("getUpdates", status=409, description=CONFLICT)
+    fake_tg.add_document(OWNER, "a.pdf", pdf(1))
+    await run_until(cfg, lambda: len(receipts(fake_tg)) == 1)
+    assert not any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg))
+    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'channel_conflict'")[0][0] == 1
+
+
+async def test_a_conflict_that_goes_on_alerts_the_owner(fake_tg, service_tg, make_config, install, monkeypatch):
+    """Another program polls the family bot: the conflicts go on, and the owner hears of it once."""
+    from klepa_core.gatekeeper import service as service_module
+
+    monkeypatch.setattr(service_module, "CONFLICT_RETRY_SECONDS", 0.05)
+    cfg = service_cfg(make_config, install, fake_tg, service_tg)
+    fake_tg.fail("getUpdates", status=409, description=CONFLICT, times=service_module.CONFLICT_ALERT_AFTER)
+    await run_until(cfg, lambda: any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg)))
+    assert "Conflict" in next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Telegram refuses"))
+
+
 async def test_restart_after_a_crash_is_reported(fake_tg, service_tg, make_config, install, monkeypatch):
     cfg = service_cfg(make_config, install, fake_tg, service_tg)
 
