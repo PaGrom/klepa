@@ -42,6 +42,7 @@ from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import HostQueue
 from .host.reader import Reader, session_key
+from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
 from .host.supervisor import Expectations, GatewayControl, HostTiming, Supervisor
 from .host.tools import ToolBox
@@ -284,6 +285,7 @@ def _host(
     tools.blocked = supervisor.turns_blocked
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
+    queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
     outbox.on_failed = functools.partial(tell_failed_original, outbox, cfg.locale.text("original_failed"))
     adapter = AdapterServer(
