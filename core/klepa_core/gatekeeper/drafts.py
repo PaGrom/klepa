@@ -60,10 +60,28 @@ class DraftRefused(Exception):
     """A change make_pdf does not make. Its text goes back to the model and never carries a record's content."""
 
 
+# What Core's renderer draws (HEIC and HEIF through ffmpeg first): an SVG, a camera's RAW or a JPEG XL is read as an
+# image, but no page of a PDF (stage 2c-1's deferred minor).
+DRAWN_TYPES = frozenset(
+    {"image/jpeg", "image/png", "image/heic", "image/heif", "image/webp", "image/tiff", "image/gif", "image/bmp"}
+)
+DRAWN_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".gif", ".bmp"})
+
+
+def _drawn(row: sqlite3.Row) -> bool:
+    if row["kind"] == "photo":
+        return True
+    mime = (row["mime"] or "").lower()
+    if mime.startswith("image/"):
+        return mime in DRAWN_TYPES
+    return Path(row["original_name"] or "").suffix.lower() in DRAWN_SUFFIXES
+
+
 def _image(row: sqlite3.Row) -> bool:
-    """An image whose original Core keeps: a photo, or a file of an image's type, HEIC too."""
+    """An image whose original Core keeps and its renderer draws: a photo, or a file of such an image's type."""
     return (
         job_kind(row["kind"], row["mime"], row["original_name"]) == "image"
+        and _drawn(row)
         and row["state"] in USABLE
         and bool(row["incoming_path"])
     )

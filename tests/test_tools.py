@@ -310,7 +310,10 @@ def test_get_reads_a_record_page_by_page(box):
         box.call("get", signed("get", {"id": "ev-doc", "page": 4}, call_id="c3"))
 
 
-@pytest.mark.parametrize(("job", "status"), [("queued", "reading"), ("running", "reading"), ("failed", "failed")])
+@pytest.mark.parametrize(
+    ("job", "status"),
+    [("queued", "reading"), ("running", "reading"), ("failed", "failed"), ("cancelled", "cancelled")],
+)
 def test_get_says_when_a_text_is_not_there_yet_or_will_not_be(box, job, status):
     issue(box.conn, MEMBER, "run-1")
     store(box.conn, "ev-doc", "member", "doc.pdf")
@@ -540,3 +543,8 @@ def test_get_and_search_log_what_they_disclose(box):
         ("member", "run-1", "search", "ev-doc", "personal:member"),
         ("member", "run-1", "get", "ev-doc", "personal:member"),
     ]
+
+
+def test_get_explains_a_cancelled_reading(box):
+    """Stage 2b-2's deferred minor: a reading the person cancelled is not a kind of file that is never read."""
+    assert "cancelled (the person stopped its reading" in box.tools["get"].description

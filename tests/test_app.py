@@ -226,3 +226,12 @@ def test_a_restart_for_the_zone_exits_so_that_launchd_starts_core_again(monkeypa
 
     monkeypatch.setattr(cli, "run_service", restarting)
     assert asyncio.run(cli._run_with_signals(object())) == cli.EXIT_RESTART != 0
+
+
+def test_the_start_clears_the_sheets_no_draft_sends_any_more(make_config):
+    """Stage 2c-1's deferred minor: sheets were drawn into <data_dir>/drafts until 2026-10-27; nothing reads them."""
+    cfg = make_config()
+    (cfg.data_dir / "drafts" / "2").mkdir(parents=True)
+    (cfg.data_dir / "drafts" / "2" / "sheet-2.jpg").write_bytes(b"jpeg")
+    app.init_layout(cfg)
+    assert not (cfg.data_dir / "drafts").exists()

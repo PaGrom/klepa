@@ -16,6 +16,7 @@ from test_acceptance_stage1c import alerts, running, stand, start_core
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="the readers run in sandbox-exec, which macOS has")
 LISTENING, LISTENED, CANCELLED = "🎧 listening…", "🎧 listened", "Cancelled. The file is saved."
+CANCELLED_VOICE = "Cancelled: 🎧 voice message. The file is saved."  # the word's own answer names the file
 
 
 @pytest.fixture
@@ -96,8 +97,8 @@ async def test_the_word_cancel_right_after_a_voice_note_stops_it_and_neither_rea
         await running(cfg)
         fake_tg.add_voice(OWNER, b"SLOW remind me tomorrow")  # thirty seconds of reading, unless killed
         word = fake_tg.add_text(OWNER, "cancel")
-        await wait_until(lambda: sent(fake_tg, CANCELLED), timeout=10)
-        [told] = sent(fake_tg, CANCELLED)
+        await wait_until(lambda: sent(fake_tg, CANCELLED_VOICE), timeout=10)
+        [told] = sent(fake_tg, CANCELLED_VOICE)
         assert told["params"]["reply_parameters"]["message_id"] == word["message"]["message_id"]
         await wait_until(lambda: query(cfg, "SELECT state FROM job")[0]["state"] == "cancelled", timeout=10)
         fake_tg.add_text(OWNER, "hello again")
@@ -200,6 +201,7 @@ async def test_a_forwarded_cancel_is_someone_elses_word_and_cancels_nothing(cfg,
         assert "transcript: PAUSE remind me tomorrow" in first
         assert second.endswith("cancel")
         assert not sent(fake_tg, CANCELLED)
+        assert not sent(fake_tg, CANCELLED_VOICE)
 
 
 async def test_stand_ins_that_clash_turn_the_host_off_and_core_runs_on(cfg, fake_tg, service_tg, monkeypatch):
