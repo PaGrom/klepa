@@ -226,3 +226,67 @@ def test_a_restart_for_the_zone_exits_so_that_launchd_starts_core_again(monkeypa
 
     monkeypatch.setattr(cli, "run_service", restarting)
     assert asyncio.run(cli._run_with_signals(object())) == cli.EXIT_RESTART != 0
+
+
+async def test_the_final_flush_is_bounded_so_a_clean_stop_is_never_read_as_a_crash(tmp_path):
+    """Stage 1b's deferred minor: launchd kills Core 20 s after asking it to stop; a flush that hangs must give way so
+    that core_stopped is logged in time."""
+    from klepa_core import db
+    from klepa_core.events import EventLog
+
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    events = EventLog(conn)
+
+    class Hanging:
+        async def send_due(self):
+            await asyncio.sleep(3600)
+
+    await asyncio.wait_for(app._final_flush(Hanging(), Hanging(), events, seconds=0.05), 2)
+    assert events.kinds() == ["final_flush_cut"]
+
+
+async def test_a_daily_snapshot_that_failed_is_taken_again_a_few_times(tmp_path):
+    """Stage 1b's deferred minor: the day is marked before its job runs, so a caught failure cost the day's snapshot.
+    The copier's loop takes it again, a few times at most."""
+    from klepa_core import db
+    from klepa_core.events import EventLog
+    from klepa_core.snapshot import SnapshotError
+
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    events = EventLog(conn)
+    takes = []
+
+    class Snapshots:
+        def take(self):
+            takes.append(1)
+            raise SnapshotError("busy")
+
+        def copy_pending(self):
+            return 0
+
+        def prune(self):
+            pass
+
+    class Documents:
+        async def call(self, function, *args, timeout=None):
+            return function(*args)
+
+    class Alerts:
+        def __init__(self):
+            self.raised = []
+
+        def raise_(self, name, **fields):
+            self.raised.append(name)
+
+        def documents_ok(self):
+            pass
+
+    alerts = Alerts()
+    backups = app.Backups(Snapshots(), Documents(), alerts, events)
+    await backups.daily("2026-12-02")
+    for _ in range(5):
+        await backups.retry()
+    assert len(takes) == app.SNAPSHOT_TAKES
+    assert alerts.raised == ["snapshot_failed"] * app.SNAPSHOT_TAKES

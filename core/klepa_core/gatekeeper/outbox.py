@@ -267,6 +267,9 @@ class Outbox:
         )
 
     async def run(self, stop: asyncio.Event) -> None:
+        # this loop is the only sender while it runs: what an earlier run left SENDING (keep_running restarts the
+        # service outbox after an error) is resolved as after a crash (stage 1b's deferred minor)
+        self.recover()
         while not stop.is_set():
             await self.send_due()
             self._wake.clear()

@@ -36,8 +36,10 @@ class Probe:
     code: int | None = None  # errno
 
     @property
-    def denied(self) -> bool:
-        return self.code in (errno.EPERM, errno.EACCES)
+    def label(self) -> str:
+        """What failed, with its errno's name: a full disk reads "OSError: ENOSPC" (stage 1b's deferred minor)."""
+        error = self.error or "OSError"
+        return error if self.code is None else f"{error}: {errno.errorcode.get(self.code, self.code)}"
 
 
 def probe_documents(documents_dir: Path) -> Probe:
@@ -147,7 +149,7 @@ class Health:
         host = "host_off" if self.host_state is None else self.host_state()
         host_ok = host in ("host_off", "host_running")
         fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok
-        documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.error)
+        documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.label)
         text = loc.service_text(
             "line",
             headline=loc.service_text("all_good" if fine else "attention"),

@@ -132,7 +132,7 @@ async def test_documents_folder_gone_mid_run_alerts_once_and_intake_goes_on(fake
     await run_until(cfg, progress)
     assert len(documents_alerts(service_tg)) == 1  # one alert, not one per failed copy
     status = next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Needs attention"))
-    assert "unavailable (FileNotFoundError)" in status
+    assert "unavailable (FileNotFoundError: ENOENT)" in status
 
 
 async def test_revoked_family_bot_token_alerts_the_owner(fake_tg, service_tg, make_config, install):
@@ -271,5 +271,5 @@ async def test_a_hanging_documents_folder_never_blocks_intake_or_the_service_bot
     finally:
         release.set()
     status = next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Needs attention"))
-    assert "unavailable (DocumentsTimeout)" in status
+    assert "unavailable (DocumentsTimeout: ETIMEDOUT)" in status
     assert "prompt" in hang_alerts()[0]

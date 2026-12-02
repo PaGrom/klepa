@@ -270,3 +270,17 @@ async def test_an_edit_may_keep_its_buttons(fake_tg, api, outbox_factory):
             "reply_markup": markup,
         }
     ]
+
+
+async def test_a_restarted_send_loop_resolves_a_send_it_left_in_flight(outbox_factory):
+    """Stage 1b's deferred minor: keep_running restarts the service outbox after an unexpected error; a row the failed
+    loop left SENDING is UNKNOWN then, as after a crash, never stuck."""
+    import asyncio
+
+    outbox = outbox_factory(api=None)
+    outbox.enqueue_text("k7", OWNER, "x")
+    outbox.conn.execute("UPDATE outbound SET state='SENDING'")
+    stop = asyncio.Event()
+    stop.set()
+    await outbox.run(stop)
+    assert state(outbox, "k7")["state"] == "UNKNOWN"

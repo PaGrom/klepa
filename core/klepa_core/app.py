@@ -58,6 +58,7 @@ from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 
 SNAPSHOT_COPY_RETRY_SECONDS = 300.0
+SNAPSHOT_TAKES = 3  # a day's snapshot that fails is taken at most this often
 OPEN_FILES = 8192  # launchd gives an agent 256; sockets, the host's tunnels and SQLite need more
 SNAPSHOT_FOLDER_TIMEOUT_SECONDS = 600.0  # copying a snapshot may take a while on a slow volume
 Loop = Callable[[asyncio.Event], Awaitable[None]]
@@ -135,6 +136,23 @@ async def _sweep_snapshots(snapshots: Snapshotter, events: EventLog) -> None:
         log.warning("the snapshot sweep failed: %s", type(exc).__name__)
 
 
+FINAL_FLUSH_SECONDS = 10.0  # launchd kills Core 20 s after asking it to stop
+
+
+async def _final_flush(
+    outbox: Outbox, service_outbox: Outbox | None, events: EventLog, *, seconds: float = FINAL_FLUSH_SECONDS
+) -> None:
+    """The last sends before a clean stop, bounded so that core_stopped is logged before launchd's kill (stage 1b's
+    deferred minor): a send cut off stays SENDING and is resolved at the next start."""
+    try:
+        async with asyncio.timeout(seconds):
+            await outbox.send_due()
+            if service_outbox is not None:
+                await service_outbox.send_due()
+    except TimeoutError:
+        events.log("final_flush_cut")
+
+
 class Backups:
     """The daily snapshot, and retries of its copy into the documents folder."""
 
@@ -143,13 +161,28 @@ class Backups:
         self.documents = documents
         self.alerts = alerts
         self.events = events
+        self._takes = 0  # of today's snapshot, while it fails
+        self._failed = False
 
     async def daily(self, day: str) -> None:
+        self._takes = 0
+        await self._take()
+
+    async def retry(self) -> None:
+        """The scheduler marks a day before its job runs; a snapshot that failed with an error Core caught is taken
+        again from the copier's loop, SNAPSHOT_TAKES times in all (stage 1b's deferred minor)."""
+        if self._failed and self._takes < SNAPSHOT_TAKES:
+            await self._take()
+
+    async def _take(self) -> None:
+        self._takes += 1
         try:
             await asyncio.to_thread(self.snapshots.take)
         except (SnapshotError, OSError, sqlite3.Error) as exc:
+            self._failed = True
             self.alerts.raise_("snapshot_failed", error=type(exc).__name__)
             return
+        self._failed = False
         await self.copy()
         try:
             await self.documents.call(self.snapshots.prune, timeout=SNAPSHOT_FOLDER_TIMEOUT_SECONDS)
@@ -170,6 +203,7 @@ class Backups:
     async def copy_forever(self, stop: asyncio.Event) -> None:
         """A copy that failed while the folder was unavailable is retried every few minutes."""
         while not stop.is_set():
+            await until_stopped(stop, self.retry())
             await until_stopped(stop, self.copy())
             await sleep_or_stop(stop, SNAPSHOT_COPY_RETRY_SECONDS)
 
@@ -626,9 +660,7 @@ async def run_service(
                     batcher.cancel_all()  # like a crash: unfinished batches are redone after restart
                     raise
                 batcher.flush_all()
-                await outbox.send_due()
-                if service_outbox is not None:
-                    await service_outbox.send_due()
+                await _final_flush(outbox, service_outbox, events)
                 restart = zone_watch is not None and zone_watch.result()
                 if restart:
                     events.log("core_restart_for_zone")

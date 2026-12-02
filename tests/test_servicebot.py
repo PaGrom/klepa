@@ -238,3 +238,22 @@ async def test_a_host_core_stopped_offers_resume(running, setup, service_tg, ser
     service_tg.press(OWNER, line["message"], buttons[1]["callback_data"])
     await deliver(service_api, bot)
     assert (supervisor.state, supervisor.reason) == (GatewayState.STARTING, "resumed")
+
+
+async def test_a_status_that_fails_still_answers_the_press(running, service_tg, service_api):
+    """Stage 1b's deferred minor: the press is spent before the status is built; when building it fails, the press is
+    still answered, and the failure is logged."""
+    bot, outbox, events, _ = running
+    assert await bot.send_status("daily:2026-10-05")
+    await outbox.send_due()
+    first = service_tg.sent[-1]
+    button = first["params"]["reply_markup"]["inline_keyboard"][0][0]
+
+    async def broken():
+        raise RuntimeError("probe broke")
+
+    bot.probe = broken
+    service_tg.press(OWNER, first["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    assert [answer.get("text") for answer in service_tg.answered] == [None]
+    assert "status_failed" in events.kinds()

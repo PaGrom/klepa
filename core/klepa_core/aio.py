@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 from .events import EventLog
@@ -24,6 +25,9 @@ async def until_stopped[T](stop: asyncio.Event, awaitable: Awaitable[T]) -> T | 
     waiter = asyncio.ensure_future(stop.wait())
     try:
         done, _ = await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        task.cancel()  # the caller was cancelled: nothing it awaited goes on alone (stage 1b's deferred minor)
+        raise
     finally:
         waiter.cancel()
     if task in done:
@@ -41,6 +45,7 @@ async def keep_running(
     events: EventLog,
     *,
     first_pause: float = 1.0,
+    clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Run a loop that must never take Core down: the service bot, the scheduler, the snapshot copier.
 
@@ -49,10 +54,13 @@ async def keep_running(
     """
     pause = first_pause
     while not stop.is_set():
+        started = clock()
         try:
             await loop(stop)
             return
         except Exception as exc:
+            if clock() - started >= MAX_RESTART_PAUSE_SECONDS:  # it ran well since: old failures are forgotten
+                pause = first_pause
             events.log("loop_failed", {"loop": name, "error": type(exc).__name__})
             log.warning("%s failed with %s; starting it again in %.0f s", name, type(exc).__name__, pause)
             await sleep_or_stop(stop, pause)

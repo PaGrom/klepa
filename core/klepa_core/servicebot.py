@@ -215,7 +215,10 @@ class ServiceBot:
                 self.supervisor.pause()
             elif self.supervisor is not None and action == "resume":
                 self.supervisor.resume()
-            await self.send_status(f"status:press:{action_id}")
+            try:
+                await self.send_status(f"status:press:{action_id}")
+            except Exception as exc:  # the press is still answered (stage 1b's deferred minor)
+                self.events.log("status_failed", {"error": type(exc).__name__})
         try:
             await self.api.answer_callback_query(
                 str(callback["id"]), None if valid else self.cfg.locale.service_text("button_expired")
