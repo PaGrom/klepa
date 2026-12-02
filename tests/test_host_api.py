@@ -505,5 +505,6 @@ async def test_a_reader_chat_is_answered_but_never_reaches_telegram_nor_alerts(g
     assert fake_tg.sent == []
     assert "sendChatAction" not in fake_tg.calls
     assert alerts.raised == []
-    assert message  # closed by the reader's own turn; a late reply of an earlier attempt closes nothing
+    # closed only by the reader's own turn: no turn of it wrote, so it stays open (#94 M5)
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0

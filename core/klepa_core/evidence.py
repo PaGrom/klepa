@@ -198,7 +198,11 @@ class EvidenceStore:
         await asyncio.to_thread(self._write_original, directory, disk, data, digest)
         with transaction(self.conn):
             if album_quiet is not None:
-                space_id = self._derived_space(sources, person_id, album_quiet)
+                try:
+                    space_id = self._derived_space(sources, person_id, album_quiet)
+                except DerivedRefused:
+                    (directory / disk).unlink(missing_ok=True)  # no record is ever made of it (#94 M4)
+                    raise
             if texts is None:
                 texts = [self._page_text(source) for source in sources]
             self.conn.execute(
