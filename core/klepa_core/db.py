@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -346,6 +347,71 @@ SCHEMA_V9 = (
 )
 
 
+# Stage 3a: Klepa's memory. Entities; facts, each with its source (a record's page or a person's message), a quote
+# found in it, versions sharing a key, and conflicts kept beside a fact a person stated; each person's habits of
+# answering, learned only from their own words; and what memory or record went to which person's turn.
+SCHEMA_V10 = (
+    """CREATE TABLE entity (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('person', 'pet', 'vehicle', 'place', 'document', 'organization', 'other')),
+        name TEXT NOT NULL,
+        aliases TEXT NOT NULL DEFAULT '[]',
+        person_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'hidden')),
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL)""",
+    """CREATE TABLE fact (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        space_id TEXT NOT NULL,
+        entity_id TEXT REFERENCES entity(id),
+        statement TEXT NOT NULL,
+        field_kind TEXT,
+        field_value TEXT,
+        source_kind TEXT NOT NULL CHECK (source_kind IN ('record', 'message')),
+        source_evidence_id TEXT,
+        source_page INTEGER,
+        source_chat_id INTEGER,
+        source_message_id INTEGER,
+        quote TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('extracted', 'confirmed', 'hidden')),
+        superseded_by INTEGER,
+        conflict_with INTEGER,
+        derived_under_external INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        run_id TEXT,
+        call_id TEXT,
+        created_at REAL NOT NULL,
+        UNIQUE (key, version))""",
+    "CREATE INDEX fact_current ON fact(entity_id, field_kind) WHERE superseded_by IS NULL AND status != 'hidden'",
+    "CREATE INDEX fact_key ON fact(key)",
+    """CREATE TABLE habit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('language', 'length', 'format', 'naming', 'tone')),
+        value TEXT NOT NULL,
+        quote TEXT NOT NULL,
+        source_chat_id INTEGER NOT NULL,
+        source_message_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'hidden')),
+        superseded_by INTEGER,
+        created_at REAL NOT NULL)""",
+    "CREATE INDEX habit_person ON habit(person_id, status)",
+    """CREATE TABLE disclosure_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at REAL NOT NULL,
+        person_id TEXT NOT NULL,
+        run_id TEXT,
+        tool TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('record', 'fact', 'habit')),
+        item TEXT NOT NULL,
+        space_id TEXT NOT NULL)""",
+    "CREATE INDEX disclosure_person ON disclosure_log(person_id, space_id, at)",
+)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -403,6 +469,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (9)")
         current = 9
+    if current < 10:
+        with transaction(conn):
+            for statement in SCHEMA_V10:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (10)")
+        current = 10
     return current
 
 
@@ -426,6 +498,13 @@ def seed(conn: sqlite3.Connection, cfg: Config) -> None:
                 "INSERT INTO space(space_id, kind, owner_person_id, folder) VALUES (?, 'personal', ?, ?) "
                 "ON CONFLICT(space_id) DO NOTHING",
                 (f"personal:{m.person_id}", m.person_id, sanitize_original_name(m.name)),
+            )
+        now = time.time()
+        for m in cfg.members:  # each member is an entity of the shared space (stage 3a)
+            conn.execute(
+                "INSERT INTO entity(id, space_id, type, name, person_id, created_at, updated_at) "
+                "VALUES (?, 'shared', 'person', ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+                (f"person:{m.person_id}", m.name, m.person_id, now, now),
             )
 
 
