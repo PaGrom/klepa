@@ -501,10 +501,14 @@ async def test_a_turn_gets_its_persons_habits_and_no_one_elses(server):
     knowledge = Knowledge(conn, EventLog(conn))
     adapter_server.knowledge = knowledge
     knowledge.learn_habit(
-        person="member", kind="length", value="short answers", quote="short", source=MessageSource(MEMBER, 1, "short")
+        person="member",
+        kind="length",
+        value="short answers",
+        quote="short answers",
+        source=MessageSource(MEMBER, 1, "short answers"),
     )
     knowledge.learn_habit(
-        person="owner", kind="tone", value="formal", quote="formal", source=MessageSource(OWNER, 2, "be formal")
+        person="owner", kind="tone", value="formal", quote="be formal", source=MessageSource(OWNER, 2, "be formal")
     )
     _, answer = await adapter.prompt_built("run-1", H_MEMBER)
     name = next(member.name for member in adapter_server.queue.members.values() if member.person_id == "member")
@@ -519,9 +523,9 @@ async def test_the_habit_block_stays_within_400_characters(server):
     knowledge = Knowledge(conn, EventLog(conn))
     adapter_server.knowledge = knowledge
     for kind in ("language", "length", "format", "naming", "tone"):
-        value = kind * 20
+        value = " ".join([kind] * 12)[:120]
         knowledge.learn_habit(
-            person="member", kind=kind, value=value[:120], quote="x", source=MessageSource(MEMBER, 1, "x")
+            person="member", kind=kind, value=value, quote=value, source=MessageSource(MEMBER, 1, value)
         )
     _, answer = await adapter.prompt_built("run-1", H_MEMBER)
     block = answer["instruction"][len(instruction("en")) :]
@@ -537,7 +541,7 @@ async def test_a_reading_turn_gets_no_habits(server):
     adapter_server, adapter, conn, _ = server
     adapter_server.knowledge = Knowledge(conn, EventLog(conn))
     adapter_server.knowledge.learn_habit(
-        person="owner", kind="tone", value="formal", quote="formal", source=MessageSource(OWNER, 2, "be formal")
+        person="owner", kind="tone", value="formal", quote="be formal", source=MessageSource(OWNER, 2, "be formal")
     )
     _, answer = await adapter.prompt_built("run-r", reader_of("shared", KEY))
     assert answer["instruction"] == reader_instruction()

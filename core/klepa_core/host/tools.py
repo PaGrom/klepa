@@ -329,7 +329,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     facts: list[dict[str, Any]] = []
     if box.knowledge is not None and stems and caller.reading is None:  # what Klepa remembers comes first (3a)
-        facts = box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)
+        facts = [_cleaned(fact) for fact in box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)]
         for fact in facts:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
     return {"facts": facts, "results": found}
@@ -555,7 +555,18 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     }
     if done.status == "conflict":
         answer["ask"] = "the person said otherwise before: ask them which is right"
+    if space != "shared" and done.status != "same":  # the person hears it was kept for them alone (I7)
+        answer["say"] = "kept for this person alone: say so in the line"
     return answer
+
+
+_TEXTS = ("statement", "quote", "about", "value")
+
+
+def _cleaned(item: dict[str, Any]) -> dict[str, Any]:
+    """What memory holds, as the model may read it: no text a document carried can open or close Core's marks or the
+    gateway's runtime context (served.clean; the final review's I1)."""
+    return {key: clean(value) if key in _TEXTS and isinstance(value, str) else value for key, value in item.items()}
 
 
 def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -573,7 +584,7 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     person = caller.person_id if params.get("mine", False) else None
-    items = knowledge.recall(caller.spaces, about=params.get("about"), person=person)
+    items = [_cleaned(item) for item in knowledge.recall(caller.spaces, about=params.get("about"), person=person)]
     for item in items:
         space = f"personal:{caller.person_id}" if item["kind"] == "habit" else _fact_space(box, item["id"])
         _disclose(box, caller, "recall", item["kind"], item["id"], space)
@@ -962,7 +973,7 @@ TOOLS = (
         "record's page (record, page). Core keeps it only if the quote is word for word in that source and holds the "
         "value. Name what it is about and, for a date, number, id or address, the field and its value (a date as "
         "YYYY-MM-DD). A fact the person calls private, pass private. status updated: it replaced the older one; same: "
-        "known already; conflict: ask the person which is right.",
+        "known already; conflict: ask the person which is right; say: what to tell the person.",
         {
             "statement": {"type": "string", "description": "The fact, one short sentence."},
             "quote": {"type": "string", "description": "Words of the source, at most 300 characters."},
