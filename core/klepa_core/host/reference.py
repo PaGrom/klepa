@@ -54,8 +54,12 @@ FIXED: dict[str, Any] = {
     "tools.toolSearch": False,
     "tools.codeMode": False,
     "tools.alsoAllow": [
+        "klepa__forget",
         "klepa__get",
+        "klepa__learn_habit",
         "klepa__make_pdf",
+        "klepa__recall",
+        "klepa__remember",
         "klepa__save_text",
         "klepa__search",
         "klepa__send_original",
@@ -64,8 +68,12 @@ FIXED: dict[str, Any] = {
     ],
     # never through /tools/invoke
     "gateway.tools.deny": [
+        "klepa__forget",
         "klepa__get",
+        "klepa__learn_habit",
         "klepa__make_pdf",
+        "klepa__recall",
+        "klepa__remember",
         "klepa__save_text",
         "klepa__search",
         "klepa__send_original",
