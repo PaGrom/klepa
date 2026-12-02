@@ -929,6 +929,41 @@ async def test_readings_save_what_the_model_read_and_never_carry_an_earlier_one(
         assert not [text for text in live.sent() if "words on" in text]  # a reader's turn reaches nobody
 
 
+def gateway_rows(cfg, name):
+    """Every row of one of the gateway's SQLite stores, as text: what is in it, not its file's free pages."""
+    import sqlite3
+
+    path = next((reference.layout_of(cfg).host_dir / "state").rglob(name))
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return "\n".join(conn.iterdump())
+    finally:
+        conn.close()
+
+
+async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stand_args, fake_model, tmp_path):
+    """#93: a reset only put a boundary into the reader's session, and every picture the model saw stayed in the
+    gateway's store. Core now deletes the session with its transcript, removes the archive, and resets it."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    async with live_stand(*stand_args, model=fake_model, extra=readers) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        live.telegram.add_photo(MEMBER, big_photo("olive"))
+        saved = "SELECT evidence_id FROM evidence_text WHERE saved_by_reading IS NOT NULL"
+        await wait_until(lambda: len(query(live.cfg, saved)) == 1, timeout=120)
+        record = query(live.cfg, saved)[0]["evidence_id"]
+        await wait_until(lambda: not query(live.cfg, "SELECT 1 FROM reader_peer WHERE needs_reset = 1"), timeout=120)
+        assert f"Read record {record}" not in gateway_rows(live.cfg, "openclaw-agent.sqlite")
+        sessions = reference.layout_of(live.cfg).host_dir / "state" / "agents" / "main" / "sessions"
+        assert not [path.name for path in sessions.glob("*.deleted.*")] if sessions.exists() else True
+
+
 async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args, fake_model, tmp_path):
     """The owner's live run of 2026-12-01: a file read in the background showed nothing. An album of three photos
     gets Core's mark at the hand-off, counting its photos, and the mark ends saying all three were read."""
