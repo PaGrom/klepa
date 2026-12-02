@@ -49,7 +49,7 @@ def test_install_checks_first_then_writes_the_agent_and_bootstraps_it(make_confi
     for name in ("core.out.log", "core.err.log"):
         assert stat.S_IMODE((logs / name).stat().st_mode) == 0o600
     assert run.calls == [
-        [str(python), "-c", "import klepa_core"],
+        [str(python), "-I", "-c", "import klepa_core"],
         ["launchctl", "bootout", "gui/501/klepa.core"],
         ["launchctl", "bootstrap", "gui/501", str(plist_path)],
     ]
@@ -72,7 +72,7 @@ def test_install_reports_a_failed_bootstrap(make_config, tmp_path):
 def test_install_refuses_an_interpreter_without_the_engine(make_config, tmp_path):
     config, python = tmp_path / "c.toml", tmp_path / "python"
     with pytest.raises(macos.ServiceError, match="cannot import klepa_core"):
-        macos.install(make_config(), config, python, agents_dir=tmp_path, run=FakeRun({"-c"}), uid=501)
+        macos.install(make_config(), config, python, agents_dir=tmp_path, run=FakeRun({"-I"}), uid=501)
     assert not (tmp_path / "klepa.core.plist").exists()
 
 

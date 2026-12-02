@@ -68,6 +68,7 @@ class Alerts:
         self.documents_grace = documents_grace
         self._unsent_logged: dict[str, float] = {}
         self._documents_failing_since: float | None = None
+        self._documents_failed_at: float | None = None
 
     def raise_(self, name: str, **fields: object) -> bool:
         """Queue an alert for the owner, at most one per class per period. True when it was queued."""
@@ -99,10 +100,15 @@ class Alerts:
     def documents_failed(self, error: str, code: int | None) -> bool:
         """The documents folder failed. Alert once the problem has lasted the grace period; True from then on."""
         now = self.clock()
-        if self._documents_failing_since is None:
+        last, self._documents_failed_at = self._documents_failed_at, now
+        # a failure nothing followed for two grace periods is an old problem: a blip now starts a new clock (stage
+        # 1b); the start's probe tries again after one grace period, and the copy pass every few seconds
+        if self._documents_failing_since is None or (last is not None and now - last > 2 * self.documents_grace):
             self._documents_failing_since = now
         if now - self._documents_failing_since < self.documents_grace:
             return False
+        if code is not None:  # a full disk reads "OSError: ENOSPC", not "OSError" (stage 1b)
+            error = f"{error}: {errno.errorcode.get(code, code)}"
         interpreter = str(Path(sys.executable).resolve())  # the binary macOS asks about
         if code in (errno.EPERM, errno.EACCES):
             self.raise_("permission_denied", error=error, interpreter=interpreter)
@@ -113,4 +119,4 @@ class Alerts:
         return True
 
     def documents_ok(self) -> None:
-        self._documents_failing_since = None
+        self._documents_failing_since = self._documents_failed_at = None

@@ -71,7 +71,7 @@ def install(
     read_token(cfg)  # ConfigError when missing, empty or not 0600
     if cfg.service_token_file is not None:
         read_service_token(cfg)
-    if runner([str(python), "-c", "import klepa_core"]).returncode != 0:
+    if runner([str(python), "-I", "-c", "import klepa_core"]).returncode != 0:  # not the terminal's folder
         raise ServiceError(f"{python} cannot import klepa_core; install the engine into it first")
     logs_dir = cfg.data_dir / "logs"
     ensure_private_dir(logs_dir)

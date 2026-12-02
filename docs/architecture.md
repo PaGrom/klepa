@@ -335,9 +335,9 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - every send is an event in the log.
 
 **Alerts,** at most one per class per period:
-- the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer);
+- the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status line name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
 - Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
-- the daily snapshot failed;
+- the daily snapshot failed (one that failed with an error Core caught is taken again from the copier's loop, every five minutes, three times in all);
 - Core restarted after an unexpected stop;
 - an album became private after part of it was copied;
 - the host failed its start gate or a check while running;
@@ -676,7 +676,7 @@ Code: `klepa_core/gatekeeper/outbox.py`, `klepa_core/gatekeeper/receipts.py`.
 
 **The outbox.** Core's own messages, receipts and fixed replies, go through an outbox in `core.db` with idempotency keys. A message moves from PENDING to SENDING and ends as CONFIRMED, RETRY_WAIT, UNKNOWN or FAILED.
 
-**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically.
+**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop the last sends get ten seconds, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
 
 **Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. Without a host, the batch gets one receipt ("📄 got 5 files"); a message repeated under a new update id is covered by the receipt of its original.
 
