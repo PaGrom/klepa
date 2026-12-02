@@ -541,3 +541,21 @@ def test_a_pdfs_scanned_pages_are_kept_for_the_model(setup):
         (1,),
         (2,),
     ]
+
+
+def test_removing_a_folder_unlocks_nothing_outside_it(tmp_path, monkeypatch):
+    """Stage 2b-1's deferred minor: a reader's locks are undone inside the folder removed, never on jobs/ above it."""
+    from klepa_core.processing import jobs as jobs_module
+
+    unlocked = []
+    real = jobs_module._unlock
+    monkeypatch.setattr(jobs_module, "_unlock", lambda path: (unlocked.append(os.path.realpath(path)), real(path)))
+    folder = tmp_path / "jobs" / "7"
+    locked = folder / "locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    folder.chmod(0)
+    jobs_module.remove(folder)
+    assert not folder.exists()
+    assert os.path.realpath(tmp_path / "jobs") not in unlocked
+    assert unlocked  # it did unlock, inside

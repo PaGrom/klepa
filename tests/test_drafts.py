@@ -1220,3 +1220,17 @@ async def test_a_declined_draft_opened_again_loses_its_closed_reason(d):
     ordered(d, draft, [1, 2])
     row = d.conn.execute("SELECT state, closed_reason FROM draft WHERE id=?", (draft,)).fetchone()
     assert tuple(row) == ("open", None)
+
+
+async def test_images_the_renderer_cannot_draw_are_no_pages(d):
+    """Stage 2c-1's deferred minor: an SVG, a camera's RAW or a JPEG XL counts as an image to read, but Core's renderer
+    draws none of them, so two of them must not make a PDF that fails."""
+    image(d, "ev10", b"<svg/>", kind="file", name="plan.svg")
+    d.conn.execute("UPDATE evidence SET mime='image/svg+xml' WHERE id='ev10'")
+    image(d, "ev11", b"raw", kind="file", name="IMG_2.cr2")
+    d.conn.execute("UPDATE evidence SET mime='image/x-canon-cr2' WHERE id='ev11'")
+    image(d, "ev12", b"jxl", kind="file", name="page.jxl")
+    d.conn.execute("UPDATE evidence SET mime='image/jxl' WHERE id='ev12'")
+    message = d.queue.enqueue_attachment(OWNER, [(10, 10, "ev10"), (11, 11, "ev11"), (12, 12, "ev12")])
+    d.drafts.tick()
+    assert draft_of(d, message) is None

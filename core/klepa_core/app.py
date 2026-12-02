@@ -50,6 +50,7 @@ from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
+from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
 from .processing.sandbox import sandbox_available, sandbox_for
 from .schedule import DailyJob, Scheduler
@@ -77,6 +78,8 @@ def init_layout(cfg: Config) -> None:
     for directory in (cfg.data_dir, cfg.keys_dir, cfg.incoming_dir, cfg.journal_path.parent):
         ensure_private_dir(directory)
     (cfg.data_dir / ".metadata_never_index").touch(exist_ok=True)
+    # sheets drawn for drafts until 2026-10-27, which nothing sends or reads now (stage 2c-1's deferred minor)
+    remove_folder(cfg.data_dir / "drafts")
     load_or_create_key(cfg.signing_key_path)
     conn = db.connect(cfg.core_db_path)
     try:

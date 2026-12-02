@@ -14,8 +14,9 @@ from __future__ import annotations
 import sys
 import zipfile
 from collections.abc import Iterator
-from typing import BinaryIO
+from typing import IO, BinaryIO
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 MAX_MEMBER_BYTES = 64 << 20
 MAX_TOTAL_BYTES = 256 << 20
@@ -41,6 +42,36 @@ def _check(archive: zipfile.ZipFile) -> None:
         raise _TooLarge
 
 
+class _Root(Exception):
+    """The root element began: the prolog had no DOCTYPE."""
+
+
+def _xml(archive: zipfile.ZipFile, name: str) -> IO[bytes]:
+    """A member to parse, once its prolog was read without a DOCTYPE: a real xlsx or ods never declares one, so one
+    that does, maybe with entities to expand, is no spreadsheet (stage 2b-1's deferred minor; expat's own limit on
+    expansion stays the second line)."""
+
+    def doctype(*_: object) -> None:
+        raise ElementTree.ParseError("a DOCTYPE")
+
+    def root(*_: object) -> None:
+        raise _Root
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartElementHandler = root
+    with archive.open(name) as stream:
+        try:
+            while chunk := stream.read(65536):
+                parser.Parse(chunk, False)
+            parser.Parse(b"", True)
+        except _Root:
+            pass
+        except expat.ExpatError as exc:
+            raise ElementTree.ParseError(str(exc)) from None
+    return archive.open(name)
+
+
 def _texts(element: ElementTree.Element, tag: str) -> str:
     return "".join(text.text or "" for text in element.iter(tag))
 
@@ -49,7 +80,7 @@ def _shared_strings(archive: zipfile.ZipFile) -> list[str]:
     if "xl/sharedStrings.xml" not in archive.namelist():
         return []
     shared = []
-    with archive.open("xl/sharedStrings.xml") as stream:
+    with _xml(archive, "xl/sharedStrings.xml") as stream:
         for _, element in ElementTree.iterparse(stream):
             if element.tag == _MAIN + "si":
                 shared.append(_texts(element, _MAIN + "t"))
@@ -70,9 +101,9 @@ def _xlsx_cell(cell: ElementTree.Element, shared: list[str]) -> str:
 
 def _xlsx(archive: zipfile.ZipFile) -> Iterator[Event]:
     shared = _shared_strings(archive)
-    with archive.open("xl/_rels/workbook.xml.rels") as stream:
+    with _xml(archive, "xl/_rels/workbook.xml.rels") as stream:
         targets = {relation.get("Id"): relation.get("Target") or "" for relation in ElementTree.parse(stream).getroot()}
-    with archive.open("xl/workbook.xml") as stream:
+    with _xml(archive, "xl/workbook.xml") as stream:
         listed = [
             (sheet.get("name") or "", sheet.get(_RELATION)) for sheet in ElementTree.parse(stream).iter(_MAIN + "sheet")
         ]
@@ -83,7 +114,7 @@ def _xlsx(archive: zipfile.ZipFile) -> Iterator[Event]:
         if path not in members:
             continue
         yield "sheet", name
-        with archive.open(path) as stream:
+        with _xml(archive, path) as stream:
             for _, element in ElementTree.iterparse(stream):
                 if element.tag == _MAIN + "row":
                     cells = [text.strip() for cell in element.iter(_MAIN + "c") if (text := _xlsx_cell(cell, shared))]
@@ -110,7 +141,7 @@ def _ods_cell(cell: ElementTree.Element) -> str:
 
 
 def _ods(archive: zipfile.ZipFile) -> Iterator[Event]:
-    with archive.open("content.xml") as stream:
+    with _xml(archive, "content.xml") as stream:
         for event, element in ElementTree.iterparse(stream, events=("start", "end")):
             if event == "start" and element.tag == _TABLE + "table":
                 yield "sheet", element.get(_TABLE + "name") or ""
