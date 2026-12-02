@@ -240,8 +240,8 @@ class AdapterServer:
         return web.json_response({"isError": False, "content": [{"type": "text", "text": text}]})
 
     def _habits(self, sender_id: int | None) -> str:
-        """How the writing person likes answers (stage 3a): their own habits, rendered by Core as data under a heading of
-        its own, newest first, whole lines within HABITS_MAX characters; nothing for anyone else."""
+        """How the writing person likes answers (stage 3a): their own habits, rendered by Core as data under a heading
+        of its own, newest first, whole lines within HABITS_MAX characters; nothing for anyone else."""
         member = None if sender_id is None else self.queue.members.get(sender_id)
         if self.knowledge is None or member is None:
             return ""
