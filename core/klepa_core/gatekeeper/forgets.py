@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from ..config import Member
 from ..db import transaction
 from ..events import utc_now_iso
-from ..knowledge import Knowledge, Refused
+from ..knowledge import Knowledge
 from ..locale import Locale
 from .intake import Classified
 from .outbox import Outbox
@@ -81,11 +81,8 @@ class Forgets:
             if not claimed:
                 return False
             self.conn.execute("DELETE FROM pending_forget WHERE run_id = ?", (run_id,))
-        for row in rows:
-            try:
-                self.knowledge.forget(spaces, person, str(row["item"]))
-            except Refused:
-                continue  # gone or hidden since: nothing to hide
+            # in the same transaction (the final review's M3); gone or hidden since: nothing to hide
+            self.knowledge.forget_many(spaces, person, [str(row["item"]) for row in rows])
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         if message_id is not None and c.chat_id is not None:
             self.outbox.enqueue_edit(

@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
@@ -243,7 +244,7 @@ def _host(
     tools = ToolBox(conn, key, persons, names, outbox, cfg.incoming_dir, readable=readable)
     tools.readers = peers.reader_peers()
     tools.model = cfg.host.model  # named in what the model reads (extractor "model <id>")
-    knowledge = Knowledge(conn, events)  # Klepa's memory (stage 3a)
+    knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
     outbox.on_failed = functools.partial(tell_failed_original, outbox, cfg.locale.text("original_failed"))

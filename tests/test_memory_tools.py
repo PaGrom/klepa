@@ -117,10 +117,17 @@ def test_remember_from_a_forwarded_message_is_refused(mem):
 
 
 def test_remember_from_another_members_message_is_refused(mem):
-    turn(mem, MEMBER, "run-0", "valid until 07.11.2026", 20)
+    """The final review's M10: the message is in the caller's own chat, so only its sender refuses it."""
+    box, queue, journal = mem
     turn(mem, OWNER, "run-1", "what did she say?", 10)
+    journal.append_batch(
+        [{"update_id": 900, "message": {"message_id": 20, "chat": {"id": OWNER}, "text": "valid until 07.11.2026"}}],
+        "t",
+    )
+    queue.enqueue(900, OWNER, 20, MEMBER, 1)
     with pytest.raises(ToolRefused, match="only the person's own message is a source"):
         call(mem, "remember", PERMIT | {"message": 20})
+    assert box.conn.execute("SELECT COUNT(*) FROM fact").fetchone()[0] == 0
 
 
 def test_learn_habit_from_a_document_or_forwarded_text_is_refused(mem):
@@ -340,3 +347,32 @@ def test_a_personal_fact_tells_the_model_to_say_so(mem):
     turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026, keep it private", 10)
     done = call(mem, "remember", PERMIT | {"private": True})
     assert done["say"] == "kept for this person alone: say so in the line"
+
+
+def test_a_fifth_forget_of_nothing_is_refused_not_put_to_the_button(mem, core_db):
+    """The final review's M2: the button offers only what there is to forget."""
+    forgets_of(mem, core_db)
+    for fact in four_facts(mem)[:3]:
+        call(mem, "forget", {"item": fact})
+    with pytest.raises(ToolRefused, match="no such"):
+        call(mem, "forget", {"item": "fact:0000000000000000"})
+    assert mem[0].conn.execute("SELECT COUNT(*) FROM pending_forget").fetchone()[0] == 0
+
+
+def test_learn_habit_from_a_forwarded_voice_message_is_refused(mem):
+    """The final review's M10: a forwarded voice message is data, never the person's own words."""
+    box, queue, _ = mem
+    record(box.conn, "voice2", chat_id=OWNER, message_id=13, kind="voice", tags=("forwarded",))
+    box.conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) "
+        "VALUES ('voice2', 1, 'please answer me shortly from now on', 'w', 0)"
+    )
+    message = queue.enqueue_attachment(OWNER, [(6, 13, "voice2")])
+    box.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES ('run-f', 'boot', ?, ?, ?, ?, ?, ?)",
+        (OWNER, OWNER, NOW, message, NOW, NOW + 600),
+    )
+    with pytest.raises(ToolRefused, match="only the person's own message is a source"):
+        call(mem, "learn_habit", {"kind": "length", "value": "short", "quote": "answer me shortly"}, run_id="run-f")
+    assert box.conn.execute("SELECT COUNT(*) FROM habit").fetchone()[0] == 0

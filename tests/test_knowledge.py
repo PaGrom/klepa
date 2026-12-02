@@ -309,3 +309,59 @@ def test_a_habit_value_is_one_plain_line(memory, value):
     own = MessageSource(42, 14, f"answer short {value}")
     with pytest.raises(Refused):
         knowledge.learn_habit(person="owner", kind="length", value=value, quote=f"answer short {value}", source=own)
+
+
+def test_a_dates_month_written_in_numbers_must_match(memory):
+    """The final review's M1: 07.12.2026 does not back 2026-11-07; a month written in words is not checked."""
+    wrong = RecordSource("ev5", 1, "Valid until 07.12.2026.")
+    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+        permit(memory, wrong, "Valid until 07.12.2026", "2026-11-07")
+    assert permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07").status == "remembered"
+    day_is_month = RecordSource("ev6", 1, "Valid until 11.11.2026.")
+    assert permit(memory, day_is_month, "Valid until 11.11.2026", "2026-11-11").status == "updated"
+
+
+def test_restoring_beside_a_newer_value_is_refused(memory):
+    """The final review's M6: a hidden value brought back must not stand beside the value remembered since."""
+    knowledge, _, _ = memory
+    old = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    knowledge.forget(["shared"], "owner", f"fact:{old.key}")
+    permit(memory, NEWER, "Valid until 07.11.2027", "2027-11-07")
+    with pytest.raises(Refused, match=r"^another value is current now$"):
+        knowledge.restore(["shared"], "owner", f"fact:{old.key}")
+    assert [item["statement"] for item in knowledge.recall(["shared"])] == [
+        "the owner's residence permit is valid until 2027-11-07"
+    ]
+
+
+def test_since_is_the_date_in_the_familys_zone(core_db):
+    """The final review's M8: the model states a date, not an epoch."""
+    from zoneinfo import ZoneInfo
+
+    _, conn, _ = core_db
+    knowledge = Knowledge(conn, EventLog(conn), clock=lambda: 1_796_254_200.0, zone=ZoneInfo("Europe/Belgrade"))
+    permit((knowledge, conn, None), DOC, "Valid until 07.11.2026", "2026-11-07")
+    assert (
+        knowledge.recall(["shared"])[0]["since"] == "2026-12-03"
+    )  # 23:30 UTC on 2 December is past midnight in Belgrade
+
+
+def test_forget_many_hides_inside_the_callers_transaction(memory):
+    """The final review's M3: the press hides its items in the transaction that deletes their rows; a gone item is
+    skipped."""
+    from klepa_core.db import transaction
+
+    knowledge, conn, _ = memory
+    done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    with transaction(conn):
+        knowledge.forget_many(["shared"], "owner", [f"fact:{done.key}", "fact:gone"])
+    assert knowledge.recall(["shared"]) == []
+
+
+def test_exists_names_only_what_the_person_could_forget(memory):
+    knowledge, _, _ = memory
+    done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    assert knowledge.exists(["shared"], "owner", f"fact:{done.key}")
+    assert not knowledge.exists(["personal:owner"], "owner", f"fact:{done.key}")
+    assert not knowledge.exists(["shared"], "owner", "habit:99")
+    assert not knowledge.exists(["shared"], "owner", "nonsense")
