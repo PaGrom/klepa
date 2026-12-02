@@ -384,10 +384,11 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
 
 
 async def test_a_turn_without_an_issued_message_is_refused_and_logged(server):
-    _, adapter, conn, _ = server
+    adapter_server, adapter, conn, _ = server
     await adapter.prompt_built("run-1", H_OWNER)
     _, turn = await adapter.turn_start("run-1", H_OWNER)
-    assert turn["outcome"] == "block"
+    # not the hold text: it promises an answer later, which nothing keeps here (the final review of 2a)
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed"))
     row = conn.execute("SELECT data FROM event_log WHERE kind='turn_refused'").fetchone()
     assert json.loads(row[0])["reason"] == "no_issued_message"
 
