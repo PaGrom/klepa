@@ -6,7 +6,6 @@ import json
 import pytest
 
 from helpers import OWNER, Clock, host_peers, record
-from klepa_core.host.outbox import HELD_ID_BASE
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.replies import CLOSING, LINK_CHARS, OPENING, ReplyChain
 
@@ -36,16 +35,17 @@ def said(c, message_id, text, *, reply_to=None, forwarded=False):
     return message
 
 
-def klepa(c, telegram_id, text, *, reply_to=None, origin="host", method="sendMessage", payload=None):
+def klepa(c, telegram_id, text, *, reply_to=None, origin="core", method="sendMessage", payload=None, bot="family"):
     """Klepa's message as the outbox keeps it once Telegram took it; returns its outbound row id."""
     conn = c[1]
     body = payload if payload is not None else {"text": text, "reply_to": reply_to}
     cursor = conn.execute(
         "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, telegram_message_id, "
-        "created_at, updated_at) VALUES (?, ?, 'family', ?, ?, ?, 'CONFIRMED', ?, ?, ?)",
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, ?, ?)",
         (
             f"k{telegram_id}:{next(UPDATE)}",
             origin,
+            bot,
             method,
             OWNER,
             json.dumps(body),
@@ -70,7 +70,13 @@ def test_a_message_that_replies_to_nothing_has_no_block(chain):
 
 def test_the_chain_is_shown_oldest_first(chain):
     said(chain, 10, "first")
-    klepa(chain, 11, "<b>answer</b> &amp; more", reply_to=10)
+    klepa(
+        chain,
+        11,
+        "<b>answer</b> &amp; more",
+        reply_to=10,
+        payload={"text": "<b>answer</b> &amp; more", "reply_to": 10, "parse_mode": "HTML"},
+    )
     said(chain, 12, "second", reply_to=11)
     block = chain[0].render(OWNER, asking(12), "owner")
     assert block.split("\n") == [OPENING, "⟦Owner:⟧ first", "⟦Klepa:⟧ answer & more", "⟦Owner:⟧ second", CLOSING]
@@ -141,12 +147,6 @@ def test_a_quote_follows_the_first_link(chain):
     assert link.text == 'pay 1500 by Friday or 3000 later (quoted: "by Friday")'
 
 
-def test_a_held_reply_target_maps_to_telegrams_id(chain):
-    first = klepa(chain, 20, "part one")
-    klepa(chain, 21, "part two", reply_to=HELD_ID_BASE + first)
-    assert [link.text for link in chain[0].links(OWNER, asking(21))] == ["part one", "part two"]
-
-
 def test_a_reply_to_another_chat_says_so(chain):
     message = asking(None)
     message["external_reply"] = {"origin": {"type": "hidden_user", "sender_user_name": "x", "date": 1}}
@@ -158,3 +158,38 @@ def test_klepa_sending_an_original_is_named_by_its_file(chain):
     klepa(chain, 11, None, origin="core", method="sendDocument", payload={"name": "permit.pdf", "reply_to": None})
     [link] = chain[0].links(OWNER, asking(11))
     assert link.text == "sent the file «permit.pdf»"
+
+
+def test_klepas_sent_answer_is_shown_from_telegrams_copy(chain):
+    """The final review's C1: the host's answer keeps no text once sent (host/outbox.py's _FINAL), so a reply to it
+    shows Telegram's own copy, not an empty link."""
+    klepa(chain, 11, None, origin="host", payload={})
+    message = asking(11, text="your permit runs until 7 November", **{"from": {"id": 42, "is_bot": True}})
+    [link] = chain[0].links(OWNER, message)
+    assert (link.who, link.text) == ("Klepa", "your permit runs until 7 November")
+
+
+def test_the_service_bots_message_is_never_klepas(chain):
+    """The final review's I2: the service bot writes to the owner's chat too, under its own message ids."""
+    klepa(chain, 11, "alert about another member", bot="service")
+    message = asking(11, text="the family bot's answer", **{"from": {"id": 42, "is_bot": True}})
+    assert [link.text for link in chain[0].links(OWNER, message)] == ["the family bot's answer"]
+
+
+def test_a_quote_survives_a_long_first_link(chain):
+    """The final review's I3: the quote matters most on a long message."""
+    said(chain, 10, "word " * 200)
+    message = asking(10)
+    message["quote"] = {"text": "the part that matters"}
+    [link] = chain[0].links(OWNER, message)
+    assert link.text.endswith('(quoted: "the part that matters")')
+    assert len(link.text) <= LINK_CHARS
+
+
+def test_a_text_gone_from_the_journal_falls_back_to_telegrams_copy(chain):
+    """The final review's I4: a found record with no text is no link."""
+    _, _, journal, queue, _ = chain
+    journal.append_batch([{"update_id": 77, "message": {"message_id": 10, "chat": {"id": OWNER}, "date": 1}}], "t")
+    queue.enqueue(77, OWNER, 10, OWNER, 1)
+    [link] = chain[0].links(OWNER, asking(10, text="what Telegram shows"))
+    assert link.text == "what Telegram shows"

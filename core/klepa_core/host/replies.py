@@ -26,7 +26,6 @@ from ..config import Member
 from ..journal import InboundJournal
 from ..processing.jobs import job_kind
 from .messages import session_start
-from .outbox import HELD_ID_BASE
 from .queue import FORWARDED_MARK
 from .served import CLOSE, OPEN, Item, clean, label
 
@@ -113,9 +112,14 @@ class ReplyChain:
             chain += links
         chain = chain[:MAX_LINKS]
         quote = (message.get("quote") or {}).get("text") if isinstance(message.get("quote"), dict) else None
-        if chain and isinstance(quote, str) and quote.strip():
-            first = chain[0]
-            chain[0] = Link(first.who, _cut(f'{first.text} (quoted: "{quote.strip()}")'), first.record, first.at)
+        if chain and isinstance(quote, str) and quote.strip():  # kept whole: it matters most on a long link
+            first, part = chain[0], f' (quoted: "{_cut(quote)[: LINK_CHARS // 2]}")'
+            text = (
+                first.text
+                if len(first.text) + len(part) <= LINK_CHARS
+                else first.text[: LINK_CHARS - len(part) - 1] + "…"
+            )
+            chain[0] = Link(first.who, text + part, first.record, first.at)
         return list(reversed(chain))
 
     # ---- one link -----------------------------------------------------------------------------------------------
@@ -124,8 +128,8 @@ class ReplyChain:
 
     def _klepa(self, chat_id: int, message_id: int) -> tuple[list[Link], int | None] | None:
         row = self.conn.execute(
-            "SELECT * FROM outbound WHERE chat_id = ? AND telegram_message_id = ? AND method != 'editMessageText' "
-            "ORDER BY id LIMIT 1",
+            "SELECT * FROM outbound WHERE chat_id = ? AND telegram_message_id = ? AND bot = 'family' "
+            "AND method != 'editMessageText' ORDER BY id LIMIT 1",
             (chat_id, message_id),
         ).fetchone()
         if row is None:
@@ -135,18 +139,16 @@ class ReplyChain:
             text = f"sent the file «{payload.get('name') or 'file'}»"
         else:
             text = _plain(str(self._last_text(chat_id, message_id) or payload.get("text") or ""))
+        if not text.strip():
+            return None  # the host's answer keeps no text once sent (host/outbox.py): Telegram's copy stands in
         reply = payload.get("reply_to")
-        if isinstance(reply, int) and row["origin"] == "host" and reply >= HELD_ID_BASE:
-            mapped = self.conn.execute(
-                "SELECT telegram_message_id FROM outbound WHERE id = ? AND origin = 'host'", (reply - HELD_ID_BASE,)
-            ).fetchone()
-            reply = None if mapped is None or mapped[0] is None else int(mapped[0])
         target = reply if isinstance(reply, int) and not isinstance(reply, bool) else None
         return [Link(KLEPA, _cut(text), None, _epoch(str(row["created_at"])))], target
 
     def _last_text(self, chat_id: int, message_id: int) -> str | None:
         for row in self.conn.execute(
-            "SELECT payload FROM outbound WHERE chat_id = ? AND method = 'editMessageText' ORDER BY id DESC",
+            "SELECT payload FROM outbound WHERE chat_id = ? AND bot = 'family' AND method = 'editMessageText' "
+            "ORDER BY id DESC",
             (chat_id,),
         ):
             payload = json.loads(row[0])
@@ -189,6 +191,8 @@ class ReplyChain:
             return None
         message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         text = str(message["text"]) if isinstance(message.get("text"), str) else ""
+        if not text.strip():
+            return None  # no text to show: no link (the final review's I4)
         if row["forwarded"]:
             text = f"{FORWARDED_MARK} {text}"
         return [Link(self._name(int(row["sender_id"])), _cut(text), None, float(row["created_at"]))], _reply_id(message)
