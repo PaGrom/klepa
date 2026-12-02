@@ -60,6 +60,7 @@ class TurnRegistry:
         )
         # what a turn asked to forget goes with the turn (the final review's M3)
         conn.execute("DELETE FROM pending_forget WHERE run_id NOT IN (SELECT run_id FROM host_run)")
+        conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")  # 2a's minor
 
     def prompt_built(self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None) -> None:
         self.conn.execute(

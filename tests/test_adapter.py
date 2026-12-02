@@ -384,10 +384,11 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
 
 
 async def test_a_turn_without_an_issued_message_is_refused_and_logged(server):
-    _, adapter, conn, _ = server
+    adapter_server, adapter, conn, _ = server
     await adapter.prompt_built("run-1", H_OWNER)
     _, turn = await adapter.turn_start("run-1", H_OWNER)
-    assert turn["outcome"] == "block"
+    # not the hold text: it promises an answer later, which nothing keeps here (the final review of 2a)
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed"))
     row = conn.execute("SELECT data FROM event_log WHERE kind='turn_refused'").fetchone()
     assert json.loads(row[0])["reason"] == "no_issued_message"
 
@@ -561,3 +562,14 @@ async def test_a_failing_forget_question_skips_no_alert(server):
     await adapter.turn_start("run-1", H_MEMBER)
     await adapter.turn_reply("run-1", error=True, error_kind="rate_limit")
     assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "rate_limit"})]
+
+
+async def test_a_billing_failure_is_no_token_alert_and_its_text_says_what_to_check(server):
+    """The final review of 2a's deferred minor: a billing problem was told as a token to log in again."""
+    adapter_server, adapter, _, journal = server
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    await adapter.prompt_built("run-1", H_MEMBER)
+    await adapter.turn_start("run-1", H_MEMBER)
+    await adapter.turn_reply("run-1", error=True, error_kind="billing")
+    assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "billing"})]
+    assert "credit" in adapter_server.locale.service_text("alert_host_turn_failed", reason="billing")

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import html
 import json
 import sqlite3
 import time
@@ -28,8 +29,10 @@ def backoff_seconds(attempts: int) -> float:
 
 
 def tell_failed_original(outbox: Outbox, text: str, key: str, chat_id: int, payload: dict[str, Any]) -> None:
-    """An original that will not go out: the person who asked for it hears so, once, in Core's words ({name})."""
-    outbox.enqueue_text(f"failed:{key}", chat_id, text.format(name=payload["name"]))
+    """An original that will not go out: the person who asked for it hears so, once, in Core's words ({name}). The
+    name goes in a code span, so Telegram never links a name such as evil.com/x.pdf (2a's deferred minor)."""
+    named = html.escape(text, quote=False).format(name=f"<code>{html.escape(str(payload['name']), quote=False)}</code>")
+    outbox.enqueue_text(f"failed:{key}", chat_id, named, parse_mode="HTML")
 
 
 class Outbox:
@@ -52,12 +55,21 @@ class Outbox:
         self._wake = asyncio.Event()
 
     def enqueue_text(
-        self, key: str, chat_id: int, text: str, reply_to: int | None = None, reply_markup: dict[str, Any] | None = None
+        self,
+        key: str,
+        chat_id: int,
+        text: str,
+        reply_to: int | None = None,
+        reply_markup: dict[str, Any] | None = None,
+        *,
+        parse_mode: str | None = None,
     ) -> bool:
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "reply_to": reply_to}
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state,
                    created_at, updated_at)
@@ -189,7 +201,11 @@ class Outbox:
                     result = await self._unbutton(row["chat_id"], payload)
                 else:
                     result = await self.api.send_message(
-                        row["chat_id"], payload["text"], payload.get("reply_to"), payload.get("reply_markup")
+                        row["chat_id"],
+                        payload["text"],
+                        payload.get("reply_to"),
+                        payload.get("reply_markup"),
+                        parse_mode=payload.get("parse_mode"),
                     )
             except (NotSent, Unauthorized) as exc:
                 state = "FAILED" if attempts >= MAX_ATTEMPTS else "RETRY_WAIT"

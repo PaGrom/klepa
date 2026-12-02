@@ -336,6 +336,6 @@ class AdapterServer:
             text = self.locale.text("hold")
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
             return {"outcome": "pass"}
-        else:
-            text = self.locale.text("hold")
+        else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
+            text = self.locale.text("turn_failed")
         return {"outcome": "block", "message": text}

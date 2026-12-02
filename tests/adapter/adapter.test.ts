@@ -578,7 +578,13 @@ test("a failure is named by its kind, never by its text", () => {
   assert.equal(failureKind(copy("The AI service is having trouble. Please try again in a moment.")), "provider");
   assert.equal(failureKind(copy("This login doesn't have the access OpenClaw needs. Sign in again")), "auth");
   assert.equal(failureKind(copy("Your AI session expired. Start a new conversation with /new.")), "auth");
-  assert.equal(failureKind(copy("The AI service reported a billing problem. Check your account")), "auth");
+  // the final review of 2a's deferred minor: kinds that tell the owner what to do, not "other"
+  assert.equal(failureKind(copy("The AI service reported a billing problem. Check your account")), "billing");
+  assert.equal(failureKind(copy("The AI service couldn't accept this conversation. Start a new conversation")), "context");
+  assert.equal(failureKind(copy("The AI service couldn't accept this request. Try a new conversation")), "context");
+  assert.equal(failureKind(copy("OpenClaw couldn't save your conversation because the disk is full. Free up")), "storage");
+  assert.equal(failureKind(copy("OpenClaw doesn't have permission to save your conversation. Check folder")), "storage");
+  assert.equal(failureKind(copy("This model was not found. Choose another model in the Control UI")), "model");
   assert.equal(failureKind(copy("Selected model is at capacity. Try a different model")), "provider");
   assert.equal(failureKind(copy("Couldn't reach the AI service. Try again in a moment.")), "provider");
   assert.equal(failureKind(copy("Couldn't connect to the AI service. For details")), "provider");

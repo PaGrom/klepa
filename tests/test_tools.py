@@ -545,6 +545,19 @@ def test_get_and_search_log_what_they_disclose(box):
     ]
 
 
+def test_no_tool_runs_while_the_owner_has_paused_klepa(box):
+    """The final review of 2a's deferred minor: a turn already running when the owner presses Pause could still have
+    Core send a file at once."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "passport.pdf")
+    box.blocked = lambda: True
+    with pytest.raises(ToolRefused, match="Klepa is paused"):
+        box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    assert box.conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+    box.blocked = lambda: False
+    assert box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c2"))["sent"] is True
+
+
 def test_get_explains_a_cancelled_reading(box):
     """Stage 2b-2's deferred minor: a reading the person cancelled is not a kind of file that is never read."""
     assert "cancelled (the person stopped its reading" in box.tools["get"].description

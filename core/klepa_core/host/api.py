@@ -74,10 +74,14 @@ class _Refuse(asyncio.Protocol):
 
 def _int(value: object, name: str) -> int:
     if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, str) and _NUMBER.fullmatch(value.strip()):
-        return int(value)
-    raise BadParams(f"{name} must be a number")
+        number = value
+    elif isinstance(value, str) and _NUMBER.fullmatch(value.strip()):
+        number = int(value)
+    else:
+        raise BadParams(f"{name} must be a number")
+    if abs(number) > 2**53:  # Telegram's own bound, and well inside SQLite's (1c-1's deferred minor)
+        raise BadParams(f"{name} is out of range")
+    return number
 
 
 def _gone(request: web.Request) -> bool:

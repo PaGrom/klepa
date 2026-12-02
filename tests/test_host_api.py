@@ -508,3 +508,12 @@ async def test_a_reader_chat_is_answered_but_never_reaches_telegram_nor_alerts(g
     # closed only by the reader's own turn: no turn of it wrote, so it stays open (#94 M5)
     assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("offset", [10**20, "-99999999999999999999"])
+async def test_a_number_too_large_for_the_database_is_a_bad_request(gatekeeper, offset):
+    """The final review of 1c-1's deferred minor: a 20-digit offset overflowed SQLite and gave the host a 500."""
+    host_api, *_ = gatekeeper
+    status, body = await call(host_api, "getUpdates", {"offset": offset, "timeout": 0})
+    assert status == 400
+    assert "offset" in body["description"]

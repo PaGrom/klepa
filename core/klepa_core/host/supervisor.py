@@ -233,7 +233,14 @@ class Supervisor:
                 self._problems.clear()
             self._problems[boot_id] = problems
             if problems:
-                self.events.log("heartbeat_rejected", {"boot_id": boot_id, "problems": problems[:10]})
+                data: dict[str, object] = {"boot_id": boot_id, "problems": problems[:10]}
+                if "version" in problems:  # which was found and which was wanted (1c-2's deferred minor)
+                    found = payload.get("version")
+                    data |= {
+                        "version": found if isinstance(found, str) else None,
+                        "wanted_version": self.expect.version,
+                    }
+                self.events.log("heartbeat_rejected", data)
         if problems:
             if boot_id == self.gated_boot and self.state in (GatewayState.RUNNING, GatewayState.HOLD):
                 self._stop_reason = f"heartbeat:{problems[0]}"
