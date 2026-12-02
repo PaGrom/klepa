@@ -378,7 +378,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "view_draft",
         "view_page",
     ]
-    assert ran == {"isError": False, "content": [{"type": "text", "text": '{"results": []}'}]}
+    assert ran == {"isError": False, "content": [{"type": "text", "text": '{"facts": [], "results": []}'}]}
     assert refused["isError"] is True
     assert EventLog(conn).kinds().count("tool_refused") == 1
 

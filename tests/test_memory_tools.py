@@ -193,3 +193,26 @@ def test_a_reading_turn_may_not_call_memory_tools(mem):
     )
     with pytest.raises(ToolRefused):
         call(mem, "remember", PERMIT, run_id="run-r")
+
+
+def test_search_returns_matching_facts_before_records(mem):
+    """A fact Klepa remembered comes before the records, with its source; another member never finds a private one."""
+    box = mem[0]
+    turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026", 10)
+    call(mem, "remember", PERMIT)
+    found = call(mem, "search", {"query": "permit"})
+    assert [fact["statement"] for fact in found["facts"]] == [PERMIT["statement"]]
+    assert found["facts"][0]["source"] == {"chat": OWNER, "message": 10}
+    assert call(mem, "search", {})["facts"] == []
+    rows = box.conn.execute("SELECT kind FROM disclosure_log WHERE tool = 'search'").fetchall()
+    assert [row[0] for row in rows] == ["fact"]
+    turn(mem, OWNER, "run-2", "and keep this one private: valid until 07.11.2027", 11)
+    call(
+        mem,
+        "remember",
+        PERMIT | {"quote": "valid until 07.11.2027", "value": "2027-11-07", "private": True},
+        run_id="run-2",
+    )
+    turn(mem, MEMBER, "run-3", "what about the permit?", 20)
+    shared = call(mem, "search", {"query": "permit"}, run_id="run-3")["facts"]
+    assert [fact["statement"] for fact in shared] == [PERMIT["statement"]]
