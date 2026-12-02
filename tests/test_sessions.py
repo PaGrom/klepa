@@ -81,6 +81,52 @@ def test_a_failed_reset_fails(tmp_path):
     assert forget(runtime, layout, KEY, run=Gateway(reset_code=1)) is False
 
 
+def test_an_answer_that_is_not_ok_fails_with_no_reset(tmp_path):
+    runtime, layout, _ = setup(tmp_path)
+    gateway = Gateway({"ok": False, "error": "refused"})  # exit code 0, as a gateway call may answer
+    assert forget(runtime, layout, KEY, run=gateway) is False
+    assert [method for method, _ in gateway.calls] == ["sessions.delete"]
+
+
+def test_an_archive_that_cannot_be_removed_fails_with_no_reset(tmp_path):
+    runtime, layout, sessions = setup(tmp_path)
+    stuck = sessions / "abc.jsonl.deleted.1.zst"
+    stuck.mkdir()  # unlink raises
+    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(stuck)]})
+    assert forget(runtime, layout, KEY, run=gateway) is False
+    assert [method for method, _ in gateway.calls] == ["sessions.delete"]
+
+
+def test_a_path_that_climbs_or_links_out_of_the_state_folder_is_never_unlinked(tmp_path):
+    runtime, layout, sessions = setup(tmp_path)
+    outside = tmp_path / "x.jsonl.deleted.1.zst"
+    outside.write_bytes(b"keep")
+    climbing = sessions / ".." / ".." / ".." / ".." / "x.jsonl.deleted.1.zst"
+    link = sessions / "y.jsonl.deleted.1.zst"
+    link.symlink_to(outside)
+    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(climbing), str(link)]})
+    assert forget(runtime, layout, KEY, run=gateway) is True
+    assert outside.exists()
+
+
+def test_an_archive_an_earlier_forget_left_is_swept_after_the_next_one(tmp_path):
+    """The final review's I1: a forget cut short after the gateway's delete (a timeout, a crash) left its archive, and
+    the retry's delete names none. Every forget sweeps the gateway's .deleted. archives."""
+    runtime, layout, sessions = setup(tmp_path)
+    left = sessions / "old.jsonl.deleted.2026-12-01T00-00-00.000Z.ab.zst"
+    other = layout.host_dir / "state" / "agents" / "other" / "sessions"
+    other.mkdir(parents=True)
+    also = other / "old.jsonl.deleted.2.zst"
+    live = sessions / "current.jsonl"
+    for path in (left, also, live):
+        path.write_bytes(b"x")
+    gateway = Gateway({"ok": True, "key": KEY, "deleted": False, "archived": []})
+    assert forget(runtime, layout, KEY, run=gateway) is True
+    assert not left.exists()
+    assert not also.exists()
+    assert live.exists()
+
+
 def test_an_archive_already_gone_is_no_failure(tmp_path):
     runtime, layout, sessions = setup(tmp_path)
     gone = sessions / "abc.jsonl.deleted.1.zst"
@@ -90,6 +136,8 @@ def test_an_archive_already_gone_is_no_failure(tmp_path):
 
 # ---- people's sessions, weekly at night ---------------------------------------------------------------------------
 DAY = 86_400.0
+NIGHT = 1_799_983_200.0  # 2027-01-15 04:20 in the test config's Europe/Berlin
+AFTERNOON = 1_800_018_000.0  # 14:00 the same day
 
 
 class Forgets:
@@ -101,11 +149,12 @@ class Forgets:
         return self.ok
 
 
-def pruner(conn, forgets, clock):
+def pruner(conn, forgets, clock, *, ready=lambda: True):
+    from klepa_core.events import EventLog
     from klepa_core.host.sessions import SessionPruner
 
     members = {"owner": (1001, "session-owner"), "member": (1002, "session-member")}
-    return SessionPruner(conn, members, forgets, clock=clock)
+    return SessionPruner(conn, members, forgets, "Europe/Berlin", EventLog(conn), ready=ready, clock=clock)
 
 
 def forgotten(conn, person):
@@ -119,7 +168,7 @@ def test_a_session_never_forgotten_is_forgotten_and_the_time_kept(core_db):
     from helpers import Clock
 
     _, conn, _ = core_db
-    clock, forgets = Clock(), Forgets()
+    clock, forgets = Clock(NIGHT), Forgets()
     asyncio.run(pruner(conn, forgets, clock).run("2026-12-02"))
     assert forgets.keys == ["session-owner", "session-member"]
     assert forgotten(conn, "owner") == clock()
@@ -131,7 +180,7 @@ def test_one_forgotten_six_days_ago_is_kept_and_seven_days_ago_forgotten(core_db
     from helpers import Clock
 
     _, conn, _ = core_db
-    clock, forgets = Clock(), Forgets()
+    clock, forgets = Clock(NIGHT), Forgets()
     conn.executemany(
         "INSERT INTO host_setting(key, value) VALUES (?, ?)",
         [("session_forgotten:owner", str(clock() - 6 * DAY)), ("session_forgotten:member", str(clock() - 7 * DAY))],
@@ -147,7 +196,7 @@ def test_a_member_whose_turn_is_live_waits_for_the_next_night(core_db):
     from helpers import Clock
 
     _, conn, _ = core_db
-    clock, forgets = Clock(), Forgets()
+    clock, forgets = Clock(NIGHT), Forgets()
     conn.execute(
         "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, registered_at, expires_at) "
         "VALUES ('r1', 'b', 1001, 1001, ?, ?, ?)",
@@ -164,13 +213,72 @@ def test_a_failed_forget_keeps_no_time(core_db):
     from helpers import Clock
 
     _, conn, _ = core_db
-    clock = Clock()
+    clock = Clock(NIGHT)
     asyncio.run(pruner(conn, Forgets(ok=False), clock).run("2026-12-02"))
     assert forgotten(conn, "owner") is None
+    events = [row[0] for row in conn.execute("SELECT kind FROM event_log WHERE kind = 'session_forget_failed'")]
+    assert len(events) == 2  # each failure is logged
+
+
+def test_a_week_that_starts_a_few_seconds_early_still_forgets(core_db):
+    """The final review's I3: last week's forget was recorded a little after 04:15, this week's job starts at 04:15."""
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    clock, forgets = Clock(NIGHT), Forgets()
+    conn.execute(
+        "INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', ?)", (str(NIGHT - 7 * DAY + 20),)
+    )
+    asyncio.run(pruner(conn, forgets, clock).run("2027-01-15"))
+    assert "session-owner" in forgets.keys
+
+
+def test_a_catch_up_run_in_the_daytime_forgets_nobody(core_db):
+    """The final review's I2: the Mac slept at 04:15 and the scheduler catches up at 14:00; a person mid-conversation
+    must not lose the last turns. The next night forgets."""
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    forgets = Forgets()
+    asyncio.run(pruner(conn, forgets, Clock(AFTERNOON)).run("2027-01-15"))
+    assert forgets.keys == []
+    assert forgotten(conn, "owner") is None
+
+
+def test_a_gateway_that_is_not_running_is_asked_nothing(core_db):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    forgets = Forgets()
+    asyncio.run(pruner(conn, forgets, Clock(NIGHT), ready=lambda: False).run("2027-01-15"))
+    assert forgets.keys == []
+
+
+def test_an_ended_turn_does_not_hold_a_member_back(core_db):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    clock, forgets = Clock(NIGHT), Forgets()
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, registered_at, expires_at, "
+        "ended_at) VALUES ('r1', 'b', 1001, 1001, ?, ?, ?, ?)",
+        (clock() - 60, clock() - 60, clock() + 600, clock() - 30),
+    )
+    asyncio.run(pruner(conn, forgets, clock).run("2027-01-15"))
+    assert "session-owner" in forgets.keys
 
 
 def test_the_nightly_forget_runs_only_with_cores_own_gateway(core_db, monkeypatch):
     """With a reader (Core's own gateway) the daily jobs forget each member's DM session; without one, none."""
+    import dataclasses
     from types import SimpleNamespace
 
     from helpers import host_peers
@@ -182,10 +290,10 @@ def test_the_nightly_forget_runs_only_with_cores_own_gateway(core_db, monkeypatc
     cfg, conn, _ = core_db
     backups = SimpleNamespace(daily=None)
     peers = host_peers(cfg, 2**51 + 7)
-    own = SimpleNamespace(reader=object(), queue=SimpleNamespace(peers=peers))
+    own = SimpleNamespace(reader=None, queue=SimpleNamespace(peers=peers), supervisor=SimpleNamespace(may_release=bool))
+    cfg = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd"))  # with or without a reader (review M2)
     jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, own, conn)}
     assert jobs["forget_sessions"].at == PRUNE_AT
     keys = [key for _, key in jobs["forget_sessions"].run.__self__.members.values()]
     assert keys == [f"agent:main:telegram:direct:{peers.host_id(m.telegram_id)}" for m in cfg.members]
-    other = SimpleNamespace(reader=None, queue=SimpleNamespace(peers=peers))
-    assert "forget_sessions" not in {job.name for job in _daily_jobs(cfg, backups, None, other, conn)}
+    assert "forget_sessions" not in {job.name for job in _daily_jobs(cfg, backups, None, None, conn)}

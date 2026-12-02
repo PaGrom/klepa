@@ -13,15 +13,20 @@ import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from ..events import EventLog
 from . import runtime as rt
 from .reference import HostLayout
 from .runtime import Runner, Runtime
 
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
+PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
 KEEP_SECONDS = 7 * 86_400.0  # a person's session lives at most a week in the gateway (the owner, 2026-12-02)
+SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 
 
 def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
@@ -57,9 +62,16 @@ def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._
             json.dumps({"key": key, "reason": "reset"}),
             run=run,
         )
+        if reset.get("ok", True) is False:
+            return False
+        # A forget cut short after the gateway's delete (a timeout, a crash) left an archive no later delete names:
+        # Core is the only one that deletes sessions in its gateway, so every .deleted. archive is swept.
+        for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
+            if path.resolve().is_relative_to(state) and not path.is_symlink():
+                path.unlink(missing_ok=True)
     except (rt.HostRuntimeError, OSError):
         return False
-    return reset.get("ok", True) is not False
+    return True
 
 
 class SessionPruner:
@@ -71,19 +83,29 @@ class SessionPruner:
         conn: sqlite3.Connection,
         members: Mapping[str, tuple[int, str]],
         forget: Callable[[str], Awaitable[bool]],
+        timezone: str,
+        events: EventLog,
         *,
+        ready: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        self.tz = ZoneInfo(timezone)
+        self.events = events
+        self.ready = ready
         self.conn = conn
         self.members = members
         self.forget = forget
         self.clock = clock
 
     async def run(self, day: str) -> None:
+        if not PRUNE_AT <= datetime.fromtimestamp(self.clock(), self.tz).time() < PRUNE_UNTIL:
+            return  # a catch-up in the daytime: a person may be mid-conversation (the final review's I2)
+        if not self.ready():
+            return  # the gateway is not running: the next night
         for person, (telegram_id, key) in self.members.items():
             name = f"session_forgotten:{person}"
             row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (name,)).fetchone()
-            if row is not None and self.clock() - float(row[0]) < KEEP_SECONDS:
+            if row is not None and self.clock() - float(row[0]) < KEEP_SECONDS - SLACK_SECONDS:
                 continue
             if self._live(telegram_id):
                 continue  # the person is talking: the next night
@@ -93,6 +115,8 @@ class SessionPruner:
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (name, repr(self.clock())),
                 )
+            else:
+                self.events.log("session_forget_failed", {"person": person})
 
     def _live(self, telegram_id: int) -> bool:
         return (

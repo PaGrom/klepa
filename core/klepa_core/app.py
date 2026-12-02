@@ -481,13 +481,16 @@ def _daily_jobs(
         jobs.append(DailyJob("snapshot", cfg.snapshot_at, backups.daily))
     if cfg.daily_line_at is not None and service_bot is not None:
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
-    if host is not None and host.reader is not None and conn is not None:  # Core's own gateway (#93)
+    own = cfg.host is not None and cfg.host.gateway == "launchd"  # Core's own gateway (#93), with or without a reader
+    if own and host is not None and conn is not None:
         members = {}
         for member in cfg.members:
             peer = host.queue.peers.host_id(member.telegram_id)
             if peer is not None:
                 members[member.person_id] = (member.telegram_id, session_key(peer))
-        pruner = sessions.SessionPruner(conn, members, _forget(cfg))
+        pruner = sessions.SessionPruner(
+            conn, members, _forget(cfg), cfg.timezone, EventLog(conn), ready=host.supervisor.may_release
+        )
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     return jobs
 
