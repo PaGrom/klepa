@@ -145,10 +145,11 @@ def states(conn):
 
 
 def saved(conn, reading_id, evidence_id, page=1):
+    """The reading's current attempt saved its page (at the attempt's start)."""
     conn.execute(
-        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at, saved_by_reading) "
-        "VALUES (?, ?, 'read', 'model', 0, ?)",
-        (evidence_id, page, reading_id),
+        "INSERT OR REPLACE INTO evidence_text(evidence_id, page, text, extractor, created_at, saved_by_reading) "
+        "VALUES (?, ?, 'read', 'model', (SELECT started_at FROM reading WHERE id = ?), ?)",
+        (evidence_id, page, reading_id, reading_id),
     )
 
 
@@ -472,16 +473,111 @@ def test_a_reading_that_keeps_saving_past_its_time_ends_after_its_attempts_keepi
     reader, conn, clock, _, _, _, _ = worker
     photo(conn, "p1", "owner")
     reader.queue_reading("p1", 1)
-    for attempt in range(reader_module.COUNTED_ATTEMPTS):
+    for _ in range(reader_module.COUNTED_ATTEMPTS):
         asyncio.run(reader.step())
         reading, message = conn.execute("SELECT id, host_message_id FROM reading").fetchone()
-        if attempt == 0:
-            saved(conn, reading, "p1")
+        saved(conn, reading, "p1")  # each attempt saves its parts anew
         tool_call(conn, message, 0, clock)  # still calling its tools
         reader.tick_running(reader_module.READ_SECONDS + 1)
         asyncio.run(reader.step())
     assert states(conn) == {"p1#1": "done"}
     assert conn.execute("SELECT COUNT(*) FROM evidence_text WHERE evidence_id = 'p1'").fetchone()[0] == 1
+
+
+def issued(reader, conn):
+    asyncio.run(reader.step())
+    return conn.execute("SELECT id, host_message_id FROM reading").fetchone()
+
+
+def test_a_busy_provider_or_a_refused_key_never_uses_up_the_readings_attempts(worker):
+    """#94 M1: only a turn that reached the model and saved nothing counts; busy and auth replies back off."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    for kind, wait in (("rate_limit", 0), ("provider", 61), ("auth", 301), ("timeout", 1801)):
+        clock.advance(wait)
+        _, message = issued(reader, conn)
+        reader.on_reply(message, ok=False, kind=kind)
+        asyncio.run(reader.step())
+        assert tuple(conn.execute("SELECT state, attempts FROM reading").fetchone()) == ("queued", 0)
+    clock.advance(reader_module.BACKOFF_SECONDS[-1] + 1)
+    _, message = issued(reader, conn)
+    reader.on_reply(message, ok=True, kind=None)  # reached the model, saved nothing: one attempt of three
+    asyncio.run(reader.step())  # and it is tried again at once
+    assert tuple(conn.execute("SELECT state, attempts FROM reading").fetchone()) == ("running", 1)
+
+
+def test_text_an_earlier_attempt_saved_never_ends_the_current_one_as_done(worker):
+    """#94 M2: an attempt that saved and outlived its time leaves its text; the next attempt, which saves nothing and
+    fails, is a failed attempt, not a done reading."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    reading, message = issued(reader, conn)
+    saved(conn, reading, "p1")
+    tool_call(conn, message, 0, clock)
+    reader.tick_running(reader_module.READ_SECONDS + 1)
+    clock.advance(1)
+    asyncio.run(reader.step())  # an attempt; tried again at once, with a new message
+    again = conn.execute("SELECT state, attempts, host_message_id FROM reading").fetchone()
+    assert (again["state"], again["attempts"]) == ("running", 1)
+    assert again["host_message_id"] != message
+    reader.on_reply(again["host_message_id"], ok=False, kind="other")
+    asyncio.run(reader.step())
+    assert tuple(conn.execute("SELECT state, attempts FROM reading").fetchone()) == ("running", 2)  # not done
+
+
+def test_a_record_deleted_after_its_reading_was_queued_is_never_issued(worker):
+    """#94 M3: the reading is cancelled, not handed to a turn the tool would refuse."""
+    reader, conn, _clock, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    conn.execute("UPDATE evidence SET state = 'deleted' WHERE id = 'p1'")
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "cancelled"}
+    assert conn.execute("SELECT COUNT(*) FROM host_message WHERE kind = 'reading'").fetchone()[0] == 0
+
+
+def test_a_reading_no_reader_served_is_read_once_a_reader_serves_its_space_again(worker, core_db):
+    """#94 M8: a space without a reader (a member removed) cancels its readings; after a restart with a reader for it
+    (the member added back) they are queued again."""
+    from helpers import HOST_KEY
+    from klepa_core.host.peers import Peers
+    from klepa_core.host.queue import HostQueue
+    from klepa_core.host.reader import Reader
+
+    reader, conn, clock, gate, resets, alerts, _ = worker
+    cfg, _, journal = core_db
+    none = HostQueue(
+        conn, journal, cfg.members_by_telegram_id(), Peers(HOST_KEY, cfg.members_by_telegram_id(), 7), clock=clock
+    )
+    alone = Reader(conn, none, gate, resets, EventLog(conn), alerts=alerts, clock=clock)
+    photo(conn, "p1", "owner")
+    alone.queue_reading("p1", 1)
+    asyncio.run(alone.step())
+    assert states(conn) == {"p1#1": "cancelled"}
+    reader.recover()  # Core started again, with a reader for the space
+    assert states(conn) == {"p1#1": "queued"}
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "running"}
+
+
+def test_a_reading_running_when_core_stopped_is_queued_again_with_its_message_retired(worker):
+    """#94 M6 (the plan's "restart in the middle"): the next start queues it again; a new attempt gets a new message."""
+    reader, conn, _clock, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    _, message = issued(reader, conn)
+    reader.current = None  # Core stopped
+    reader.recover()
+    assert tuple(conn.execute("SELECT state, host_message_id FROM reading").fetchone()) == ("queued", None)
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is not None
+    _, again = issued(reader, conn)
+    assert again != message
 
 
 def test_the_reader_is_asked_to_end_with_a_word():

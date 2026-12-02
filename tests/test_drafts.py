@@ -884,6 +884,7 @@ async def test_a_pdf_of_a_page_another_person_keeps_is_never_made(d):
     await d.drafts.run_once()
     assert state(d, draft) == "failed"
     assert d.conn.execute("SELECT COUNT(*) FROM evidence WHERE channel = 'core'").fetchone()[0] == 0
+    assert list(d.drafts.store.incoming_dir.rglob("*.pdf")) == []  # #94 M4: no file left behind either
     assert outbound(d, f"draft_pdf:{draft}:1") is None
 
 

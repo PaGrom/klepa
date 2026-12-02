@@ -10,8 +10,9 @@ reset failed gets nothing until one succeeds, also after a restart.
 People go first: nothing is issued while a person's turn is live, while the host is not RUNNING with a fresh heartbeat,
 or while the provider has just said it is busy. Photos and first pages go before deeper pages, so a long scan never
 holds back a later photo. An album item waits until its album is quiet: a late private caption may still move it, and
-its reading must be its final space's. Attempts count when they reached the model; a busy provider backs a reading
-off; one the gateway never starts counts apart, and after too many the reading is held and the owner told.
+its reading must be its final space's. Attempts count when they reached the model and saved nothing; a busy provider
+or a refused key backs a reading off without using one up; one the gateway never starts counts apart, and after too
+many the reading is held and the owner told. A reading no reader serves waits for the next start, which may bring one.
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ PERSON_PAUSE_SECONDS = 60.0  # after a person's turn met a busy provider
 TICK_SECONDS = 1.0
 BACKFILL_SECONDS = 5.0  # how often the reader looks for what to read
 BUSY = ("rate_limit", "provider", "timeout")
+NOT_COUNTED = (*BUSY, "auth")  # the model was never reached: a back-off, no attempt (#94 M1)
+READABLE = ("stored", "processing", "processed", "failed")  # a record in another state is never read (#94 M3)
+NO_READER = "no_reader"  # a reading cancelled because no reader peer serves its space (#94 M8)
 
 
 class Gate(Protocol):
@@ -83,6 +87,7 @@ class Reader:
         self.paused_until = 0.0
         self._reset_after = 0.0  # a failed reset's back-off: not kept over a restart, which tries at once
         self._next_backfill = 0.0
+        self._backoffs: dict[int, int] = {}  # a reading's back-offs in a row; a restart starts them anew
         self.wake = asyncio.Event()
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
@@ -100,7 +105,7 @@ class Reader:
     def backfill(self) -> int:
         """What to read, from what Core stored: a photo whose job drew its picture and has no text yet, and each
         scanned page of a PDF; also what came while no reader ran. Returns how many readings it queued."""
-        readable = "('stored', 'processing', 'processed', 'failed')"
+        readable = f"({', '.join(repr(state) for state in READABLE)})"
         kept = (  # a batch its sender cancelled is never read (the final review's I5)
             "AND NOT EXISTS (SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id "
             "WHERE i.evidence_id = e.id AND m.cancelled_at IS NOT NULL) "
@@ -127,13 +132,18 @@ class Reader:
 
     def recover(self) -> None:
         """At start: a reading a stopped Core left running is queued again, its message retired; a failed one gets
-        another round."""
+        another round, and so does one no reader served (this start may bring its space a reader, #94 M8)."""
         for row in self.conn.execute("SELECT host_message_id FROM reading WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
                 self.queue.retire(int(row["host_message_id"]))
         self.conn.execute(
             "UPDATE reading SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, not_before = 0 "
             "WHERE state IN ('running', 'failed')"
+        )
+        self.conn.execute(
+            "UPDATE reading SET state = 'queued', error = NULL, ended_at = NULL "
+            "WHERE state = 'cancelled' AND error = ?",
+            (NO_READER,),
         )
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
@@ -181,10 +191,11 @@ class Reader:
             ok, kind = current.reply
             if self._saved(current.reading_id):
                 self._end(current, "done")
-            elif not ok and kind in BUSY:
-                attempts = int(reading["attempts"]) + 1
-                backoff = BACKOFF_SECONDS[min(attempts, len(BACKOFF_SECONDS)) - 1]
-                self._end(current, "queued", attempts=attempts, not_before=self.clock() + backoff)
+            elif not ok and kind in NOT_COUNTED:
+                backoffs = self._backoffs.get(current.reading_id, 0) + 1
+                self._backoffs[current.reading_id] = backoffs
+                backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
+                self._end(current, "queued", not_before=self.clock() + backoff)
             else:
                 attempts = int(reading["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
@@ -214,7 +225,12 @@ class Reader:
         return 0.0 if row[0] is None else self.clock() - float(row[0])
 
     def _saved(self, reading_id: int) -> bool:
-        row = self.conn.execute("SELECT 1 FROM evidence_text WHERE saved_by_reading = ? LIMIT 1", (reading_id,))
+        """The current attempt saved a part: text an earlier attempt left never ends this one (#94 M2)."""
+        row = self.conn.execute(
+            "SELECT 1 FROM evidence_text t JOIN reading r ON r.id = t.saved_by_reading "
+            "WHERE r.id = ? AND t.created_at >= r.started_at LIMIT 1",
+            (reading_id,),
+        )
         return row.fetchone() is not None
 
     def _end(
@@ -234,6 +250,8 @@ class Reader:
                 (state, attempts, uncounted, not_before, self.clock(), state, current.reading_id),
             )
         self.events.log("reading_" + ("done" if state == "done" else "failed" if state == "failed" else "retried"), {})
+        if state != "queued" or not_before == 0.0:
+            self._backoffs.pop(current.reading_id, None)
         self._close(current)
 
     def _close(self, current: _Current) -> None:
@@ -273,10 +291,15 @@ class Reader:
         rows = self.conn.execute(
             "SELECT r.*, e.space_id AS now_space, e.chat_id, e.media_group_id, e.authenticated_subject "
             "FROM reading r JOIN evidence e ON e.id = r.evidence_id "
-            "WHERE r.state = 'queued' AND r.not_before <= ? "
+            f"WHERE r.state = 'queued' AND r.not_before <= ? AND e.state IN ({', '.join('?' * len(READABLE))}) "
             "ORDER BY r.page > 1, r.page, e.received_at DESC, r.id",  # newest first: what a person asks about next
-            (self.clock(),),
+            (self.clock(), *READABLE),
         ).fetchall()
+        self.conn.execute(  # a record deleted or set aside since its reading was queued: never issued (#94 M3)
+            "UPDATE reading SET state = 'cancelled', ended_at = ? WHERE state = 'queued' AND EXISTS (SELECT 1 FROM "
+            f"evidence e WHERE e.id = reading.evidence_id AND e.state NOT IN ({', '.join('?' * len(READABLE))}))",
+            (self.clock(), *READABLE),
+        )
         for row in rows:
             if not self._album_open(int(row["chat_id"]), row["media_group_id"]):
                 found: sqlite3.Row = row
@@ -301,7 +324,8 @@ class Reader:
         peer = next((p for p, s in peers.items() if s == space), None)
         if peer is None:  # a space no reader serves (a member removed since): nothing reads it
             self.conn.execute(
-                "UPDATE reading SET state = 'cancelled', ended_at = ? WHERE id = ?", (self.clock(), row["id"])
+                "UPDATE reading SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                (self.clock(), NO_READER, row["id"]),
             )
             return
         with transaction(self.conn):
