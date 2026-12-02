@@ -34,6 +34,7 @@ from aiohttp import web
 from ..alerts import Alerts
 from ..events import EventLog
 from ..keys import ensure_private_dir
+from ..knowledge import Knowledge
 from ..locale import Locale
 from .instruction import READER_TOOLS, TOOLS, reader_instruction
 from .queue import HostQueue
@@ -45,6 +46,7 @@ SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
 REJECTED_LOG_SECONDS = 60.0
 SEQ_WINDOW = 256
+HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 3a)
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 log = logging.getLogger("klepa_core")
@@ -121,6 +123,7 @@ class AdapterServer:
         self.alerts = alerts
         self.instruction = instruction
         self.reader_instruction = reader_instruction()
+        self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self.tools = tools
         self.path = path
@@ -236,6 +239,22 @@ class AdapterServer:
         text = json.dumps(result, ensure_ascii=False)
         return web.json_response({"isError": False, "content": [{"type": "text", "text": text}]})
 
+    def _habits(self, sender_id: int | None) -> str:
+        """How the writing person likes answers (stage 3a): their own habits, rendered by Core as data under a heading of
+        its own, newest first, whole lines within HABITS_MAX characters; nothing for anyone else."""
+        member = None if sender_id is None else self.queue.members.get(sender_id)
+        if self.knowledge is None or member is None:
+            return ""
+        block = f"\n## How {member.name} likes answers\n"
+        lines = [f"- {row['kind']}: {row['value']}\n" for row in self.knowledge.habits(member.person_id)]
+        if not lines:
+            return ""
+        for line in lines:
+            if len(block) + len(line) > HABITS_MAX:
+                break
+            block += line
+        return block if block.count("\n- ") else ""
+
     def _member(self, value: object) -> int | None:
         """The Telegram id behind a stand-in the host's hook context gives; None for any other id (spec 4.5)."""
         return self.queue.peers.telegram_id(as_id(value))
@@ -263,7 +282,7 @@ class AdapterServer:
             }
         return {
             "ok": True,
-            "instruction": self.instruction,
+            "instruction": self.instruction + self._habits(sender_id),
             "tools_allow": [] if sender_id == self.queue.probe_peer else list(TOOLS),  # the probes need no tool
             "failure": self.locale.text("turn_failed"),  # what a person reads instead of OpenClaw's error
         }

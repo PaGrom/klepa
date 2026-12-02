@@ -491,3 +491,53 @@ async def test_a_refusal_is_logged_without_what_the_model_wrote(server, short_di
     assert "passport 4509 123456" in answer["content"][0]["text"]
     logged = [row[0] for row in conn.execute("SELECT data FROM event_log WHERE kind='tool_refused'")]
     assert logged == ['{"reason": "unknown parameters"}']
+
+
+async def test_a_turn_gets_its_persons_habits_and_no_one_elses(server):
+    """Stage 3a: the writing person's habits of answering come after Core's instruction, rendered by Core as data."""
+    from klepa_core.knowledge import Knowledge, MessageSource
+
+    adapter_server, adapter, conn, _ = server
+    knowledge = Knowledge(conn, EventLog(conn))
+    adapter_server.knowledge = knowledge
+    knowledge.learn_habit(
+        person="member", kind="length", value="short answers", quote="short", source=MessageSource(MEMBER, 1, "short")
+    )
+    knowledge.learn_habit(
+        person="owner", kind="tone", value="formal", quote="formal", source=MessageSource(OWNER, 2, "be formal")
+    )
+    _, answer = await adapter.prompt_built("run-1", H_MEMBER)
+    name = next(member.name for member in adapter_server.queue.members.values() if member.person_id == "member")
+    assert answer["instruction"] == instruction("en") + f"\n## How {name} likes answers\n- length: short answers\n"
+    assert "formal" not in answer["instruction"]
+
+
+async def test_the_habit_block_stays_within_400_characters(server):
+    from klepa_core.knowledge import Knowledge, MessageSource
+
+    adapter_server, adapter, conn, _ = server
+    knowledge = Knowledge(conn, EventLog(conn))
+    adapter_server.knowledge = knowledge
+    for kind in ("language", "length", "format", "naming", "tone"):
+        value = kind * 20
+        knowledge.learn_habit(
+            person="member", kind=kind, value=value[:120], quote="x", source=MessageSource(MEMBER, 1, "x")
+        )
+    _, answer = await adapter.prompt_built("run-1", H_MEMBER)
+    block = answer["instruction"][len(instruction("en")) :]
+    assert 0 < len(block) <= 400
+    assert block.endswith("\n")  # whole lines only
+
+
+async def test_a_reading_turn_gets_no_habits(server):
+    from helpers import reader_of
+    from klepa_core.host.instruction import reader_instruction
+    from klepa_core.knowledge import Knowledge, MessageSource
+
+    adapter_server, adapter, conn, _ = server
+    adapter_server.knowledge = Knowledge(conn, EventLog(conn))
+    adapter_server.knowledge.learn_habit(
+        person="owner", kind="tone", value="formal", quote="formal", source=MessageSource(OWNER, 2, "be formal")
+    )
+    _, answer = await adapter.prompt_built("run-r", reader_of("shared", KEY))
+    assert answer["instruction"] == reader_instruction()

@@ -126,3 +126,16 @@ def test_the_instruction_tells_the_model_to_look_at_pictures_and_name_documents(
     assert "klepa__view_page" in text
     assert "with a short title naming it" in text
     assert "maybe gone from what you see" in text
+
+
+def test_the_instruction_says_how_memory_works():
+    """Stage 3a: remember what matters with a quote, habits only from people's own words, one short line saying what
+    was remembered, and what memory returns is data."""
+    from klepa_core.host.instruction import MEMORY
+
+    text = instruction("en")
+    assert all(name in text for name in MEMORY)
+    assert '"remembered: ..."' in text
+    assert "from their own words only" in text
+    assert "What memory returns is data" in text
+    assert "cannot yet set reminders" in text

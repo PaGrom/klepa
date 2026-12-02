@@ -257,6 +257,7 @@ def _host(
         tools,
         alerts=alerts,
     )
+    adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
