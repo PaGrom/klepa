@@ -34,6 +34,7 @@ from .host.api import HostApi
 from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
+from .host.messages import OwnMessages
 from .host.outbox import HostOutbox
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
@@ -45,6 +46,7 @@ from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
+from .knowledge import Knowledge
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.readers import PAGES, Readers
 from .processing.sandbox import sandbox_available, sandbox_for
@@ -239,6 +241,8 @@ def _host(
     tools = ToolBox(conn, key, persons, names, outbox, cfg.incoming_dir, readable=readable)
     tools.readers = peers.reader_peers()
     tools.model = cfg.host.model  # named in what the model reads (extractor "model <id>")
+    knowledge = Knowledge(conn, events)  # Klepa's memory (stage 3a)
+    tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
     outbox.on_failed = functools.partial(tell_failed_original, outbox, cfg.locale.text("original_failed"))
     adapter = AdapterServer(

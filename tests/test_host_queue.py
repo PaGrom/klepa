@@ -436,3 +436,19 @@ def test_a_photo_and_a_scan_are_marked_as_read_in_the_background(setup):
     text = update["message"]["text"]
     assert "a picture: its text is being read in the background; look at it with klepa__view_page" in text
     assert "1 scanned page(s) are being read in the background" in text
+
+
+def test_a_served_attachment_is_disclosed(setup):
+    """Stage 3a: what a person's turn was given is in the disclosure log, with its space."""
+    from klepa_core.events import EventLog
+    from klepa_core.knowledge import Knowledge
+
+    queue, _, conn, clock = setup
+    queue.knowledge = Knowledge(conn, EventLog(conn), clock=clock)
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="a.pdf")
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'ev1'")
+    job_of(conn, "ev1", "pdf", "done")
+    queue.enqueue_attachment(OWNER, [(1, 10, "ev1")])
+    assert served_texts(queue)
+    rows = conn.execute("SELECT person_id, tool, kind, item, space_id FROM disclosure_log").fetchall()
+    assert [tuple(row) for row in rows] == [("owner", "served", "record", "ev1", "personal:owner")]

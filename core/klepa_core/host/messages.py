@@ -1,0 +1,57 @@
+"""A person's own message as a source of Klepa's memory (stage 3a).
+
+Only what a person wrote or said themselves is their own words: a text message they typed, or their own voice
+message, never forwarded. A file, a forwarded message or another member's message is data, never a source of a
+habit, and a fact from it is a record's fact (the owner, 2026-12-02: behaviour is never learned from documents).
+Message text is read from the inbound journal, as the host queue reads it: core.db keeps none.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+from ..journal import InboundJournal
+
+
+class OwnMessages:
+    def __init__(self, conn: sqlite3.Connection, journal: InboundJournal) -> None:
+        self.conn = conn
+        self.journal = journal
+
+    def text(self, chat_id: int, message_id: int, telegram_id: int) -> str | None:
+        """The person's own words in that message of the chat, or None when it is not theirs to give."""
+        row = self.conn.execute(
+            "SELECT id, kind, source_update_id FROM host_message WHERE chat_id = ? AND message_id = ? "
+            "AND sender_id = ? AND forwarded = 0",
+            (chat_id, message_id, telegram_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["kind"] == "text":
+            if row["source_update_id"] is None:
+                return None
+            update = self.journal.get(int(row["source_update_id"])) or {}
+            text = (update.get("message") or {}).get("text")
+            return text if isinstance(text, str) else None
+        if row["kind"] != "attachment":
+            return None
+        items = self.conn.execute(
+            "SELECT e.id, e.kind, e.tags FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+            "WHERE i.host_message_id = ?",
+            (row["id"],),
+        ).fetchall()
+        if len(items) != 1 or items[0]["kind"] != "voice" or "forwarded" in (items[0]["tags"] or ""):
+            return None
+        pages = self.conn.execute(
+            "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (items[0]["id"],)
+        ).fetchall()
+        return "\n".join(str(page[0]) for page in pages) if pages else None
+
+
+def session_start(conn: sqlite3.Connection, person: str) -> float:
+    """When the person's gateway session began: the last time Core forgot it (#93), else the beginning of time."""
+    row = conn.execute("SELECT value FROM host_setting WHERE key = ?", (f"session_forgotten:{person}",)).fetchone()
+    try:
+        return 0.0 if row is None else float(row[0])
+    except ValueError:
+        return 0.0

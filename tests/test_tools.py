@@ -523,3 +523,20 @@ def test_get_says_a_photos_text_is_being_read_or_that_it_is_a_picture(box):
     doc = box.call("get", signed("get", {"id": "doc"}, call_id="c3"))
     assert doc["text_status"] == "read"
     assert doc["being_read"] == [2]
+
+
+def test_get_and_search_log_what_they_disclose(box):
+    """Stage 3a: every record a tool gives a person's turn is in the disclosure log, with its space."""
+    from klepa_core.knowledge import Knowledge
+
+    box.knowledge = Knowledge(box.conn, EventLog(box.conn), clock=lambda: NOW)
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-doc", "member", "doc.pdf", private=True)
+    read_as(box.conn, "ev-doc", "first page")
+    box.call("search", signed("search", {"query": "insurance"}, call_id="c1"))
+    box.call("get", signed("get", {"id": "ev-doc"}, call_id="c2"))
+    rows = box.conn.execute("SELECT person_id, run_id, tool, item, space_id FROM disclosure_log ORDER BY id")
+    assert [tuple(row) for row in rows] == [
+        ("member", "run-1", "search", "ev-doc", "personal:member"),
+        ("member", "run-1", "get", "ev-doc", "personal:member"),
+    ]

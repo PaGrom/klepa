@@ -23,6 +23,7 @@ from ..config import Member
 from ..db import transaction
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
+from ..knowledge import Knowledge
 from ..processing.jobs import KINDS, job_kind
 from .peers import Peers
 from .served import (
@@ -93,6 +94,7 @@ class HostQueue:
         # digest a short text could be guessed from. After a restart a turn takes its chat's oldest message.
         # An attachment's mark may change before a repeat, so each serving's digest is kept.
         self.digests: dict[int, list[tuple[str, int]]] = {}
+        self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
 
     def wake(self) -> None:
         """Something may have become servable: a waiting getUpdates looks again."""
@@ -445,6 +447,20 @@ class HostQueue:
             if member is None:
                 return None
             name, text = member.name, self._attachment_text(row)
+            if self.knowledge is not None:
+                for item in self.conn.execute(
+                    "SELECT e.id, e.space_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+                    "WHERE i.host_message_id = ? ORDER BY i.position",
+                    (row["id"],),
+                ):
+                    self.knowledge.disclose(
+                        person=member.person_id,
+                        run_id=None,
+                        tool="served",
+                        kind="record",
+                        item=str(item[0]),
+                        space=str(item[1]),
+                    )
         else:
             update = self.journal.get(int(row["source_update_id"])) or {}
             original = (update.get("message") or {}).get("text")

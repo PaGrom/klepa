@@ -31,6 +31,8 @@ from .served import clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
+    from ..knowledge import Knowledge
+    from .messages import OwnMessages
     from .pictures import Pictures
 
 TOOL_DOMAIN = b"klepa-tool-call-v1"
@@ -187,6 +189,8 @@ class ToolBox:
         self.pictures: Pictures | None = None  # pages shown as pictures (stage 2c-2): None where Core draws none
         self.readers: Mapping[int, str] = {}  # reader peer -> space (stage 2c-2): the senders of background readings
         self.model = "model"  # the gateway's model, named in what it reads (extractor "model <id>")
+        self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
+        self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -294,7 +298,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     rows = {
         row["id"]: row
         for row in box.conn.execute(
-            f"SELECT id, kind, original_name, caption, received_at, authenticated_subject FROM evidence "
+            f"SELECT id, kind, original_name, caption, received_at, authenticated_subject, space_id FROM evidence "
             f"WHERE id IN ({','.join('?' * len(ids))})",
             ids,
         )
@@ -317,7 +321,16 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
         found.append(result)
+        _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     return {"results": found}
+
+
+def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
+    """What a person's turn was given, for the session's flags (stage 3a); a background reading is no person's."""
+    if box.knowledge is not None and caller.reading is None:
+        box.knowledge.disclose(
+            person=caller.person_id, run_id=caller.run_id, tool=tool, kind=kind, item=item, space=space
+        )
 
 
 def _version(box: ToolBox, record_id: str) -> int | None:
@@ -333,7 +346,7 @@ def _clean(text: str | None) -> str | None:
 _SENDABLE = ("stored", "processing", "processed", "failed")  # failed: its text, never its file
 
 
-def _record(box: ToolBox, caller: Caller, record_id: str) -> sqlite3.Row:
+def _record(box: ToolBox, caller: Caller, record_id: str, tool: str | None = None) -> sqlite3.Row:
     marks = ",".join("?" * len(caller.spaces))
     row: sqlite3.Row | None = box.conn.execute(
         f"SELECT * FROM evidence WHERE id=? AND space_id IN ({marks}) AND state IN ({','.join('?' * len(_READABLE))})",
@@ -341,6 +354,8 @@ def _record(box: ToolBox, caller: Caller, record_id: str) -> sqlite3.Row:
     ).fetchone()
     if row is None:
         raise ToolRefused("no such record")  # whether it exists in a space the person may not see is not told
+    if tool is not None:
+        _disclose(box, caller, tool, "record", record_id, str(row["space_id"]))
     return row
 
 
@@ -373,7 +388,7 @@ def _unread_pages(box: ToolBox, evidence_id: str) -> list[int]:
 
 
 def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-    row = _record(box, caller, params["id"])
+    row = _record(box, caller, params["id"], "get")
     record: dict[str, Any] = {
         "id": row["id"],
         "kind": row["kind"],
@@ -428,7 +443,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-    row = _record(box, caller, params["id"])
+    row = _record(box, caller, params["id"], "send_original")
     if row["state"] not in _SENDABLE or not row["incoming_path"] or box.outbox is None or box.incoming_dir is None:
         raise ToolRefused("this record has no file to send")
     # The name and the type came from the sender's device: a control character in either would stop the upload.
@@ -484,7 +499,7 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
     if pictures is None:
         raise ToolRefused("pictures are not shown here")
     page, size = params.get("page", 1), params.get("size", "large")
-    row = _record(box, caller, params["id"])
+    row = _record(box, caller, params["id"], "view_page")
     kind = _job_kind(row)
     if kind not in ("image", "pdf"):
         raise ToolRefused("this record has no pages to show")

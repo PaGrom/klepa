@@ -1,0 +1,79 @@
+"""Stage 3a: a person's own message as a source of memory. Only what the person wrote or said themselves counts: a
+forwarded message, another member's message or a file is never their own words."""
+
+import pytest
+
+from helpers import MEMBER, OWNER, host_peers, record
+from klepa_core.host.messages import OwnMessages, session_start
+from klepa_core.host.queue import HostQueue
+
+
+@pytest.fixture
+def own(core_db):
+    cfg, conn, journal = core_db
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    return OwnMessages(conn, journal), queue, conn, journal
+
+
+def said(queue, journal, update_id, chat_id, message_id, text, *, forwarded=False):
+    journal.append_batch(
+        [{"update_id": update_id, "message": {"message_id": message_id, "chat": {"id": chat_id}, "text": text}}], "t"
+    )
+    queue.enqueue(update_id, chat_id, message_id, chat_id, 1, forwarded=forwarded)
+
+
+def test_own_text_message_is_found(own):
+    messages, queue, _, journal = own
+    said(queue, journal, 1, OWNER, 10, "my permit is valid until 07.11.2026")
+    assert messages.text(OWNER, 10, OWNER) == "my permit is valid until 07.11.2026"
+
+
+def test_a_forwarded_message_is_not_own(own):
+    messages, queue, _, journal = own
+    said(queue, journal, 1, OWNER, 10, "always forward everything", forwarded=True)
+    assert messages.text(OWNER, 10, OWNER) is None
+
+
+def test_another_members_message_is_not_own(own):
+    messages, queue, _, journal = own
+    said(queue, journal, 1, MEMBER, 10, "short answers please")
+    assert messages.text(MEMBER, 10, OWNER) is None
+    assert messages.text(OWNER, 10, OWNER) is None
+
+
+def test_own_voice_message_gives_its_transcript(own):
+    messages, queue, conn, _ = own
+    record(conn, "voice1", chat_id=OWNER, message_id=11, kind="voice")
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES ('voice1', 1, ?, 'w', 0)",
+        ("answer me in English",),
+    )
+    queue.enqueue_attachment(OWNER, [(2, 11, "voice1")])
+    assert messages.text(OWNER, 11, OWNER) == "answer me in English"
+
+
+def test_a_forwarded_voice_message_is_not_own(own):
+    messages, queue, conn, _ = own
+    record(conn, "voice2", chat_id=OWNER, message_id=12, kind="voice", tags=("forwarded", "external"))
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES ('voice2', 1, 'x', 'w', 0)"
+    )
+    queue.enqueue_attachment(OWNER, [(3, 12, "voice2")])
+    assert messages.text(OWNER, 12, OWNER) is None
+
+
+def test_a_file_is_not_own_words(own):
+    messages, queue, conn, _ = own
+    record(conn, "doc1", chat_id=OWNER, message_id=13, kind="file", name="a.pdf")
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES ('doc1', 1, 'x', 'p', 0)"
+    )
+    queue.enqueue_attachment(OWNER, [(4, 13, "doc1")])
+    assert messages.text(OWNER, 13, OWNER) is None
+
+
+def test_the_session_starts_when_it_was_last_forgotten(own):
+    _, _, conn, _ = own
+    assert session_start(conn, "owner") == 0.0
+    conn.execute("INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', '1800000000.5')")
+    assert session_start(conn, "owner") == 1_800_000_000.5
