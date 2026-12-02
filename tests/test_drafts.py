@@ -36,8 +36,9 @@ def asks(revision):
         "sends the person the PDF after your answer. In your answer say which photos you left out, if any, and if what "
         "the pages show says a page is missing (a gap in the page numbers, a text that breaks off), say which, so the "
         "person can send it. If the pages show people, places or things, and the person's words do not ask for a "
-        f"document, pass not_a_document with revision {revision} instead, and no PDF is made; when unsure, make the "
-        f"PDF; {NEVER}⟧"
+        f"document, pass not_a_document with revision {revision} instead, and no PDF is made: then say nothing about a "
+        "document or a PDF in your answer, as the person asks for one when they want it (the owner, 2026-12-02); when "
+        f"unsure, make the PDF; {NEVER}⟧"
     )
 
 
@@ -982,7 +983,8 @@ async def test_photos_the_model_finds_no_document_get_no_pdf(d):
     assert result == {
         "draft": draft,
         "not_a_document": True,
-        "note": "make_pdf with the draft and an order opens it again",
+        "note": "say nothing about a document or a PDF to the person; make_pdf with the draft and an order opens it "
+        "again",
     }
     d.queue.mark_answered(OWNER, prefer=message)
     d.clock.advance(HOLD_SECONDS + 1)
