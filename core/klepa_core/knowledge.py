@@ -17,6 +17,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
 from typing import Any, Literal
 
 from .db import transaction
@@ -92,8 +93,13 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
     """The quote holds the value: each of its numbers (a date's day and year), or the words of a value without any."""
     date = _ISO_DATE.fullmatch(value.strip()) if kind == "date" else None
     if date is not None:
-        year, _, day = date.groups()
-        return {year.lstrip("0"), day.lstrip("0")} <= _numbers(quote)
+        year, month, day = (part.lstrip("0") for part in date.groups())
+        held = _numbers(quote)
+        if not {year, day} <= held:
+            return False
+        # a month in numbers must be the value's (the final review's M1); one written in words is not checked
+        months = {number for number in held - {year, day} if 1 <= int(number) <= 12}
+        return not months or month in months or (month == day and day in held)
     numbers = _numbers(value)
     if numbers:
         return numbers <= _numbers(quote)
@@ -101,10 +107,18 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
 
 
 class Knowledge:
-    def __init__(self, conn: sqlite3.Connection, events: EventLog, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        events: EventLog,
+        *,
+        clock: Callable[[], float] = time.time,
+        zone: tzinfo = UTC,
+    ) -> None:
         self.conn = conn
         self.events = events
         self.clock = clock
+        self.zone = zone  # the family's: `since` is a date there (the final review's M8)
 
     # ---- facts ------------------------------------------------------------------------------------------------------
     def remember(
@@ -299,15 +313,17 @@ class Knowledge:
         items = [self._fact_item(row) for row in rows[:limit]]
         if person is not None:
             items += [self._habit_item(row) for row in self.habits(person)]
-        return items
+        return [item | {"since": self._date(item["since"])} for item in items]
+
+    def _date(self, at: float) -> str:
+        return datetime.fromtimestamp(at, self.zone).date().isoformat()
 
     def facts_matching(self, spaces: Sequence[str], stems: Sequence[str], limit: int) -> list[dict[str, Any]]:
         wanted = [normalize(stem) for stem in stems if stem.strip()]
         if not wanted:
             return []
-        return [self._fact_item(row) for row in self._current(spaces) if self._matches(row, wanted, prefix=True)][
-            :limit
-        ]
+        found = [self._fact_item(row) for row in self._current(spaces) if self._matches(row, wanted, prefix=True)]
+        return [item | {"since": self._date(item["since"])} for item in found[:limit]]
 
     def _current(self, spaces: Sequence[str]) -> list[sqlite3.Row]:
         marks = ", ".join("?" * len(spaces))
@@ -369,32 +385,64 @@ class Knowledge:
     def restore(self, spaces: Sequence[str], person: str, item: str) -> None:
         self._set_hidden(spaces, person, item, hidden=False)
 
-    def _set_hidden(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
+    def forget_many(self, spaces: Sequence[str], person: str, items: Sequence[str]) -> None:
+        """Hide each item inside the caller's transaction (the final review's M3); one gone or hidden since is
+        skipped."""
+        for item in items:
+            try:
+                self._hide(spaces, person, item, hidden=True)
+            except Refused:
+                continue
+
+    def exists(self, spaces: Sequence[str], person: str, item: str) -> bool:
+        """The item names a current fact in these spaces or one of the person's habits: something to forget."""
         kind, _, ident = item.partition(":")
+        if kind == "fact":
+            return self._fact_row(spaces, ident) is not None
+        if kind == "habit" and ident.isdigit():
+            row = self.conn.execute(
+                "SELECT 1 FROM habit WHERE id = ? AND person_id = ? AND superseded_by IS NULL", (int(ident), person)
+            ).fetchone()
+            return row is not None
+        return False
+
+    def _set_hidden(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
         with transaction(self.conn):
-            if kind == "fact":
-                marks = ", ".join("?" * len(spaces))
-                row = self.conn.execute(
-                    f"SELECT id, status, source_kind FROM fact WHERE key = ? AND superseded_by IS NULL "
-                    f"AND space_id IN ({marks})",
-                    (ident, *spaces),
+            self._hide(spaces, person, item, hidden=hidden)
+
+    def _fact_row(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
+        marks = ", ".join("?" * len(spaces))
+        row: sqlite3.Row | None = self.conn.execute(
+            f"SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL AND space_id IN ({marks})", (key, *spaces)
+        ).fetchone()
+        return row
+
+    def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
+        kind, _, ident = item.partition(":")
+        if kind == "fact":
+            row = self._fact_row(spaces, ident)
+            if row is None:
+                raise Refused("no such fact")
+            if not hidden and row["field_kind"] is not None and row["conflict_with"] is None:
+                newer = self.conn.execute(  # the final review's M6: never two current values of one field
+                    "SELECT 1 FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
+                    "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
+                    (row["entity_id"], row["field_kind"], row["space_id"], ident),
                 ).fetchone()
-                if row is None:
-                    raise Refused("no such fact")
-                restored = "confirmed" if row["source_kind"] == "message" else "extracted"
-                self.conn.execute(
-                    "UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"])
-                )
-            elif kind == "habit" and ident.isdigit():
-                changed = self.conn.execute(
-                    "UPDATE habit SET status = ? WHERE id = ? AND person_id = ? AND superseded_by IS NULL",
-                    ("hidden" if hidden else "active", int(ident), person),
-                ).rowcount
-                if changed != 1:
-                    raise Refused("no such habit of this person")
-            else:
-                raise Refused("name a fact or a habit by its id")
-            self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
+                if newer is not None:
+                    raise Refused("another value is current now")
+            restored = "confirmed" if row["source_kind"] == "message" else "extracted"
+            self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
+        elif kind == "habit" and ident.isdigit():
+            changed = self.conn.execute(
+                "UPDATE habit SET status = ? WHERE id = ? AND person_id = ? AND superseded_by IS NULL",
+                ("hidden" if hidden else "active", int(ident), person),
+            ).rowcount
+            if changed != 1:
+                raise Refused("no such habit of this person")
+        else:
+            raise Refused("name a fact or a habit by its id")
+        self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
 
     # ---- habits -----------------------------------------------------------------------------------------------------
     def learn_habit(self, *, person: str, kind: str, value: str, quote: str, source: MessageSource) -> int:

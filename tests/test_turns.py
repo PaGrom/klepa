@@ -294,3 +294,24 @@ def test_a_message_served_again_with_another_text_is_known_by_either(setup):
     newer = int(queue.conn.execute("SELECT MAX(id) FROM host_message").fetchone()[0])
     queue._keep_digest(newer, {"text": "as served again"})
     assert start(turns, "run-1", text=prompt_of(text)).host_message_id == newer
+
+
+def test_a_forget_question_goes_with_its_run(core_db):
+    """The final review's M3: what a turn asked to forget is kept no longer than the turn itself."""
+    from klepa_core.host.turns import KEEP_RUNS_SECONDS
+
+    cfg, conn, journal = core_db
+    clock = Clock()
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER), clock=clock)
+    registry = TurnRegistry(conn, queue, clock=clock)
+    registry.prompt_built("run-old", "boot", None, None)
+    conn.execute(
+        "INSERT INTO pending_forget(run_id, person_id, chat_id, item) VALUES ('run-old', 'owner', 1, 'fact:a')"
+    )
+    conn.execute(
+        "INSERT INTO pending_forget(run_id, person_id, chat_id, item) VALUES ('run-new', 'owner', 1, 'fact:b')"
+    )
+    clock.advance(KEEP_RUNS_SECONDS + 1)
+    registry.prompt_built("run-new", "boot", None, None)
+    TurnRegistry(conn, queue, clock=clock)
+    assert [row[0] for row in conn.execute("SELECT run_id FROM pending_forget")] == ["run-new"]
