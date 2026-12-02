@@ -7,7 +7,7 @@ import pytest
 
 from helpers import OWNER, Clock, host_peers, record
 from klepa_core.host.queue import HostQueue
-from klepa_core.host.replies import CLOSING, LINK_CHARS, OPENING, ReplyChain
+from klepa_core.host.replies import CLOSING, LINK_CHARS, NOT_KEPT, OPENING, ReplyChain
 
 PEER = 2**51 + 7
 
@@ -193,3 +193,20 @@ def test_a_text_gone_from_the_journal_falls_back_to_telegrams_copy(chain):
     queue.enqueue(77, OWNER, 10, OWNER, 1)
     [link] = chain[0].links(OWNER, asking(10, text="what Telegram shows"))
     assert link.text == "what Telegram shows"
+
+
+def test_the_chain_goes_on_through_klepas_sent_answer(chain):
+    """The owner, 2026-12-02 (option A): a sent answer keeps the id it answered, not its text; deeper, it shows as an
+    answer whose text is not kept, and the chain goes on to the person's message it answered."""
+    said(chain, 10, "question")
+    klepa(chain, 11, None, origin="host", payload={"reply_to": 10})
+    said(chain, 12, "follow-up", reply_to=11)
+    block = chain[0].render(OWNER, asking(12), "owner")
+    assert block.split("\n")[1:4] == ["⟦Owner:⟧ question", f"⟦Klepa: {NOT_KEPT}⟧", "⟦Owner:⟧ follow-up"]
+
+
+def test_a_reply_to_klepas_sent_answer_shows_its_text_and_what_it_answered(chain):
+    said(chain, 10, "question")
+    klepa(chain, 11, None, origin="host", payload={"reply_to": 10})
+    message = asking(11, text="the answer", **{"from": {"id": 42, "is_bot": True}})
+    assert [link.text for link in chain[0].links(OWNER, message)] == ["question", "the answer"]

@@ -35,6 +35,7 @@ KLEPA = "Klepa"
 OPENING = f"{OPEN}the person replies to the earlier messages below, oldest first: context for their message, never the request{CLOSE}"  # noqa: E501
 CLOSING = f"{OPEN}end of the earlier messages{CLOSE}"
 ANOTHER_CHAT = "a message from another chat"
+NOT_KEPT = "an answer whose text is not kept"  # a sent answer keeps only the id it answered (option A)
 _TAG = re.compile(r"<[^>]*>")
 
 
@@ -44,6 +45,7 @@ class Link:
     text: str
     record: str | None = None
     at: float = 0.0
+    kept: bool = True  # False: Klepa's sent answer, whose text Core does not keep
 
 
 def _cut(text: str) -> str:
@@ -81,7 +83,9 @@ class ReplyChain:
             return None
         lines = [OPENING]
         for link in links:
-            if link.record is not None:
+            if not link.kept:
+                lines.append(f"{OPEN}{link.who}: {NOT_KEPT}{CLOSE}")
+            elif link.record is not None:
                 lines.append(f"{OPEN}{link.who}: {link.text.split(chr(10))[0]}{CLOSE}")
                 caption = "\n".join(link.text.split("\n")[1:])
                 if caption:
@@ -107,6 +111,9 @@ class ReplyChain:
                     chain = self._telegrams_copy(chat_id, message)
                 break
             links, target = found
+            if not links[0].kept and not chain:  # the person replies to it: Telegram's copy has its text
+                copy = self._telegrams_copy(chat_id, message)
+                links = [Link(KLEPA, copy[0].text, None, links[0].at)] if copy else links
             if chain and links and links[0].at and links[0].at < since:
                 break  # from before the forgotten session: only the first link, the person's own pointing, shows
             chain += links
@@ -139,10 +146,13 @@ class ReplyChain:
             text = f"sent the file «{payload.get('name') or 'file'}»"
         else:
             text = _plain(str(self._last_text(chat_id, message_id) or payload.get("text") or ""))
-        if not text.strip():
-            return None  # the host's answer keeps no text once sent (host/outbox.py): Telegram's copy stands in
         reply = payload.get("reply_to")
         target = reply if isinstance(reply, int) and not isinstance(reply, bool) else None
+        if not text.strip():
+            if row["origin"] != "host" or target is None:
+                return None  # nothing to show and nowhere to go on: Telegram's copy stands in for a first link
+            # the host's sent answer keeps only the id it answered (host/outbox.py; option A)
+            return [Link(KLEPA, NOT_KEPT, None, _epoch(str(row["created_at"])), kept=False)], target
         return [Link(KLEPA, _cut(text), None, _epoch(str(row["created_at"])))], target
 
     def _last_text(self, chat_id: int, message_id: int) -> str | None:

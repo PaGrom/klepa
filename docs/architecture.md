@@ -449,6 +449,9 @@ flowchart LR
     KL & FL & TL --> N[the link's own reply target: the next link]
 ```
 
+- **Klepa's answers:** a sent answer keeps no text.
+  - When the person replies to it directly, its text comes from Telegram's own copy.
+  - Deeper in the chain it shows as an answer whose text is not kept, and the chain goes on to the message it answered.
 - **Limits:**
   - at most five links;
   - each text at most 300 characters, cleaned so it cannot forge a mark;
@@ -464,7 +467,7 @@ flowchart LR
 - **Release.** A worker sends the messages one chat at a time, in order, once the gateway has passed the start gate and while the adapter's heartbeat is at most 15 seconds old.
 - **Drop.** A message that has not gone out within ten minutes is dropped with the rest of its chat's queue, and the person gets Core's apology. So does a message Telegram refuses, and the owner gets an alert.
 - **No links.** The host's HTML is rewritten from an allow-list. Formatting survives, links do not: an anchor becomes its text and its address in a code span, and bare web addresses go into code spans too, so no web address from the host is clickable and a hidden one is always shown. What Telegram would link by itself goes into code spans as well: e-mail addresses, @mentions and names with a top-level part, in any alphabet and also before the full stop that ends a sentence; a file name such as `scan.pdf` too. An address that came in the person's own message stays inactive as well. **No record ids.** A record's id is for Core's tools; the model copies them from Core's marks, so the host's text loses every one (found in the live run of 2b-2).
-- **No text kept.** A finished send keeps no text, and a snapshot never holds one that waits.
+- **No text kept.** A finished send keeps no text, and a snapshot never holds one that waits. It keeps only the Telegram id of the message it answered, so the reply chain can go on through it (the owner, 2026-12-02: option A).
 
 **The adapter link** (`host/adapter.py`, `host/turns.py`). The adapter plugin talks to Core over a Unix socket, 0600 in a 0700 directory:
 - every message is HMAC-SHA256 signed over its exact bytes with `keys/adapter.key` and carries `(boot_id, seq)`. Core's answers are signed too. A message without the right signature changes nothing;
