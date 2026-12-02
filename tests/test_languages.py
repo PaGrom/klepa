@@ -209,3 +209,50 @@ def test_a_date_in_russian_words_is_backed_by_its_day_and_year(core_db):
         external=True,
     )
     assert done.status == "remembered"
+
+
+def test_serbian_cyrillic_becomes_gajs_latin():
+    """Item 53.5 of #53: Serbian is written in both scripts, letter for letter."""
+    from klepa_core.search import latin
+
+    assert latin("љубав њива џеп ђак ћерка чај шума жаба") == "ljubav njiva džep djak ćerka čaj šuma žaba"
+    assert latin("Паркинг сервис Београд") == "Parking servis Beograd"
+    assert latin("щука, явка, юла, съезд, Громов") == "ščuka, javka, jula, sezd, Gromov"
+    assert latin("parking 2026") == "parking 2026"
+
+
+@pytest.mark.parametrize(
+    ("written", "stem"),
+    [
+        ("Паркинг сервис, уплатом до 03.12.2026", "parking"),
+        ("Parking servis, uplatom do 03.12.2026", "паркинг"),
+        ("Решење о боравку", "resenje"),
+        ("Rešenje o boravku", "решење"),
+        ("Громов Павел", "gromov"),
+    ],
+)
+def test_cyrillic_and_latin_find_each_other(core_db, written, stem):
+    conn = core_db[1]
+    _record(conn, "ev-page", pages=(written,))
+    _record(conn, "ev-caption", name="scan.pdf", caption=written)
+    found = {hit.evidence_id for hit in find(conn, ("shared",), ("processed",), [stem], 10)}
+    assert found == {"ev-page", "ev-caption"}
+
+
+def test_the_texts_own_script_ranks_first(core_db):
+    conn = core_db[1]
+    _record(conn, "ev-cyrillic", pages=("Паркинг сервис",))
+    _record(conn, "ev-latin", pages=("Parking servis",))
+    hits = find(conn, ("shared",), ("processed",), ["parking"], 10)
+    assert [hit.evidence_id for hit in hits] == ["ev-latin", "ev-cyrillic"]
+    assert hits[1].snippet  # the body's own words, in its own script
+
+
+def test_a_reindexed_page_is_found_in_latin(core_db):
+    """Item 53.5 of #53: the model's reading of a page gets its Latin copy too."""
+    from klepa_core.search import reindex_page
+
+    conn = core_db[1]
+    _record(conn, "ev1")
+    reindex_page(conn, "ev1", 1, "Паркинг сервис")
+    assert [hit.evidence_id for hit in find(conn, ("shared",), ("processed",), ["parking"], 10)] == ["ev1"]

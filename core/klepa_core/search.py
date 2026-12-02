@@ -18,11 +18,43 @@ SNIPPET_TOKENS = 16
 # yo and Yo as ye and Ye; d and D with stroke as dj and Dj
 FOLDED = (("\u0451", "\u0435"), ("\u0401", "\u0415"), ("\u0111", "dj"), ("\u0110", "Dj"))
 _FOLD = str.maketrans(dict(FOLDED))
-_BM25 = "bm25(evidence_fts, 1.0, 2.0, 2.0)"  # a name or a caption weighs twice a page
+_BM25 = "bm25(evidence_fts, 1.0, 2.0, 2.0, 0.5)"  # a name or a caption weighs twice a page, the Latin copy half
+# Cyrillic in Latin letters (item 53.5 of #53): Serbian by Gaj's alphabet, letter for letter, the rest by the common
+# forms; the tokenizer removes the marks (s with caron as s), so either script finds the other. Lower case only here:
+# a capital takes its letter's form with the first letter capital.
+_LATIN_LOWER = {
+    "\u0430": "a", "\u0431": "b", "\u0432": "v", "\u0433": "g", "\u0434": "d", "\u0435": "e", "\u0436": "\u017e",
+    "\u0437": "z", "\u0438": "i", "\u0439": "j", "\u043a": "k", "\u043b": "l", "\u043c": "m", "\u043d": "n",
+    "\u043e": "o", "\u043f": "p", "\u0440": "r", "\u0441": "s", "\u0442": "t", "\u0443": "u", "\u0444": "f",
+    "\u0445": "h", "\u0446": "c", "\u0447": "\u010d", "\u0448": "\u0161", "\u0449": "\u0161\u010d", "\u044a": "",
+    "\u044b": "y", "\u044c": "", "\u044d": "e", "\u044e": "ju", "\u044f": "ja", "\u0451": "e", "\u0452": "dj",
+    "\u0454": "je", "\u0456": "i", "\u0457": "ji", "\u0458": "j", "\u0459": "lj", "\u045a": "nj", "\u045b": "\u0107",
+    "\u045f": "d\u017e", "\u0491": "g",
+}  # fmt: skip
+_LATIN = (
+    {ord(letter): plain for letter, plain in _LATIN_LOWER.items()}
+    | {ord(letter.upper()): plain[:1].upper() + plain[1:] for letter, plain in _LATIN_LOWER.items() if plain}
+    | {ord(letter.upper()): "" for letter, plain in _LATIN_LOWER.items() if not plain}
+)
 
 
 def fold(text: str) -> str:
     return text.translate(_FOLD)
+
+
+def has_cyrillic(text: str) -> bool:
+    return any("\u0400" <= char <= "\u04ff" for char in text)
+
+
+def latin(text: str) -> str:
+    """The text in Latin letters: Cyrillic transliterated, everything else as it is."""
+    return text.translate(_LATIN)
+
+
+def latin_copy(*texts: str) -> str:
+    """A row's Latin copy for the index: empty when it has no Cyrillic, so only Cyrillic texts are kept twice."""
+    joined = " ".join(text for text in texts if text)
+    return latin(joined) if has_cyrillic(joined) else ""
 
 
 def fold_sql(expression: str) -> str:
@@ -33,9 +65,10 @@ def fold_sql(expression: str) -> str:
 
 
 def index_names(conn: sqlite3.Connection, evidence_id: str, name: str | None, caption: str | None) -> None:
+    name, caption = fold(name or ""), fold(caption or "")
     conn.execute(
-        "INSERT INTO evidence_fts(body, name, caption, evidence_id, page) VALUES ('', ?, ?, ?, 0)",
-        (fold(name or ""), fold(caption or ""), evidence_id),
+        "INSERT INTO evidence_fts(body, name, caption, latin, evidence_id, page) VALUES ('', ?, ?, ?, ?, 0)",
+        (name, caption, latin_copy(name, caption), evidence_id),
     )
 
 
@@ -44,17 +77,25 @@ def reindex_page(conn: sqlite3.Connection, evidence_id: str, page: int, text: st
     conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ? AND page = ?", (evidence_id, page))
     if text:
         conn.execute(
-            "INSERT INTO evidence_fts(body, name, caption, evidence_id, page) VALUES (?, '', '', ?, ?)",
-            (fold(text), evidence_id, page),
+            "INSERT INTO evidence_fts(body, name, caption, latin, evidence_id, page) VALUES (?, '', '', ?, ?, ?)",
+            (fold(text), latin_copy(fold(text)), evidence_id, page),
         )
 
 
 def index_pages(conn: sqlite3.Connection, evidence_id: str, texts: Sequence[str]) -> None:
     """Pages 1 and on; a page without text has no row."""
     conn.executemany(
-        "INSERT INTO evidence_fts(body, name, caption, evidence_id, page) VALUES (?, '', '', ?, ?)",
-        [(fold(text), evidence_id, number) for number, text in enumerate(texts, 1) if text],
+        "INSERT INTO evidence_fts(body, name, caption, latin, evidence_id, page) VALUES (?, '', '', ?, ?, ?)",
+        [(fold(text), latin_copy(fold(text)), evidence_id, number) for number, text in enumerate(texts, 1) if text],
     )
+
+
+def _query(stems: Sequence[str]) -> str:
+    """The stems in the record's own columns, or in Latin letters in its Latin copy (item 53.5 of #53)."""
+    own = " OR ".join(f'"{fold(stem)}"*' for stem in stems)
+    copy = " OR ".join(f'"{latin(fold(stem))}"*' for stem in stems)
+    # a Cyrillic stem in Latin letters meets a Latin text in its own columns; a Latin one meets a Cyrillic text's copy
+    return f"{{body name caption}} : ({own} OR {copy}) OR latin : ({copy})"
 
 
 @dataclass(frozen=True)
@@ -71,7 +112,7 @@ def find(
     name or caption weighing twice a page), each once, at its best page of text when one matches (finding M5). The
     space filter is in the query itself, before the ranking (spec 5.6). A stem is letters and digits only, so it can
     be quoted as it is."""
-    query = " OR ".join(f'"{fold(stem)}"*' for stem in stems)
+    query = _query(stems)
     rows = conn.execute(
         "SELECT f.evidence_id, f.page FROM evidence_fts f JOIN evidence e ON e.id = f.evidence_id "
         f"WHERE evidence_fts MATCH ? AND e.space_id IN ({','.join('?' * len(spaces))}) "
