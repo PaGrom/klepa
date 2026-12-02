@@ -469,12 +469,26 @@ def _attachments(
     return attachments
 
 
-def _daily_jobs(cfg: Config, backups: Backups, service_bot: ServiceBot | None) -> list[DailyJob]:
+def _daily_jobs(
+    cfg: Config,
+    backups: Backups,
+    service_bot: ServiceBot | None,
+    host: HostParts | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> list[DailyJob]:
     jobs: list[DailyJob] = []
     if cfg.snapshot_at is not None:
         jobs.append(DailyJob("snapshot", cfg.snapshot_at, backups.daily))
     if cfg.daily_line_at is not None and service_bot is not None:
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
+    if host is not None and host.reader is not None and conn is not None:  # Core's own gateway (#93)
+        members = {}
+        for member in cfg.members:
+            peer = host.queue.peers.host_id(member.telegram_id)
+            if peer is not None:
+                members[member.person_id] = (member.telegram_id, session_key(peer))
+        pruner = sessions.SessionPruner(conn, members, _forget(cfg))
+        jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     return jobs
 
 
@@ -559,7 +573,7 @@ async def run_service(
                     jobs=None if processing is None else processing.jobs,
                     attachments=attachments,
                 )
-                scheduler = Scheduler(conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot), events)
+                scheduler = Scheduler(conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn), events)
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),
