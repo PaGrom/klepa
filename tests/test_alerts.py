@@ -71,7 +71,7 @@ def test_documents_problem_names_the_permission_when_macos_denies_access(setup):
     denied, missing = (text for _, text in queued(conn))
     assert "Full Disk Access" in denied
     assert "python" in denied.lower()
-    assert missing.startswith("⚠️ The documents folder is not available (FileNotFoundError)")
+    assert missing.startswith("⚠️ The documents folder is not available (FileNotFoundError: ENOENT)")
 
 
 def test_a_documents_problem_is_reported_only_once_it_has_lasted_the_grace_period(setup):
@@ -102,7 +102,7 @@ def test_a_folder_that_does_not_answer_points_at_a_waiting_macos_prompt(setup):
     # The live run: macOS waited 13 hours for an answer, and the alert gave no hint.
     assert alerts.documents_failed("DocumentsTimeout", errno.ETIMEDOUT)
     (text,) = (text for _, text in queued(conn))
-    assert text.startswith("⚠️ The documents folder does not answer (DocumentsTimeout)")
+    assert text.startswith("⚠️ The documents folder does not answer (DocumentsTimeout: ETIMEDOUT)")
     assert "prompt" in text
     assert "python" in text.lower()
 
@@ -118,3 +118,28 @@ def test_every_alert_class_has_a_text_in_every_language():
         for name in DEFAULT_LIMITS:
             fields = dict.fromkeys(SERVICE_FIELDS[f"alert_{name}"], "x")
             assert locale.service_text(f"alert_{name}", **fields)
+
+
+def test_a_blip_long_after_a_stale_failure_waits_its_own_grace_period(setup):
+    """Stage 1b's deferred minor: a failure nothing followed (no copy succeeded, none was tried) must not make a new
+    blip days later alert at once."""
+    cfg, conn, events, outbox, now = setup
+    bind(conn)
+    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=300)
+    assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False
+    now[0] += 3 * 24 * 3600  # nothing to copy since: no success, no failure
+    assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False  # a new problem, a new clock
+    assert queued(conn) == []
+    now[0] += 200
+    assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False
+    now[0] += 101
+    assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is True
+
+
+def test_an_alert_names_the_errno_not_only_the_class(setup):
+    """Stage 1b's deferred minor: a full disk read "(OSError)"."""
+    cfg, conn, events, outbox, now = setup
+    bind(conn)
+    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=0)
+    assert alerts.documents_failed("OSError", errno.ENOSPC) is True
+    assert "(OSError: ENOSPC)" in queued(conn)[0][1]

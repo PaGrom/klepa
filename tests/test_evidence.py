@@ -294,3 +294,26 @@ async def test_a_record_made_from_an_album_moves_with_it_until_it_is_copied_and_
     assert store.album_copied_count(111111, "a") == 3  # the two photos and the document made of one
     store.move_album(111111, "a", "personal:owner")
     assert store.conn.execute("SELECT space_id FROM evidence WHERE id=?", (made["id"],)).fetchone()[0] == "shared"
+
+
+async def test_a_pass_stops_at_the_first_documents_error(store):
+    """Stage 1b's deferred minor: with the folder gone, a pass must not read and hash every pending original again
+    before each one fails the same way."""
+    for message_id in (7, 8, 9):
+        await store.ingest(incoming(message_id=message_id, data=b"%PDF " + bytes([message_id])))
+    calls = []
+    real = store.documents.call
+
+    async def counted(function, *args, **kwargs):
+        calls.append(function)
+        return await real(function, *args, **kwargs)
+
+    store.documents.call = counted
+    store.documents_dir.chmod(0o500)
+    try:
+        assert await store.copy_pending() == 0
+    finally:
+        store.documents_dir.chmod(0o700)
+    assert len(calls) == 1
+    assert store.last_copy_error is not None
+    assert await store.copy_pending() == 3

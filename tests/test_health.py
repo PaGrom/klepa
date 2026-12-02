@@ -36,7 +36,7 @@ def test_probe_reports_a_denied_folder(tmp_path):
         probe = probe_documents(folder)
     finally:
         folder.chmod(0o700)
-    assert (probe.ok, probe.error, probe.denied) == (False, "PermissionError", True)
+    assert (probe.ok, probe.error, probe.label) == (False, "PermissionError", "PermissionError: EACCES")
 
 
 def test_overlapping_probes_do_not_collide(tmp_path, monkeypatch):
@@ -111,7 +111,7 @@ def test_line_reports_intake_snapshot_and_problems(health_check):
     text, ok = checker.line(Probe(False, "PermissionError", errno.EACCES))
     assert not ok
     assert text.startswith("⚠️ Needs attention")
-    assert "unavailable (PermissionError)" in text
+    assert "unavailable (PermissionError: EACCES)" in text
     now[0] += 3 * 24 * 3600  # the snapshot is three days old
     assert checker.line(Probe(True))[1] is False
 

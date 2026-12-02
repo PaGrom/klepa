@@ -606,6 +606,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND tool = 'forget'", (caller.run_id,)
         ).fetchone()[0]
         if asked > FORGET_FREE:  # beyond the few a turn hides itself: the person's button (spec 4.5)
+            if not knowledge.exists(caller.spaces, caller.person_id, params["item"]):
+                raise ToolRefused("no such fact or habit")  # the button offers only what is there (M2)
             box.forgets.defer(caller.run_id, caller.person_id, caller.chat_id, params["item"])
             return {"status": "needs_button", "item": params["item"]}
     try:

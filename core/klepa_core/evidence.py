@@ -392,6 +392,8 @@ class EvidenceStore:
             row = self.conn.execute("SELECT * FROM evidence WHERE id = ?", (row["id"],)).fetchone()
             if await self.copy_one(row):
                 copied += 1
+            elif self.last_copy_error is not None and self.last_copy_error[1] != errno.EEXIST:
+                break  # the folder itself failed: the rest would fail the same way (stage 1b's deferred minor)
         return copied
 
     async def copy_one(self, row: sqlite3.Row) -> bool:

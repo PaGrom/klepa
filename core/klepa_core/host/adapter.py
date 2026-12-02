@@ -296,7 +296,10 @@ class AdapterServer:
             return {"ok": False}
         replied = self.turns.replied(run_id, ok)
         if self.forgets is not None:  # what the turn asked to forget beyond the few: the person's button (stage 3a)
-            self.forgets.flush(run_id)
+            try:
+                self.forgets.flush(run_id)
+            except Exception as exc:  # the turn's own alerts below still go out (the final review's M4)
+                self.events.log("forget_question_failed", {"error": type(exc).__name__})
         error = message.get("error_kind")
         reason = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
         kind = None if replied is None else replied[0]
