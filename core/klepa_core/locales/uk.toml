@@ -34,6 +34,9 @@ draft_name = "Документ {date}"
 draft_name_version = "Документ {date}, версія {version}"
 draft_name_titled = "{title} {date}"
 draft_name_titled_version = "{title} {date}, версія {version}"
+forget_confirm = "Приховати ще записи з моєї пам'яті, як просили в цій розмові? Їх можна повернути."
+forget_button = "Приховати"
+forget_done = "Приховала. Їх можна повернути."
 
 [receipts]
 one_file = "📄 отримала"

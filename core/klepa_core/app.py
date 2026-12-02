@@ -24,6 +24,7 @@ from .events import EventLog
 from .evidence import EvidenceStore
 from .gatekeeper.attachments import Attachments
 from .gatekeeper.drafts import Drafts
+from .gatekeeper.forgets import Forgets
 from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
@@ -195,6 +196,7 @@ class HostParts:
     loops: list[tuple[str, Loop]]
     adapter: AdapterServer | None = None
     reader: Reader | None = None  # background readings by the model (stage 2c-2), with pictures
+    forgets: Forgets | None = None  # stage 3a: what a turn asked to forget beyond the few, at the person's button
 
 
 def _host(
@@ -258,6 +260,8 @@ def _host(
         alerts=alerts,
     )
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
+    forgets = Forgets(conn, outbox, cfg.locale, knowledge, members)  # hiding many waits for the person's button
+    tools.forgets = adapter.forgets = forgets
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
@@ -267,7 +271,7 @@ def _host(
         ("supervisor", supervisor.run),
         ("host_outbox", host_outbox.run),
     ]
-    return HostParts(queue, supervisor, tools, loops, adapter)
+    return HostParts(queue, supervisor, tools, loops, adapter, forgets=forgets)
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -461,6 +465,7 @@ def _attachments(
         stop_reading=None if processing is None or not workers else processing.stop_reading,
         background=host.reader is not None,
     )
+    attachments.forgets = host.forgets
     queue = host.queue
 
     def ended() -> None:  # a job ended: its batch may make a draft, go to the host, have its interim answer edited

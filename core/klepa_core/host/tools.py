@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from ..db import transaction
 from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
+from ..gatekeeper.forgets import FORGET_FREE
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused
 from ..names import sanitize_original_name
@@ -33,6 +34,7 @@ from .served import clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
+    from ..gatekeeper.forgets import Forgets
     from ..knowledge import Knowledge
     from .pictures import Pictures
 
@@ -193,6 +195,7 @@ class ToolBox:
         self.model = "model"  # the gateway's model, named in what it reads (extractor "model <id>")
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
+        self.forgets: Forgets | None = None  # what a turn asks to forget beyond the few, at the person's button
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -587,6 +590,13 @@ def _fact_space(box: ToolBox, item: str) -> str:
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
+    if not undo and box.forgets is not None:
+        asked = box.conn.execute(
+            "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND tool = 'forget'", (caller.run_id,)
+        ).fetchone()[0]
+        if asked > FORGET_FREE:  # beyond the few a turn hides itself: the person's button (spec 4.5)
+            box.forgets.defer(caller.run_id, caller.person_id, caller.chat_id, params["item"])
+            return {"status": "needs_button", "item": params["item"]}
     try:
         (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
@@ -992,7 +1002,8 @@ TOOLS = (
     ),
     Tool(
         "forget",
-        "Hide a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back.",
+        "Hide a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back. A turn hides "
+        "a few by itself; needs_button: the person confirms the rest with a button once you have answered.",
         {"item": {"type": "string"}, "undo": {"type": "boolean"}},
         ("item",),
         _forget,

@@ -38,6 +38,9 @@ draft_name = "Document {date}"
 draft_name_version = "Document {date}, version {version}"
 draft_name_titled = "{title} {date}"
 draft_name_titled_version = "{title} {date}, version {version}"
+forget_confirm = "hide more?"
+forget_button = "hide"
+forget_done = "hidden"
 
 [receipts]
 one_file = "got it"

@@ -49,6 +49,9 @@ TEXT_KEYS = (
     "draft_name_version",
     "draft_name_titled",
     "draft_name_titled_version",
+    "forget_confirm",
+    "forget_button",
+    "forget_done",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "original_failed": ("name",),
