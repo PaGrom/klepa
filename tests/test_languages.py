@@ -185,3 +185,27 @@ def test_russian_progress_takes_the_form_of_its_number():
         "📄 разобрала 25 из 27 страниц, 2 не смогла. Файл сохранён."
     )
     assert ru.progress("stopped", done=10, total=27) == "Остановила: разобрала 10 из 27 страниц. Файл сохранён."
+
+
+def test_a_date_in_russian_words_is_backed_by_its_day_and_year(core_db):
+    """Stage 3a: a date the quote writes with the month's name still backs its fact."""
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.knowledge import Knowledge, RecordSource
+
+    _, conn, _ = core_db
+    knowledge = Knowledge(conn, EventLog(conn), clock=Clock())
+    source = RecordSource("ev1", 1, "Вид на жительство действует до 7 ноября 2026 года.")
+    done = knowledge.remember(
+        person="owner",
+        space="shared",
+        statement="the residence permit is valid until 2026-11-07",
+        source=source,
+        quote="действует до 7 ноября 2026",
+        entity="residence permit",
+        entity_type="document",
+        field_kind="date",
+        field_value="2026-11-07",
+        external=True,
+    )
+    assert done.status == "remembered"
