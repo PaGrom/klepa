@@ -321,7 +321,7 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 
 **Alerts,** at most one per class per period:
 - the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer);
-- Telegram refuses the family bot's polling;
+- Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
 - the daily snapshot failed;
 - Core restarted after an unexpected stop;
 - an album became private after part of it was copied;
@@ -737,7 +737,7 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner; a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
 - **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), with a fake host (`tests/fakehost.py`) and a fake adapter plugin (`tests/fakeadapter.py`):
   - the host gets text only after the live probes, and the model's answer comes back through it;
   - S16 — no adapter, or hooks without conversation access: the host never gets a message;

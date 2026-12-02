@@ -37,6 +37,10 @@ from .outbox import Outbox
 from .receipts import ReceiptBatcher
 
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
+CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
+# Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
+# request Telegram still holds (the owner's alert of 2026-12-02); conflicts that go on mean another program polls.
+CONFLICT_ALERT_AFTER = 4
 
 
 class Gatekeeper:
@@ -317,11 +321,13 @@ class Gatekeeper:
     async def poll_forever(self, stop: asyncio.Event) -> None:
         offset = self.journal.next_offset()
         backoff = 1.0
+        conflicts = 0  # in a row
         while not stop.is_set():
             await self.process_pending()
             try:
                 updates = await self._get_updates_or_stop(stop, offset)
                 backoff = 1.0
+                conflicts = 0
             except Unauthorized:
                 self.events.log("channel_unauthorized")
                 if self.alerts is not None:
@@ -330,9 +336,10 @@ class Gatekeeper:
                 continue
             except Conflict:
                 self.events.log("channel_conflict")
-                if self.alerts is not None:
+                conflicts += 1
+                if self.alerts is not None and conflicts >= CONFLICT_ALERT_AFTER:
                     self.alerts.raise_("channel_dead", error="Conflict")
-                await sleep_or_stop(stop, 30)
+                await sleep_or_stop(stop, CONFLICT_RETRY_SECONDS)
                 continue
             except TooManyRequests as exc:
                 await sleep_or_stop(stop, exc.retry_after or 1.0)
