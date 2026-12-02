@@ -18,7 +18,6 @@ many the reading is held and the owner told. A reading no reader serves waits fo
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
@@ -359,7 +358,3 @@ class Reader:
 def session_key(peer: int) -> str:
     """The gateway's session of a reader peer's chat (dmScope per-channel-peer; turns.session_of)."""
     return f"agent:main:telegram:direct:{peer}"
-
-
-def reset_params(peer: int) -> str:
-    return json.dumps({"key": session_key(peer), "reason": "reset"})
