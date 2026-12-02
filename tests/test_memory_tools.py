@@ -216,3 +216,77 @@ def test_search_returns_matching_facts_before_records(mem):
     turn(mem, MEMBER, "run-3", "what about the permit?", 20)
     shared = call(mem, "search", {"query": "permit"}, run_id="run-3")["facts"]
     assert [fact["statement"] for fact in shared] == [PERMIT["statement"]]
+
+
+def forgets_of(mem, core_db):
+    from klepa_core.gatekeeper.forgets import Forgets
+
+    cfg = core_db[0]
+    box = mem[0]
+    box.forgets = Forgets(
+        box.conn,
+        Outbox(box.conn, None, EventLog(box.conn), bot="family"),
+        cfg.locale,
+        box.knowledge,
+        cfg.members_by_telegram_id(),
+        clock=lambda: NOW,
+    )
+    return box.forgets
+
+
+def four_facts(mem):
+    turn(mem, OWNER, "run-1", "valid until 07.11.2026, 07.11.2027, 07.11.2028, 07.11.2029", 10)
+    facts = []
+    for year in (2026, 2027, 2028, 2029):
+        facts.append(
+            call(
+                mem,
+                "remember",
+                PERMIT | {"about": f"permit {year}", "quote": f"07.11.{year}", "value": f"{year}-11-07"},
+            )["fact"]
+        )
+    return facts
+
+
+def test_three_forgets_go_through_the_fourth_needs_a_button(mem, core_db):
+    forgets = forgets_of(mem, core_db)
+    facts = four_facts(mem)
+    statuses = [call(mem, "forget", {"item": fact})["status"] for fact in facts]
+    assert statuses == ["hidden", "hidden", "hidden", "needs_button"]
+    assert len(call(mem, "recall", {})["items"]) == 1
+    assert forgets.flush("run-1") is True
+    assert forgets.flush("run-1") is False  # one message per turn
+    row = mem[0].conn.execute("SELECT payload FROM outbound WHERE idempotency_key = 'forget:run-1'").fetchone()
+    assert "Hide" in row[0]
+
+
+def press(conn, chat_id, from_id):
+    from klepa_core.gatekeeper.intake import Classified
+
+    button = conn.execute("SELECT * FROM button_action WHERE outbound_key = 'forget:run-1'").fetchone()
+    return button, Classified(
+        "press", chat_id=chat_id, from_id=from_id, message_id=None, callback_id="cb", data=button["id"]
+    )
+
+
+def test_the_persons_press_hides_them_all(mem, core_db):
+    forgets = forgets_of(mem, core_db)
+    facts = four_facts(mem)
+    for fact in facts:
+        call(mem, "forget", {"item": fact})
+    forgets.flush("run-1")
+    button, pressed = press(mem[0].conn, OWNER, OWNER)
+    assert forgets.pressed(button, pressed) is True
+    assert call(mem, "recall", {})["items"] == []
+    assert mem[0].conn.execute("SELECT COUNT(*) FROM pending_forget").fetchone()[0] == 0
+
+
+def test_another_members_press_does_nothing(mem, core_db):
+    forgets = forgets_of(mem, core_db)
+    facts = four_facts(mem)
+    for fact in facts:
+        call(mem, "forget", {"item": fact})
+    forgets.flush("run-1")
+    button, pressed = press(mem[0].conn, OWNER, MEMBER)
+    assert forgets.pressed(button, pressed) is False
+    assert len(call(mem, "recall", {})["items"]) == 1

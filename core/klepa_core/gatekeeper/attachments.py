@@ -32,6 +32,8 @@ from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
 from ..processing.jobs import Jobs
 from ..telegram.client import Ambiguous, BotApi, NotSent, TelegramError
+from .forgets import ACTION as FORGET_ACTION
+from .forgets import Forgets
 from .intake import Classified
 from .outbox import Outbox
 
@@ -102,6 +104,7 @@ class Attachments:
         # The family may write in any of the languages Klepa speaks: a cancel word of each of them counts.
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
+        self.forgets: Forgets | None = None  # stage 3a: the person's button to hide what their turn asked
 
     # ---- what is being read -----------------------------------------------------------------------------------------
     def pending(self, chat_id: int) -> list[sqlite3.Row]:
@@ -289,6 +292,8 @@ class Attachments:
             action = str(row["action"])
             if action.startswith(_CANCEL) and self._cancel_pressed(row, c):
                 answer = None
+            elif action.startswith(FORGET_ACTION) and self.forgets is not None and self.forgets.pressed(row, c):
+                answer = None  # stage 3a: the person confirmed hiding what their turn asked
         try:
             assert c.callback_id is not None
             await self.api.answer_callback_query(c.callback_id, answer)

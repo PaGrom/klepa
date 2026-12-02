@@ -34,6 +34,9 @@ draft_name = "Документ {date}"
 draft_name_version = "Документ {date}, версия {version}"
 draft_name_titled = "{title} {date}"
 draft_name_titled_version = "{title} {date}, версия {version}"
+forget_confirm = "Скрыть ещё записи из моей памяти, как просили в этом разговоре? Их можно вернуть."
+forget_button = "Скрыть"
+forget_done = "Скрыла. Их можно вернуть."
 
 [receipts]
 one_file = "📄 получила"

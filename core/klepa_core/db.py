@@ -409,6 +409,13 @@ SCHEMA_V10 = (
         item TEXT NOT NULL,
         space_id TEXT NOT NULL)""",
     "CREATE INDEX disclosure_person ON disclosure_log(person_id, space_id, at)",
+    # what a turn asked to forget beyond the few it may hide by itself: hidden only at the person's button
+    """CREATE TABLE pending_forget (
+        run_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        chat_id INTEGER NOT NULL,
+        item TEXT NOT NULL,
+        PRIMARY KEY (run_id, item))""",
 )
 
 

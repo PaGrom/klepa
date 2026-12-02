@@ -33,6 +33,7 @@ from aiohttp import web
 
 from ..alerts import Alerts
 from ..events import EventLog
+from ..gatekeeper.forgets import Forgets
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
@@ -124,6 +125,7 @@ class AdapterServer:
         self.instruction = instruction
         self.reader_instruction = reader_instruction()
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
+        self.forgets: Forgets | None = None
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self.tools = tools
         self.path = path
@@ -292,6 +294,8 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         replied = self.turns.replied(run_id, ok)
+        if self.forgets is not None:  # what the turn asked to forget beyond the few: the person's button (stage 3a)
+            self.forgets.flush(run_id)
         error = message.get("error_kind")
         reason = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
         kind = None if replied is None else replied[0]
