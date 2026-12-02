@@ -28,8 +28,7 @@ from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
-from .host import reference
-from .host import runtime as rt
+from .host import reference, sessions
 from .host.adapter import AdapterServer
 from .host.api import HostApi
 from .host.egress import EgressProxy
@@ -39,7 +38,7 @@ from .host.outbox import HostOutbox
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import HostQueue
-from .host.reader import Reader, reset_params
+from .host.reader import Reader, session_key
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
 from .host.supervisor import Expectations, GatewayControl, HostTiming, Supervisor
 from .host.tools import ToolBox
@@ -358,21 +357,24 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
 
 
 def _session_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
-    """Reset a reader peer's session in Core's own gateway (sessions.reset, proven live): off the event loop, as a CLI
-    call starts Node."""
+    """Forget a reader peer's session in Core's own gateway after each reading: deleted with its transcript, the
+    archive removed, then reset (#93, proven live): off the event loop, as a CLI call starts Node."""
+    forget = _forget(cfg)
+
+    async def reset(peer: int) -> bool:
+        return await forget(session_key(peer))
+
+    return reset
+
+
+def _forget(cfg: Config) -> Callable[[str], Awaitable[bool]]:
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
-    async def reset(peer: int) -> bool:
-        try:
-            answer = await asyncio.to_thread(
-                rt.openclaw_json, runtime, layout, "gateway", "call", "sessions.reset", "--params", reset_params(peer)
-            )
-        except rt.HostRuntimeError:
-            return False
-        return answer.get("ok", True) is not False
+    async def forget(key: str) -> bool:
+        return await asyncio.to_thread(sessions.forget, runtime, layout, key)
 
-    return reset
+    return forget
 
 
 def _drafts(
