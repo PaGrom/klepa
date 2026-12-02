@@ -40,6 +40,7 @@ TOOL_DOMAIN = b"klepa-tool-call-v1"
 MAX_CALL_BYTES = 16 * 1024
 SEARCH_LIMIT = 10
 SEARCH_MAX = 50
+SEARCH_FACTS = 5  # remembered facts search shows before the records (stage 3a)
 GET_CHARS = 10_000  # what get returns of one page: a dense page fits, a longer one is cut and says so
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SIG = re.compile(r"[0-9a-f]{64}")
@@ -323,7 +324,12 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
-    return {"results": found}
+    facts: list[dict[str, Any]] = []
+    if box.knowledge is not None and stems and caller.reading is None:  # what Klepa remembers comes first (3a)
+        facts = box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)
+        for fact in facts:
+            _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
+    return {"facts": facts, "results": found}
 
 
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
@@ -822,7 +828,8 @@ TOOLS = (
         "Find the family's stored records (files, photos, voice messages) by words in their names, captions and "
         "texts: what a document says, what was said in a voice message, what is written on a photo. A word matches "
         "by its beginning, so other forms of it are found; the best matches come first. A record found by its text "
-        "names the page and quotes the words around. Without words: the latest records.",
+        "names the page and quotes the words around. Without words: the latest records. Facts Klepa remembered come "
+        "first, each with its source.",
         {
             "query": {"type": "string", "description": "A few key words, or nothing for the latest records."},
             "limit": {"type": "integer", "description": "How many records, 1 to 50; 10 when not given."},

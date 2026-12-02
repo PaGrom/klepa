@@ -115,9 +115,11 @@ class Knowledge:
             current = None
             if entity_id is not None and field_kind is not None:
                 current = self.conn.execute(
-                    "SELECT * FROM fact WHERE entity_id = ? AND field_kind = ? AND superseded_by IS NULL "
-                    "AND status != 'hidden' AND conflict_with IS NULL ORDER BY id DESC LIMIT 1",
-                    (entity_id, field_kind),
+                    # in the same space only: a private word never replaces what the family shares (stage 3a)
+                    "SELECT * FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? "
+                    "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL "
+                    "ORDER BY id DESC LIMIT 1",
+                    (entity_id, field_kind, space),
                 ).fetchone()
             if current is not None and normalize(current["field_value"] or "") == normalize(field_value or ""):
                 return Remembered("same", str(current["key"]), int(current["version"]))
