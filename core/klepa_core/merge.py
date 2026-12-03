@@ -23,6 +23,7 @@ from .events import EventLog
 from .search import index_names, index_pages
 
 LIVE = ("stored", "processing", "processed", "failed")
+ORIGINALS = ("telegram", "vault")  # a person's originals: sent to Klepa, or kept by the old Klepa (stage 3c)
 _STATE_RANK = {"processed": 3, "processing": 2, "stored": 1, "failed": 0}
 _REFERENCES = (
     ("arrival", "evidence_id"),
@@ -49,7 +50,7 @@ def resolve(conn: sqlite3.Connection, record_id: str) -> str:
 def merge_all(conn: sqlite3.Connection) -> int:
     """Merge every group of live telegram originals with one space and content; how many records went."""
     groups = conn.execute(
-        f"SELECT space_id, sha256 FROM evidence WHERE channel = 'telegram' AND state IN ({_marks(LIVE)}) "
+        f"SELECT space_id, sha256 FROM evidence WHERE channel IN ('telegram', 'vault') AND state IN ({_marks(LIVE)}) "
         "GROUP BY space_id, sha256 HAVING COUNT(*) > 1",
         LIVE,
     ).fetchall()
@@ -58,7 +59,7 @@ def merge_all(conn: sqlite3.Connection) -> int:
         records = [
             str(row[0])
             for row in conn.execute(
-                f"SELECT id FROM evidence WHERE channel = 'telegram' AND state IN ({_marks(LIVE)}) "
+                f"SELECT id FROM evidence WHERE channel IN ('telegram', 'vault') AND state IN ({_marks(LIVE)}) "
                 "AND space_id = ? AND sha256 = ?",
                 (*LIVE, group["space_id"], group["sha256"]),
             )
@@ -72,7 +73,7 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str]) -> str | Non
     """Merge twins (one space, one content) into the earliest; the kept id. In the caller's transaction."""
     rows = conn.execute(
         f"SELECT *, rowid AS position, (SELECT COUNT(*) FROM evidence_text t WHERE t.evidence_id = e.id) AS pages "
-        f"FROM evidence e WHERE id IN ({_marks(records)}) AND channel = 'telegram'",
+        f"FROM evidence e WHERE id IN ({_marks(records)}) AND channel IN ('telegram', 'vault')",
         tuple(records),
     ).fetchall()
     if not rows:

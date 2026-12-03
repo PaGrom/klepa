@@ -74,6 +74,10 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("init", "run"):
         commands.add_parser(name).add_argument("--config", required=True, type=Path)
+    vault_import = commands.add_parser("import-vault")  # stage 3c: the old Klepa's originals and notes
+    vault_import.add_argument("--config", required=True, type=Path)
+    vault_import.add_argument("--vault", required=True, type=Path)
+    vault_import.add_argument("--dry-run", action="store_true")
     service_bot = commands.add_parser("service-bot").add_subparsers(dest="action", required=True)
     service_bot.add_parser("bind").add_argument("--config", required=True, type=Path)
     service = commands.add_parser("service").add_subparsers(dest="action", required=True)
@@ -218,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
             _exclude_keys_from_backups(cfg)
             print("klepa-core: initialized")
             return 0
+        if args.command == "import-vault":
+            return _import_vault(cfg, args.vault, args.dry_run)
         if args.command == "service-bot":
             return _bind_service_bot(cfg)
         if args.command == "keys":
@@ -238,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     except AlreadyRunning:
         print("klepa-core: another instance is running", file=sys.stderr)
         return 3
+
     except macos.ServiceError as exc:
         print(f"klepa-core: {exc}", file=sys.stderr)
         return 5
@@ -248,3 +255,25 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
+    """Stage 3c: counts and each problem's path, never a note's text."""
+    from . import importer
+
+    if not root.is_dir():
+        print(f"klepa-core: no vault at {root}", file=sys.stderr)
+        return 2
+    try:
+        report = importer.run(cfg, root, dry_run=dry_run)
+    except AlreadyRunning:
+        print("klepa-core: Core is running: stop it first (launchctl bootout gui/$UID/klepa.core)", file=sys.stderr)
+        return 3
+    print(
+        f"klepa-core: {'would import' if dry_run else 'imported'}: originals {report.originals_new} new, "
+        f"{report.originals_known} known, {report.originals_same} before; notes {report.notes_new} new, "
+        f"{report.notes_changed} changed, {report.notes_same} the same; problems {len(report.problems)}"
+    )
+    for problem in report.problems:
+        print(f"  {problem.path}: {problem.reason}")
+    return 0

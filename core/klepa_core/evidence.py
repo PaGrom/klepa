@@ -131,7 +131,7 @@ class EvidenceStore:
         if f.media_group_id is not None:
             return None
         rows: list[sqlite3.Row] = self.conn.execute(
-            f"SELECT * FROM evidence WHERE channel = 'telegram' AND space_id = ? AND sha256 = ? "
+            f"SELECT * FROM evidence WHERE channel IN ('telegram', 'vault') AND space_id = ? AND sha256 = ? "
             f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY received_at",
             (f.space_id, digest, *merge.LIVE),
         ).fetchall()
@@ -449,13 +449,14 @@ class EvidenceStore:
         sent while its twin's album was open. How many records went."""
         merged = 0
         groups = self.conn.execute(
-            f"SELECT space_id, sha256 FROM evidence WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
+            "SELECT space_id, sha256 FROM evidence WHERE channel IN ('telegram', 'vault') "
+            f"AND state IN ({_marks(merge.LIVE)}) "
             "GROUP BY space_id, sha256 HAVING COUNT(*) > 1",
             merge.LIVE,
         ).fetchall()
         for group in groups:
             rows = self.conn.execute(
-                f"SELECT * FROM evidence e WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
+                f"SELECT * FROM evidence e WHERE channel IN ('telegram', 'vault') AND state IN ({_marks(merge.LIVE)}) "
                 "AND space_id = ? AND sha256 = ? AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id "
                 "AND j.state IN ('queued', 'running')) AND NOT EXISTS (SELECT 1 FROM reading r "
                 "WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
