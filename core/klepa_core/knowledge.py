@@ -91,7 +91,8 @@ def _date_numbers(value: str | None) -> set[str]:
 
 def _backs(quote: str, kind: str | None, value: str) -> bool:
     """The quote holds the value: each of its numbers (a date's day and year), or the words of a value without any."""
-    date = _ISO_DATE.fullmatch(value.strip()) if kind == "date" else None
+    base = None if kind is None else kind.partition(":")[0]  # a named field ("date:expiry") is checked as its kind
+    date = _ISO_DATE.fullmatch(value.strip()) if base == "date" else None
     if date is not None:
         year, month, day = (part.lstrip("0") for part in date.groups())
         held = _numbers(quote)

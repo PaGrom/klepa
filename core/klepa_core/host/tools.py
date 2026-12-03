@@ -619,7 +619,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             quote=params["quote"],
             entity=params.get("about"),
             entity_type=params.get("about_type", "other"),
-            field_kind=params.get("field"),
+            field_kind=_field(params.get("field"), params.get("what")),
             field_value=params.get("value"),
             external=external,
             run_id=caller.run_id,
@@ -644,6 +644,13 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 _TEXTS = ("statement", "quote", "about", "value")
+
+
+def _field(kind: str | None, what: str | None) -> str | None:
+    """The field a fact sets: its kind, and which one when a thing has several (a document's issue date and its
+    expiry are two fields, the final review of stage 3b)."""
+    label = " ".join(re.findall(r"[^\W\d_]+", (what or "").casefold()))[:40]
+    return None if kind is None else f"{kind}:{label}" if label else kind
 
 
 def _cleaned(item: dict[str, Any]) -> dict[str, Any]:
@@ -1069,6 +1076,7 @@ TOOLS = (
             "about": {"type": "string", "description": "Whom or what it is about: a person, a pet, a document."},
             "about_type": {"type": "string", "enum": list(ENTITY_TYPES)},
             "field": {"type": "string", "enum": ["date", "number", "id", "address", "name", "relation", "other"]},
+            "what": {"type": "string", "description": "Which one, when a thing has several: issue, expiry, birth…"},
             "value": {"type": "string"},
             "private": {"type": "boolean"},
         },
