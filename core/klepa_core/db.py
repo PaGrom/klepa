@@ -431,6 +431,51 @@ SCHEMA_V11 = (
     "ALTER TABLE evidence_fts_v11 RENAME TO evidence_fts",
 )
 
+# #62: one document per space and content; each Telegram sending of it is an arrival. Twins stored before are merged
+# right after (klepa_core.merge), and the merged records' files are named for the startup cleanup.
+SCHEMA_V12 = (
+    """CREATE TABLE arrival (
+        ingest_key TEXT PRIMARY KEY,
+        evidence_id TEXT NOT NULL,
+        update_id INTEGER,
+        chat_id INTEGER,
+        message_id INTEGER,
+        message_date INTEGER,
+        received_at TEXT NOT NULL,
+        authenticated_subject TEXT,
+        caption TEXT,
+        media_group_id TEXT,
+        file_id TEXT,
+        file_unique_id TEXT,
+        tags TEXT NOT NULL DEFAULT '[]')""",
+    "CREATE INDEX arrival_message ON arrival(chat_id, message_id)",
+    "CREATE INDEX arrival_record ON arrival(evidence_id)",
+    """CREATE TABLE merged_record (
+        old_id TEXT PRIMARY KEY,
+        into_id TEXT NOT NULL,
+        incoming_path TEXT,
+        documents_path TEXT,
+        sha256 TEXT NOT NULL,
+        cleaned INTEGER NOT NULL DEFAULT 0)""",
+    # a document may be in several batches now, one per sending: the sending, not the record, is in one batch only
+    """CREATE TABLE host_message_item_v12 (
+        host_message_id INTEGER NOT NULL REFERENCES host_message(id),
+        position INTEGER NOT NULL,
+        evidence_id TEXT NOT NULL REFERENCES evidence(id),
+        arrival_key TEXT UNIQUE,
+        PRIMARY KEY (host_message_id, position))""",
+    "INSERT INTO host_message_item_v12(host_message_id, position, evidence_id, arrival_key) "
+    "SELECT i.host_message_id, i.position, i.evidence_id, e.ingest_key FROM host_message_item i "
+    "JOIN evidence e ON e.id = i.evidence_id",
+    "DROP TABLE host_message_item",
+    "ALTER TABLE host_message_item_v12 RENAME TO host_message_item",
+    "CREATE INDEX host_message_item_record ON host_message_item(evidence_id)",
+    "INSERT INTO arrival(ingest_key, evidence_id, update_id, chat_id, message_id, message_date, received_at, "
+    "authenticated_subject, caption, media_group_id, file_id, file_unique_id, tags) "
+    "SELECT ingest_key, id, update_id, chat_id, message_id, message_date, received_at, authenticated_subject, "
+    "caption, media_group_id, file_id, file_unique_id, COALESCE(tags, '[]') FROM evidence WHERE channel = 'telegram'",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -502,6 +547,15 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (11)")
         current = 11
+    if current < 12:
+        from .merge import merge_all  # it indexes through search, which this module must not import at load
+
+        with transaction(conn):
+            for statement in SCHEMA_V12:
+                conn.execute(statement)
+            merge_all(conn)
+            conn.execute("INSERT INTO schema_version(version) VALUES (12)")
+        current = 12
     return current
 
 
