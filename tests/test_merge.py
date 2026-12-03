@@ -5,6 +5,8 @@ import json
 import pytest
 
 from klepa_core import merge
+from klepa_core.documents import DocumentsFolder
+from klepa_core.events import EventLog
 from klepa_core.search import find, index_names, index_pages
 
 SHA = "b" * 64
@@ -177,3 +179,77 @@ def test_resolve_follows_a_chain(conn):
     conn.execute("INSERT INTO merged_record(old_id, into_id, sha256) VALUES ('ev-2', 'ev-3', ?)", (SHA,))
     assert merge.resolve(conn, "ev-1") == "ev-3"
     assert merge.resolve(conn, "ev-9") == "ev-9"
+
+
+def stored(tmp_path, conn, record_id, data=b"%PDF same", *, documents=True):
+    """The record's file in incoming/ and, when copied, its copy and card in the documents folder."""
+    incoming, folder = tmp_path / "incoming", tmp_path / "documents"
+    path = conn.execute("SELECT incoming_path FROM evidence WHERE id = ?", (record_id,)).fetchone()[0]
+    (incoming / path).parent.mkdir(parents=True, exist_ok=True)
+    (incoming / path).write_bytes(data)
+    if documents:
+        copy = folder / "Shared" / path
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(data)
+        (copy.parent / f"{record_id}.card.json").write_text("{}")
+        conn.execute("UPDATE evidence SET documents_path = ? WHERE id = ?", (f"Shared/{path}", record_id))
+    return incoming, folder
+
+
+def twins(tmp_path, conn, kept_data=b"%PDF same"):
+    import hashlib
+
+    sha = hashlib.sha256(b"%PDF same").hexdigest()
+    original(conn, "ev-a", sha=sha, at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", sha=sha, at="2026-11-02T10:00:00Z")
+    incoming, folder = stored(tmp_path, conn, "ev-a", kept_data)
+    stored(tmp_path, conn, "ev-b")
+    merge.merge_records(conn, ["ev-a", "ev-b"])
+    return incoming, folder
+
+
+async def test_cleanup_removes_a_merged_twins_files_and_card(tmp_path, core_db):
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn)
+    events = EventLog(conn)
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), events) == 1
+    assert not (incoming / "2026/11/ev-b-a.pdf").exists()
+    assert not (folder / "Shared/2026/11/ev-b-a.pdf").exists()
+    assert not (folder / "Shared/2026/11/ev-b.card.json").exists()
+    assert (incoming / "2026/11/ev-a-a.pdf").exists()
+    assert (folder / "Shared/2026/11/ev-a.card.json").exists()
+    assert conn.execute("SELECT cleaned FROM merged_record").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("kept", [None, b"other bytes"])
+async def test_cleanup_keeps_a_file_whose_twin_is_gone(tmp_path, core_db, kept):
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn, kept_data=kept or b"%PDF same")
+    if kept is None:
+        (incoming / "2026/11/ev-a-a.pdf").unlink()
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 0
+    assert (incoming / "2026/11/ev-b-a.pdf").exists()
+    assert (folder / "Shared/2026/11/ev-b-a.pdf").exists()
+    assert conn.execute("SELECT cleaned FROM merged_record").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'merged_cleaned'").fetchone()[0] == 1
+
+
+async def test_cleanup_after_a_crash_finishes_the_rest(tmp_path, core_db):
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn)
+    (incoming / "2026/11/ev-b-a.pdf").unlink()  # the run before got this far
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 1
+    assert not (folder / "Shared/2026/11/ev-b-a.pdf").exists()
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 0
+
+
+async def test_a_missing_documents_folder_defers_the_cleanup(tmp_path, core_db):
+    import shutil
+
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn)
+    shutil.move(folder, tmp_path / "unmounted")
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 0
+    assert (incoming / "2026/11/ev-b-a.pdf").exists()
+    shutil.move(tmp_path / "unmounted", folder)
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 1

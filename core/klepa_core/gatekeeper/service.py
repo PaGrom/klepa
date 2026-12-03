@@ -361,6 +361,7 @@ class Gatekeeper:
     async def copy_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             # A copy may wait on the documents folder; stopping Core must not wait with it.
+            await until_stopped(stop, self.store.clean_merged())  # #62: merged twins' files, before new copies
             copied = await until_stopped(stop, self.store.copy_pending(ready=self._ready_to_copy))
             if copied is not None and self.alerts is not None:
                 if self.store.last_copy_error is not None:

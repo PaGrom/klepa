@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards
+from . import cards, merge
 from .db import transaction
 from .documents import DocumentsFolder
 from .durable import make_dirs_durably, write_new_atomically
@@ -379,6 +379,10 @@ class EvidenceStore:
         ).fetchone()
         made = self._made_from_album(chat_id, media_group_id)
         return int(row[0]) + sum(1 for row in made if row["copy_state"] == "copied")
+
+    async def clean_merged(self) -> int:
+        """The files of twins merged into another record leave the disk (#62), through the folder's guard."""
+        return await merge.clean_merged(self.conn, self.incoming_dir, self.documents, self.events)
 
     async def copy_pending(self, ready: Callable[[sqlite3.Row], bool] | None = None) -> int:
         self.last_copy_error = None

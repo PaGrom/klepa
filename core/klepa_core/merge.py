@@ -9,12 +9,15 @@ kept, the best reading moves to it, every reference points at it, and the others
 
 from __future__ import annotations
 
+import asyncio
+import errno
 import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 
+from .documents import DocumentsFolder, DocumentsTimeout
 from .events import EventLog
 from .search import index_names, index_pages
 
@@ -117,28 +120,29 @@ def reindex(conn: sqlite3.Connection, record_id: str) -> None:
     index_pages(conn, record_id, pages)
 
 
-def clean_merged(conn: sqlite3.Connection, incoming_dir: Path, documents_dir: Path, events: EventLog) -> int:
+async def clean_merged(
+    conn: sqlite3.Connection, incoming_dir: Path, documents: DocumentsFolder, events: EventLog
+) -> int:
     """Remove the files of merged twins, each only when the record it went into still has the same bytes; how
-    many rows were cleaned. A file already gone counts as removed, so a run cut short is finished by the next."""
+    many rows were cleaned. A file already gone counts as removed, so a run cut short is finished by the next. The
+    documents folder is reached only through its guard: it may hang or not be mounted, and then a later pass goes on."""
     cleaned = 0
     kept_back = 0
     for row in conn.execute("SELECT * FROM merged_record WHERE cleaned = 0").fetchall():
         into = resolve(conn, str(row["into_id"]))
         kept = conn.execute("SELECT incoming_path, sha256 FROM evidence WHERE id = ?", (into,)).fetchone()
-        if kept is None or kept["sha256"] != row["sha256"] or not _holds(incoming_dir, kept["incoming_path"], row):
+        if kept is None or kept["sha256"] != row["sha256"]:
             kept_back += 1
             continue
-        if row["documents_path"] and not documents_dir.is_dir():
-            kept_back += 1  # the folder may be on a volume not mounted yet: a later start finishes it
+        if not await asyncio.to_thread(_holds, incoming_dir, kept["incoming_path"], str(row["sha256"])):
+            kept_back += 1
             continue
         try:
+            if row["documents_path"]:
+                await documents.call(_remove_copy, documents.root, str(row["documents_path"]), str(row["old_id"]))
             if row["incoming_path"]:
                 (incoming_dir / row["incoming_path"]).unlink(missing_ok=True)
-            if row["documents_path"]:
-                copy = documents_dir / row["documents_path"]
-                copy.unlink(missing_ok=True)
-                copy.with_name(f"{row['old_id']}.card.json").unlink(missing_ok=True)
-        except OSError:
+        except (OSError, DocumentsTimeout):
             kept_back += 1
             continue
         conn.execute("UPDATE merged_record SET cleaned = 1 WHERE old_id = ?", (row["old_id"],))
@@ -148,12 +152,20 @@ def clean_merged(conn: sqlite3.Connection, incoming_dir: Path, documents_dir: Pa
     return cleaned
 
 
-def _holds(incoming_dir: Path, path: str | None, row: sqlite3.Row) -> bool:
+def _remove_copy(root: Path, documents_path: str, old_id: str) -> None:
+    if not root.is_dir():  # never touch a root that is not there: it may live on a volume not mounted yet
+        raise FileNotFoundError(errno.ENOENT, "documents folder is missing")
+    copy = root / documents_path
+    copy.unlink(missing_ok=True)
+    copy.with_name(f"{old_id}.card.json").unlink(missing_ok=True)
+
+
+def _holds(incoming_dir: Path, path: str | None, sha256: str) -> bool:
     """The kept record's file is there with the merged twin's bytes."""
     if not path:
         return False
     try:
-        return bool(hashlib.sha256((incoming_dir / path).read_bytes()).hexdigest() == row["sha256"])
+        return hashlib.sha256((incoming_dir / path).read_bytes()).hexdigest() == sha256
     except OSError:
         return False
 
