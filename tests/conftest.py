@@ -113,3 +113,13 @@ def no_launchctl_or_tmutil(monkeypatch):
 
     monkeypatch.setattr(macos, "_run", pretend)
     monkeypatch.setattr(gateway, "_run", lambda argv, **kwargs: pretend(argv))
+
+
+def pytest_configure(config):
+    import os
+
+    from helpers import live_suite_refusal
+
+    refusal = live_suite_refusal(os.environ, getattr(config.option, "numprocesses", None))
+    if refusal:
+        raise pytest.UsageError(refusal)

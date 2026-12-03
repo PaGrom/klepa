@@ -7,7 +7,6 @@ UNKNOWN is never retried automatically. The fenced state machine arrives in stag
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import html
 import json
@@ -17,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..aio import wake_or_stop
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..telegram.client import Ambiguous, BadRequest, BotApi, Conflict, NotSent, TooManyRequests, Unauthorized
@@ -289,8 +289,7 @@ class Outbox:
         while not stop.is_set():
             await self.send_due()
             self._wake.clear()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=1.0)
+            await wake_or_stop(self._wake, stop, 1.0)
 
 
 def _checked(payload: dict[str, Any], method: str) -> bytes:

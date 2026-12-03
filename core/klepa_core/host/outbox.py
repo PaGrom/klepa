@@ -11,7 +11,6 @@ person. Held text leaves core.db as soon as its send ends.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import secrets
 import sqlite3
@@ -19,6 +18,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from ..aio import wake_or_stop
 from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
@@ -235,5 +235,4 @@ class HostOutbox:
         while not stop.is_set():
             await self.release_due()
             self._wake.clear()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=0.2)
+            await wake_or_stop(self._wake, stop, 0.2)

@@ -38,6 +38,7 @@ class FakeTelegram:
         self._next_message_id = 1
         self._next_sent_id = 900000
         self._wakeup = asyncio.Event()
+        self._closing = False
         self._runner: web.AppRunner | None = None
 
     async def start(self) -> None:
@@ -52,6 +53,8 @@ class FakeTelegram:
         self.url = f"http://127.0.0.1:{self._port}"
 
     async def stop(self) -> None:
+        self._closing = True  # a long poll Core walked away from ends now, not after its timeout (#71)
+        self._wakeup.set()
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
@@ -227,7 +230,7 @@ class FakeTelegram:
         if isinstance(offset, int) and offset > 0:
             self.updates = [u for u in self.updates if u["update_id"] >= offset]
         deadline = time.monotonic() + min(float(params.get("timeout", 0)), 1.0)
-        while not self.updates and not self.forced:
+        while not self.updates and not self.forced and not self._closing:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break

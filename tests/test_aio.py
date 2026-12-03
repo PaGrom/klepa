@@ -69,3 +69,18 @@ async def test_until_stopped_cancels_the_awaitable_when_it_is_cancelled():
     outer.cancel()
     await asyncio.gather(outer, return_exceptions=True)
     assert inner.cancelled()
+
+
+async def test_wake_or_stop_returns_on_either_event_or_the_time():
+    from klepa_core.aio import wake_or_stop
+
+    loop = asyncio.get_running_loop()
+    for which in ("wake", "stop"):
+        wake, stop = asyncio.Event(), asyncio.Event()
+        loop.call_later(0.02, (wake if which == "wake" else stop).set)
+        started = loop.time()
+        await wake_or_stop(wake, stop, 5.0)
+        assert loop.time() - started < 1.0, which
+    started = loop.time()
+    await wake_or_stop(asyncio.Event(), asyncio.Event(), 0.05)
+    assert 0.04 < loop.time() - started < 1.0

@@ -509,7 +509,7 @@ async def test_the_model_sends_a_person_their_original_through_core(stand_args, 
         stored = query(live.cfg, "SELECT incoming_path FROM evidence")[0]["incoming_path"]
         (live.cfg.incoming_dir / stored).unlink()
         live.telegram.add_text(MEMBER, "send it again please")
-        notice = "I couldn't send the file Διαβατήριο scan.pdf"
+        notice = "I couldn't send the file <code>Διαβατήριο scan.pdf</code>"  # in a code span since #113
         await wait_until(lambda: any(notice in text for text in live.sent()), timeout=60)
         assert len(live.telegram.documents) == 1
 

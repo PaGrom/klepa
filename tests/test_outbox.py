@@ -295,3 +295,16 @@ async def test_a_file_name_in_cores_notice_is_never_a_link(fake_tg, api, outbox_
     params = fake_tg.sent[-1]["params"]
     assert params["parse_mode"] == "HTML"
     assert params["text"] == "could not send <code>evil.com/&lt;b&gt;x&lt;/b&gt;.pdf</code>"
+
+
+async def test_the_send_loop_stops_at_once_when_asked(api, outbox_factory):
+    """#71: the loop waited out its one-second nap before it saw the stop, so every Core stop took a second."""
+    import asyncio
+
+    outbox = outbox_factory(api)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.05, stop.set)
+    started = loop.time()
+    await outbox.run(stop)
+    assert loop.time() - started < 0.5
