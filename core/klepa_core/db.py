@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .config import Config
 from .names import sanitize_original_name
-from .search import fold_sql
+from .search import fold_sql, latin_copy
 
 SCHEMA_V1 = (
     """CREATE TABLE member (
@@ -419,6 +419,19 @@ SCHEMA_V10 = (
 )
 
 
+# Item 53.5 of #53: Cyrillic and Latin find each other. The index gains a Latin copy of each row that has Cyrillic in
+# it (search.latin_copy), made for the rows already there by a function the migration registers.
+SCHEMA_V11 = (
+    """CREATE VIRTUAL TABLE evidence_fts_v11 USING fts5(
+        body, name, caption, latin, evidence_id UNINDEXED, page UNINDEXED,
+        tokenize = 'unicode61 remove_diacritics 2')""",
+    "INSERT INTO evidence_fts_v11(body, name, caption, latin, evidence_id, page) "
+    "SELECT body, name, caption, klepa_latin_copy(body, name, caption), evidence_id, page FROM evidence_fts",
+    "DROP TABLE evidence_fts",
+    "ALTER TABLE evidence_fts_v11 RENAME TO evidence_fts",
+)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -482,6 +495,13 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (10)")
         current = 10
+    if current < 11:
+        conn.create_function("klepa_latin_copy", 3, latin_copy, deterministic=True)
+        with transaction(conn):
+            for statement in SCHEMA_V11:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (11)")
+        current = 11
     return current
 
 

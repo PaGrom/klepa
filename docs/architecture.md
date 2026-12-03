@@ -310,6 +310,24 @@ Smaller points:
 
 **The search index.** One FTS5 table (`unicode61`, marks on Latin letters removed) holds each record's name and caption, written with the record (page 0), and its text, written with the text (pages 1 and on). A record and its index rows land in one transaction. The index also folds two letters that the tokenizer keeps, in what it holds and in what it is asked. The Cyrillic yo becomes ye: OCR and whisper mostly write ye where people write yo. The Serbian d with stroke becomes dj: it has no mark to remove, and people write dj without marks. A snippet shows the folded text; `get` returns the text as it was read.
 
+**Cyrillic and Latin** (item 53.5 of #53, the owner's choice of 2026-12-02). Serbian is written in both scripts, so either one finds the other.
+- A row that has Cyrillic in it keeps a Latin copy in a column of its own, `latin`. Serbian is copied letter for letter by Gaj's alphabet (lj, nj, dž, dj, ć, č, š, ž), the rest of Cyrillic by the common forms.
+- A query looks in two places:
+  - its stems, and their Latin forms, in the row's own columns;
+  - their Latin forms in the copy.
+- The copy weighs half a page, so a text in the query's own script usually ranks first. A term rare in one script can still put that script first.
+- Snippets come from the text itself. When only the copy matched, the snippet is the page's beginning, which on a long page may not show the match.
+- Memory's `recall` and search's facts compare the Latin forms without their marks ("resenje" finds «Решење» and «Rešenje»), as the index's tokenizer does. A stem whose Latin form is empty (only soft or hard signs) matches nothing.
+- Records indexed before the copy existed got theirs in schema 11.
+
+```mermaid
+flowchart LR
+    Q["stem: parking / паркинг"] --> O["own columns<br/>(name, caption: x2; body: x1)<br/>stem or its Latin form"]
+    Q --> L["latin copy (x0.5)<br/>the stem's Latin form"]
+    O --> R[ranked hits, each record once]
+    L --> R
+```
+
 ## Spaces and privacy
 
 Code: `klepa_core/spaces.py`, `klepa_core/gatekeeper/service.py`.
@@ -868,7 +886,7 @@ flowchart LR
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` (`tests/conftest.py`), except the real-gateway tests, which load and unload only agents of their own.
 - **Test data.** Tests use synthetic members only.
-- **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (`tests/test_language_neutral.py`).
+- **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
 
 ## Design decisions
 

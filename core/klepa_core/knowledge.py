@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from .db import transaction
 from .events import EventLog
-from .search import fold
+from .search import fold, plain
 
 QUOTE_MAX = 300
 HABIT_MAX = 120
@@ -339,10 +339,13 @@ class Knowledge:
     def _matches(row: sqlite3.Row, stems: Sequence[str], *, prefix: bool = False) -> bool:
         names = [row["entity_name"] or "", *json.loads(row["entity_aliases"] or "[]")]
         words = _WORD.findall(normalize(" ".join([row["statement"], row["field_value"] or "", *names])))
+        # either script finds the other, written with or without the marks (item 53.5 of #53; the final review's I1)
+        words += [plain(word) for word in words]
+        forms = [{form for form in (stem, plain(stem)) if form} for stem in stems]  # an empty form matches nothing
         if prefix:
-            return any(word.startswith(stem) for stem in stems for word in words)
+            return any(word.startswith(form) for each in forms for form in each for word in words)
         text = " ".join(words)
-        return all(stem in text for stem in stems)
+        return bool(forms) and all(each and any(form in text for form in each) for each in forms)
 
     @staticmethod
     def _fact_item(row: sqlite3.Row) -> dict[str, Any]:
