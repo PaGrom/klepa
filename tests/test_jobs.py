@@ -559,3 +559,30 @@ def test_removing_a_folder_unlocks_nothing_outside_it(tmp_path, monkeypatch):
     assert not folder.exists()
     assert os.path.realpath(tmp_path / "jobs") not in unlocked
     assert unlocked  # it did unlock, inside
+
+
+@pytest.mark.parametrize("state", ["failed", "cancelled"])
+def test_requeue_reads_a_document_again_after_a_failure_or_a_cancel(setup, state):
+    cfg, conn, jobs, _ = setup
+    store(cfg, conn, "ev1", "voice", "a.ogg", b"x", state="failed" if state == "failed" else "stored")
+    conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, attempts, error, created_at) VALUES ('ev1', 'voice', ?, 3, 'e', 1)",
+        (state,),
+    )
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES ('ev1', 1, 'a', 'w', 1)"
+    )
+    assert jobs.requeue("ev1")
+    assert conn.execute("SELECT COUNT(*) FROM evidence_text").fetchone()[0] == 0
+    job = conn.execute("SELECT state, attempts, error FROM job").fetchone()
+    assert tuple(job) == ("queued", 0, None)
+    assert conn.execute("SELECT state FROM evidence").fetchone()[0] == "stored"
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "done"])
+def test_requeue_leaves_a_live_or_done_job_alone(setup, state):
+    cfg, conn, jobs, _ = setup
+    store(cfg, conn, "ev1", "voice", "a.ogg", b"x")
+    conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'voice', ?, 1)", (state,))
+    assert not jobs.requeue("ev1")
+    assert conn.execute("SELECT state FROM job").fetchone()[0] == state

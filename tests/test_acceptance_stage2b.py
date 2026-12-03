@@ -4,6 +4,7 @@ The readers are the stand-ins of fakereaders.py; they run in the real sandbox, w
 
 import dataclasses
 import json
+import sqlite3
 from contextlib import closing
 
 import pytest
@@ -111,3 +112,23 @@ async def test_a_job_a_crash_left_running_is_read_at_the_next_start(fake_tg, mak
     await run_until(cfg, lambda: done_jobs(cfg) == 1)
     assert [tuple(row) for row in query(cfg, "SELECT state, attempts FROM job")] == [("done", 2)]
     assert "test document 4" in page_texts(cfg)[0][2]
+
+
+@macos
+async def test_a_document_sent_again_is_read_once(fake_tg, make_config, tmp_path):
+    """#62: a known document is not read again; one whose reading failed or was cancelled is."""
+    section = processing_section(processing_config(tmp_path))
+    cfg = make_config(api_root=fake_tg.url, text=BASE_CONFIG + section)
+    fake_tg.add_voice(OWNER, b"renew the car insurance")
+    await run_until(cfg, lambda: done_jobs(cfg) == 1)
+    fake_tg.add_voice(OWNER, b"renew the car insurance")
+    await run_until(cfg, lambda: len(query(cfg, "SELECT 1 FROM arrival")) == 2)
+    assert [row["attempts"] for row in query(cfg, "SELECT attempts FROM job")] == [1]
+    conn = sqlite3.connect(cfg.core_db_path)
+    conn.execute("UPDATE job SET state = 'cancelled'")
+    conn.execute("UPDATE evidence SET state = 'stored'")
+    conn.commit()
+    conn.close()
+    fake_tg.add_voice(OWNER, b"renew the car insurance")
+    await run_until(cfg, lambda: done_jobs(cfg) == 1 and len(query(cfg, "SELECT 1 FROM arrival")) == 3)
+    assert len(evidence_rows(cfg)) == 1

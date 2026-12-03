@@ -15,7 +15,7 @@ from ..aio import sleep_or_stop, until_stopped
 from ..alerts import Alerts
 from ..config import Config, Member
 from ..events import EventLog, utc_now_iso
-from ..evidence import EvidenceStore, IncomingFile
+from ..evidence import EvidenceStore, IncomingFile, ingest_key
 from ..host.queue import HostQueue
 from ..journal import InboundJournal
 from ..processing.jobs import Jobs, job_kind
@@ -260,16 +260,21 @@ class Gatekeeper:
             self._retry_later(update_id, c, exc)
             return
         try:
-            row = await self.store.ingest(self._incoming(update_id, c, data, space_id))
+            # a document the space holds and that is settled takes this sending as an arrival (#62)
+            row = await self.store.ingest(self._incoming(update_id, c, data, space_id), self._ready_to_copy)
         except OSError as exc:  # a full or failing data disk: keep the update and try again later
             self._retry_later(update_id, c, exc)
             return
         self._settled(update_id)
         if self.jobs is not None:
             kind = job_kind(row["kind"], row["mime"], row["original_name"])
-            if kind is not None:
-                self.jobs.add(row["id"], kind)  # once per original; a crash before this is made good at start
-        if row["update_id"] != update_id and self.journal.state(row["update_id"]) == "done":
+            # once per original, a crash before this made good at start; a known document read already is not read
+            # again, and one whose reading failed or was cancelled is (#62)
+            if kind is not None and not self.jobs.add(row["id"], kind):
+                self.jobs.requeue(row["id"])
+        arrival = self.store.arrival(ingest_key(c.chat_id, c.message_id))
+        first = arrival["update_id"] if arrival is not None else row["update_id"]
+        if first != update_id and self.journal.state(first) == "done":
             # The same message came again under a new update_id after its receipt was queued.
             self.batcher.release(c.chat_id)
             self.journal.mark(update_id, "done", "repeat")

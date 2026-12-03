@@ -25,6 +25,7 @@ from pathlib import Path
 from ..aio import until_stopped
 from ..db import transaction
 from ..events import EventLog
+from ..merge import reindex
 from ..search import index_pages
 from .readers import Pages, ReaderFailed, ReaderMissing, Readers
 from .sandbox import ProcessingStopped
@@ -141,6 +142,30 @@ class Jobs:
             (evidence_id, kind, self.clock()),
         )
         if added.rowcount != 1:
+            return False
+        for wake in self._wakes:
+            wake.set()
+        return True
+
+    def requeue(self, evidence_id: str) -> bool:
+        """Read a document again whose reading failed or was cancelled, when it is sent again (#62): that is how a
+        person asks again. A job queued, running or done is left alone."""
+        with transaction(self.conn):
+            again = self.conn.execute(
+                "UPDATE job SET state = 'queued', attempts = 0, error = NULL, pages = NULL, note = NULL, "
+                "started_at = NULL, ended_at = NULL WHERE evidence_id = ? AND state IN ('failed', 'cancelled')",
+                (evidence_id,),
+            ).rowcount
+            if again:
+                self.conn.execute(
+                    "UPDATE evidence SET state = 'stored' WHERE id = ? AND state = 'failed'", (evidence_id,)
+                )
+                # what an earlier reader left is read anew; pages the model read stay
+                self.conn.execute(
+                    "DELETE FROM evidence_text WHERE evidence_id = ? AND saved_by_reading IS NULL", (evidence_id,)
+                )
+                reindex(self.conn, evidence_id)
+        if not again:
             return False
         for wake in self._wakes:
             wake.set()

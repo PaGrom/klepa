@@ -317,3 +317,72 @@ async def test_a_pass_stops_at_the_first_documents_error(store):
     assert len(calls) == 1
     assert store.last_copy_error is not None
     assert await store.copy_pending() == 3
+
+
+# ---- #62: one document, many arrivals -----------------------------------------------------------------------------
+def settled(row):
+    return True
+
+
+def files(store):
+    return [p for p in store.incoming_dir.rglob("*") if p.is_file()]
+
+
+async def test_a_known_document_takes_an_arrival_and_no_file(store):
+    first = await store.ingest(incoming(7), settled)
+    again = await store.ingest(dataclasses.replace(incoming(8), caption="the renewal"), settled)
+    assert again["id"] == first["id"]
+    assert len(files(store)) == 1
+    keys = [row[0] for row in store.conn.execute("SELECT ingest_key FROM arrival ORDER BY message_id")]
+    assert keys == [ingest_key(111111, 7), ingest_key(111111, 8)]
+    assert store.arrival(ingest_key(111111, 8))["caption"] == "the renewal"
+
+
+async def test_a_redelivered_arrival_is_kept_once(store):
+    await store.ingest(incoming(7), settled)
+    await store.ingest(incoming(8), settled)
+    await store.ingest(dataclasses.replace(incoming(8), update_id=5555), settled)
+    assert store.conn.execute("SELECT COUNT(*) FROM arrival").fetchone()[0] == 2
+    assert store.conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 1
+
+
+async def test_a_known_file_sent_privately_is_a_document_of_the_personal_space(store):
+    shared = await store.ingest(incoming(7), settled)
+    personal = await store.ingest(dataclasses.replace(incoming(8), space_id="personal:owner"), settled)
+    assert personal["id"] != shared["id"]
+    assert personal["space_id"] == "personal:owner"
+    assert len(files(store)) == 2
+
+
+async def test_an_open_albums_record_takes_no_arrival(store):
+    first = await store.ingest(incoming(7), lambda row: False)
+    again = await store.ingest(incoming(8), lambda row: False)
+    assert again["id"] != first["id"]
+
+
+async def test_a_forwarded_arrival_makes_the_document_external(store):
+    first = await store.ingest(incoming(7), settled)
+    await store.ingest(dataclasses.replace(incoming(8), tags=("forwarded", "external")), settled)
+    tags = store.conn.execute("SELECT tags FROM evidence WHERE id = ?", (first["id"],)).fetchone()[0]
+    assert set(json.loads(tags)) == {"forwarded", "external"}
+
+
+async def test_every_arrivals_caption_is_searchable(store):
+    from klepa_core.search import find
+
+    first = await store.ingest(dataclasses.replace(incoming(7), caption="residence"), settled)
+    await store.ingest(dataclasses.replace(incoming(8), caption="renewal"), settled)
+    assert [hit.evidence_id for hit in find(store.conn, ("shared",), ("stored",), ["renewal"], 10)] == [first["id"]]
+
+
+async def test_a_too_large_file_has_its_arrival(store):
+    row = store.record_too_large(incoming(9, data=b""), 10**10)
+    assert store.arrival(ingest_key(111111, 9))["evidence_id"] == row["id"]
+
+
+async def test_an_album_item_never_joins_a_document_while_its_album_is_open(store):
+    """Its album may still turn personal: the item stays a record of its own until the sweep, once the album
+    settled in its final space."""
+    first = await store.ingest(incoming(7), settled)
+    item = await store.ingest(dataclasses.replace(incoming(8), media_group_id="album"), settled)
+    assert item["id"] != first["id"]
