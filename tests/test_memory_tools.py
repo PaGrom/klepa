@@ -376,3 +376,31 @@ def test_learn_habit_from_a_forwarded_voice_message_is_refused(mem):
     with pytest.raises(ToolRefused, match="only the person's own message is a source"):
         call(mem, "learn_habit", {"kind": "length", "value": "short", "quote": "answer me shortly"}, run_id="run-f")
     assert box.conn.execute("SELECT COUNT(*) FROM habit").fetchone()[0] == 0
+
+
+def test_two_dates_of_one_document_are_two_fields_when_named(mem):
+    """A document's issue date and its expiry are both dates about it: named by `what`, neither replaces the other
+    (the final review of stage 3b: an extraction meets this on nearly every document)."""
+    box = mem[0]
+    turn(mem, OWNER, "run-1", "look at the passport", 10)
+    store(box.conn, "ev-doc", "owner", "passport.pdf")
+    read_as(box.conn, "ev-doc", "Passport. Date of issue 24.09.2022. Date of expiry 24.09.2032.")
+    base = {"about": "passport", "about_type": "document", "field": "date", "record": "ev-doc", "page": 1}
+    issue = call(mem, "remember", base | {"statement": "issued 2022-09-24", "quote": "Date of issue 24.09.2022",
+                                          "value": "2022-09-24", "what": "issue"})  # fmt: skip
+    expiry = call(mem, "remember", base | {"statement": "valid until 2032-09-24", "quote": "Date of expiry 24.09.2032",
+                                           "value": "2032-09-24", "what": "Expiry"})  # fmt: skip
+    assert (issue["status"], expiry["status"]) == ("remembered", "remembered")
+    kinds = {row[0] for row in box.conn.execute("SELECT field_kind FROM fact WHERE superseded_by IS NULL")}
+    assert kinds == {"date:issue", "date:expiry"}
+
+
+def test_a_named_field_still_needs_its_value_in_the_quote(mem):
+    box = mem[0]
+    turn(mem, OWNER, "run-1", "look at the passport", 10)
+    store(box.conn, "ev-doc", "owner", "passport.pdf")
+    read_as(box.conn, "ev-doc", "Passport. Date of expiry 24.09.2032.")
+    with pytest.raises(ToolRefused, match="value"):
+        call(mem, "remember", {"statement": "valid until 2033-09-24", "quote": "Date of expiry 24.09.2032",
+                               "about": "passport", "field": "date", "value": "2033-09-24", "what": "expiry",
+                               "record": "ev-doc", "page": 1})  # fmt: skip

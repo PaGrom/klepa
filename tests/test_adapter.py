@@ -573,3 +573,22 @@ async def test_a_billing_failure_is_no_token_alert_and_its_text_says_what_to_che
     await adapter.turn_reply("run-1", error=True, error_kind="billing")
     assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "billing"})]
     assert "credit" in adapter_server.locale.service_text("alert_host_turn_failed", reason="billing")
+
+
+async def test_an_extraction_turn_gets_the_extractor_instruction_and_tools(server):
+    """Stage 3b: the reader peer serving an extraction gets the extractor's instruction and its three tools."""
+    from helpers import reader_of
+    from klepa_core.host.instruction import EXTRACTOR_TOOLS, extractor_instruction
+
+    adapter_server, adapter, _, _ = server
+    peer = reader_of("shared", KEY)
+
+    class Reader:
+        def current_kind(self, sender):
+            return "extraction" if sender == peer else None
+
+    adapter_server.reader = Reader()
+    _, answer = await adapter.prompt_built("run-x", peer)
+    assert answer["instruction"] == extractor_instruction()
+    assert answer["tools_allow"] == list(EXTRACTOR_TOOLS) == ["klepa__get", "klepa__view_page", "klepa__remember"]
+    assert len(extractor_instruction()) <= 1500

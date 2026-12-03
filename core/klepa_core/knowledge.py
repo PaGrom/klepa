@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from typing import Any, Literal
@@ -66,7 +66,7 @@ class MessageSource:
 Source = RecordSource | MessageSource
 
 
-Status = Literal["remembered", "updated", "same", "conflict"]
+Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
 
 
 @dataclass(frozen=True)
@@ -91,7 +91,8 @@ def _date_numbers(value: str | None) -> set[str]:
 
 def _backs(quote: str, kind: str | None, value: str) -> bool:
     """The quote holds the value: each of its numbers (a date's day and year), or the words of a value without any."""
-    date = _ISO_DATE.fullmatch(value.strip()) if kind == "date" else None
+    base = None if kind is None else kind.partition(":")[0]  # a named field ("date:expiry") is checked as its kind
+    date = _ISO_DATE.fullmatch(value.strip()) if base == "date" else None
     if date is not None:
         year, month, day = (part.lstrip("0") for part in date.groups())
         held = _numbers(quote)
@@ -147,6 +148,10 @@ class Knowledge:
         status = "confirmed" if isinstance(source, MessageSource) else "extracted"
         with transaction(self.conn):
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
+            if isinstance(source, RecordSource):
+                hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)
+                if hidden is not None:  # the person said forget: reading the record again brings nothing back
+                    return Remembered("forgotten", str(hidden["key"]), int(hidden["version"]))
             same = self._same_statement(entity_id, field_kind, space, statement)
             if same is not None:  # the final review's I4: a fact without a field, known already
                 return Remembered("same", str(same["key"]), int(same["version"]))
@@ -171,6 +176,9 @@ class Knowledge:
                 for row in known:
                     if normalize(row["field_value"] or "") == normalize(field_value or ""):
                         return Remembered("same", str(row["key"]), int(row["version"]))
+            # rule 13: an older document never replaces a newer one's value (the final review's C2)
+            if current is not None and status == "extracted" == current["status"] and self._older(source, current):
+                return Remembered("older", str(current["key"]), int(current["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
             if current is not None:
@@ -205,6 +213,42 @@ class Knowledge:
                 )
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
         return Remembered(result, key, version)
+
+    def _older(self, source: Source, current: sqlite3.Row) -> bool:
+        """The incoming record was received before the record the current value came from."""
+        if not isinstance(source, RecordSource) or current["source_kind"] != "record":
+            return False
+        dates = self.conn.execute(
+            "SELECT (SELECT received_at FROM evidence WHERE id = ?), (SELECT received_at FROM evidence WHERE id = ?)",
+            (source.evidence_id, current["source_evidence_id"]),
+        ).fetchone()
+        return dates[0] is not None and dates[1] is not None and str(dates[0]) < str(dates[1])
+
+    def _forgotten(
+        self,
+        record: str,
+        entity_id: str | None,
+        field_kind: str | None,
+        field_value: str | None,
+        space: str,
+        statement: str,
+    ) -> sqlite3.Row | None:
+        """A fact the person hid that this record already gave: the same field and value, or the same statement."""
+        for row in self.conn.execute(
+            "SELECT key, version, entity_id, field_kind, field_value, statement FROM fact WHERE source_kind = 'record' "
+            "AND source_evidence_id = ? AND space_id = ? AND status = 'hidden' AND superseded_by IS NULL",
+            (record, space),
+        ):
+            same_field = (
+                field_kind is not None
+                and row["field_kind"] == field_kind
+                and row["entity_id"] == entity_id
+                and normalize(row["field_value"] or "") == normalize(field_value or "")
+            )
+            if same_field or normalize(row["statement"]) == normalize(statement):
+                found: sqlite3.Row = row
+                return found
+        return None
 
     def _same_statement(
         self, entity_id: str | None, field_kind: str | None, space: str, statement: str
@@ -396,6 +440,30 @@ class Knowledge:
                 self._hide(spaces, person, item, hidden=True)
             except Refused:
                 continue
+
+    def retire_extracted(self, record: str, keep: Collection[str], extraction_id: int) -> int:
+        """Stage 3b: a new extraction of the record's text is done; the facts an earlier extraction of it remembered
+        and this one did not are hidden, in the caller's transaction. A fact a person confirmed, and one a person's own
+        turn took from the record, are never touched. How many were hidden."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT f.key FROM fact f JOIN extraction_fact n ON n.fact_key = f.key "
+            "JOIN extraction x ON x.id = n.extraction_id "
+            "WHERE x.evidence_id = ? AND x.id < ? AND n.created = 1 AND f.source_kind = 'record' "
+            "AND f.source_evidence_id = ? "
+            "AND f.status = 'extracted' AND f.superseded_by IS NULL",
+            (record, extraction_id, record),
+        ).fetchall()
+        hidden = 0
+        for row in rows:
+            if row["key"] in keep:
+                continue
+            self.conn.execute(
+                "UPDATE fact SET status = 'hidden' WHERE key = ? AND superseded_by IS NULL AND status = 'extracted'",
+                (row["key"],),
+            )
+            self.events.log("memory_hidden", {"item": f"fact:{row['key']}", "reason": "new_text"})
+            hidden += 1
+        return hidden
 
     def exists(self, spaces: Sequence[str], person: str, item: str) -> bool:
         """The item names a current fact in these spaces or one of the person's habits: something to forget."""

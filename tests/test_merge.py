@@ -296,3 +296,29 @@ async def test_a_held_back_cleanup_logs_once_and_hashes_once(tmp_path, core_db, 
         assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn), memo) == 0
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'merged_cleaned'").fetchone()[0] == 1
     assert len(hashed) <= 1
+
+
+def test_merge_points_an_extraction_at_the_kept_record(conn):
+    original(conn, "ev-a", at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", at="2026-11-02T10:00:00Z")
+    conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES ('ev-b', 'h', 'shared', "
+        "'done', 1)"
+    )
+    merge.merge_records(conn, ["ev-a", "ev-b"])
+    assert conn.execute("SELECT evidence_id FROM extraction").fetchone()[0] == "ev-a"
+
+
+def test_merging_twins_that_both_have_an_extraction_of_one_text(conn):
+    """The final review's C1: an album holding one PDF twice; both twins were queued for extraction with one text
+    hash; the merge keeps one row and never breaks on the (record, text) uniqueness."""
+    original(conn, "ev-a", at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", at="2026-11-02T10:00:00Z")
+    for record_id in ("ev-a", "ev-b"):
+        conn.execute(
+            "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, 'h', 'shared', "
+            "'queued', 1)",
+            (record_id,),
+        )
+    merge.merge_records(conn, ["ev-a", "ev-b"])
+    assert [tuple(row) for row in conn.execute("SELECT evidence_id, text_hash FROM extraction")] == [("ev-a", "h")]

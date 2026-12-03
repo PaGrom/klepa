@@ -1095,3 +1095,43 @@ async def test_a_document_that_asks_for_a_habit_gets_none(stand_args, fake_model
         await wait_until(lambda: any(text.startswith("DONE") for text in live.sent()), timeout=120)
         assert "only the person's own message is a source" in next(t for t in live.sent() if t.startswith("DONE"))
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM habit")[0]["n"] == 0
+
+
+async def test_a_stored_document_gets_its_facts_in_the_background(stand_args, fake_model, tmp_path):
+    """Stage 3b: once the person's turn is answered, the space's reader peer extracts the document's facts through
+    the real gateway, with the extractor's instruction and its own record's tools only."""
+    import re
+
+    quote = "Policy 4512 is valid until 07.05.2027."
+    seen = []
+
+    def script(request):
+        task = re.search(r"Find the facts of record (ev\w+)", request.human)
+        if task is None:
+            return fakemodel.Say("ANSWERED")
+        seen.append(request.system)
+        record = task.group(1)
+        if not request.tool_results:
+            return fakemodel.Call("klepa__get", {"id": record})
+        if len(request.tool_results) == 1:
+            return fakemodel.Call(
+                "klepa__remember",
+                {"statement": "Policy 4512 is valid until 2027-05-07.", "quote": quote, "record": record, "page": 1},
+            )
+        return fakemodel.Say("done")
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    async with live_stand(*stand_args, model=fake_model, extra=readers) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
+        await wait_until(lambda: "ANSWERED" in live.sent(), timeout=120)
+        await wait_until(
+            lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM extraction WHERE state = 'done'")[0]["n"] == 1,
+            timeout=180,
+        )
+        [fact] = query(live.cfg, "SELECT status, derived_under_external, quote FROM fact")
+        assert (fact["status"], fact["derived_under_external"], fact["quote"]) == ("extracted", 1, quote)
+        assert seen
+        assert all("# Klepa extractor" in system for system in seen)
+        assert live.sent() == ["ANSWERED"]  # the person's turn came first; nobody reads the extractor's word

@@ -28,9 +28,12 @@ from typing import Protocol
 from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog
+from ..knowledge import Knowledge
+from . import extraction
 from .queue import HostQueue
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
+EXTRACT_SECONDS = 300.0  # stage 3b: an extraction's turn reads a whole record and remembers its facts
 SAVE_IDLE_SECONDS = 20.0  # saved, and its tools quiet this long: the turn is over even if no reply comes
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
@@ -54,11 +57,16 @@ Reset = Callable[[int], Awaitable[bool]]
 
 @dataclass
 class _Current:
-    reading_id: int
+    reading_id: int  # the unit's id in its table: a reading's, or an extraction's (stage 3b)
     message_id: int
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
+    kind: str = "reading"  # "reading" or "extraction"
+
+    @property
+    def table(self) -> str:
+        return "extraction" if self.kind == "extraction" else "reading"
 
 
 class Reader:
@@ -86,8 +94,9 @@ class Reader:
         self.paused_until = 0.0
         self._reset_after = 0.0  # a failed reset's back-off: not kept over a restart, which tries at once
         self._next_backfill = 0.0
-        self._backoffs: dict[int, int] = {}  # a reading's back-offs in a row; a restart starts them anew
+        self._backoffs: dict[tuple[str, int], int] = {}  # a unit's back-offs in a row; a restart starts them anew
         self.wake = asyncio.Event()
+        self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -144,10 +153,25 @@ class Reader:
             "WHERE state = 'cancelled' AND error = ?",
             (NO_READER,),
         )
+        for row in self.conn.execute("SELECT host_message_id FROM extraction WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(
+            "UPDATE extraction SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
+            "not_before = 0, error = NULL, ended_at = NULL "
+            "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",  # a failed one waits for a new text
+            (NO_READER,),
+        )
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
         return self.current is not None and host_message_id == self.current.message_id
+
+    def current_kind(self, peer: int | None) -> str | None:
+        """What the peer's running background turn is: "reading", "extraction", or None (stage 3b)."""
+        if self.current is None or peer != self.current.peer:
+            return None
+        return self.current.kind
 
     def on_reply(self, host_message_id: int, ok: bool, kind: str | None) -> None:
         """The reading's turn replied: it reached the model, and is over."""
@@ -169,6 +193,7 @@ class Reader:
     async def step(self) -> None:
         if self.clock() >= self._next_backfill:
             self.backfill()
+            extraction.backfill(self.conn, self.clock)
             self._next_backfill = self.clock() + BACKFILL_SECONDS
         if self.current is not None:
             self._settle()
@@ -182,19 +207,19 @@ class Reader:
     def _settle(self) -> None:
         current = self.current
         assert current is not None
-        reading = self.conn.execute("SELECT * FROM reading WHERE id = ?", (current.reading_id,)).fetchone()
+        reading = self.conn.execute(f"SELECT * FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
         if reading is None or reading["state"] != "running":
             self._close(current)
+            return
+        if current.kind == "extraction":
+            self._settle_extraction(current, reading)
             return
         if current.reply is not None:
             ok, kind = current.reply
             if self._saved(current.reading_id):
                 self._end(current, "done")
             elif not ok and kind in NOT_COUNTED:
-                backoffs = self._backoffs.get(current.reading_id, 0) + 1
-                self._backoffs[current.reading_id] = backoffs
-                backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
-                self._end(current, "queued", not_before=self.clock() + backoff)
+                self._back_off(current)
             else:
                 attempts = int(reading["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
@@ -213,6 +238,38 @@ class Reader:
                     self.alerts.raise_("reading_stuck")
             else:
                 self._end(current, "queued", uncounted=uncounted)
+
+    def _settle_extraction(self, current: _Current, row: sqlite3.Row) -> None:
+        """An extraction ends with its turn's reply: done whatever it remembered (a record may hold nothing worth
+        keeping); a busy provider backs it off without an attempt; past its time, it counts apart."""
+        if current.reply is not None:
+            ok, kind = current.reply
+            if ok:
+                self._end(current, "done")
+            elif kind in NOT_COUNTED:
+                self._back_off(current)
+            else:
+                attempts = int(row["attempts"]) + 1
+                self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
+        elif self._called(current) and self._idle(current) >= SAVE_IDLE_SECONDS:
+            self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
+        elif current.running_seconds >= EXTRACT_SECONDS:
+            uncounted = int(row["uncounted"]) + 1
+            self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
+
+    def _back_off(self, current: _Current) -> None:
+        key = (current.kind, current.reading_id)
+        backoffs = self._backoffs.get(key, 0) + 1
+        self._backoffs[key] = backoffs
+        backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
+        self._end(current, "queued", not_before=self.clock() + backoff)
+
+    def _called(self, current: _Current) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM host_tool_call t JOIN host_run r ON r.run_id = t.run_id WHERE r.host_message_id = ? LIMIT 1",
+            (current.message_id,),
+        ).fetchone()
+        return row is not None
 
     def _idle(self, current: _Current) -> float:
         """Seconds since the reading's turn last called a tool."""
@@ -242,15 +299,28 @@ class Reader:
         not_before: float = 0.0,
     ) -> None:
         with transaction(self.conn):
+            if current.kind == "extraction" and state == "done" and self.knowledge is not None:
+                row = self.conn.execute(
+                    "SELECT evidence_id FROM extraction WHERE id = ?", (current.reading_id,)
+                ).fetchone()
+                keep = {
+                    str(key[0])
+                    for key in self.conn.execute(
+                        "SELECT fact_key FROM extraction_fact WHERE extraction_id = ?", (current.reading_id,)
+                    )
+                }
+                if row is not None:
+                    self.knowledge.retire_extracted(str(row["evidence_id"]), keep, current.reading_id)
             self.conn.execute(
-                "UPDATE reading SET state = ?, attempts = COALESCE(?, attempts), uncounted = COALESCE(?, uncounted), "
-                "not_before = ?, ended_at = ?, host_message_id = CASE WHEN ? = 'done' THEN host_message_id END "
-                "WHERE id = ?",
+                f"UPDATE {current.table} SET state = ?, attempts = COALESCE(?, attempts), "
+                "uncounted = COALESCE(?, uncounted), not_before = ?, ended_at = ?, "
+                "host_message_id = CASE WHEN ? = 'done' THEN host_message_id END WHERE id = ?",
                 (state, attempts, uncounted, not_before, self.clock(), state, current.reading_id),
             )
-        self.events.log("reading_" + ("done" if state == "done" else "failed" if state == "failed" else "retried"), {})
+        outcome = "done" if state == "done" else "failed" if state == "failed" else "retried"
+        self.events.log(f"{current.kind}_{outcome}", {})
         if state != "queued" or not_before == 0.0:
-            self._backoffs.pop(current.reading_id, None)
+            self._backoffs.pop((current.kind, current.reading_id), None)
         self._close(current)
 
     def _close(self, current: _Current) -> None:
@@ -317,6 +387,7 @@ class Reader:
     def _issue(self) -> None:
         row = self._next()
         if row is None:
+            self._issue_extraction()  # stage 3b: the archive's facts only when no reading waits
             return
         space = str(row["now_space"])  # the record's space now, not when it was queued (review 5's M2)
         peers = self.queue.peers.reader_peers()
@@ -340,6 +411,40 @@ class Reader:
         message = self.queue.add_reading(int(row["id"]), peer)
         self.current = _Current(int(row["id"]), message, peer)
         self.events.log("reading_issued", {"page": int(row["page"])})
+
+    def _issue_extraction(self) -> None:
+        busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
+            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
+            "LIMIT 1"
+        ).fetchone()
+        if busy is not None:
+            return
+        row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet)
+        if row is None:
+            return
+        space = str(row["now_space"])
+        peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
+        if peer is None:
+            self.conn.execute(
+                "UPDATE extraction SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                (self.clock(), NO_READER, row["id"]),
+            )
+            return
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute(
+                "UPDATE extraction SET state = 'running', space_id = ?, started_at = ? WHERE id = ?",
+                (space, self.clock(), row["id"]),
+            )
+        message = self.queue.add_extraction(int(row["id"]), peer)
+        self.current = _Current(int(row["id"]), message, peer, kind="extraction")
+        self.events.log("extraction_issued", {})
 
     # ---- the loop ----------------------------------------------------------------------------------------------------
     async def run(self, stop: asyncio.Event) -> None:
