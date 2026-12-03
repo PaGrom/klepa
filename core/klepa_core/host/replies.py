@@ -7,8 +7,8 @@ records, each link naming the one it replies to:
 - the person's files in `evidence`, read by the model with its tools;
 - the person's text in the inbound journal (core.db keeps no text).
 A message Core has no record of ends the chain; for the first link, Telegram's own copy of it stands in. The marks say
-what the block is, so the instruction needs no word of it. A link from before the person's last forgotten session is
-left out, unless the person pointed at it themself (the first one).
+what the block is, so the instruction needs no word of it. The gateway's weekly forget of a session (#93) does not cut
+the chain: the person pointed at it, and everything stays findable through Core (the owner, 2026-12-03).
 """
 
 from __future__ import annotations
@@ -19,13 +19,11 @@ import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from ..config import Member
 from ..journal import InboundJournal
 from ..processing.jobs import job_kind
-from .messages import session_start
 from .queue import FORWARDED_MARK
 from .served import CLOSE, OPEN, Item, clean, label
 
@@ -44,7 +42,6 @@ class Link:
     who: str
     text: str
     record: str | None = None
-    at: float = 0.0
     kept: bool = True  # False: Klepa's sent answer, whose text Core does not keep
 
 
@@ -55,13 +52,6 @@ def _cut(text: str) -> str:
 
 def _plain(markup: str) -> str:
     return html.unescape(_TAG.sub("", markup))
-
-
-def _epoch(iso: str) -> float:
-    try:
-        return datetime.fromisoformat(iso).timestamp()
-    except ValueError:
-        return 0.0
 
 
 def _reply_id(message: Mapping[str, Any] | None) -> int | None:
@@ -76,9 +66,9 @@ class ReplyChain:
         self.journal = journal
         self.members = members
 
-    def render(self, chat_id: int, message: Mapping[str, Any], person: str) -> str | None:
+    def render(self, chat_id: int, message: Mapping[str, Any]) -> str | None:
         """The marked block before the person's text, or None when the message replies to nothing."""
-        links = self.links(chat_id, message, person)
+        links = self.links(chat_id, message)
         if not links:
             return None
         lines = [OPENING]
@@ -95,12 +85,11 @@ class ReplyChain:
         lines.append(CLOSING)
         return "\n".join(lines)
 
-    def links(self, chat_id: int, message: Mapping[str, Any], person: str = "") -> list[Link]:
+    def links(self, chat_id: int, message: Mapping[str, Any]) -> list[Link]:
         """The chain of a served Telegram message, oldest first."""
         target = _reply_id(message)
         if target is None:
             return [Link("someone", ANOTHER_CHAT)] if message.get("external_reply") else []
-        since = session_start(self.conn, person) if person else 0.0
         chain: list[Link] = []
         seen: set[int] = set()
         while target is not None and target not in seen and len(chain) < MAX_LINKS:
@@ -113,9 +102,7 @@ class ReplyChain:
             links, target = found
             if not links[0].kept and not chain:  # the person replies to it: Telegram's copy has its text
                 copy = self._telegrams_copy(chat_id, message)
-                links = [Link(KLEPA, copy[0].text, None, links[0].at)] if copy else links
-            if chain and links and links[0].at and links[0].at < since:
-                break  # from before the forgotten session: only the first link, the person's own pointing, shows
+                links = [Link(KLEPA, copy[0].text)] if copy else links
             chain += links
         chain = chain[:MAX_LINKS]
         quote = (message.get("quote") or {}).get("text") if isinstance(message.get("quote"), dict) else None
@@ -126,7 +113,7 @@ class ReplyChain:
                 if len(first.text) + len(part) <= LINK_CHARS
                 else first.text[: LINK_CHARS - len(part) - 1] + "…"
             )
-            chain[0] = Link(first.who, text + part, first.record, first.at)
+            chain[0] = Link(first.who, text + part, first.record)
         return list(reversed(chain))
 
     # ---- one link -----------------------------------------------------------------------------------------------
@@ -152,8 +139,8 @@ class ReplyChain:
             if row["origin"] != "host" or target is None:
                 return None  # nothing to show and nowhere to go on: Telegram's copy stands in for a first link
             # the host's sent answer keeps only the id it answered (host/outbox.py; option A)
-            return [Link(KLEPA, NOT_KEPT, None, _epoch(str(row["created_at"])), kept=False)], target
-        return [Link(KLEPA, _cut(text), None, _epoch(str(row["created_at"])))], target
+            return [Link(KLEPA, NOT_KEPT, kept=False)], target
+        return [Link(KLEPA, _cut(text))], target
 
     def _last_text(self, chat_id: int, message_id: int) -> str | None:
         for row in self.conn.execute(
@@ -189,7 +176,7 @@ class ReplyChain:
             text = f"{label(item)} · record {row['id']}"
             if row["caption"]:
                 text += "\n" + _cut(str(row["caption"]))
-            links.append(Link(who, text, str(row["id"]), float(row["message_date"] or 0)))
+            links.append(Link(who, text, str(row["id"])))
         update = self.journal.get(int(rows[0]["update_id"])) or {}
         return links, _reply_id(update.get("message"))
 
@@ -205,7 +192,7 @@ class ReplyChain:
             return None  # no text to show: no link (the final review's I4)
         if row["forwarded"]:
             text = f"{FORWARDED_MARK} {text}"
-        return [Link(self._name(int(row["sender_id"])), _cut(text), None, float(row["created_at"]))], _reply_id(message)
+        return [Link(self._name(int(row["sender_id"])), _cut(text))], _reply_id(message)
 
     def _telegrams_copy(self, chat_id: int, message: Mapping[str, Any]) -> list[Link]:
         """A message Core has no record of (from before Core): Telegram's own copy of it, the first link only."""

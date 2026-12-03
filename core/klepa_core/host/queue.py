@@ -496,8 +496,8 @@ class HostQueue:
         what the person's turn was given."""
         if self.replies is None:
             return text
-        links = self.replies.links(chat_id, message, member.person_id)
-        block = self.replies.render(chat_id, message, member.person_id) if links else None
+        links = self.replies.links(chat_id, message)
+        block = self.replies.render(chat_id, message) if links else None
         if block is None:
             return text
         if self.knowledge is not None:
