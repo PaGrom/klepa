@@ -365,3 +365,80 @@ def test_exists_names_only_what_the_person_could_forget(memory):
     assert not knowledge.exists(["personal:owner"], "owner", f"fact:{done.key}")
     assert not knowledge.exists(["shared"], "owner", "habit:99")
     assert not knowledge.exists(["shared"], "owner", "nonsense")
+
+
+# ---- stage 3b: a new text version supersedes ----------------------------------------------------------------------
+def extracted(memory, record_id, text, value, extraction_id, *, entity="the owner's residence permit"):
+    """A fact an extraction of the record remembered, and the extraction's note of it."""
+    knowledge, conn, _ = memory
+    done = knowledge.remember(
+        person="owner",
+        space="shared",
+        statement="valid until " + value,
+        source=RecordSource(record_id, 1, text),
+        quote=text,
+        entity=entity,
+        entity_type="document",
+        field_kind="date",
+        field_value=value,
+        external=True,
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO extraction_fact(extraction_id, fact_key) VALUES (?, ?)", (extraction_id, done.key)
+    )
+    return done.key
+
+
+def extraction_of(conn, record_id, version):
+    from helpers import OWNER, record
+
+    if conn.execute("SELECT 1 FROM evidence WHERE id = ?", (record_id,)).fetchone() is None:
+        record(conn, record_id, chat_id=OWNER, message_id=10)
+    return conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, ?, 'shared', 'done', 1)",
+        (record_id, version),
+    ).lastrowid
+
+
+def current(conn, key):
+    return conn.execute("SELECT status FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()[0]
+
+
+def test_a_new_text_version_is_extracted_again_and_old_facts_go(memory):
+    _, conn, _ = memory
+    first = extraction_of(conn, "ev1", "v1")
+    stale = extracted(memory, "ev1", "Insured until 07.05.2027.", "2027-05-07", first, entity="the insurance")
+    kept = extracted(memory, "ev1", "Valid until 07.11.2027.", "2027-11-07", first)
+    second = extraction_of(conn, "ev1", "v2")
+    assert memory[0].retire_extracted("ev1", {kept}, second) == 1
+    assert current(conn, stale) == "hidden"
+    assert current(conn, kept) == "extracted"
+
+
+def test_a_reextraction_never_hides_what_a_person_confirmed(memory):
+    knowledge, conn, _ = memory
+    first = extraction_of(conn, "ev1", "v1")
+    key = extracted(memory, "ev1", "Valid until 07.11.2027.", "2027-11-07", first)
+    conn.execute("UPDATE fact SET status = 'confirmed' WHERE key = ?", (key,))
+    second = extraction_of(conn, "ev1", "v2")
+    assert knowledge.retire_extracted("ev1", set(), second) == 0
+    assert current(conn, key) == "confirmed"
+
+
+def test_a_fact_a_persons_turn_extracted_is_not_hidden(memory):
+    knowledge, conn, _ = memory
+    done = knowledge.remember(
+        person="owner",
+        space="shared",
+        statement="valid until 2027-11-07",
+        source=RecordSource("ev1", 1, "Valid until 07.11.2027."),
+        quote="Valid until 07.11.2027.",
+        entity="the owner's residence permit",
+        entity_type="document",
+        field_kind="date",
+        field_value="2027-11-07",
+        external=True,
+    )
+    second = extraction_of(conn, "ev1", "v2")
+    assert knowledge.retire_extracted("ev1", set(), second) == 0
+    assert current(conn, done.key) == "extracted"

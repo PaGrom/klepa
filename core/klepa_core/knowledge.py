@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from typing import Any, Literal
@@ -396,6 +396,29 @@ class Knowledge:
                 self._hide(spaces, person, item, hidden=True)
             except Refused:
                 continue
+
+    def retire_extracted(self, record: str, keep: Collection[str], extraction_id: int) -> int:
+        """Stage 3b: a new extraction of the record's text is done; the facts an earlier extraction of it remembered
+        and this one did not are hidden, in the caller's transaction. A fact a person confirmed, and one a person's own
+        turn took from the record, are never touched. How many were hidden."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT f.key FROM fact f JOIN extraction_fact n ON n.fact_key = f.key "
+            "JOIN extraction x ON x.id = n.extraction_id "
+            "WHERE x.evidence_id = ? AND x.id < ? AND f.source_kind = 'record' AND f.source_evidence_id = ? "
+            "AND f.status = 'extracted' AND f.superseded_by IS NULL",
+            (record, extraction_id, record),
+        ).fetchall()
+        hidden = 0
+        for row in rows:
+            if row["key"] in keep:
+                continue
+            self.conn.execute(
+                "UPDATE fact SET status = 'hidden' WHERE key = ? AND superseded_by IS NULL AND status = 'extracted'",
+                (row["key"],),
+            )
+            self.events.log("memory_hidden", {"item": f"fact:{row['key']}", "reason": "new_text"})
+            hidden += 1
+        return hidden
 
     def exists(self, spaces: Sequence[str], person: str, item: str) -> bool:
         """The item names a current fact in these spaces or one of the person's habits: something to forget."""

@@ -842,3 +842,28 @@ def test_an_extraction_that_ended_may_do_nothing(box):
     extraction_run(box.conn, "doc", "shared", state="done")
     with pytest.raises(ToolRefused, match="over"):
         box.call("get", signed("get", {"id": "doc"}, "ext-1", "c1"))
+
+
+def test_a_done_extraction_retires_the_records_older_facts(worker):
+    from klepa_core.knowledge import Knowledge, RecordSource
+
+    reader, conn, _clock, _, _, _, _ = worker
+    reader.knowledge = Knowledge(conn, EventLog(conn))
+    document(conn)
+    old = conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES ('d1', 'v0', 'shared', "
+        "'done', 0)"
+    ).lastrowid
+    done = reader.knowledge.remember(
+        person="owner",
+        space="shared",
+        statement="policy 4512",
+        source=RecordSource("d1", 1, "policy 4512, valid until May"),
+        quote="policy 4512",
+        external=True,
+    )
+    conn.execute("INSERT INTO extraction_fact(extraction_id, fact_key) VALUES (?, ?)", (old, done.key))
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert conn.execute("SELECT status FROM fact WHERE key = ?", (done.key,)).fetchone()[0] == "hidden"

@@ -28,6 +28,7 @@ from typing import Protocol
 from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog
+from ..knowledge import Knowledge
 from . import extraction
 from .queue import HostQueue
 
@@ -95,6 +96,7 @@ class Reader:
         self._next_backfill = 0.0
         self._backoffs: dict[tuple[str, int], int] = {}  # a unit's back-offs in a row; a restart starts them anew
         self.wake = asyncio.Event()
+        self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -288,6 +290,18 @@ class Reader:
         not_before: float = 0.0,
     ) -> None:
         with transaction(self.conn):
+            if current.kind == "extraction" and state == "done" and self.knowledge is not None:
+                row = self.conn.execute(
+                    "SELECT evidence_id FROM extraction WHERE id = ?", (current.reading_id,)
+                ).fetchone()
+                keep = {
+                    str(key[0])
+                    for key in self.conn.execute(
+                        "SELECT fact_key FROM extraction_fact WHERE extraction_id = ?", (current.reading_id,)
+                    )
+                }
+                if row is not None:
+                    self.knowledge.retire_extracted(str(row["evidence_id"]), keep, current.reading_id)
             self.conn.execute(
                 f"UPDATE {current.table} SET state = ?, attempts = COALESCE(?, attempts), "
                 "uncounted = COALESCE(?, uncounted), not_before = ?, ended_at = ?, "

@@ -463,6 +463,7 @@ def _drafts(
             alerts=alerts,
             album_quiet=cfg.album_quiet_seconds,
         )
+        host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
         if host.adapter is not None:
             host.adapter.reader = host.reader
     drafts = Drafts(
