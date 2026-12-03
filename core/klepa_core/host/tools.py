@@ -50,6 +50,8 @@ _SIG = re.compile(r"[0-9a-f]{64}")
 _MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
 _READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what get reads and search lists
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
+EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
+EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
 SAVE_BYTES = 12 * 1024  # one part of a page's text, inside the 16 KiB a call may carry (review 1's I3)
 ANSWER_MAX = 900_000  # a picture's answer, JSON with base64, under the MCP shim's 1 MiB (mcp.ts MAX_ANSWER_BYTES)
@@ -116,6 +118,7 @@ class Caller:
     spaces: tuple[str, ...]
     message_id: int | None = None  # the person's message the turn answers
     reading: tuple[str, int] | None = None  # a background reading's turn (stage 2c-2): its record and page
+    extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
 
 
 @dataclass(frozen=True)
@@ -213,7 +216,26 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        if caller.extraction is not None and name not in EXTRACTOR_TOOLS:  # before the parameters say anything
+            raise ToolRefused("an extraction may only read its own record and remember from it")
         checked = tool.check(params)
+        if caller.extraction is not None:  # stage 3b: its own record only, read and remembered from
+            _, record = caller.extraction
+            if (
+                name not in EXTRACTOR_TOOLS
+                or (name in ("get", "view_page") and checked.get("id") != record)
+                or (name == "remember" and checked.get("record") != record)
+            ):
+                raise ToolRefused("an extraction may only read its own record and remember from it")
+            if name == "remember" and self._remembered(caller.run_id) > EXTRACT_FACTS:
+                raise ToolRefused("an extraction remembers at most 30 facts")
+            result = tool.run(self, caller, checked)
+            if name == "remember" and isinstance(result, dict) and isinstance(result.get("fact"), str):
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO extraction_fact(extraction_id, fact_key) VALUES (?, ?)",
+                    (caller.extraction[0], result["fact"].removeprefix("fact:")),
+                )
+            return result
         if caller.reading is not None:  # Core's own check, not only the gateway's list of the turn's tools
             evidence_id, page = caller.reading
             if name not in READER_TOOLS or checked.get("id") != evidence_id or checked.get("page", 1) != page:
@@ -262,6 +284,13 @@ class ToolBox:
         message_id = None if run["message_id"] is None else int(run["message_id"])
         return Caller(run_id, person, int(run["chat_id"]), ("shared", f"personal:{person}"), message_id)
 
+    def _remembered(self, run_id: str) -> int:
+        return int(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND tool = 'remember'", (run_id,)
+            ).fetchone()[0]
+        )
+
     def _reading(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """A background reading's turn acts for its record's owner, on that record's page alone; an attempt a newer one
         superseded, or a reading that ended, may do nothing."""
@@ -271,12 +300,36 @@ class ToolBox:
             "WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None or row["state"] != "running":
+        if row is None:  # stage 3b: the background turn may be an extraction
+            return self._extraction(run_id, chat_id, message_id)
+        if row["state"] != "running":
             raise ToolRefused("the reading is over")
         owner = str(row["authenticated_subject"])
         spaces = ("shared", f"personal:{owner}")
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, owner, chat_id, spaces, mid, (str(row["evidence_id"]), int(row["page"])))
+
+    def _extraction(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """An extraction's turn (stage 3b) acts for its record's owner, on that record alone; one that ended, or an
+        attempt a newer one superseded, may do nothing."""
+        row = self.conn.execute(
+            "SELECT x.id, x.evidence_id, x.state, e.authenticated_subject FROM host_run h "
+            "JOIN extraction x ON x.host_message_id = h.host_message_id JOIN evidence e ON e.id = x.evidence_id "
+            "WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None or row["state"] != "running":
+            raise ToolRefused("the extraction is over")
+        owner = str(row["authenticated_subject"])
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(
+            run_id,
+            owner,
+            chat_id,
+            ("shared", f"personal:{owner}"),
+            mid,
+            extraction=(int(row["id"]), str(row["evidence_id"])),
+        )
 
 
 def _stems(query: str) -> list[str]:

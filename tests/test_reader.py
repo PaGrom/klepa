@@ -736,3 +736,109 @@ def test_the_served_task_names_the_record_and_the_tool(worker):
         "Find the facts of record d1 that matter to the family and remember each with klepa__remember, quoting the "
         "record. Write nothing else."
     )
+
+
+# ---- stage 3b: an extraction's turn --------------------------------------------------------------------------------
+def extraction_run(conn, evidence_id, space, run_id="ext-1", state="running"):
+    """An extraction, its message in the space's reader chat, and the reader's registered turn for it."""
+    peer = reader_of(space)
+    extraction = conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, 'h', ?, ?, ?)",
+        (evidence_id, space, state, NOW),
+    ).lastrowid
+    message = conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (NULL, 'reading', ?, (SELECT COALESCE(MAX(message_id), 0) + 1 FROM host_message), ?, 1, ?)",
+        (peer, peer, NOW),
+    ).lastrowid
+    conn.execute("UPDATE extraction SET host_message_id=? WHERE id=?", (message, extraction))
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES (?, 'boot', ?, ?, ?, ?, ?, ?)",
+        (run_id, peer, peer, NOW, message, NOW, NOW + 600),
+    )
+    return extraction
+
+
+def read_document(box, record_id, person="owner", private=False, text="Policy 4512 is valid until 07.05.2027."):
+    from klepa_core.knowledge import Knowledge
+
+    store(box.conn, record_id, person, f"{record_id}.pdf", private=private)
+    box.conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES (?, 1, ?, 'pdf', 1)",
+        (record_id, text),
+    )
+    box.conn.execute("INSERT INTO job(evidence_id, kind, state, pages, created_at) VALUES (?, 'pdf', 'done', 1, 1)",
+                     (record_id,))  # fmt: skip
+    if box.knowledge is None:
+        from klepa_core.host.messages import OwnMessages
+        from klepa_core.journal import InboundJournal
+
+        box.knowledge = Knowledge(box.conn, EventLog(box.conn))
+        box.messages = OwnMessages(box.conn, InboundJournal(box.incoming_dir.parent / "inbound-journal.db"))
+
+
+def remembered(box, record_id, call="r1", quote="Policy 4512 is valid until 07.05.2027.", run="ext-1", **extra):
+    params = {"statement": "Policy 4512 is valid until 07.05.2027.", "quote": quote, "record": record_id} | extra
+    return box.call("remember", signed("remember", params, run, call))
+
+
+@pytest.mark.parametrize(
+    ("tool", "params"),
+    [
+        ("get", {"id": "other"}),
+        ("view_page", {"id": "other"}),
+        ("search", {"query": "policy"}),
+        ("send_original", {"id": "doc"}),
+        ("learn_habit", {"kind": "style", "value": "short", "quote": "x"}),
+        ("forget", {"items": ["fact:1"]}),
+        ("save_text", {"id": "doc", "page": 1, "part": 1, "text": "x"}),
+        ("remember", {"statement": "s", "quote": "q", "record": "other"}),
+        ("remember", {"statement": "s", "quote": "q"}),
+    ],
+)
+def test_an_extraction_may_touch_only_its_own_record(box, tool, params):
+    read_document(box, "doc")
+    read_document(box, "other")
+    extraction_run(box.conn, "doc", "shared")
+    with pytest.raises(ToolRefused, match="extraction"):
+        box.call(tool, signed(tool, params, "ext-1", "c1"))
+
+
+def test_an_extraction_reads_and_remembers_its_own_record(box):
+    read_document(box, "doc")
+    extraction = extraction_run(box.conn, "doc", "shared")
+    assert box.call("get", signed("get", {"id": "doc"}, "ext-1", "c1"))["id"] == "doc"
+    answer = remembered(box, "doc")
+    assert answer["status"] == "remembered"
+    fact = box.conn.execute("SELECT key, status, derived_under_external FROM fact").fetchone()
+    assert (fact["status"], fact["derived_under_external"]) == ("extracted", 1)
+    touched = box.conn.execute("SELECT extraction_id, fact_key FROM extraction_fact").fetchall()
+    assert [tuple(row) for row in touched] == [(extraction, fact["key"])]
+
+
+def test_a_personal_records_facts_stay_personal(box):
+    read_document(box, "doc", person="member", private=True)
+    extraction_run(box.conn, "doc", "personal:member")
+    assert remembered(box, "doc")["space"] == "personal"
+    assert box.conn.execute("SELECT space_id FROM fact").fetchone()[0] == "personal:member"
+
+
+def test_an_extraction_remembers_at_most_30_facts(box, monkeypatch):
+    from klepa_core.host import tools as tools_module
+
+    monkeypatch.setattr(tools_module, "EXTRACT_FACTS", 2)
+    read_document(box, "doc")
+    extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", call="r1")
+    remembered(box, "doc", call="r2")
+    with pytest.raises(ToolRefused, match="extraction"):
+        remembered(box, "doc", call="r3")
+    assert tools_module.EXTRACT_FACTS == 2
+
+
+def test_an_extraction_that_ended_may_do_nothing(box):
+    read_document(box, "doc")
+    extraction_run(box.conn, "doc", "shared", state="done")
+    with pytest.raises(ToolRefused, match="over"):
+        box.call("get", signed("get", {"id": "doc"}, "ext-1", "c1"))

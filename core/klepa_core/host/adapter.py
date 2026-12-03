@@ -37,7 +37,7 @@ from ..gatekeeper.forgets import Forgets
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
-from .instruction import READER_TOOLS, TOOLS, reader_instruction
+from .instruction import EXTRACTOR_TOOLS, READER_TOOLS, TOOLS, extractor_instruction, reader_instruction
 from .queue import HostQueue
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
@@ -276,7 +276,10 @@ class AdapterServer:
             return {"ok": False}
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
-        if self.queue.peers.reader_space(sender_id) is not None:  # a background reading: one page, its text saved
+        if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
+            if self.reader is not None and self.reader.current_kind(sender_id) == "extraction":  # stage 3b
+                return {"ok": True, "instruction": extractor_instruction(), "tools_allow": list(EXTRACTOR_TOOLS),
+                        "failure": ""}  # fmt: skip
             return {
                 "ok": True,
                 "instruction": self.reader_instruction,
