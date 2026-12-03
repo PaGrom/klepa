@@ -279,3 +279,43 @@ def test_recall_finds_a_fact_in_the_other_script(core_db):
     )
     assert len(knowledge.recall(["shared"], about="parking servis")) == 1
     assert len(knowledge.facts_matching(["shared"], ["parking"], 5)) == 1
+
+
+def _fact(knowledge, text):
+    from klepa_core.knowledge import RecordSource
+
+    knowledge.remember(
+        person="owner",
+        space="shared",
+        statement=text,
+        source=RecordSource("ev1", 1, text),
+        quote=text,
+        external=True,
+    )
+
+
+def test_a_fact_is_found_by_latin_written_without_marks(core_db):
+    """The final review's I1: people write Serbian Latin without the marks ("resenje"), as the index already allows."""
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.knowledge import Knowledge
+
+    _, conn, _ = core_db
+    knowledge = Knowledge(conn, EventLog(conn), clock=Clock())
+    _fact(knowledge, "Решење о боравку важи до новембра")
+    _fact(knowledge, "Rešenje za Šabac")
+    assert len(knowledge.facts_matching(["shared"], ["resen"], 5)) == 2
+    assert len(knowledge.recall(["shared"], about="sabac")) == 1
+
+
+def test_a_stem_of_soft_signs_matches_no_fact(core_db):
+    """The final review's M2: a stem whose Latin form is empty must not match every fact."""
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.knowledge import Knowledge
+
+    _, conn, _ = core_db
+    knowledge = Knowledge(conn, EventLog(conn), clock=Clock())
+    _fact(knowledge, "dentist appointment on Friday")
+    assert knowledge.facts_matching(["shared"], ["ь"], 5) == []
+    assert knowledge.recall(["shared"], about="ъ") == []

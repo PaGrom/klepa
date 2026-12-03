@@ -10,6 +10,7 @@ and the Serbian d with stroke, which has no mark to remove and is written "dj" w
 from __future__ import annotations
 
 import sqlite3
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -49,6 +50,12 @@ def has_cyrillic(text: str) -> bool:
 def latin(text: str) -> str:
     """The text in Latin letters: Cyrillic transliterated, everything else as it is."""
     return text.translate(_LATIN)
+
+
+def plain(text: str) -> str:
+    """The text in Latin letters without their marks, as the index's tokenizer compares words ("resenje" for both
+    scripts' "rešenje"): for matching outside the index, never for quoting."""
+    return "".join(char for char in unicodedata.normalize("NFKD", latin(text)) if not unicodedata.combining(char))
 
 
 def latin_copy(*texts: str) -> str:

@@ -315,8 +315,9 @@ Smaller points:
 - A query looks in two places:
   - its stems, and their Latin forms, in the row's own columns;
   - their Latin forms in the copy.
-- The copy weighs half a page, so a text in the query's own script ranks first. Snippets come from the text itself.
-- Memory's `recall` and search's facts compare the Latin forms of words in the same way.
+- The copy weighs half a page, so a text in the query's own script usually ranks first. A term rare in one script can still put that script first.
+- Snippets come from the text itself. When only the copy matched, the snippet is the page's beginning, which on a long page may not show the match.
+- Memory's `recall` and search's facts compare the Latin forms without their marks ("resenje" finds «Решење» and «Rešenje»), as the index's tokenizer does. A stem whose Latin form is empty (only soft or hard signs) matches nothing.
 - Records indexed before the copy existed got theirs in schema 11.
 
 ```mermaid
