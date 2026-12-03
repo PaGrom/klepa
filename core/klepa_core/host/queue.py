@@ -17,7 +17,7 @@ import math
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..config import Member
 from ..db import transaction
@@ -36,6 +36,9 @@ from .served import (
     attachment_text,
     clean,
 )
+
+if TYPE_CHECKING:
+    from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
 
 MAX_UPDATES = 100
 ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
@@ -95,6 +98,7 @@ class HostQueue:
         # An attachment's mark may change before a repeat, so each serving's digest is kept.
         self.digests: dict[int, list[tuple[str, int]]] = {}
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
+        self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
 
     def wake(self) -> None:
         """Something may have become servable: a waiting getUpdates looks again."""
@@ -447,6 +451,13 @@ class HostQueue:
             if member is None:
                 return None
             name, text = member.name, self._attachment_text(row)
+            first = self.conn.execute(
+                "SELECT e.update_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+                "WHERE i.host_message_id = ? ORDER BY i.position LIMIT 1",
+                (row["id"],),
+            ).fetchone()
+            update = None if first is None else self.journal.get(int(first[0]))
+            text = self._with_chain(int(row["chat_id"]), (update or {}).get("message") or {}, member, text)
             if self.knowledge is not None:
                 for item in self.conn.execute(
                     "SELECT e.id, e.space_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
@@ -470,6 +481,7 @@ class HostQueue:
             name = member.name
             text = clean(original)  # no text a person writes or forwards can hold a mark of Core's
             text = f"{FORWARDED_MARK}\n{text}" if row["forwarded"] else text
+            text = self._with_chain(int(row["chat_id"]), update.get("message") or {}, member, text)
         person = {"id": host_id, "is_bot": False, "first_name": name}
         return {
             "message_id": int(row["message_id"]),
@@ -478,6 +490,30 @@ class HostQueue:
             "date": int(row["date"]),
             "text": text,
         }
+
+    def _with_chain(self, chat_id: int, message: dict[str, Any], member: Member, text: str) -> str:
+        """The served text after the chain the message replies to, if any; the chain's records go into the log of
+        what the person's turn was given."""
+        if self.replies is None:
+            return text
+        links = self.replies.links(chat_id, message, member.person_id)
+        block = self.replies.render(chat_id, message, member.person_id) if links else None
+        if block is None:
+            return text
+        if self.knowledge is not None:
+            for link in links:
+                if link.record is None:
+                    continue
+                space = self.conn.execute("SELECT space_id FROM evidence WHERE id = ?", (link.record,)).fetchone()
+                self.knowledge.disclose(
+                    person=member.person_id,
+                    run_id=None,
+                    tool="served",
+                    kind="record",
+                    item=link.record,
+                    space=str(space[0]) if space is not None else "shared",
+                )
+        return f"{block}\n{text}"
 
     # ---- conversations -------------------------------------------------------------------------------------------
     def conversation_open(self, chat_id: int) -> bool:

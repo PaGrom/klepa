@@ -192,6 +192,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         host = app._host(cfg, conn, journal, None, outbox, alerts, events, "123:abc", None, readable)
         assert host is not None
         assert host.tools.readable() == frozenset({"pdf"})
+        assert host.queue.replies is not None  # a reply is served with its chain (the owner, 2026-12-02)
     finally:
         journal.close()
         conn.close()

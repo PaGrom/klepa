@@ -31,7 +31,7 @@ from .turns import TurnRegistry
 
 HELD_ID_BASE = 2**41  # message ids Core gives the host; Telegram's own are far below
 MAX_WAITING_PER_CHAT = 50  # more unsent messages in one chat than any answer needs
-_FINAL = "{}"  # a finished send keeps no text
+_FINAL = "{}"  # a finished send keeps no text; one that answered a message keeps that message's Telegram id only
 _WAITING = ("PENDING", "SENDING", "RETRY_WAIT")
 
 
@@ -64,11 +64,11 @@ class HostOutbox:
         self.alerts = alerts
         self._wake = asyncio.Event()
         # Sends left SENDING by a crash became UNKNOWN in Outbox.recover; none of them keeps its text.
-        conn.execute(
-            "UPDATE outbound SET payload=? WHERE origin='host' AND state IN ('CONFIRMED','FAILED','UNKNOWN') "
-            "AND payload != ?",
-            (_FINAL, _FINAL),
-        )
+        for row in conn.execute(
+            "SELECT id, payload FROM outbound WHERE origin='host' AND state IN ('CONFIRMED','FAILED','UNKNOWN') "
+            "AND json_extract(payload, '$.text') IS NOT NULL"
+        ).fetchall():
+            conn.execute("UPDATE outbound SET payload=? WHERE id=?", (self._final(str(row["payload"])), row["id"]))
 
     def accept(self, chat_id: int, html: str, reply_to: int | None) -> int:
         """Take the host's message into the durable queue and answer with Core's message id for it."""
@@ -160,9 +160,20 @@ class HostOutbox:
                 f"held_dropped:{chat_id}:{self.clock():.3f}", chat_id, self.locale.text("held_dropped")
             )
 
+    def _final(self, payload: str) -> str:
+        """What a finished send keeps: no text, only the Telegram id of the message it answered, for the reply chain
+        (the owner, 2026-12-02: option A)."""
+        try:
+            reply = json.loads(payload).get("reply_to")
+        except (ValueError, AttributeError):
+            return _FINAL
+        target = self._telegram_id(reply) if isinstance(reply, int) and not isinstance(reply, bool) else None
+        return _FINAL if target is None else json.dumps({"reply_to": target})
+
     def _set(self, row_id: int, state: str, **fields: Any) -> None:
         if state in ("CONFIRMED", "FAILED", "UNKNOWN"):
-            fields["payload"] = _FINAL
+            row = self.conn.execute("SELECT payload FROM outbound WHERE id=?", (row_id,)).fetchone()
+            fields["payload"] = _FINAL if row is None else self._final(str(row[0]))
         columns = "".join(f", {name}=?" for name in fields)
         self.conn.execute(
             f"UPDATE outbound SET state=?, updated_at=?{columns} WHERE id=?",
