@@ -21,7 +21,8 @@ READY_STATES = ("stored", "processing", "processed", "failed")
 STALE = "stale"
 
 _READY = (
-    "e.channel = 'telegram' AND e.state IN ({states}) "
+    "(e.channel IN ('telegram', 'vault') OR (e.channel = 'core' AND e.tags LIKE '%\"migrated\"%')) "
+    "AND e.state IN ({states}) "
     "AND EXISTS (SELECT 1 FROM evidence_text t WHERE t.evidence_id = e.id) "
     "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id AND j.state IN ('queued', 'running')) "
     "AND NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
