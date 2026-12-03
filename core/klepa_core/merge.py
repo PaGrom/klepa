@@ -30,6 +30,7 @@ _REFERENCES = (
     ("draft_page", "evidence_id"),
     ("document_version", "evidence_id"),
     ("fact", "source_evidence_id"),
+    ("extraction", "evidence_id"),
 )
 _DERIVED = ("reading", "evidence_text", "scan_page", "job")
 
@@ -220,6 +221,8 @@ def _take_reading(conn: sqlite3.Connection, keep: str, best: str, state: str) ->
 
 def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
     for table, column in _REFERENCES:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is None:
+            continue  # schema 12 merges before schema 13 adds the extractions
         conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (keep, old))
     conn.execute("UPDATE OR IGNORE host_picture_record SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
     conn.execute("DELETE FROM host_picture_record WHERE evidence_id = ?", (old,))

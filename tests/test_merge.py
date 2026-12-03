@@ -296,3 +296,14 @@ async def test_a_held_back_cleanup_logs_once_and_hashes_once(tmp_path, core_db, 
         assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn), memo) == 0
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'merged_cleaned'").fetchone()[0] == 1
     assert len(hashed) <= 1
+
+
+def test_merge_points_an_extraction_at_the_kept_record(conn):
+    original(conn, "ev-a", at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", at="2026-11-02T10:00:00Z")
+    conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES ('ev-b', 'h', 'shared', "
+        "'done', 1)"
+    )
+    merge.merge_records(conn, ["ev-a", "ev-b"])
+    assert conn.execute("SELECT evidence_id FROM extraction").fetchone()[0] == "ev-a"

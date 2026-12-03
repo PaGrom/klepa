@@ -476,6 +476,31 @@ SCHEMA_V12 = (
     "caption, media_group_id, file_id, file_unique_id, COALESCE(tags, '[]') FROM evidence WHERE channel = 'telegram'",
 )
 
+# stage 3b: each record extracted for facts once per text version, in the background, and the facts each extraction
+# touched, so a later version can retire the facts it no longer finds
+SCHEMA_V13 = (
+    """CREATE TABLE extraction (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        evidence_id TEXT NOT NULL REFERENCES evidence(id),
+        text_hash TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        host_message_id INTEGER,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        error TEXT,
+        UNIQUE (evidence_id, text_hash))""",
+    "CREATE INDEX extraction_queued ON extraction(state, not_before) WHERE state = 'queued'",
+    """CREATE TABLE extraction_fact (
+        extraction_id INTEGER NOT NULL REFERENCES extraction(id),
+        fact_key TEXT NOT NULL,
+        PRIMARY KEY (extraction_id, fact_key))""",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -556,6 +581,12 @@ def migrate(conn: sqlite3.Connection) -> int:
             merge_all(conn)
             conn.execute("INSERT INTO schema_version(version) VALUES (12)")
         current = 12
+    if current < 13:
+        with transaction(conn):
+            for statement in SCHEMA_V13:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (13)")
+        current = 13
     return current
 
 
