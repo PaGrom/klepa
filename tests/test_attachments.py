@@ -875,3 +875,50 @@ async def test_a_press_that_fails_midway_cancels_nothing_and_its_button_still_wo
     monkeypatch.undo()
     await attachments.press(press_of(conn, f"interim:{message}", 777))
     assert conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"
+
+
+def test_cancel_leaves_a_reading_another_batch_waits_for(setup):
+    """#62: two people sent one document; one cancels: their batch stops waiting, the reading goes on for the other."""
+    from helpers import arrival
+
+    attachments, queue, conn, _, _, stopped = setup
+    batch(queue, conn)
+    arrival(conn, "ev1", chat_id=MEMBER, message_id=30)
+    other = queue.enqueue_attachment(MEMBER, [(30, 30, "ev1")])
+    assert attachments.cancel_word(OWNER, 11, "cancel") is True
+    assert stopped == []
+    assert conn.execute("SELECT state FROM job").fetchone()[0] == "running"
+    assert conn.execute("SELECT cancelled_at FROM host_message WHERE id = ?", (other,)).fetchone()[0] is None
+
+
+def test_a_cancel_before_the_hand_off_leaves_a_reading_another_answered_batch_still_shows(bg):
+    """The final review's I2a: the owner's batch was answered and its scan is read in the background; the member sent
+    the same scan and cancels before the hand-off: the owner's reading goes on."""
+    from helpers import arrival
+
+    attachments, queue, conn, _, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    conn.execute("UPDATE host_message SET answered_at = 1 WHERE id = ?", (message,))
+    arrival(conn, "ev1", chat_id=MEMBER, message_id=30)
+    record(conn, "ev5", chat_id=MEMBER, message_id=32, kind="voice")
+    job_of(conn, "ev5", "voice", "running")
+    queue.enqueue_attachment(MEMBER, [(30, 30, "ev1"), (32, 32, "ev5")])
+    assert attachments.cancel_word(MEMBER, 33, "cancel") is True
+    assert conn.execute("SELECT COUNT(*) FROM reading WHERE state = 'queued'").fetchone()[0] == 27
+
+
+def test_a_stop_after_the_hand_off_leaves_a_reading_another_batch_waits_for(bg):
+    """The final review's I2b: Cancel pressed under the owner's mark stops nothing the member still waits for."""
+    from helpers import arrival
+
+    attachments, queue, conn, _, _ = bg
+    message = scan(queue, conn, 27)
+    hand_off(queue)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    arrival(conn, "ev1", chat_id=MEMBER, message_id=30)
+    queue.enqueue_attachment(MEMBER, [(30, 30, "ev1")])
+    attachments.stop_reading_of(message)
+    assert conn.execute("SELECT COUNT(*) FROM reading WHERE state = 'queued'").fetchone()[0] == 27

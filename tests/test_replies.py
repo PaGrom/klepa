@@ -211,3 +211,14 @@ def test_a_reply_to_klepas_sent_answer_shows_its_text_and_what_it_answered(chain
     klepa(chain, 11, None, origin="host", payload={"reply_to": 10})
     message = asking(11, text="the answer", **{"from": {"id": 42, "is_bot": True}})
     assert [link.text for link in chain[0].links(OWNER, message)] == ["question", "the answer"]
+
+
+def test_a_reply_to_any_arrival_finds_the_document(chain):
+    """#62: a document sent again is known by that sending too, with that sending's caption."""
+    from helpers import arrival
+
+    record(chain[1], "ev1", chat_id=OWNER, message_id=10, kind="photo", caption="first")
+    arrival(chain[1], "ev1", chat_id=OWNER, message_id=20, caption="the fine again")
+    [link] = chain[0].links(OWNER, asking(20))
+    assert link.record == "ev1"
+    assert link.text == "photo · record ev1\nthe fine again"

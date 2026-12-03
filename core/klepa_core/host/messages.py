@@ -36,7 +36,8 @@ class OwnMessages:
         if row["kind"] != "attachment":
             return None
         items = self.conn.execute(
-            "SELECT e.id, e.kind, e.tags FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+            "SELECT e.id, e.kind, COALESCE(a.tags, e.tags) AS tags FROM host_message_item i "
+            "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
             "WHERE i.host_message_id = ?",
             (row["id"],),
         ).fetchall()

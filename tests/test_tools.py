@@ -561,3 +561,50 @@ def test_no_tool_runs_while_the_owner_has_paused_klepa(box):
 def test_get_explains_a_cancelled_reading(box):
     """Stage 2b-2's deferred minor: a reading the person cancelled is not a kind of file that is never read."""
     assert "cancelled (the person stopped its reading" in box.tools["get"].description
+
+
+def test_a_merged_id_still_finds_its_document(box):
+    """#62: an id the merge took away still names the document it went into, for get and send_original."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "permit.pdf")
+    box.conn.execute("INSERT INTO merged_record(old_id, into_id, sha256) VALUES ('ev-old', 'ev-1', ?)", ("a" * 64,))
+    assert box.call("get", signed("get", {"id": "ev-old"}, call_id="c1"))["id"] == "ev-1"
+    assert box.call("send_original", signed("send_original", {"id": "ev-old"}, call_id="c2"))["name"] == "permit.pdf"
+
+
+def test_a_merged_id_of_a_space_the_person_cannot_see_is_still_no_record(box):
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-1", "owner", "permit.pdf", private=True)
+    box.conn.execute("INSERT INTO merged_record(old_id, into_id, sha256) VALUES ('ev-old', 'ev-1', ?)", ("a" * 64,))
+    with pytest.raises(ToolRefused, match="no such record"):
+        box.call("get", signed("get", {"id": "ev-old"}, call_id="c1"))
+
+
+def test_get_lists_the_arrivals(box):
+    """#62: who sent the document and when, each time, with what words."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "permit.pdf")
+    for key, at, who, caption in (
+        ("k1", "2026-10-05T10:00:00Z", "owner", "insurance"),
+        ("k2", "2026-11-12T09:00:00Z", "member", "the renewal"),
+    ):
+        box.conn.execute(
+            "INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject, caption) "
+            "VALUES (?, 'ev-1', ?, ?, ?)",
+            (key, at, who, caption),
+        )
+    record = box.call("get", signed("get", {"id": "ev-1"}, call_id="c1"))
+    assert record["arrivals"] == [
+        {"date": "2026-10-05", "from": "Owner", "caption": "insurance"},
+        {"date": "2026-11-12", "from": "Member", "caption": "the renewal"},
+    ]
+
+
+def test_get_lists_no_arrivals_for_a_document_sent_once(box):
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "permit.pdf")
+    box.conn.execute(
+        "INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject) "
+        "VALUES ('k1', 'ev-1', '2026-10-05T10:00:00Z', 'owner')"
+    )
+    assert "arrivals" not in box.call("get", signed("get", {"id": "ev-1"}, call_id="c1"))

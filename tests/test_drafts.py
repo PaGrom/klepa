@@ -1234,3 +1234,43 @@ async def test_images_the_renderer_cannot_draw_are_no_pages(d):
     message = d.queue.enqueue_attachment(OWNER, [(10, 10, "ev10"), (11, 11, "ev11"), (12, 12, "ev12")])
     d.drafts.tick()
     assert draft_of(d, message) is None
+
+
+async def test_a_photo_added_by_a_merged_id_is_its_document(d):
+    """#62: the model may still name a photo by an id the merge took away."""
+    message = album(d, b"one", b"two")
+    image(d, "ev30", b"later")
+    d.conn.execute("INSERT INTO merged_record(old_id, into_id, sha256) VALUES ('ev-old', 'ev30', ?)", ("a" * 64,))
+    d.drafts.tick()
+    result = ordered(d, draft_of(d, message), None, add=["ev-old"])
+    assert result["records"] == ["ev10", "ev11", "ev30"]
+
+
+async def test_a_resent_photo_counts_as_a_loose_photo_by_its_arrival(d):
+    """#62: a photo first sent by another member, then by this person, is this person's loose photo now."""
+    from helpers import arrival
+
+    album(d, b"theirs", chat_id=MEMBER, first=30, prefix="m")
+    d.drafts.tick()
+    arrival(d.conn, "m30", chat_id=OWNER, message_id=55)
+    d.queue.enqueue_attachment(OWNER, [(55, 55, "m30")])
+    d.drafts.tick()
+    d.clock.advance(5)
+    album(d, b"last", first=60)
+    d.drafts.tick()
+    texts = [update["message"]["text"] for update in served(d)]
+    assert texts[-1].endswith(loose(["m30"], "ev60"))
+
+
+async def test_a_draft_of_photos_another_member_sent_first_is_the_senders(d):
+    """The final review's I3: the member sends again two photos the owner sent first; the draft is the member's."""
+    from helpers import arrival
+
+    album(d, b"one", b"two")
+    d.drafts.tick()
+    for offset, record_id in enumerate(("ev10", "ev11")):
+        arrival(d.conn, record_id, chat_id=MEMBER, message_id=40 + offset)
+    message = d.queue.enqueue_attachment(MEMBER, [(40, 40, "ev10"), (41, 41, "ev11")])
+    d.drafts.tick()
+    draft = d.conn.execute("SELECT draft_id FROM host_message WHERE id = ?", (message,)).fetchone()[0]
+    assert d.conn.execute("SELECT person_id FROM draft WHERE id = ?", (draft,)).fetchone()[0] == "member"

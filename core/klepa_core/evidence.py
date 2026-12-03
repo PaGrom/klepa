@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards
+from . import cards, merge
 from .db import transaction
 from .documents import DocumentsFolder
 from .durable import make_dirs_durably, write_new_atomically
@@ -99,6 +99,7 @@ class EvidenceStore:
         self.tz = ZoneInfo(timezone)
         self.events = events
         self._deferred: dict[str, int | None] = {}
+        self._merge_memo: dict[str, Any] = {}  # #62: the cleanup's memory across copy-loop passes
         self.documents = documents or DocumentsFolder(documents_dir)
         self.last_copy_error: tuple[str, int | None] | None = None  # the documents folder's, in the last pass
 
@@ -111,20 +112,81 @@ class EvidenceStore:
         return "ev" + mac.hexdigest()[:20]
 
     def by_ingest_key(self, key: str) -> sqlite3.Row | None:
-        row: sqlite3.Row | None = self.conn.execute("SELECT * FROM evidence WHERE ingest_key=?", (key,)).fetchone()
+        """The document a sending is an arrival of (#62)."""
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT e.* FROM arrival a JOIN evidence e ON e.id = a.evidence_id WHERE a.ingest_key = ?", (key,)
+        ).fetchone()
+        if row is None:
+            row = self.conn.execute("SELECT * FROM evidence WHERE ingest_key=?", (key,)).fetchone()
         return row
 
-    async def ingest(self, f: IncomingFile) -> sqlite3.Row:
-        """Store an original. Idempotent: one Telegram message is stored once."""
+    def arrival(self, key: str) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.conn.execute("SELECT * FROM arrival WHERE ingest_key = ?", (key,)).fetchone()
+        return row
+
+    def _known(self, f: IncomingFile, digest: str, settled: Callable[[sqlite3.Row], bool]) -> sqlite3.Row | None:
+        """A settled document of the space with these bytes (#62): an open album's record may still turn personal,
+        so it takes no arrival from another sending, and nothing is ever looked for in another space. An album's item
+        joins nothing for the same reason: its space is final only once its album is quiet, and the sweep merges it."""
+        if f.media_group_id is not None:
+            return None
+        rows: list[sqlite3.Row] = self.conn.execute(
+            f"SELECT * FROM evidence WHERE channel = 'telegram' AND space_id = ? AND sha256 = ? "
+            f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY received_at",
+            (f.space_id, digest, *merge.LIVE),
+        ).fetchall()
+        for row in rows:
+            if settled(row):
+                return row
+        return None
+
+    def _add_arrival(self, f: IncomingFile, key: str, evidence_id: str) -> None:
+        self.conn.execute(
+            "INSERT INTO arrival(ingest_key, evidence_id, update_id, chat_id, message_id, message_date, received_at, "
+            "authenticated_subject, caption, media_group_id, file_id, file_unique_id, tags) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                key,
+                evidence_id,
+                f.update_id,
+                f.chat_id,
+                f.message_id,
+                f.message_date,
+                utc_now_iso(),
+                f.person_id,
+                f.caption,
+                f.media_group_id,
+                f.file_id,
+                f.file_unique_id,
+                json.dumps(list(f.tags)),
+            ),
+        )
+
+    async def ingest(self, f: IncomingFile, settled: Callable[[sqlite3.Row], bool] = lambda row: False) -> sqlite3.Row:
+        """Store an original, or add the sending to the space's settled document with these bytes (#62).
+        Idempotent: one Telegram message is stored once."""
         key = ingest_key(f.chat_id, f.message_id)
         existing = self.by_ingest_key(key)
         if existing is not None:
             return existing
+        digest = hashlib.sha256(f.data).hexdigest()
+        known = self._known(f, digest, settled)  # a read: the file of a new record is durable before its row
+        if known is not None:
+            with transaction(self.conn):
+                self._add_arrival(f, key, known["id"])
+                tags = sorted(set(json.loads(known["tags"] or "[]")) | set(f.tags))
+                self.conn.execute("UPDATE evidence SET tags = ? WHERE id = ?", (json.dumps(tags), known["id"]))
+                if f.caption:
+                    merge.reindex(self.conn, known["id"])
+        if known is not None:
+            self.events.log("evidence_arrived", {"evidence_id": known["id"], "kind": f.kind})
+            row = self.by_ingest_key(key)
+            assert row is not None
+            return row
         evidence_id = self.evidence_id_for(key)
         name = disk_name(evidence_id, f.original_name or fallback_name(f.kind, f.mime))
         month = self.month(f.message_date)
         directory = make_dirs_durably(self.incoming_dir, month)
-        digest = hashlib.sha256(f.data).hexdigest()
         await asyncio.to_thread(self._write_original, directory, name, f.data, digest)
         with transaction(self.conn):
             self.conn.execute(
@@ -157,6 +219,7 @@ class EvidenceStore:
                     json.dumps(list(f.tags)),
                 ),
             )
+            self._add_arrival(f, key, evidence_id)
             index_names(self.conn, evidence_id, f.original_name, f.caption)
         self.events.log("evidence_stored", {"evidence_id": evidence_id, "kind": f.kind, "space_id": f.space_id})
         row = self.by_ingest_key(key)
@@ -279,6 +342,7 @@ class EvidenceStore:
                     f.caption,
                 ),
             )
+            self._add_arrival(f, key, evidence_id)
             index_names(self.conn, evidence_id, f.original_name, f.caption)
         self.events.log("evidence_too_large", {"evidence_id": evidence_id, "size": size})
         row = self.by_ingest_key(key)
@@ -380,6 +444,36 @@ class EvidenceStore:
         made = self._made_from_album(chat_id, media_group_id)
         return int(row[0]) + sum(1 for row in made if row["copy_state"] == "copied")
 
+    def merge_settled(self, ready: Callable[[sqlite3.Row], bool]) -> int:
+        """Merge twins of one space once each is settled and none is being read (#62): an album's item, or a file
+        sent while its twin's album was open. How many records went."""
+        merged = 0
+        groups = self.conn.execute(
+            f"SELECT space_id, sha256 FROM evidence WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
+            "GROUP BY space_id, sha256 HAVING COUNT(*) > 1",
+            merge.LIVE,
+        ).fetchall()
+        for group in groups:
+            rows = self.conn.execute(
+                f"SELECT * FROM evidence e WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
+                "AND space_id = ? AND sha256 = ? AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id "
+                "AND j.state IN ('queued', 'running')) AND NOT EXISTS (SELECT 1 FROM reading r "
+                "WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running'))",
+                (*merge.LIVE, group["space_id"], group["sha256"]),
+            ).fetchall()
+            twins = [str(row["id"]) for row in rows if ready(row)]
+            if len(twins) > 1:
+                with transaction(self.conn):
+                    merge.merge_records(self.conn, twins)
+                merged += len(twins) - 1
+        if merged:
+            self.events.log("twins_merged", {"count": merged})
+        return merged
+
+    async def clean_merged(self) -> int:
+        """The files of twins merged into another record leave the disk (#62), through the folder's guard."""
+        return await merge.clean_merged(self.conn, self.incoming_dir, self.documents, self.events, self._merge_memo)
+
     async def copy_pending(self, ready: Callable[[sqlite3.Row], bool] | None = None) -> int:
         self.last_copy_error = None
         rows = self.conn.execute("SELECT * FROM evidence WHERE copy_state='pending' ORDER BY received_at").fetchall()
@@ -464,3 +558,7 @@ class EvidenceStore:
             "UPDATE evidence SET copy_state=?, documents_path=COALESCE(?, documents_path) WHERE id=?",
             (state, documents_path, evidence_id),
         )
+
+
+def _marks(items: Sequence[object]) -> str:
+    return ",".join("?" * len(items))

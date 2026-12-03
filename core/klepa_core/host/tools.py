@@ -25,6 +25,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.forgets import FORGET_FREE
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused
+from ..merge import resolve
 from ..names import sanitize_original_name
 from ..processing.jobs import KINDS, job_kind
 from ..search import find, reindex_page
@@ -361,6 +362,7 @@ _SENDABLE = ("stored", "processing", "processed", "failed")  # failed: its text,
 
 
 def _record(box: ToolBox, caller: Caller, record_id: str, tool: str | None = None) -> sqlite3.Row:
+    record_id = resolve(box.conn, record_id)  # #62: an id the merge took away names the document it went into
     marks = ",".join("?" * len(caller.spaces))
     row: sqlite3.Row | None = box.conn.execute(
         f"SELECT * FROM evidence WHERE id=? AND space_id IN ({marks}) AND state IN ({','.join('?' * len(_READABLE))})",
@@ -418,6 +420,19 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     version = _version(box, row["id"])
     if version is not None:
         record["version"] = version
+    arrivals = box.conn.execute(
+        "SELECT received_at, authenticated_subject, caption FROM arrival WHERE evidence_id = ? ORDER BY received_at",
+        (row["id"],),
+    ).fetchall()
+    if len(arrivals) > 1:  # #62: the document was sent more than once; each sending is the person's evidence
+        record["arrivals"] = [
+            {
+                "date": str(arrival["received_at"])[:10],
+                "from": box.names.get(arrival["authenticated_subject"], arrival["authenticated_subject"]),
+                "caption": _clean(arrival["caption"]),
+            }
+            for arrival in arrivals
+        ]
     job = box.conn.execute("SELECT kind, state, pages, note FROM job WHERE evidence_id=?", (row["id"],)).fetchone()
     record["text_status"] = _text_status(box, job)
     if record["text_status"] == "read":  # stage 2c-2: what the model reads in the background

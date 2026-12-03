@@ -24,6 +24,7 @@ from ..db import transaction
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..knowledge import Knowledge
+from ..merge import resolve
 from ..processing.jobs import KINDS, job_kind
 from .peers import Peers
 from .served import (
@@ -118,25 +119,34 @@ class HostQueue:
 
     def enqueue_attachment(self, chat_id: int, items: Sequence[tuple[int, int, str]]) -> int | None:
         """A batch of a member's attachments for the host, as (update id, message id, record) in the order they were
-        sent: one message, issued once their reading ends. An original already in another message is left out (a
-        batch redone after a crash), and the message takes the ids of the first one left; None when none is left."""
-        records = [evidence_id for _, _, evidence_id in items]
-        marks = ",".join("?" * len(records))
+        sent: one message, issued once their reading ends. A sending already in another message is left out (a batch
+        redone after a crash), and the message takes the ids of the first one left; None when none is left. A document
+        sent again is in the new message too (#62): the sending, not the record, is given once."""
+        # a record the settle sweep merged away while the batch was open names the document it went into (#62)
+        items = [(update_id, message_id, resolve(self.conn, record)) for update_id, message_id, record in items]
+        keys = [f"telegram:{chat_id}:{message_id}" for _, message_id, _ in items]
+        marks = ",".join("?" * len(keys))
         with transaction(self.conn):
             given = {
                 row[0]
                 for row in self.conn.execute(
-                    f"SELECT evidence_id FROM host_message_item WHERE evidence_id IN ({marks})", records
+                    f"SELECT arrival_key FROM host_message_item WHERE arrival_key IN ({marks})", keys
                 )
             }
-            fresh = [item for item in items if item[2] not in given]
+            fresh = [(item, key) for item, key in zip(items, keys, strict=True) if key not in given]
             if not fresh:
                 return None
-            update_id, message_id, _ = fresh[0]
-            kept = [evidence_id for _, _, evidence_id in fresh]
-            rows = self.conn.execute(
-                f"SELECT message_date, tags FROM evidence WHERE id IN ({','.join('?' * len(kept))})", kept
-            ).fetchall()
+            update_id, message_id, _ = fresh[0][0]
+            rows = [
+                self.conn.execute(
+                    "SELECT COALESCE(a.message_date, e.message_date) AS message_date, "
+                    "COALESCE(a.tags, e.tags) AS tags FROM evidence e "
+                    "LEFT JOIN arrival a ON a.ingest_key = ? AND a.evidence_id = e.id WHERE e.id = ?",
+                    (key, item[2]),
+                ).fetchone()
+                for item, key in fresh
+            ]
+            rows = [row for row in rows if row is not None]
             date = min((int(row["message_date"]) for row in rows if row["message_date"]), default=int(self.clock()))
             forwarded = any("forwarded" in json.loads(row["tags"] or "[]") for row in rows)
             cursor = self.conn.execute(
@@ -148,8 +158,9 @@ class HostQueue:
                 return None
             host_message_id = cursor.lastrowid
             self.conn.executemany(
-                "INSERT INTO host_message_item(host_message_id, position, evidence_id) VALUES (?, ?, ?)",
-                [(host_message_id, position, evidence_id) for position, evidence_id in enumerate(kept)],
+                "INSERT INTO host_message_item(host_message_id, position, evidence_id, arrival_key) "
+                "VALUES (?, ?, ?, ?)",
+                [(host_message_id, position, item[2], key) for position, (item, key) in enumerate(fresh)],
             )
         self.wake()
         return host_message_id
@@ -291,11 +302,14 @@ class HostQueue:
         items = []
         for row in self.conn.execute(
             "SELECT e.id, e.kind, e.original_name, e.mime, j.kind AS reader, j.state, j.note, "
+            "(SELECT MIN(b.received_at) FROM arrival b WHERE b.evidence_id = e.id AND b.received_at < a.received_at) "
+            "AS kept, "
             "(SELECT MAX(page) FROM evidence_text t WHERE t.evidence_id = e.id) AS last_page, "
             "(SELECT COUNT(*) FROM scan_page s WHERE s.evidence_id = e.id AND NOT EXISTS "
             "(SELECT 1 FROM evidence_text t WHERE t.evidence_id = s.evidence_id AND t.page = s.page "
             "AND t.saved_by_reading IS NOT NULL)) AS scans "
             "FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id LEFT JOIN job j ON j.evidence_id = e.id "
+            "LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
             "WHERE i.host_message_id=? ORDER BY i.position",
             (host_message_id,),
         ).fetchall():
@@ -325,6 +339,7 @@ class HostQueue:
                     tuple(texts),
                     int(row["last_page"] or 0),
                     int(row["scans"]) if reader == "pdf" else int(reader == "image" and not any(texts)),
+                    kept_since=str(row["kept"])[:10] if row["kept"] else None,
                 )
             )
         return items
@@ -333,8 +348,9 @@ class HostQueue:
         captions = [
             str(caption[0])
             for caption in self.conn.execute(
-                "SELECT e.caption FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
-                "WHERE i.host_message_id=? AND e.caption IS NOT NULL ORDER BY i.position",
+                "SELECT COALESCE(a.caption, e.caption) FROM host_message_item i "
+                "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
+                "WHERE i.host_message_id=? AND COALESCE(a.caption, e.caption) IS NOT NULL ORDER BY i.position",
                 (row["id"],),
             )
         ]
@@ -354,15 +370,20 @@ class HostQueue:
         images = [item for item in items if item.reader == "image"]
         if len(images) != 1:
             return ()
+        # who sent it is the sending's, not the document's first sender (#62)
         person = self.conn.execute(
-            "SELECT authenticated_subject FROM evidence WHERE id=?", (images[0].record_id,)
+            "SELECT COALESCE(a.authenticated_subject, e.authenticated_subject) FROM host_message_item i "
+            "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
+            "WHERE i.host_message_id = ? AND i.evidence_id = ?",
+            (int(row["id"]), images[0].record_id),
         ).fetchone()
         rows = self.conn.execute(
             "SELECT e.id, e.kind, e.mime, e.original_name FROM host_message m "
             "JOIN host_message_item i ON i.host_message_id = m.id JOIN evidence e ON e.id = i.evidence_id "
+            "LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
             "WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.id < ? AND m.created_at >= ? "
             "AND m.draft_checked = 1 AND m.draft_revision IS NULL AND m.cancelled_at IS NULL "
-            "AND e.authenticated_subject = ? AND e.id != ? "
+            "AND COALESCE(a.authenticated_subject, e.authenticated_subject) = ? AND e.id != ? "
             "AND NOT EXISTS (SELECT 1 FROM draft_page p JOIN draft r ON r.id = p.draft_id AND r.revision = p.revision "
             "WHERE p.evidence_id = e.id AND r.state IN ('open', 'building', 'done')) "
             "ORDER BY m.id, i.position",
@@ -452,7 +473,8 @@ class HostQueue:
                 return None
             name, text = member.name, self._attachment_text(row)
             first = self.conn.execute(
-                "SELECT e.update_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+                "SELECT COALESCE(a.update_id, e.update_id) FROM host_message_item i "
+                "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
                 "WHERE i.host_message_id = ? ORDER BY i.position LIMIT 1",
                 (row["id"],),
             ).fetchone()

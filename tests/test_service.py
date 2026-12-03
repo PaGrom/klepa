@@ -88,3 +88,26 @@ async def test_a_press_without_a_host_says_the_button_no_longer_works(fake_tg, m
     fake_tg.press(OWNER, {"message_id": 900001, "chat": {"id": OWNER, "type": "private"}}, "f" * 32)
     await run_until(cfg, lambda: fake_tg.answered)
     assert fake_tg.answered == [{"callback_query_id": "cb1", "text": "This button no longer works."}]
+
+
+async def test_a_document_sent_again_is_kept_once_and_acknowledged_twice(fake_tg, make_config):
+    """#62: the second sending is an arrival of the document the space already holds."""
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_document(OWNER, "Invoice.pdf", b"%PDF-1.4 invoice")
+    await run_until(cfg, lambda: copied_count(cfg) == 1)
+    fake_tg.add_document(OWNER, "Invoice (1).pdf", b"%PDF-1.4 invoice", caption="again")
+    await run_until(cfg, lambda: len(query(cfg, "SELECT 1 FROM arrival")) == 2 and len(sent_texts(fake_tg)) == 2)
+    assert len(evidence_rows(cfg)) == 1
+    assert len([p for p in cfg.incoming_dir.rglob("*") if p.is_file()]) == 1
+    assert sent_texts(fake_tg) == ["📄 got it", "📄 got it"]
+
+
+async def test_the_same_file_twice_in_an_album_is_one_document(fake_tg, make_config):
+    """#62: the album's twins merge once it is quiet, before anything is copied."""
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_document(OWNER, "a.pdf", b"%PDF-1.4 same", media_group_id="g")
+    fake_tg.add_document(OWNER, "b.pdf", b"%PDF-1.4 same", media_group_id="g")
+    await run_until(cfg, lambda: copied_count(cfg) == 1 and query(cfg, "SELECT 1 FROM merged_record WHERE cleaned"))
+    assert len(evidence_rows(cfg)) == 1
+    assert len(list(cfg.documents_dir.rglob("*.pdf"))) == 1
+    assert len([p for p in cfg.incoming_dir.rglob("*") if p.is_file()]) == 1

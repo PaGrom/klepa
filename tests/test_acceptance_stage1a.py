@@ -65,11 +65,11 @@ async def test_s3_core_killed_mid_save_keeps_one_record_each(fake_tg, make_confi
     real_ingest = EvidenceStore.ingest
     calls = {"n": 0}
 
-    async def crashing_ingest(self, f):
+    async def crashing_ingest(self, f, *args):
         calls["n"] += 1
         if calls["n"] == 2:
             raise Crash("power loss while saving the second file")
-        return await real_ingest(self, f)
+        return await real_ingest(self, f, *args)
 
     monkeypatch.setattr(EvidenceStore, "ingest", crashing_ingest)
     await crash_run(cfg)
@@ -104,11 +104,11 @@ async def test_full_disk_while_saving_is_retried_not_fatal(fake_tg, make_config,
     real_ingest = EvidenceStore.ingest
     calls = {"n": 0}
 
-    async def full_disk_once(self, f):
+    async def full_disk_once(self, f, *args):
         calls["n"] += 1
         if calls["n"] == 1:
             raise OSError(errno.ENOSPC, "No space left on device", "/private/incoming/a.pdf")
-        return await real_ingest(self, f)
+        return await real_ingest(self, f, *args)
 
     monkeypatch.setattr(EvidenceStore, "ingest", full_disk_once)
     await run_until(cfg, lambda: receipts(fake_tg) == ["📄 got it"] and copied_count(cfg) == 1)
@@ -328,11 +328,11 @@ async def test_review_focus_restart_in_the_middle_of_an_album(fake_tg, make_conf
     real_ingest = EvidenceStore.ingest
     calls = {"n": 0}
 
-    async def flaky(self, f):
+    async def flaky(self, f, *args):
         calls["n"] += 1
         if calls["n"] == 4:
             raise Crash("power loss after three photos")
-        return await real_ingest(self, f)
+        return await real_ingest(self, f, *args)
 
     monkeypatch.setattr(EvidenceStore, "ingest", flaky)
     await crash_run(cfg)
