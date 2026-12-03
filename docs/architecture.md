@@ -91,6 +91,27 @@ Code: `klepa_core/gatekeeper/`, `klepa_core/journal.py`, `klepa_core/telegram/`.
 
 **Identity comes from Telegram.** A file's sender (`authenticated_subject`) is the Telegram sender of the update Core received itself, never a name claimed in a caption.
 
+**One document, many arrivals** (#62; the owner, 2026-12-03). A space keeps one record per content (SHA-256). Each Telegram message that carries a file is an **arrival** (`arrival`): who sent it, when, its caption, its update, forwarded or not. A file the space already holds in a settled document is an arrival of that document:
+- no file is written, nothing is copied, and the document is not read again;
+- a document whose reading failed or was cancelled is read again, which is how a person asks again;
+- the document is `external` if any arrival is, and every arrival's caption is in its search index.
+
+A document is **settled** when it may be copied: its update is done and its album, if any, is quiet. Until then a late private caption may still move it to a personal space. So an open album's record takes no arrival, and an album's item joins nothing while its own album is open. The **settle sweep** merges such twins once they are settled, never across spaces, and never while one is being read.
+
+```mermaid
+flowchart TD
+    file[a file arrives, downloaded] --> sha[SHA-256]
+    sha --> album{an album's item?}
+    album -- yes --> new[a new record, its first arrival]
+    album -- no --> known{a settled document<br/>of this space with these bytes?}
+    known -- no --> new
+    known -- yes --> arrival[an arrival of that document:<br/>no file, no copy]
+    arrival --> read{its reading failed<br/>or was cancelled?}
+    read -- yes --> again[read again]
+    read -- no --> done[served as kept since its first arrival]
+    new --> sweep[settle sweep, on the copy loop:<br/>twins of one space merge once settled]
+```
+
 ## Storage
 
 Code: `klepa_core/evidence.py`, `klepa_core/durable.py`, `klepa_core/names.py`, `klepa_core/cards.py`, `klepa_core/db.py`.
@@ -121,6 +142,28 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 │  ├─ klepa.gateway.plist     its launchd agent, loaded only by Core
 │  └─ login.pending           while host login holds the gateway's state, and until Core reads its "stopped"
 └─ .metadata_never_index      keeps Spotlight out
+```
+
+**Merging twins** (`merge.py`). Schema 12 merged the twins stored before #62, and the settle sweep merges those made since:
+1. **The earliest record is kept.** Its id, card and month folder describe the first arrival.
+2. **The best reading moves to it:** the twin with the most pages of text, then the most processed. Paid model readings are never lost.
+3. **Every reference points at it:**
+   - arrivals, batch items, draft pages, pictures;
+   - facts' sources;
+   - the disclosure log and pending forgets;
+   - Core's records made from it.
+4. **The others' rows go**, and `merged_record` names each with its files. An old id still finds the document through it, in every tool that takes a record id.
+5. **The copy loop removes a merged twin's files:** its original, its documents copy and its card. It does so only once the kept record's file has the same bytes, and reaches the documents folder only through its guard.
+
+```mermaid
+flowchart LR
+    twins[twins: one space, one SHA-256] --> keep[keep the earliest]
+    keep --> best[move the best reading to it]
+    best --> refs[point every reference at it]
+    refs --> drop[drop the others' rows;<br/>merged_record names them]
+    drop --> clean{kept file has the same bytes?}
+    clean -- yes --> unlink[remove the twin's original,<br/>copy and card]
+    clean -- no --> wait[keep them; try on the next pass]
 ```
 
 **How an original is written.**
@@ -308,7 +351,7 @@ Smaller points:
 - Whisper's step may list the names in the user's cache folder, since Metal looks at that folder itself; it reads nothing in it but Metal's own two folders.
 - A voice message without a caption is the family's (D32), so its transcript is found by every member's search, as its name is.
 
-**The search index.** One FTS5 table (`unicode61`, marks on Latin letters removed) holds each record's name and caption, written with the record (page 0), and its text, written with the text (pages 1 and on). A record and its index rows land in one transaction. The index also folds two letters that the tokenizer keeps, in what it holds and in what it is asked. The Cyrillic yo becomes ye: OCR and whisper mostly write ye where people write yo. The Serbian d with stroke becomes dj: it has no mark to remove, and people write dj without marks. A snippet shows the folded text; `get` returns the text as it was read.
+**The search index.** A document sent several times is one record, so it is one result (#62). One FTS5 table (`unicode61`, marks on Latin letters removed) holds each record's name and caption, written with the record (page 0), and its text, written with the text (pages 1 and on). A record and its index rows land in one transaction. The index also folds two letters that the tokenizer keeps, in what it holds and in what it is asked. The Cyrillic yo becomes ye: OCR and whisper mostly write ye where people write yo. The Serbian d with stroke becomes dj: it has no mark to remove, and people write dj without marks. A snippet shows the folded text; `get` returns the text as it was read.
 
 **Cyrillic and Latin** (item 53.5 of #53, the owner's choice of 2026-12-02). Serbian is written in both scripts, so either one finds the other.
 - A row that has Cyrillic in it keeps a Latin copy in a column of its own, `latin`. Serbian is copied letter for letter by Gaj's alphabet (lj, nj, dž, dj, ć, č, š, ž), the rest of Cyrillic by the common forms.
@@ -451,7 +494,7 @@ sequenceDiagram
 - the fields `message_id`, `from`, `chat`, `date` and `text` only. A forwarded message is marked; a reply is served with the chain it replies to (below);
 - people by **stand-ins**, never by their Telegram ids: each member's id for the host is derived from the adapter's key and the member's person id, the same on every start, and Core turns it back at the gatekeeper. The gateway's allow-list (`channels.telegram.allowFrom`) holds the stand-ins too, and `host allowed` prints them for a gateway somebody else runs. A new adapter key changes every stand-in. The gateway puts the ids it is given into every prompt it sends the model provider (see [Security model](#security-model)).
 
-A text is built from the inbound journal when the host polls, so no message text lands in `core.db`; to know which message a turn answers, Core keeps the SHA-256 and the length of each served text in memory only. **An attachment** reaches the host as text once it is read (spec 6.1 item 4): a batch of attachments is one message, from its first file's, with the person's caption and then, for each file, a mark naming it and its record id, and what Core read from it, ending with a mark of its own. A transcript comes whole up to 8,000 characters, a document's beginning up to 3,000, and the whole message keeps to 12,000; the mark says how the model reads the rest with `get`. A file that could not be read, is not read, or waits for what the owner installs says so in its mark. The brackets that make a mark (`⟦…⟧`) and their look-alikes (`〚…〛`) are taken out of everything a file or a person wrote: in an attachment's message, in a text message, forwarded or not, and in what `search`, `get` and `send_original` return. A file's name in a mark is one line of at most 80 characters, whatever breaks a line in it, with its quotes replaced. So no text can close a mark, open one or fake a field of one. The delimiters of OpenClaw's runtime-context block (below) are taken out of the same texts. When the batch's images made or joined a draft of a document, a last mark names the draft and its pages (Delivery, below). **The chat's order:** an attachment waits for its reading, and the chat's later messages wait behind it, so a voice note asking for something and then "cancel" cannot reach the host the other way round; a file whose kind waits for a program does not hold its chat. While an attachment waits for a second try at its download, the chat's later updates wait for it in the journal, in order, and its batch stays open, so an album stays one message. A text whose last pages are blank comes whole. Commands and other updates never reach the host.
+A text is built from the inbound journal when the host polls, so no message text lands in `core.db`; to know which message a turn answers, Core keeps the SHA-256 and the length of each served text in memory only. **An attachment** reaches the host as text once it is read (spec 6.1 item 4): a batch of attachments is one message, from its first file's, with the person's caption and then, for each file, a mark naming it and its record id, and what Core read from it, ending with a mark of its own. A transcript comes whole up to 8,000 characters, a document's beginning up to 3,000, and the whole message keeps to 12,000; the mark says how the model reads the rest with `get`. A file that could not be read, is not read, or waits for what the owner installs says so in its mark. The brackets that make a mark (`⟦…⟧`) and their look-alikes (`〚…〛`) are taken out of everything a file or a person wrote: in an attachment's message, in a text message, forwarded or not, and in what `search`, `get` and `send_original` return. A file's name in a mark is one line of at most 80 characters, whatever breaks a line in it, with its quotes replaced. So no text can close a mark, open one or fake a field of one. The delimiters of OpenClaw's runtime-context block (below) are taken out of the same texts. When the batch's images made or joined a draft of a document, a last mark names the draft and its pages (Delivery, below). A document the space had already is in the batch too, with this sending's caption and `kept since <date>` in its mark (#62); a sending, not a record, is given to the host once. **The chat's order:** an attachment waits for its reading, and the chat's later messages wait behind it, so a voice note asking for something and then "cancel" cannot reach the host the other way round; a file whose kind waits for a program does not hold its chat. While an attachment waits for a second try at its download, the chat's later updates wait for it in the journal, in order, and its batch stays open, so an album stays one message. A text whose last pages are blank comes whole. Commands and other updates never reach the host.
 
 **Replies** (`host/replies.py`; the owner, 2026-12-02; spec 4.5). A person who replies to a message in Telegram, by text or with files, is served with the chain above it. The chain comes first, oldest link first, between Core's marks, which say it is context for the message and never the request. The person's own text follows. Telegram gives one level; Core walks the rest through its own records, each link naming the one it replies to. Each link is looked up in this order:
 
@@ -459,8 +502,8 @@ A text is built from the inbound journal when the host polls, so no message text
 flowchart LR
     R[reply_to message id] --> K{Klepa's message<br/>in the outbox?}
     K -- yes --> KL["Klepa: its last text<br/>(after Core's edits)"]
-    K -- no --> F{the person's files<br/>in evidence?}
-    F -- yes --> FL["photo · record ev…<br/>and its caption"]
+    K -- no --> F{a sending of the person's files<br/>in arrival?}
+    F -- yes --> FL["photo · record ev…<br/>and that sending's caption"]
     F -- no --> T{the person's text<br/>in host_message?}
     T -- yes --> TL[its text from the journal]
     T -- no --> C["first link only:<br/>Telegram's own copy"]
@@ -879,7 +922,8 @@ flowchart LR
   - `tests/test_pages.py`: Core's renderer: a JPEG in the PDF byte for byte and the same PDF each time, a turned JPEG and a PNG encoded upright once, poppler reading the PDF with its pages fitted into A4, a page encoded anew no larger than A4 at 300 dpi, originals that would not fit encoded anew smaller, a JPEG without its EXIF and comments, a transparent page white, the exit codes of what is not an image, too large, or past its size.
   - `tests/test_drafts.py`: which batches make a draft (two images; one; a cancelled batch; a photo twice; files that are no images; a batch given to the host before drafts), the batch waiting until it was looked at, a photo sent alone later offered to the chat's draft and added by the model, nothing offered after an hour or to another person, pages sent one by one named to the model as loose photos and made into a PDF by it, loose photos only the person's own recent single ones (never an album's, a cancelled one's, another person's or an older one), an album sent soon after a draft of its own; the PDF of the model's order after its answer, from copies, as a reply to the first photo, a repeat left out, no PDF for a draft the model never ordered, the PDF after ten minutes when the answer never came, the hold while a run in the chat or a run on a later message is alive, HEIC first turned into PNG, a PDF that cannot be drawn; old sheets' buttons no longer working; make_pdf's added photos numbered after the pages, a new draft from photos and the changes it refuses, numbers of an older revision refused; version 2 and the older version leaving search, a personal page making the document personal, a PDF too large for Telegram, a build after a crash done once, a file put in place of the built PDF never sent (S46); one draft's unexpected error failing it alone, a page changed on disk never built, a link a sandboxed step leaves never written through, a PDF waiting until its album is quiet, deciding never waiting for drawing, a stop cancelling the drawing under way, a page no longer the person's to use never built; marks after the model ordered or closed the draft; photos the model finds no document getting no PDF, a page not read never closed, a closed draft opened again.
   - stage 2c-2: `tests/test_pictures.py` (view_page and view_draft: spaces before and after the drawing, album items before quiet, a turn's count and bytes, two drawn at once, kept pictures), `tests/test_sessions.py` (a forget: delete with the transcript, the archive removed, then reset; nothing outside `host/state` unlinked; a missing session still reset; a failed step fails it; people's sessions weekly at night, not in a daytime catch-up, not while their turn is live or the gateway is down, a week that starts a few seconds early, only with Core's own gateway; an archive a cut-short forget left swept by the next; paths that climb or link out of `host/state` never unlinked), `tests/test_reader.py` (what a reading may do, the worker's issuing, ending, retries, back-off without using up attempts, an earlier attempt's text not ending the current one, a deleted record never issued, a space without a reader read after the next start, a restart in the middle, resets, people first, backfill; save_text's rules), `tests/test_pages.py` (views, overviews, strips, thumbnails: no metadata, fitted to their bytes), and the live tests of the real gateway: a picture reaches the model as an image no larger than 1,568 pixels, two readings never carry each other (sessions.reset), and ten turns of pictures never make a request carry them all.
-  - replies: `tests/test_replies.py` (order, limits, files, Klepa's edits, cycles, Telegram's copy, forged marks, a weekly forget that does not cut the chain, quotes, held reply ids) and `tests/test_host_queue.py` (a text and a batch served with their chain, its records disclosed);
+  - one document, many arrivals (#62): `tests/test_merge.py` (the earliest kept, the best reading moved, every reference, the space and Core's records untouched, captions, old ids; the cleanup: files and card removed, kept back when the kept file is gone or differs, finished after a crash, deferred while the documents folder is away), `tests/test_evidence.py` (a known document takes an arrival and no file, a redelivery once, another space, an open album, an album's item, external tags, captions searchable, the sweep within a space and never while a twin is read), `tests/test_jobs.py` (read again after a failure or a cancel), `tests/test_service.py` and `tests/test_acceptance_stage2b.py` (sent again: kept once, acknowledged, read once; the same file twice in an album), `tests/test_host_queue.py` (a second batch with its own caption and kept since), `tests/test_attachments.py` (a cancel leaves a reading another batch waits for), `tests/test_drafts.py` (loose photos by their sending, added photos by a merged id), `tests/test_tools.py` (merged ids in get and send_original, arrivals in get), `tests/test_db.py` (schema 12);
+  - replies: `tests/test_replies.py` (order, limits, files, a reply to any sending of a document, Klepa's edits, cycles, Telegram's copy, forged marks, a weekly forget that does not cut the chain, quotes, held reply ids) and `tests/test_host_queue.py` (a text and a batch served with their chain, its records disclosed);
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
   - `tests/test_acceptance_stage2c1.py`: S48 and the forum's example #77177 (3) (an album, its PDF after the model's answer, the order fixed in words after a restart, version 2 of the originals in that order, search citing the latest version and its page, both in the documents folder), the model ordering an album by what its pages show, leaving out a second photo of one page and adding the missing page sent later as version 2, an album of a trip getting an answer and no PDF, two people with a page whose words ask to send the document to the other staying data, S37 (a cancelled album whose page hung makes no draft, the next one does).
@@ -931,7 +975,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | Reminders delivered by Core, fenced delivery, restore with a generation check, integrity and silence checks, watchdog. |
+| 4 | Reminders delivered by Core, fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62), integrity and silence checks, watchdog. |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |
