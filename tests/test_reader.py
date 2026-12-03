@@ -691,7 +691,7 @@ def test_a_busy_provider_backs_an_extraction_off_without_an_attempt(worker):
     assert extractions(conn) == [("d1", "running")]
 
 
-def test_an_extraction_that_overruns_counts_and_fails_after_three(worker):
+def test_an_extraction_whose_turn_fails_three_times_ends_failed(worker):
     from klepa_core.host.reader import EXTRACT_SECONDS
 
     reader, conn, _clock, _, _, _, _ = worker
@@ -867,3 +867,59 @@ def test_a_done_extraction_retires_the_records_older_facts(worker):
     reader.on_reply(extraction_message(conn), ok=True, kind=None)
     asyncio.run(reader.step())
     assert conn.execute("SELECT status FROM fact WHERE key = ?", (done.key,)).fetchone()[0] == "hidden"
+
+
+def test_an_extraction_reads_nothing_into_the_owners_disclosures(box):
+    """The final review's I1: what the extractor read is not the person's: their later facts stay shared."""
+    read_document(box, "doc", private=True)
+    extraction_run(box.conn, "doc", "personal:owner")
+    box.call("get", signed("get", {"id": "doc"}, "ext-1", "c1"))
+    assert box.conn.execute("SELECT COUNT(*) FROM disclosure_log").fetchone()[0] == 0
+
+
+def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
+    """The final review's I3: people first, also before their file's reading is queued."""
+    from helpers import OWNER, job_of, record
+
+    reader, conn, _clock, _, _, _, _ = worker
+    document(conn)
+    record(conn, "v1", chat_id=OWNER, message_id=50, kind="voice")
+    job_of(conn, "v1", "voice", "running")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+    conn.execute("UPDATE job SET state = 'done' WHERE evidence_id = 'v1'")
+    asyncio.run(reader.step())
+    assert extractions(conn)[0] == ("d1", "running")
+
+
+def test_an_extraction_saved_then_quiet_ends_done(worker):
+    """The final review's I5: a model may end with no words; a turn that used its tools and fell quiet is over."""
+    from klepa_core.host.reader import SAVE_IDLE_SECONDS
+
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    run = conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES ('x', 'b', 1, 1, ?, ?, ?, ?)",
+        (clock(), extraction_message(conn), clock(), clock() + 600),
+    )
+    assert run
+    conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('x', 'c', 'get', ?)",
+                 (clock(),))  # fmt: skip
+    clock.advance(SAVE_IDLE_SECONDS + 1)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "done")]
+
+
+def test_a_failed_extraction_is_not_tried_again_at_every_start(worker):
+    """The final review's I5: only a new text version brings a failed extraction back."""
+    reader, conn, _clock, _, _, _, _ = worker
+    document(conn)
+    for _ in range(3):
+        asyncio.run(reader.step())
+        reader.on_reply(extraction_message(conn), ok=False, kind="other")
+        asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "failed")]
+    reader.recover()
+    assert extractions(conn) == [("d1", "failed")]

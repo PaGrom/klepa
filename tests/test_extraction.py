@@ -13,12 +13,16 @@ def conn(core_db):
     return core_db[1]
 
 
+_WRITTEN = [0.0]  # when a reader wrote a text: each later text is newer, as in Core
+
+
 def text(conn, record_id, *pages):
+    _WRITTEN[0] += 1
     for number, page in enumerate(pages, 1):
         conn.execute(
             "INSERT OR REPLACE INTO evidence_text(evidence_id, page, text, extractor, created_at) "
-            "VALUES (?, ?, ?, 'pdf', 1)",
-            (record_id, number, page),
+            "VALUES (?, ?, ?, 'pdf', ?)",
+            (record_id, number, page, _WRITTEN[0]),
         )
 
 
@@ -90,3 +94,14 @@ def test_next_ready_is_the_newest_and_waits_for_a_quiet_album(conn):
         ("2027-01-15T08:00:00+00:00",),
     )
     assert extraction.next_ready(conn, NOW, album_quiet=60.0)["evidence_id"] == "ev-old"
+
+
+def test_a_settled_archive_costs_no_hashing_on_the_next_pass(conn, monkeypatch):
+    """The final review's I4: a pass over records whose text has an extraction already reads no text."""
+    read_record(conn, "ev1", 10, "policy 4512")
+    extraction.backfill(conn, lambda: NOW)
+    hashed = []
+    real = extraction.text_hash
+    monkeypatch.setattr(extraction, "text_hash", lambda *args: hashed.append(1) or real(*args))
+    assert extraction.backfill(conn, lambda: NOW + 5) == 0
+    assert hashed == []

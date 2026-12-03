@@ -223,6 +223,13 @@ def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
     for table, column in _REFERENCES:
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is None:
             continue  # schema 12 merges before schema 13 adds the extractions
+        if table == "extraction":  # one row per record and text: the kept record's own wins (the final review's C1)
+            twins = (
+                "SELECT id FROM extraction WHERE evidence_id = ? "
+                "AND text_hash IN (SELECT text_hash FROM extraction WHERE evidence_id = ?)"
+            )
+            conn.execute(f"DELETE FROM extraction_fact WHERE extraction_id IN ({twins})", (old, keep))
+            conn.execute(f"DELETE FROM extraction WHERE id IN ({twins})", (old, keep))
         conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (keep, old))
     conn.execute("UPDATE OR IGNORE host_picture_record SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
     conn.execute("DELETE FROM host_picture_record WHERE evidence_id = ?", (old,))

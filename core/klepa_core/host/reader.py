@@ -159,7 +159,7 @@ class Reader:
         self.conn.execute(
             "UPDATE extraction SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
             "not_before = 0, error = NULL, ended_at = NULL "
-            "WHERE state IN ('running', 'failed') OR (state = 'cancelled' AND error = ?)",
+            "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",  # a failed one waits for a new text
             (NO_READER,),
         )
 
@@ -251,6 +251,8 @@ class Reader:
             else:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
+        elif self._called(current) and self._idle(current) >= SAVE_IDLE_SECONDS:
+            self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
         elif current.running_seconds >= EXTRACT_SECONDS:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
@@ -261,6 +263,13 @@ class Reader:
         self._backoffs[key] = backoffs
         backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
         self._end(current, "queued", not_before=self.clock() + backoff)
+
+    def _called(self, current: _Current) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM host_tool_call t JOIN host_run r ON r.run_id = t.run_id WHERE r.host_message_id = ? LIMIT 1",
+            (current.message_id,),
+        ).fetchone()
+        return row is not None
 
     def _idle(self, current: _Current) -> float:
         """Seconds since the reading's turn last called a tool."""
@@ -404,6 +413,14 @@ class Reader:
         self.events.log("reading_issued", {"page": int(row["page"])})
 
     def _issue_extraction(self) -> None:
+        busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
+            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
+            "LIMIT 1"
+        ).fetchone()
+        if busy is not None:
+            return
         row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet)
         if row is None:
             return

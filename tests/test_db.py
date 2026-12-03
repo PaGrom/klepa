@@ -289,4 +289,8 @@ def test_v13_has_the_extraction_tables(core_db):
     assert db.migrate(conn) == 13
     columns = {row[1] for row in conn.execute("PRAGMA table_info(extraction)")}
     assert {"evidence_id", "text_hash", "state", "attempts", "host_message_id"} <= columns
-    assert {row[1] for row in conn.execute("PRAGMA table_info(extraction_fact)")} == {"extraction_id", "fact_key"}
+    assert {row[1] for row in conn.execute("PRAGMA table_info(extraction_fact)")} == {
+        "extraction_id",
+        "fact_key",
+        "created",
+    }

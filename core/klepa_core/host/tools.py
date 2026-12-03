@@ -228,12 +228,18 @@ class ToolBox:
             ):
                 raise ToolRefused("an extraction may only read its own record and remember from it")
             if name == "remember" and self._remembered(caller.run_id) > EXTRACT_FACTS:
-                raise ToolRefused("an extraction remembers at most 30 facts")
+                raise ToolRefused(f"an extraction remembers at most {EXTRACT_FACTS} facts")
             result = tool.run(self, caller, checked)
             if name == "remember" and isinstance(result, dict) and isinstance(result.get("fact"), str):
+                # a fact this turn found as it was ("same") is kept, but never one it made (the final review's M1)
                 self.conn.execute(
-                    "INSERT OR IGNORE INTO extraction_fact(extraction_id, fact_key) VALUES (?, ?)",
-                    (caller.extraction[0], result["fact"].removeprefix("fact:")),
+                    "INSERT INTO extraction_fact(extraction_id, fact_key, created) VALUES (?, ?, ?) "
+                    "ON CONFLICT DO UPDATE SET created = MAX(created, excluded.created)",
+                    (
+                        caller.extraction[0],
+                        result["fact"].removeprefix("fact:"),
+                        int(result.get("status") in ("remembered", "updated", "conflict")),
+                    ),
                 )
             return result
         if caller.reading is not None:  # Core's own check, not only the gateway's list of the turn's tools
@@ -394,8 +400,9 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
-    """What a person's turn was given, for the session's flags (stage 3a); a background reading is no person's."""
-    if box.knowledge is not None and caller.reading is None:
+    """What a person's turn was given, for the session's flags (stage 3a); a background reading or extraction is no
+    person's (the final review's I1)."""
+    if box.knowledge is not None and caller.reading is None and caller.extraction is None:
         box.knowledge.disclose(
             person=caller.person_id, run_id=caller.run_id, tool=tool, kind=kind, item=item, space=space
         )
@@ -627,7 +634,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     }
     if done.status == "conflict":
         answer["ask"] = "the person said otherwise before: ask them which is right"
-    if space != "shared" and done.status != "same":  # the person hears it was kept for them alone (I7)
+    if space != "shared" and done.status in (
+        "remembered",
+        "updated",
+        "conflict",
+    ):  # the person hears it was kept for them alone (I7)
         answer["say"] = "kept for this person alone: say so in the line"
     return answer
 

@@ -483,6 +483,7 @@ SCHEMA_V13 = (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         evidence_id TEXT NOT NULL REFERENCES evidence(id),
         text_hash TEXT NOT NULL,
+        text_at REAL NOT NULL DEFAULT 0,
         space_id TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
         attempts INTEGER NOT NULL DEFAULT 0,
@@ -498,6 +499,7 @@ SCHEMA_V13 = (
     """CREATE TABLE extraction_fact (
         extraction_id INTEGER NOT NULL REFERENCES extraction(id),
         fact_key TEXT NOT NULL,
+        created INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY (extraction_id, fact_key))""",
 )
 

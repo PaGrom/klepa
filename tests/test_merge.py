@@ -307,3 +307,18 @@ def test_merge_points_an_extraction_at_the_kept_record(conn):
     )
     merge.merge_records(conn, ["ev-a", "ev-b"])
     assert conn.execute("SELECT evidence_id FROM extraction").fetchone()[0] == "ev-a"
+
+
+def test_merging_twins_that_both_have_an_extraction_of_one_text(conn):
+    """The final review's C1: an album holding one PDF twice; both twins were queued for extraction with one text
+    hash; the merge keeps one row and never breaks on the (record, text) uniqueness."""
+    original(conn, "ev-a", at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", at="2026-11-02T10:00:00Z")
+    for record_id in ("ev-a", "ev-b"):
+        conn.execute(
+            "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, 'h', 'shared', "
+            "'queued', 1)",
+            (record_id,),
+        )
+    merge.merge_records(conn, ["ev-a", "ev-b"])
+    assert [tuple(row) for row in conn.execute("SELECT evidence_id, text_hash FROM extraction")] == [("ev-a", "h")]

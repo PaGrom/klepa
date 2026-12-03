@@ -15,6 +15,8 @@ import sqlite3
 from collections.abc import Callable
 from datetime import datetime
 
+from ..db import transaction
+
 READY_STATES = ("stored", "processing", "processed", "failed")
 STALE = "stale"
 
@@ -42,18 +44,43 @@ def text_hash(conn: sqlite3.Connection, evidence_id: str) -> str | None:
 
 
 def backfill(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
-    """Queue an extraction for each ready record whose current text version has none; how many were queued."""
-    rows = conn.execute(f"SELECT e.id, e.space_id FROM evidence e WHERE {_READY}").fetchall()
+    """Queue an extraction for each ready record whose current text version has none; how many were queued. A record
+    whose text is no newer than an extraction already looked at it is passed over without reading its text (the
+    final review's I4: a pass runs every few seconds over the whole archive)."""
+    rows = conn.execute(
+        "SELECT e.id, e.space_id, "
+        "(SELECT MAX(t.created_at) FROM evidence_text t WHERE t.evidence_id = e.id) AS text_at "
+        f"FROM evidence e WHERE {_READY} AND NOT EXISTS (SELECT 1 FROM extraction x WHERE x.evidence_id = e.id "
+        "AND x.text_at >= (SELECT MAX(t.created_at) FROM evidence_text t WHERE t.evidence_id = e.id))"
+    ).fetchall()
     queued = 0
-    for row in rows:
-        version = text_hash(conn, str(row["id"]))
-        if version is None:
-            continue
-        queued += conn.execute(
-            "INSERT OR IGNORE INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
-            "VALUES (?, ?, ?, 'queued', ?)",
-            (row["id"], version, row["space_id"], clock()),
-        ).rowcount
+    with transaction(conn):
+        for row in rows:
+            version = text_hash(conn, str(row["id"]))
+            if version is None:
+                continue
+            existing = conn.execute(
+                "SELECT state, error FROM extraction WHERE evidence_id = ? AND text_hash = ?", (row["id"], version)
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    "INSERT INTO extraction(evidence_id, text_hash, text_at, space_id, state, queued_at) "
+                    "VALUES (?, ?, ?, ?, 'queued', ?)",
+                    (row["id"], version, row["text_at"], row["space_id"], clock()),
+                )
+                queued += 1
+            elif existing["state"] == "cancelled" and existing["error"] == STALE:  # its text came back
+                conn.execute(
+                    "UPDATE extraction SET state = 'queued', text_at = ?, error = NULL, ended_at = NULL, "
+                    "not_before = 0 WHERE evidence_id = ? AND text_hash = ?",
+                    (row["text_at"], row["id"], version),
+                )
+                queued += 1
+            else:  # this text was looked at already: the next pass passes it over
+                conn.execute(
+                    "UPDATE extraction SET text_at = MAX(text_at, ?) WHERE evidence_id = ? AND text_hash = ?",
+                    (row["text_at"], row["id"], version),
+                )
     return queued
 
 

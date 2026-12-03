@@ -458,7 +458,8 @@ class EvidenceStore:
                 f"SELECT * FROM evidence e WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
                 "AND space_id = ? AND sha256 = ? AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id "
                 "AND j.state IN ('queued', 'running')) AND NOT EXISTS (SELECT 1 FROM reading r "
-                "WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running'))",
+                "WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
+                "AND NOT EXISTS (SELECT 1 FROM extraction x WHERE x.evidence_id = e.id AND x.state = 'running')",
                 (*merge.LIVE, group["space_id"], group["sha256"]),
             ).fetchall()
             twins = [str(row["id"]) for row in rows if ready(row)]
