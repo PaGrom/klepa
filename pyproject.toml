@@ -29,6 +29,7 @@ dev = [
     "mypy>=2.3.1",
     "pytest>=8",
     "pytest-asyncio>=0.24",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.16.9",
 ]
 
@@ -43,6 +44,8 @@ packages = ["core/klepa_core"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# #71: the suite runs on every core; the live suites refuse it and run with -n 0 (tests/conftest.py)
+addopts = "-n auto"
 pythonpath = ["tests"]
 
 [tool.ruff]

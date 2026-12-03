@@ -20,8 +20,12 @@ uv run mypy
 cd tests/adapter && npm ci --ignore-scripts && npx tsc -p tsconfig.json && node --test adapter.test.ts
 ```
 
-CI runs the same checks, with tests on macOS and Linux. Changes to the gateway also run `tests/test_gateway_live.py`
-against an installed runtime (see the README).
+CI runs the same checks, with tests on macOS and Linux. `uv run pytest` runs the tests on every core.
+The live suites run alone, with `-n 0` (see the README):
+- a change to the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs
+  `tests/test_gateway_live.py` before its pull request;
+- a change to the readers or the sandbox runs `tests/test_readers_real.py`;
+- each stage's acceptance runs both.
 
 ## How we work
 

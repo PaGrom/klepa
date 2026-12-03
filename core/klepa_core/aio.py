@@ -19,6 +19,17 @@ async def sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
+async def wake_or_stop(wake: asyncio.Event, stop: asyncio.Event, seconds: float) -> None:
+    """A loop's nap: it ends when there is work (`wake`), when Core stops, or after `seconds` (#71: a nap that did
+    not watch the stop made every stop of Core wait for it)."""
+    waiters = {asyncio.ensure_future(wake.wait()), asyncio.ensure_future(stop.wait())}
+    try:
+        await asyncio.wait(waiters, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for waiter in waiters:
+            waiter.cancel()
+
+
 async def until_stopped[T](stop: asyncio.Event, awaitable: Awaitable[T]) -> T | None:
     """Await `awaitable` unless `stop` is set first; then cancel it and return None."""
     task = asyncio.ensure_future(awaitable)

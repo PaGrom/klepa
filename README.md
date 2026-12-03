@@ -168,7 +168,7 @@ the agent host too. There is no OCR.
 
 ```bash
 uv sync
-uv run pytest          # unit and acceptance tests against a fake Telegram
+uv run pytest          # unit and acceptance tests against a fake Telegram, on every core (-n 0: one at a time)
 uv run ruff check      # lint
 uv run ruff format     # format
 uv run mypy            # strict type check
@@ -176,10 +176,11 @@ cd tests/adapter && npm ci --ignore-scripts && npx tsc -p tsconfig.json && node 
 ```
 
 The tests against the real gateway run only where `KLEPA_TEST_RUNTIME` names an installed runtime, for example
-`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest tests/test_gateway_live.py`.
+`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest -n 0 tests/test_gateway_live.py`.
 The tests of the real readers run only where `KLEPA_TEST_PROCESSORS` names a speech model and the programs are
 installed (`uv sync --extra processing`), for example
-`KLEPA_TEST_PROCESSORS=~/.cache/whisper/ggml-large-v3-turbo-q8_0.bin uv run pytest tests/test_readers_real.py`.
+`KLEPA_TEST_PROCESSORS=~/.cache/whisper/ggml-large-v3-turbo-q8_0.bin uv run pytest -n 0 tests/test_readers_real.py`.
+The live suites run alone (`-n 0`): the run refuses anything else while either variable is set.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 

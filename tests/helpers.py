@@ -217,3 +217,15 @@ def job_of(conn, record_id, kind, state="queued", *pages, note=None):
         "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES (?, ?, ?, 'test', 1)",
         [(record_id, n, text) for n, text in enumerate(pages, 1) if text],
     )
+
+
+LIVE_SUITES = ("KLEPA_TEST_RUNTIME", "KLEPA_TEST_PROCESSORS")
+
+
+def live_suite_refusal(environ, numprocesses) -> str | None:
+    """Why this run may not go on, or None (#71). The live suites load launchd agents and real readers, so they run
+    alone, one test at a time: `-n 0`."""
+    live = [name for name in LIVE_SUITES if environ.get(name)]
+    if live and numprocesses not in (None, 0):
+        return f"{', '.join(live)} runs the live suite, which runs alone: add -n 0"
+    return None
