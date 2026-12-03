@@ -256,3 +256,26 @@ def test_a_reindexed_page_is_found_in_latin(core_db):
     _record(conn, "ev1")
     reindex_page(conn, "ev1", 1, "Паркинг сервис")
     assert [hit.evidence_id for hit in find(conn, ("shared",), ("processed",), ["parking"], 10)] == ["ev1"]
+
+
+def test_recall_finds_a_fact_in_the_other_script(core_db):
+    """Item 53.5 of #53: what Klepa remembers is found in either script too."""
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.knowledge import Knowledge, RecordSource
+
+    _, conn, _ = core_db
+    knowledge = Knowledge(conn, EventLog(conn), clock=Clock())
+    source = RecordSource("ev1", 1, "Паркинг сервис: казна 3000 динара")
+    knowledge.remember(
+        person="owner",
+        space="shared",
+        statement="Паркинг сервис: казна 3000 динара",
+        source=source,
+        quote="Паркинг сервис: казна 3000 динара",
+        entity="Паркинг сервис",
+        entity_type="organization",
+        external=True,
+    )
+    assert len(knowledge.recall(["shared"], about="parking servis")) == 1
+    assert len(knowledge.facts_matching(["shared"], ["parking"], 5)) == 1
