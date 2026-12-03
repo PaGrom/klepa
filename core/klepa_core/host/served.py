@@ -55,6 +55,7 @@ class Item:
     texts: tuple[str, ...]  # its text's first pages (parts of a transcript), as many as a message can show
     pages: int = 0  # how many pages its text has in all; 0: as many as texts holds
     reading: int = 0  # stage 2c-2: its pages the model is still reading in the background
+    kept_since: str | None = None  # #62: the space had the document already, since this date (ISO)
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,8 @@ def attachment_text(
     budget = MAX_TEXT_CHARS
     for item in items:
         prefix = f"{label(item)} · record {item.record_id}"
+        if item.kept_since:
+            prefix += f" · kept since {item.kept_since}"
         why = _state(item)
         if why is not None:
             lines.append(f"{OPEN}{prefix} · {why}{CLOSE}")

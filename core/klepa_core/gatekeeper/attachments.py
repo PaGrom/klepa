@@ -157,7 +157,17 @@ class Attachments:
             if row["interim_key"] is None:  # no interim answer to edit: Core answers the word itself, naming the file
                 text = self.locale.text("cancelled_named").format(what=self._label(row))
                 self.outbox.enqueue_text(f"cancelled:{chat_id}:{message_id}", chat_id, text, reply_to=message_id)
-        records = [record["id"] for record in self._records(host_message_id)]
+        # a document another batch still waits for goes on being read: one person's cancel stops only their wait (#62)
+        records = [
+            record["id"]
+            for record in self._records(host_message_id)
+            if self.conn.execute(
+                "SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id "
+                "WHERE i.evidence_id = ? AND m.id <> ? AND m.cancelled_at IS NULL AND m.answered_at IS NULL LIMIT 1",
+                (record["id"], host_message_id),
+            ).fetchone()
+            is None
+        ]
         self._cancel_readings(records, now)  # nor is any of it read in the background (the final review's I5)
         running = self.jobs.cancel_rows(records) if self.jobs is not None else []
         self.events.log("attachment_cancelled", {"host_message_id": host_message_id, "files": len(records)})

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from helpers import HOST_MEMBER, HOST_OWNER, MEMBER, OWNER, Clock, host_peers, job_of, record
+from helpers import HOST_MEMBER, HOST_OWNER, MEMBER, OWNER, Clock, arrival, host_peers, job_of, record
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import FORWARDED_MARK, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
@@ -508,3 +508,20 @@ def test_records_in_the_chain_are_disclosed(setup):
     assert served_texts(queue)
     rows = conn.execute("SELECT person_id, tool, kind, item, space_id FROM disclosure_log").fetchall()
     assert [tuple(row) for row in rows] == [("owner", "served", "record", "ev1", "personal:owner")]
+
+
+def test_a_known_document_is_served_again_with_kept_since_and_its_own_caption(setup):
+    """#62: a document sent again is in the new batch too, with that sending's caption and when it was first kept."""
+    queue, _, conn, _ = setup
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="voice", caption="remind me")
+    conn.execute("UPDATE arrival SET received_at = '2026-11-12T08:00:00Z' WHERE evidence_id = 'ev1'")
+    job_of(conn, "ev1", "voice", "done", "buy milk")
+    assert queue.enqueue_attachment(OWNER, [(1, 10, "ev1")]) is not None
+    arrival(conn, "ev1", chat_id=OWNER, message_id=20, caption="again", received_at="2026-12-03T09:00:00Z")
+    assert queue.enqueue_attachment(OWNER, [(2, 20, "ev1")]) is not None
+    texts = [text for _, text in served_texts(queue)]
+    assert texts[1] == (
+        "again\n⟦voice message · record ev1 · kept since 2026-11-12 · its transcript:⟧\nbuy milk\n"
+        "⟦end of the voice message⟧"
+    )
+    assert texts[0].startswith("remind me\n⟦voice message · record ev1 · its transcript:⟧")

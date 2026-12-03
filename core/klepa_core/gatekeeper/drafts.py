@@ -31,6 +31,7 @@ from ..events import EventLog
 from ..evidence import EvidenceStore
 from ..host.queue import HostQueue
 from ..locale import Locale
+from ..merge import resolve
 from ..names import clean_title
 from ..processing.jobs import job_kind, remove
 from ..processing.readers import OutputTooLarge, ReaderFailed, ReaderMissing, Readers
@@ -413,6 +414,7 @@ class Drafts:
         return row is not None
 
     def _addable(self, record: str, spaces: Sequence[str]) -> sqlite3.Row:
+        record = resolve(self.conn, record)  # #62: an id the merge took away names the document it went into
         marks = ",".join("?" * len(spaces))
         row: sqlite3.Row | None = self.conn.execute(
             f"SELECT * FROM evidence WHERE id = ? AND space_id IN ({marks})", (record, *spaces)

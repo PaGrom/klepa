@@ -875,3 +875,17 @@ async def test_a_press_that_fails_midway_cancels_nothing_and_its_button_still_wo
     monkeypatch.undo()
     await attachments.press(press_of(conn, f"interim:{message}", 777))
     assert conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"
+
+
+def test_cancel_leaves_a_reading_another_batch_waits_for(setup):
+    """#62: two people sent one document; one cancels: their batch stops waiting, the reading goes on for the other."""
+    from helpers import arrival
+
+    attachments, queue, conn, _, _, stopped = setup
+    batch(queue, conn)
+    arrival(conn, "ev1", chat_id=MEMBER, message_id=30)
+    other = queue.enqueue_attachment(MEMBER, [(30, 30, "ev1")])
+    assert attachments.cancel_word(OWNER, 11, "cancel") is True
+    assert stopped == []
+    assert conn.execute("SELECT state FROM job").fetchone()[0] == "running"
+    assert conn.execute("SELECT cancelled_at FROM host_message WHERE id = ?", (other,)).fetchone()[0] is None

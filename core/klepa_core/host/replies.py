@@ -154,8 +154,10 @@ class ReplyChain:
         return None
 
     def _files(self, chat_id: int, message_id: int) -> tuple[list[Link], int | None] | None:
-        rows = self.conn.execute(
-            "SELECT * FROM evidence WHERE chat_id = ? AND message_id = ? ORDER BY rowid", (chat_id, message_id)
+        rows = self.conn.execute(  # any sending of a document leads to it, with that sending's caption (#62)
+            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id FROM arrival a "
+            "JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id = ? AND a.message_id = ? ORDER BY e.rowid",
+            (chat_id, message_id),
         ).fetchall()
         if not rows:
             return None

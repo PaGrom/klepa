@@ -205,6 +205,29 @@ def record(conn, record_id, *, chat_id, message_id, kind="file", name=None, mime
             _json.dumps(list(tags)),
         ),
     )
+    arrival(conn, record_id, chat_id=chat_id, message_id=message_id, caption=caption, tags=tags)
+
+
+def arrival(conn, record_id, *, chat_id, message_id, caption=None, tags=(), received_at="t"):
+    """A sending of a record (#62): the first one, or another of a document the space held already."""
+    import json as _json
+
+    person = {OWNER: "owner", MEMBER: "member"}.get(chat_id, "owner")
+    conn.execute(
+        "INSERT INTO arrival(ingest_key, evidence_id, update_id, chat_id, message_id, message_date, received_at, "
+        "authenticated_subject, caption, tags) VALUES (?, ?, ?, ?, ?, 1700000000, ?, ?, ?, ?)",
+        (
+            f"telegram:{chat_id}:{message_id}",
+            record_id,
+            message_id,
+            chat_id,
+            message_id,
+            received_at,
+            person,
+            caption,
+            _json.dumps(list(tags)),
+        ),
+    )
 
 
 def job_of(conn, record_id, kind, state="queued", *pages, note=None):
