@@ -208,12 +208,28 @@ def test_finished_sends_lose_their_text_on_start(setup, core_db, api):
     cfg = core_db[0]
     conn.execute(
         "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at) "
-        "VALUES ('host:x', 'host', 'sendMessage', ?, '{\"text\": \"secret\"}', 'UNKNOWN', 't', 't')",
+        "VALUES ('host:x', 'host', 'sendMessage', ?, '{\"text\": \"secret\", \"reply_to\": 10}', 'UNKNOWN', 't', 't')",
         (OWNER,),
     )
     turns = TurnRegistry(conn, queue, clock=clock)
     HostOutbox(conn, api, gate, queue, turns, Outbox(conn, api, EventLog(conn)), EventLog(conn), cfg.locale)
-    assert conn.execute("SELECT payload FROM outbound WHERE idempotency_key='host:x'").fetchone()[0] == "{}"
+    # the text goes; the id it answered stays, for the reply chain (the owner, 2026-12-02: option A)
+    assert (
+        conn.execute("SELECT payload FROM outbound WHERE idempotency_key='host:x'").fetchone()[0] == '{"reply_to": 10}'
+    )
+
+
+async def test_a_sent_answer_keeps_only_the_telegram_id_it_answered(setup):
+    """The owner, 2026-12-02 (option A): no text stays, but the reply chain can go on through Klepa's answer."""
+    outbox, queue, journal, conn, _, _ = setup
+    issue(queue, journal, 1, OWNER, 10)
+    first = outbox.accept(OWNER, "part one", 10)
+    outbox.accept(OWNER, "part two", first)
+    await outbox.release_due()
+    await outbox.release_due()  # one message per chat per pass
+    payloads = [row["payload"] for row in rows(conn)]
+    one = conn.execute("SELECT telegram_message_id FROM outbound WHERE origin='host' ORDER BY id").fetchone()[0]
+    assert payloads == ['{"reply_to": 10}', f'{{"reply_to": {one}}}']
 
 
 async def test_an_unreadable_message_is_dropped_and_other_chats_go_on(setup, fake_tg):

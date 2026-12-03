@@ -452,3 +452,59 @@ def test_a_served_attachment_is_disclosed(setup):
     assert served_texts(queue)
     rows = conn.execute("SELECT person_id, tool, kind, item, space_id FROM disclosure_log").fetchall()
     assert [tuple(row) for row in rows] == [("owner", "served", "record", "ev1", "personal:owner")]
+
+
+def replies_for(queue, journal, conn):
+    from klepa_core.host.replies import ReplyChain
+
+    queue.replies = ReplyChain(conn, journal, queue.members)
+
+
+def test_a_reply_is_served_with_its_chain_before_the_text(setup):
+    """The owner, 2026-12-02: a reply shows Klepa what it replies to, oldest first, then the person's own text."""
+    from klepa_core.host.replies import CLOSING, OPENING
+
+    queue, journal, conn, _ = setup
+    replies_for(queue, journal, conn)
+    enqueue(queue, journal, 1, OWNER, 10, "the permit runs out in November")
+    enqueue(queue, journal, 2, OWNER, 11, "and when exactly?", reply_to_message={"message_id": 10})
+    texts = [text for _, text in served_texts(queue)]
+    assert texts[1].split("\n") == [OPENING, "⟦Owner:⟧ the permit runs out in November", CLOSING, "and when exactly?"]
+
+
+def test_a_batch_that_replies_is_served_with_its_chain(setup):
+    from klepa_core.host.replies import OPENING
+
+    queue, journal, conn, _ = setup
+    replies_for(queue, journal, conn)
+    enqueue(queue, journal, 1, OWNER, 10, "send me the scan")
+    record(conn, "ev2", chat_id=OWNER, message_id=20, kind="file", name="scan.pdf")
+    job_of(conn, "ev2", "pdf", "done", "page text")
+    message = {
+        "message_id": 20,
+        "chat": {"id": OWNER},
+        "from": {"id": OWNER},
+        "date": 1,
+        "reply_to_message": {"message_id": 10},
+    }
+    journal.append_batch([{"update_id": 20, "message": message}], "t")
+    queue.enqueue_attachment(OWNER, [(20, 20, "ev2")])
+    texts = [text for _, text in served_texts(queue)]
+    lines = texts[1].split("\n")
+    assert lines[:2] == [OPENING, "⟦Owner:⟧ send me the scan"]
+    assert any("record ev2" in line for line in lines[3:])
+
+
+def test_records_in_the_chain_are_disclosed(setup):
+    from klepa_core.events import EventLog
+    from klepa_core.knowledge import Knowledge
+
+    queue, journal, conn, clock = setup
+    replies_for(queue, journal, conn)
+    queue.knowledge = Knowledge(conn, EventLog(conn), clock=clock)
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="photo")
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'ev1'")
+    enqueue(queue, journal, 2, OWNER, 11, "what is on it?", reply_to_message={"message_id": 10})
+    assert served_texts(queue)
+    rows = conn.execute("SELECT person_id, tool, kind, item, space_id FROM disclosure_log").fetchall()
+    assert [tuple(row) for row in rows] == [("owner", "served", "record", "ev1", "personal:owner")]
