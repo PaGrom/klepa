@@ -43,15 +43,22 @@ class Report:
     problems: list[vault.Problem] = field(default_factory=list)
 
 
+class NotInitialized(Exception):
+    """The installation has no core.db or key yet: `klepa-core init` first."""
+
+
 def run(cfg: Config, root: Path, *, dry_run: bool = False) -> Report:
-    originals, notes, problems = vault.read(root)
-    report = Report(problems=problems)
+    if not cfg.core_db_path.exists() or not cfg.signing_key_path.exists():
+        raise NotInitialized(str(cfg.data_dir))  # a dry run makes nothing (the final review's M1)
     lock = acquire_lock(cfg.data_dir / "core.lock")
     try:
+        originals, notes, problems = vault.read(root)
+        report = Report(problems=problems)
         conn = db.connect(cfg.core_db_path)
         try:
-            db.migrate(conn)
-            db.seed(conn, cfg)
+            if not dry_run:
+                db.migrate(conn)
+                db.seed(conn, cfg)
             events = EventLog(conn)
             key = load_or_create_key(cfg.signing_key_path)
             store = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, key, cfg.timezone, events)
@@ -225,10 +232,7 @@ class _Importer:
 
 def _utc(stamp: str) -> str:
     """A sidecar's time as Core writes its own: UTC, milliseconds, so records sort by when they came."""
-    parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC).isoformat(timespec="milliseconds")
+    return vault.parse_time(stamp).astimezone(UTC).isoformat(timespec="milliseconds")
 
 
 def _now() -> float:

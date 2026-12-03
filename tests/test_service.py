@@ -111,3 +111,19 @@ async def test_the_same_file_twice_in_an_album_is_one_document(fake_tg, make_con
     assert len(evidence_rows(cfg)) == 1
     assert len(list(cfg.documents_dir.rglob("*.pdf"))) == 1
     assert len([p for p in cfg.incoming_dir.rglob("*") if p.is_file()]) == 1
+
+
+async def test_an_imported_original_is_copied_and_a_resend_is_an_arrival(fake_tg, make_config, tmp_path):
+    """Stage 3c, the final review's I5: a vault record is ready to copy at once, and settled for #62."""
+    from klepa_core import importer
+    from klepa_core.app import init_layout
+    from test_vault import original
+
+    cfg = make_config(api_root=fake_tg.url)
+    init_layout(cfg)
+    root = tmp_path / "Family Brain"
+    original(root, "raw/pasha/2026/11/Invoice.pdf", data=b"%PDF-1.4 invoice")
+    importer.run(cfg, root)
+    fake_tg.add_document(OWNER, "Invoice.pdf", b"%PDF-1.4 invoice")
+    await run_until(cfg, lambda: copied_count(cfg) == 1 and len(query(cfg, "SELECT 1 FROM arrival")) == 2)
+    assert len(evidence_rows(cfg)) == 1

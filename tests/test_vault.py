@@ -126,7 +126,7 @@ def test_a_broken_sidecar_skips_its_original_and_is_reported(root):
     originals, _, problems = vault.read(root)
     assert [item.path for item in originals] == ["raw/pasha/2026/11/good.pdf"]
     assert sorted((problem.path, problem.reason) for problem in problems) == [
-        ("raw/pasha/2026/11/bad.pdf", "no sidecar"),
+        ("raw/pasha/2026/11/bad.pdf", "bad sidecar"),
         ("raw/pasha/2026/11/lonely.pdf", "no sidecar"),
     ]
 
@@ -135,3 +135,72 @@ def test_frontmatter_reads_plain_keys_only():
     text = '---\ntype: document\nperson: "[[Pasha]]"\nassembled_from:\n  - path: x\nexpires: 2027-11-07\n---\nbody'
     assert vault.frontmatter(text) == {"type": "document", "person": "[[Pasha]]", "expires": "2027-11-07"}
     assert vault.frontmatter("no frontmatter") == {}
+
+
+def test_a_date_that_cannot_be_read_is_a_problem_and_the_rest_comes(root):
+    """The final review's I1."""
+    original(root, "raw/pasha/2026/11/a.pdf", data=b"%PDF a")
+    original(root, "raw/pasha/2026/11/b.pdf", data=b"%PDF b", received_at="5 Nov 2026")
+    original(root, "raw/pasha/2026/11/c.pdf", data=b"%PDF c")
+    originals, _, problems = vault.read(root)
+    assert [item.path for item in originals] == ["raw/pasha/2026/11/a.pdf", "raw/pasha/2026/11/c.pdf"]
+    assert [(problem.path, problem.reason) for problem in problems] == [("raw/pasha/2026/11/b.pdf", "bad date")]
+
+
+def test_raw_itself_as_a_link_is_never_followed(root, tmp_path):
+    """The final review's I2a."""
+    outside = tmp_path / "elsewhere"
+    original(outside, "secret.pdf")
+    root.mkdir(parents=True)
+    os.symlink(outside, root / "raw")
+    originals, _, problems = vault.read(root)
+    assert originals == []
+    assert [(problem.path, problem.reason) for problem in problems] == [("raw", "a link")]
+
+
+def test_a_linked_sidecar_is_never_read(root, tmp_path):
+    """The final review's I2b: the original's metadata would come from outside the vault."""
+    path = original(root, "raw/pasha/2026/11/a.pdf")
+    side = path.with_name("a.pdf.source.md")
+    outside = tmp_path / "outside.source.md"
+    outside.write_text(side.read_text(encoding="utf-8"), encoding="utf-8")
+    side.unlink()
+    os.symlink(outside, side)
+    originals, _, problems = vault.read(root)
+    assert originals == []
+    assert ("raw/pasha/2026/11/a.pdf", "no sidecar") in [(problem.path, problem.reason) for problem in problems]
+
+
+def test_system_files_and_hidden_folders_are_left_out_at_any_depth(root):
+    """The final review's I4: the plan's list by name, wherever it lies; memory/ only its dated summaries."""
+    note(root, "wiki/documents/Permit.md")
+    for skipped in ("wiki/index.md", "wiki/log.md", "wiki/templates/t.md", "wiki/_trash/x.md", "wiki/.hidden/y.md",
+                    "wiki/Bases/b.md", "memory/DREAMS.md", "memory/notes.md"):  # fmt: skip
+        note(root, skipped)
+    note(root, "memory/2026-11-10-0930.md")
+    original(root, "raw/.trash/2026/11/gone.pdf")
+    originals, notes, _ = vault.read(root)
+    assert sorted(item.path for item in notes) == ["memory/2026-11-10-0930.md", "wiki/documents/Permit.md"]
+    assert originals == []
+
+
+def test_a_file_that_cannot_be_read_is_a_problem(root):
+    """The final review's M6: a file Drive cannot fetch is reported; the run goes on."""
+    original(root, "raw/pasha/2026/11/a.pdf", data=b"%PDF a")
+    locked = original(root, "raw/pasha/2026/11/b.pdf", data=b"%PDF b")
+    locked.chmod(0)
+    try:
+        originals, _, problems = vault.read(root)
+    finally:
+        locked.chmod(0o600)
+    assert [item.path for item in originals] == ["raw/pasha/2026/11/a.pdf"]
+    assert [(problem.path, problem.reason) for problem in problems] == [("raw/pasha/2026/11/b.pdf", "unreadable")]
+
+
+def test_a_sidecar_with_a_byte_order_mark_is_read(root):
+    """The final review's M8."""
+    path = original(root, "raw/pasha/2026/11/a.pdf")
+    side = path.with_name("a.pdf.source.md")
+    side.write_bytes(b"\xef\xbb\xbf" + side.read_bytes())
+    originals, _, problems = vault.read(root)
+    assert ([item.path for item in originals], problems) == (["raw/pasha/2026/11/a.pdf"], [])

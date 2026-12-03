@@ -153,3 +153,14 @@ def test_the_command_prints_counts_and_problems_but_never_a_notes_text(setup, ca
     assert "notes 1 new" in out
     assert "raw/pasha/2026/11/lonely.pdf: no sidecar" in out
     assert "Valid until" not in out
+
+
+def test_a_dry_run_needs_an_initialized_install_and_changes_nothing(make_config, tmp_path):
+    """The final review's M1: a dry run on a fresh data folder neither makes core.db nor a key."""
+    cfg = make_config()
+    root = tmp_path / "Family Brain"
+    note(root, "wiki/documents/Permit.md")
+    with pytest.raises(importer.NotInitialized):
+        importer.run(cfg, root, dry_run=True)
+    assert not cfg.core_db_path.exists()
+    assert not cfg.signing_key_path.exists()

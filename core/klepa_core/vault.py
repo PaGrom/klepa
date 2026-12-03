@@ -13,11 +13,30 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
-_NOTES = ("wiki", "memory")  # folders whose notes come over: wiki/ entirely, memory/ only at its top
 _ROOT_NOTES = ("CRITICAL_FACTS.md",)
+# never imported, wherever they lie (the parity audit; the final review's I4)
+_SKIPPED_FOLDERS = frozenset({"templates", "_trash", "Bases", "boards", "Logs", "dreaming", "media"})
+_SKIPPED_NAMES = frozenset(
+    name.casefold()
+    for name in (
+        "index.md",
+        "log.md",
+        "DREAMS.md",
+        "SYSTEM.md",
+        "AGENTS.md",
+        "_CLAUDE.md",
+        "IDENTITY.md",
+        "SOUL.md",
+        "USER.md",
+        "MEMORY.md",
+    )
+)
+_SUMMARY = re.compile(r"\d{4}-\d{2}-\d{2}.*\.md")  # memory/: only its dated session summaries
 _PHOTOS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif"})
 _VOICES = frozenset({".ogg", ".oga", ".opus", ".m4a", ".mp3", ".wav"})
 SIDECAR = ".source.md"
@@ -57,7 +76,7 @@ class Problem:
 def frontmatter(text: str) -> dict[str, str]:
     """The top-level `key: value` lines between the first two `---` lines; a key without a value (a list or a map
     below it) is left out, and quotes around a value are taken off."""
-    lines = text.splitlines()
+    lines = text.removeprefix("\ufeff").splitlines()
     if not lines or lines[0].strip() != "---":
         return {}
     fields: dict[str, str] = {}
@@ -75,24 +94,24 @@ def frontmatter(text: str) -> dict[str, str]:
     return {}  # no closing line: no frontmatter
 
 
+def parse_time(stamp: str) -> datetime:
+    """A sidecar's `received_at`: ISO 8601, `Z` for UTC; a time without its zone is read as UTC. ValueError when it
+    is not one."""
+    parsed = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def read(root: Path) -> tuple[list[Original], list[Note], list[Problem]]:
     """Everything that comes over, in a stable order, and what could not."""
     root = root.resolve()
     originals: list[Original] = []
     notes: list[Note] = []
     problems: list[Problem] = []
-    raw = root / "raw"
-    for path in sorted(raw.rglob("*")) if raw.is_dir() else []:
-        relative = _relative(root, path)
-        if path.is_symlink():
-            problems.append(Problem(relative, "a link"))
-            continue
-        if not path.is_file() or path.name.startswith("."):
-            continue
+    for path in _files(root, "raw", problems):
         if path.name.endswith(TRANSCRIPT):
             audio = path.with_name(path.name.removesuffix(TRANSCRIPT))
             if not audio.exists():  # the audio is gone: its transcript is what is left
-                notes.append(_note(root, path))
+                _keep_note(root, path, notes, problems)
             continue
         if path.name.endswith(".md"):
             continue
@@ -102,28 +121,61 @@ def read(root: Path) -> tuple[list[Original], list[Note], list[Problem]]:
         else:
             originals.append(original)
     for path in _note_files(root, problems):
-        notes.append(_note(root, path))
+        _keep_note(root, path, notes, problems)
     return originals, notes, problems
+
+
+def _files(root: Path, folder: str, problems: list[Problem]) -> list[Path]:
+    """The folder's files, never through a link and never in a skipped or hidden folder, at any depth."""
+    top = root / folder
+    if top.is_symlink() or (top.exists() and not top.resolve().is_relative_to(root)):
+        problems.append(Problem(folder, "a link"))
+        return []
+    if not top.is_dir():
+        return []
+    found = []
+    for path in sorted(top.rglob("*")):
+        parts = path.relative_to(root).parts
+        if any(part.startswith(".") or part in _SKIPPED_FOLDERS for part in parts):
+            continue
+        if path.is_symlink():
+            problems.append(Problem(_relative(root, path), "a link"))
+            continue
+        if path.is_file():
+            found.append(path)
+    return found
 
 
 def _note_files(root: Path, problems: list[Problem]) -> list[Path]:
     found: list[Path] = []
     for name in _ROOT_NOTES:
-        found.append(root / name)
-    wiki = root / "wiki"
-    found += sorted(wiki.rglob("*.md")) if wiki.is_dir() else []
-    memory = root / "memory"
-    found += sorted(memory.glob("*.md")) if memory.is_dir() else []
-    kept = []
-    for path in found:
-        if any(part.startswith(".") for part in path.relative_to(root).parts):
-            continue
+        path = root / name
         if path.is_symlink():
-            problems.append(Problem(_relative(root, path), "a link"))
-            continue
-        if path.is_file() and path.resolve().is_relative_to(root):
-            kept.append(path)
-    return kept
+            problems.append(Problem(name, "a link"))
+        elif path.is_file():
+            found.append(path)
+    found += [
+        path
+        for path in _files(root, "wiki", problems)
+        if path.suffix == ".md" and path.name.casefold() not in _SKIPPED_NAMES
+    ]
+    memory = root / "memory"
+    if memory.is_symlink():
+        problems.append(Problem("memory", "a link"))
+    elif memory.is_dir():
+        for path in sorted(memory.glob("*.md")):
+            if path.is_symlink():
+                problems.append(Problem(_relative(root, path), "a link"))
+            elif path.is_file() and _SUMMARY.match(path.name):
+                found.append(path)
+    return found
+
+
+def _keep_note(root: Path, path: Path, notes: list[Note], problems: list[Problem]) -> None:
+    try:
+        notes.append(_note(root, path))
+    except OSError:
+        problems.append(Problem(_relative(root, path), "unreadable"))
 
 
 def _note(root: Path, path: Path) -> Note:
@@ -134,10 +186,19 @@ def _note(root: Path, path: Path) -> Note:
 def _original(root: Path, path: Path) -> Original | Problem:
     relative = _relative(root, path)
     side = path.with_name(path.name + SIDECAR)
-    fields = frontmatter(side.read_text(encoding="utf-8", errors="replace")) if side.is_file() else {}
-    if not fields or not fields.get("received_at"):
+    if side.is_symlink() or not side.is_file():
         return Problem(relative, "no sidecar")
-    data = path.read_bytes()
+    try:
+        fields = frontmatter(side.read_text(encoding="utf-8-sig", errors="replace"))
+        data = path.read_bytes()
+    except OSError:
+        return Problem(relative, "unreadable")
+    if not fields or not fields.get("received_at"):
+        return Problem(relative, "bad sidecar")
+    try:
+        parse_time(fields["received_at"])
+    except ValueError:
+        return Problem(relative, "bad date")
     mime = fields.get("mime_type") or mimetypes.guess_type(path.name)[0]
     suffix = path.suffix.lower()
     kind = (

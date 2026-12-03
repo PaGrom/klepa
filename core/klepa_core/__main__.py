@@ -265,6 +265,9 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     except AlreadyRunning:
         print("klepa-core: Core is running: stop it first (launchctl bootout gui/$UID/klepa.core)", file=sys.stderr)
         return 3
+    except importer.NotInitialized:
+        print("klepa-core: run init first", file=sys.stderr)
+        return 2
     print(
         f"klepa-core: {'would import' if dry_run else 'imported'}: originals {report.originals_new} new, "
         f"{report.originals_known} known, {report.originals_same} before; notes {report.notes_new} new, "
