@@ -386,3 +386,28 @@ async def test_an_album_item_never_joins_a_document_while_its_album_is_open(stor
     first = await store.ingest(incoming(7), settled)
     item = await store.ingest(dataclasses.replace(incoming(8), media_group_id="album"), settled)
     assert item["id"] != first["id"]
+
+
+async def test_the_sweep_merges_twins_only_within_a_space(store):
+    album = dataclasses.replace(incoming(8), media_group_id="album")
+    first = await store.ingest(incoming(7), settled)
+    await store.ingest(album, settled)
+    await store.ingest(dataclasses.replace(incoming(9), space_id="personal:owner"), settled)
+    assert store.merge_settled(lambda row: False) == 0  # the album is still open
+    assert store.merge_settled(settled) == 1
+    rows = store.conn.execute("SELECT id, space_id FROM evidence ORDER BY space_id").fetchall()
+    assert [row["space_id"] for row in rows] == ["personal:owner", "shared"]
+    assert rows[1]["id"] == first["id"]
+    assert store.conn.execute("SELECT COUNT(*) FROM arrival WHERE evidence_id = ?", (first["id"],)).fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+async def test_the_sweep_waits_while_a_twin_is_being_read(store, state):
+    await store.ingest(incoming(7), settled)
+    twin = await store.ingest(dataclasses.replace(incoming(8), media_group_id="album"), settled)
+    store.conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, created_at) VALUES (?, 'pdf', ?, 1)", (twin["id"], state)
+    )
+    assert store.merge_settled(settled) == 0
+    store.conn.execute("UPDATE job SET state = 'done'")
+    assert store.merge_settled(settled) == 1

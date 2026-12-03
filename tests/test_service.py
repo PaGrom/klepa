@@ -100,3 +100,14 @@ async def test_a_document_sent_again_is_kept_once_and_acknowledged_twice(fake_tg
     assert len(evidence_rows(cfg)) == 1
     assert len([p for p in cfg.incoming_dir.rglob("*") if p.is_file()]) == 1
     assert sent_texts(fake_tg) == ["📄 got it", "📄 got it"]
+
+
+async def test_the_same_file_twice_in_an_album_is_one_document(fake_tg, make_config):
+    """#62: the album's twins merge once it is quiet, before anything is copied."""
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_document(OWNER, "a.pdf", b"%PDF-1.4 same", media_group_id="g")
+    fake_tg.add_document(OWNER, "b.pdf", b"%PDF-1.4 same", media_group_id="g")
+    await run_until(cfg, lambda: copied_count(cfg) == 1 and query(cfg, "SELECT 1 FROM merged_record WHERE cleaned"))
+    assert len(evidence_rows(cfg)) == 1
+    assert len(list(cfg.documents_dir.rglob("*.pdf"))) == 1
+    assert len([p for p in cfg.incoming_dir.rglob("*") if p.is_file()]) == 1

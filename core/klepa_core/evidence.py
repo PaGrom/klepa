@@ -443,6 +443,32 @@ class EvidenceStore:
         made = self._made_from_album(chat_id, media_group_id)
         return int(row[0]) + sum(1 for row in made if row["copy_state"] == "copied")
 
+    def merge_settled(self, ready: Callable[[sqlite3.Row], bool]) -> int:
+        """Merge twins of one space once each is settled and none is being read (#62): an album's item, or a file
+        sent while its twin's album was open. How many records went."""
+        merged = 0
+        groups = self.conn.execute(
+            f"SELECT space_id, sha256 FROM evidence WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
+            "GROUP BY space_id, sha256 HAVING COUNT(*) > 1",
+            merge.LIVE,
+        ).fetchall()
+        for group in groups:
+            rows = self.conn.execute(
+                f"SELECT * FROM evidence e WHERE channel = 'telegram' AND state IN ({_marks(merge.LIVE)}) "
+                "AND space_id = ? AND sha256 = ? AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id "
+                "AND j.state IN ('queued', 'running')) AND NOT EXISTS (SELECT 1 FROM reading r "
+                "WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running'))",
+                (*merge.LIVE, group["space_id"], group["sha256"]),
+            ).fetchall()
+            twins = [str(row["id"]) for row in rows if ready(row)]
+            if len(twins) > 1:
+                with transaction(self.conn):
+                    merge.merge_records(self.conn, twins)
+                merged += len(twins) - 1
+        if merged:
+            self.events.log("twins_merged", {"count": merged})
+        return merged
+
     async def clean_merged(self) -> int:
         """The files of twins merged into another record leave the disk (#62), through the folder's guard."""
         return await merge.clean_merged(self.conn, self.incoming_dir, self.documents, self.events)
@@ -531,3 +557,7 @@ class EvidenceStore:
             "UPDATE evidence SET copy_state=?, documents_path=COALESCE(?, documents_path) WHERE id=?",
             (state, documents_path, evidence_id),
         )
+
+
+def _marks(items: Sequence[object]) -> str:
+    return ",".join("?" * len(items))
