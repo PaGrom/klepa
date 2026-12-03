@@ -20,6 +20,7 @@ interim_unread = "I couldn't read it. The file is saved."
 interim_later = "I'll read it later. The file is saved."
 interim_cancelled = "Cancelled. The file is saved."
 cancelled_named = "Cancelled: {what}. The file is saved."
+migrated_by = "{name} (moved over)"  # stage 3c: who sent an original the old Klepa kept
 cancel_button = "Cancel"
 cancel_which = "What should I cancel?"
 cancel_all = "All"

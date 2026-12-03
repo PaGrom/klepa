@@ -411,3 +411,17 @@ async def test_the_sweep_waits_while_a_twin_is_being_read(store, state):
     assert store.merge_settled(settled) == 0
     store.conn.execute("UPDATE job SET state = 'done'")
     assert store.merge_settled(settled) == 1
+
+
+async def test_a_migrated_original_sent_again_is_an_arrival(store):
+    """Stage 3c: a file the old Klepa kept, imported, then sent again through Telegram is an arrival of it."""
+    digest = hashlib.sha256(b"%PDF test").hexdigest()
+    store.conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, sha256, "
+        "received_at, message_date, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, "
+        "state, tags) VALUES ('ev-old', 'shared', 'file', 'a.pdf', 'a.pdf', '2026/10/a.pdf', 'application/pdf', 9, ?, "
+        "'2026-10-01T10:00:00.000+00:00', 1, 'vault', 0, 0, 0, 'owner', 'vault:raw/a.pdf', 'stored', '[\"migrated\"]')",
+        (digest,),
+    )
+    again = await store.ingest(incoming(7), settled)
+    assert again["id"] == "ev-old"

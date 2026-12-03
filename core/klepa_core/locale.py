@@ -27,6 +27,7 @@ TEXT_KEYS = (
     "held_dropped",
     "turn_failed",
     "original_failed",
+    "migrated_by",
     "interim_listening",
     "interim_reading",
     "interim_listened",

@@ -20,6 +20,7 @@ interim_unread = "Не смогла разобрать, файл сохранё�
 interim_later = "Прочитаю позже. Файл сохранён."
 interim_cancelled = "Отменила. Файл сохранён."
 cancelled_named = "Отменила: {what}. Файл сохранён."
+migrated_by = "{name} (перенесено)"
 cancel_button = "Отменить"
 cancel_which = "Что отменить?"
 cancel_all = "Всё"

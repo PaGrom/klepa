@@ -1,0 +1,166 @@
+"""Stage 3c: the old Klepa's originals and notes in Core: one re-runnable command, never writing to the vault."""
+
+import json
+
+import pytest
+
+from helpers import OWNER
+from klepa_core import db, importer
+from klepa_core.app import AlreadyRunning, acquire_lock, init_layout
+from klepa_core.search import find
+from test_vault import note, original
+
+
+@pytest.fixture
+def setup(make_config, tmp_path):
+    cfg = make_config()
+    init_layout(cfg)
+    root = tmp_path / "Family Brain"
+    return cfg, root
+
+
+def rows(cfg, sql, *params):
+    conn = db.connect(cfg.core_db_path)
+    try:
+        return [dict(row) for row in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+
+def test_an_original_becomes_a_stored_record_with_its_arrival(setup):
+    cfg, root = setup
+    original(root, "raw/pasha/2026/11/Invoice.pdf", data=b"%PDF invoice", telegram_user_id=str(OWNER))
+    original(root, "raw/dasha/2026/11/Card.pdf", data=b"%PDF card", telegram_user_id="999", submitted_by="Dasha")
+    report = importer.run(cfg, root)
+    assert (report.originals_new, report.problems) == (2, [])
+    records = {row["original_name"]: row for row in rows(cfg, "SELECT * FROM evidence")}
+    invoice, card = records["Invoice.pdf"], records["Card.pdf"]
+    assert (invoice["channel"], invoice["state"], invoice["copy_state"], invoice["space_id"]) == (
+        "vault",
+        "stored",
+        "pending",
+        "shared",
+    )
+    assert json.loads(invoice["tags"]) == ["migrated"]
+    assert invoice["authenticated_subject"] == "owner"
+    assert card["authenticated_subject"] == "owner"  # Dasha is no member here: the owner, and her name claimed
+    assert card["claimed_subject"] == cfg.locale.text("migrated_by").format(name="Dasha")
+    assert (cfg.incoming_dir / invoice["incoming_path"]).read_bytes() == b"%PDF invoice"
+    [arrival] = rows(cfg, "SELECT * FROM arrival WHERE evidence_id = ?", invoice["id"])
+    assert (arrival["ingest_key"], arrival["chat_id"], arrival["message_id"]) == (
+        "vault:raw/pasha/2026/11/Invoice.pdf",
+        0,
+        42,
+    )
+
+
+def test_a_note_is_a_read_text_record_that_is_never_copied(setup):
+    cfg, root = setup
+    note(root, "wiki/documents/Permit.md")
+    report = importer.run(cfg, root)
+    assert report.notes_new == 1
+    [record] = rows(cfg, "SELECT * FROM evidence")
+    assert (record["kind"], record["channel"], record["state"], record["copy_state"]) == (
+        "text",
+        "core",
+        "processed",
+        "none",
+    )
+    assert json.loads(record["tags"]) == ["migrated"]
+    assert rows(cfg, "SELECT kind, state, pages FROM job") == [{"kind": "text", "state": "done", "pages": 1}]
+    [page] = rows(cfg, "SELECT page, text FROM evidence_text")
+    assert "Valid until 07.11.2027." in page["text"]
+    conn = db.connect(cfg.core_db_path)
+    try:
+        assert [hit.evidence_id for hit in find(conn, ("shared",), ("processed",), ["valid"], 10)] == [record["id"]]
+    finally:
+        conn.close()
+
+
+def test_a_second_run_adds_only_what_changed(setup):
+    cfg, root = setup
+    original(root, "raw/pasha/2026/11/Invoice.pdf")
+    permit = note(root, "wiki/documents/Permit.md")
+    note(root, "memory/2026-11-10.md", text="# Session\nPaid the bill.\n")
+    importer.run(cfg, root)
+    permit.write_text("# Permit\nValid until 07.11.2028.\n", encoding="utf-8")
+    report = importer.run(cfg, root)
+    assert (report.originals_new, report.originals_same, report.notes_new, report.notes_changed, report.notes_same) == (
+        0,
+        1,
+        0,
+        1,
+        1,
+    )
+    assert len(rows(cfg, "SELECT id FROM evidence")) == 3
+    texts = rows(cfg, "SELECT text FROM evidence_text t JOIN evidence e ON e.id = t.evidence_id WHERE e.kind='text'")
+    assert any("07.11.2028" in row["text"] for row in texts)
+    assert not any("07.11.2027" in row["text"] for row in texts)
+
+
+def test_the_same_original_twice_is_one_record_with_two_arrivals(setup):
+    cfg, root = setup
+    original(root, "raw/pasha/2026/11/Invoice.pdf", data=b"%PDF same")
+    original(root, "raw/pasha/2026/11/Invoice (1).pdf", data=b"%PDF same", telegram_message_id="43")
+    report = importer.run(cfg, root)
+    assert (report.originals_new, report.originals_known) == (1, 1)
+    assert len(rows(cfg, "SELECT id FROM evidence")) == 1
+    assert len(rows(cfg, "SELECT ingest_key FROM arrival")) == 2
+
+
+def test_a_dry_run_writes_nothing(setup):
+    cfg, root = setup
+    original(root, "raw/pasha/2026/11/Invoice.pdf")
+    note(root, "wiki/documents/Permit.md")
+    report = importer.run(cfg, root, dry_run=True)
+    assert (report.originals_new, report.notes_new) == (1, 1)
+    assert rows(cfg, "SELECT id FROM evidence") == []
+    assert not [path for path in cfg.incoming_dir.rglob("*") if path.is_file()]
+
+
+def test_the_import_refuses_while_core_runs(setup):
+    cfg, root = setup
+    lock = acquire_lock(cfg.data_dir / "core.lock")
+    try:
+        with pytest.raises(AlreadyRunning):
+            importer.run(cfg, root)
+    finally:
+        import os
+
+        os.close(lock)
+
+
+def test_the_vault_is_never_written(setup):
+    cfg, root = setup
+    original(root, "raw/pasha/2026/11/Invoice.pdf")
+    note(root, "wiki/documents/Permit.md")
+    before = {path: path.stat().st_mtime_ns for path in root.rglob("*")}
+    importer.run(cfg, root)
+    assert {path: path.stat().st_mtime_ns for path in root.rglob("*")} == before
+
+
+def test_the_command_prints_counts_and_problems_but_never_a_notes_text(setup, capsys, make_config, tmp_path):
+    from klepa_core.__main__ import main
+
+    _, root = setup
+    note(root, "wiki/documents/Permit.md")
+    (root / "raw/pasha/2026/11").mkdir(parents=True)
+    (root / "raw/pasha/2026/11/lonely.pdf").write_bytes(b"%PDF")
+    config = tmp_path / "config.toml"
+    assert config.exists()
+    assert main(["import-vault", "--config", str(config), "--vault", str(root), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "notes 1 new" in out
+    assert "raw/pasha/2026/11/lonely.pdf: no sidecar" in out
+    assert "Valid until" not in out
+
+
+def test_a_dry_run_needs_an_initialized_install_and_changes_nothing(make_config, tmp_path):
+    """The final review's M1: a dry run on a fresh data folder neither makes core.db nor a key."""
+    cfg = make_config()
+    root = tmp_path / "Family Brain"
+    note(root, "wiki/documents/Permit.md")
+    with pytest.raises(importer.NotInitialized):
+        importer.run(cfg, root, dry_run=True)
+    assert not cfg.core_db_path.exists()
+    assert not cfg.signing_key_path.exists()

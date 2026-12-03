@@ -105,3 +105,15 @@ def test_a_settled_archive_costs_no_hashing_on_the_next_pass(conn, monkeypatch):
     monkeypatch.setattr(extraction, "text_hash", lambda *args: hashed.append(1) or real(*args))
     assert extraction.backfill(conn, lambda: NOW + 5) == 0
     assert hashed == []
+
+
+def test_imported_originals_and_notes_are_extracted(conn):
+    """Stage 3c: the old Klepa's originals and its migrated notes are read for facts; Core's other records are not."""
+    read_record(conn, "ev-vault", 10, "a vault original")
+    conn.execute("UPDATE evidence SET channel = 'vault', tags = '[\"migrated\"]' WHERE id = 'ev-vault'")
+    read_record(conn, "ev-note", 11, "a migrated note")
+    conn.execute("UPDATE evidence SET channel = 'core', tags = '[\"migrated\"]' WHERE id = 'ev-note'")
+    read_record(conn, "ev-pdf", 12, "a pdf core made")
+    conn.execute("UPDATE evidence SET channel = 'core', tags = '[]' WHERE id = 'ev-pdf'")
+    extraction.backfill(conn, lambda: NOW)
+    assert sorted(row[0] for row in queued(conn)) == ["ev-note", "ev-vault"]
