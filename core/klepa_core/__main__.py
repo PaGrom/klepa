@@ -253,10 +253,6 @@ def main(argv: list[str] | None = None) -> int:
         return 6
 
 
-if __name__ == "__main__":
-    sys.exit(main())
-
-
 def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     """Stage 3c: counts and each problem's path, never a note's text."""
     from . import importer
@@ -277,3 +273,7 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     for problem in report.problems:
         print(f"  {problem.path}: {problem.reason}")
     return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
