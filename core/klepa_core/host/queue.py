@@ -59,6 +59,14 @@ def reading_text(evidence_id: str, page: int) -> str:
     )
 
 
+def extraction_text(evidence_id: str) -> str:
+    """The extractor's task: the facts of one record, each remembered with a quote (stage 3b)."""
+    return (
+        f"Find the facts of record {evidence_id} that matter to the family and remember each with klepa__remember, "
+        "quoting the record. Write nothing else."
+    )
+
+
 FORWARDED_MARK = "[forwarded message]"
 
 MayServe = Callable[[int, str], bool]
@@ -207,6 +215,27 @@ class HostQueue:
             )
             self.conn.execute("UPDATE reading SET host_message_id=? WHERE id=?", (cursor.lastrowid, reading_id))
         self.wake()
+        assert cursor.lastrowid is not None
+        return cursor.lastrowid
+
+    def add_extraction(self, extraction_id: int, peer: int) -> int:
+        """An extraction's message (stage 3b): a background turn of the reader peer, as a reading's."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE extraction SET host_message_id=? WHERE id=?", (message, extraction_id))
+        self.wake()
+        return message
+
+    def _background(self, peer: int) -> int:
+        now = self.clock()
+        with transaction(self.conn):
+            last = self.conn.execute(
+                "SELECT COALESCE(MAX(message_id), 0) FROM host_message WHERE chat_id=?", (peer,)
+            ).fetchone()[0]
+            cursor = self.conn.execute(
+                "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+                "VALUES (NULL, 'reading', ?, ?, ?, ?, ?)",
+                (peer, max(int(last) + 1, math.ceil(now)), peer, math.ceil(now), now),
+            )
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
@@ -464,9 +493,15 @@ class HostQueue:
             reading = self.conn.execute(
                 "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (row["id"],)
             ).fetchone()
-            if reading is None:  # superseded by a newer attempt
-                return None
-            name, text = READING_NAME, reading_text(str(reading["evidence_id"]), int(reading["page"]))
+            if reading is not None:
+                name, text = READING_NAME, reading_text(str(reading["evidence_id"]), int(reading["page"]))
+            else:  # stage 3b: a background turn is a reading or an extraction
+                extraction = self.conn.execute(
+                    "SELECT evidence_id FROM extraction WHERE host_message_id=?", (row["id"],)
+                ).fetchone()
+                if extraction is None:  # superseded by a newer attempt
+                    return None
+                name, text = READING_NAME, extraction_text(str(extraction["evidence_id"]))
         elif row["kind"] == "attachment":
             member = self.members.get(sender_id)
             if member is None:

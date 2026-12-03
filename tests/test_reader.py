@@ -616,3 +616,123 @@ def test_the_backlog_is_read_newest_first(worker):
     reader.queue_reading("new", 1)
     asyncio.run(reader.step())
     assert states(conn) == {"old#1": "queued", "new#1": "running"}
+
+
+# ---- stage 3b: extractions --------------------------------------------------------------------------------------
+def document(conn, record_id="d1", message_id=40):
+    from helpers import OWNER, job_of, record
+
+    record(conn, record_id, chat_id=OWNER, message_id=message_id, kind="file", name="a.pdf", mime="application/pdf")
+    job_of(conn, record_id, "pdf", "done", "policy 4512, valid until May")
+
+
+def extractions(conn):
+    return [tuple(row) for row in conn.execute("SELECT evidence_id, state FROM extraction ORDER BY id")]
+
+
+def extraction_message(conn):
+    return conn.execute("SELECT host_message_id FROM extraction WHERE state = 'running'").fetchone()[0]
+
+
+def test_an_extraction_is_issued_only_when_no_reading_waits(worker):
+    reader, conn, _clock, _, _, _, _ = worker
+    document(conn)
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "running"}
+    assert extractions(conn) == [("d1", "queued")]
+    reading, message = conn.execute("SELECT id, host_message_id FROM reading").fetchone()
+    saved(conn, reading, "p1")
+    reader.on_reply(message, ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+    assert reader.current_kind(reader_of("shared")) == "extraction"
+
+
+def test_no_extraction_is_issued_while_a_persons_turn_is_live(worker):
+    from helpers import OWNER
+
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, registered_at, expires_at) "
+        "VALUES ('p', 'b', ?, ?, ?, ?, ?)",
+        (OWNER, OWNER, clock(), clock(), clock() + 600),
+    )
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+
+
+@pytest.mark.parametrize("facts", [0, 2])
+def test_an_extraction_ends_done_when_its_turn_replies(worker, facts):
+    reader, conn, _clock, _, resets, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    message = extraction_message(conn)
+    reader.on_reply(message, ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "done")]
+    assert reader.current_kind(reader_of("shared")) is None
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id=?", (message,)).fetchone()[0] is not None
+    assert resets.calls == [reader_of("shared")]
+
+
+def test_a_busy_provider_backs_an_extraction_off_without_an_attempt(worker):
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=False, kind="rate_limit")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+    assert conn.execute("SELECT attempts FROM extraction").fetchone()[0] == 0
+    clock.advance(61)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+
+
+def test_an_extraction_that_overruns_counts_and_fails_after_three(worker):
+    from klepa_core.host.reader import EXTRACT_SECONDS
+
+    reader, conn, _clock, _, _, _, _ = worker
+    document(conn)
+    for _ in range(3):
+        asyncio.run(reader.step())
+        reader.on_reply(extraction_message(conn), ok=False, kind="other")
+        asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "failed")]
+    assert EXTRACT_SECONDS == 300.0
+
+
+def test_an_extraction_past_its_time_is_tried_again(worker):
+    from klepa_core.host.reader import EXTRACT_SECONDS
+
+    reader, conn, _clock, _, _, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    first = extraction_message(conn)
+    reader.tick_running(EXTRACT_SECONDS)
+    asyncio.run(reader.step())
+    assert conn.execute("SELECT uncounted FROM extraction").fetchone()[0] == 1
+    assert extraction_message(conn) != first  # a new attempt, with a message of its own
+
+
+def test_a_restart_queues_a_running_extraction_again(worker):
+    reader, conn, _clock, _, _, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    message = extraction_message(conn)
+    reader.recover()
+    assert extractions(conn) == [("d1", "queued")]
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id=?", (message,)).fetchone()[0] is not None
+
+
+def test_the_served_task_names_the_record_and_the_tool(worker):
+    reader, conn, _clock, _, _, _, queue = worker
+    document(conn)
+    asyncio.run(reader.step())
+    [update] = queue.serve(None, 100, lambda *_: True)
+    assert update["message"]["text"] == (
+        "Find the facts of record d1 that matter to the family and remember each with klepa__remember, quoting the "
+        "record. Write nothing else."
+    )
