@@ -525,3 +525,17 @@ def test_a_known_document_is_served_again_with_kept_since_and_its_own_caption(se
         "⟦end of the voice message⟧"
     )
     assert texts[0].startswith("remind me\n⟦voice message · record ev1 · its transcript:⟧")
+
+
+def test_a_batch_naming_a_record_the_sweep_merged_away_names_its_document(setup):
+    """The final review's I1: a batch flushed after the sweep merged its record holds the document it went into."""
+    queue, _, conn, _ = setup
+    record(conn, "ev1", chat_id=OWNER, message_id=10, kind="voice")
+    arrival(conn, "ev1", chat_id=OWNER, message_id=5)  # the sending the merge moved to ev1
+    conn.execute("INSERT INTO merged_record(old_id, into_id, sha256) VALUES ('ev2', 'ev1', ?)", ("a" * 64,))
+    message = queue.enqueue_attachment(OWNER, [(5, 5, "ev2")])
+    assert message is not None
+    assert (
+        conn.execute("SELECT evidence_id FROM host_message_item WHERE host_message_id = ?", (message,)).fetchone()[0]
+        == "ev1"
+    )

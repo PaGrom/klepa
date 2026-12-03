@@ -157,21 +157,26 @@ class Attachments:
             if row["interim_key"] is None:  # no interim answer to edit: Core answers the word itself, naming the file
                 text = self.locale.text("cancelled_named").format(what=self._label(row))
                 self.outbox.enqueue_text(f"cancelled:{chat_id}:{message_id}", chat_id, text, reply_to=message_id)
-        # a document another batch still waits for goes on being read: one person's cancel stops only their wait (#62)
-        records = [
-            record["id"]
-            for record in self._records(host_message_id)
-            if self.conn.execute(
-                "SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id "
-                "WHERE i.evidence_id = ? AND m.id <> ? AND m.cancelled_at IS NULL AND m.answered_at IS NULL LIMIT 1",
-                (record["id"], host_message_id),
-            ).fetchone()
-            is None
-        ]
+        records = self._own(host_message_id)
         self._cancel_readings(records, now)  # nor is any of it read in the background (the final review's I5)
         running = self.jobs.cancel_rows(records) if self.jobs is not None else []
         self.events.log("attachment_cancelled", {"host_message_id": host_message_id, "files": len(records)})
         return running
+
+    def _own(self, host_message_id: int) -> list[str]:
+        """The batch's records no other batch still waits for (#62): one person's cancel stops only their own wait.
+        A batch waits while it is not cancelled and either not answered or its background reading still shows."""
+        return [
+            str(record["id"])
+            for record in self._records(host_message_id)
+            if self.conn.execute(
+                "SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id "
+                "WHERE i.evidence_id = ? AND m.id <> ? AND m.cancelled_at IS NULL "
+                "AND (m.answered_at IS NULL OR m.interim_state = 'shown') LIMIT 1",
+                (record["id"], host_message_id),
+            ).fetchone()
+            is None
+        ]
 
     def _cancelled(self, running: list[int]) -> None:
         """After the cancel's transaction: the worker stops the readers, and the queue and the ticks look again."""
@@ -203,8 +208,11 @@ class Attachments:
         ).fetchone()
         if row is None:
             return False
-        records = [record["id"] for record in self._records(host_message_id)]
+        records = self._own(host_message_id)  # what another batch waits for goes on being read (#62)
+        if not records:
+            return False
         now = self.clock()
+        marks = ",".join("?" * len(records))
         with transaction(self.conn):
             stopped = self._cancel_readings(records, now, error=STOPPED)  # kept: a crash before the edit
             # a unit the reader's backfill has not queued yet is cancelled before it is (the final review's I4)
@@ -212,10 +220,10 @@ class Attachments:
                 "INSERT OR IGNORE INTO reading(evidence_id, page, space_id, state, queued_at, ended_at, error) "
                 f"SELECT u.evidence_id, u.page, e.space_id, 'cancelled', ?, ?, ? FROM ({_UNITS}) u "
                 "JOIN evidence e ON e.id = u.evidence_id "
-                "WHERE NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = u.evidence_id "
-                "AND r.page = u.page) AND NOT EXISTS (SELECT 1 FROM evidence_text t "
-                "WHERE t.evidence_id = u.evidence_id AND t.page = u.page)",
-                (now, now, STOPPED, host_message_id, host_message_id),
+                f"WHERE u.evidence_id IN ({marks}) AND NOT EXISTS (SELECT 1 FROM reading r "
+                "WHERE r.evidence_id = u.evidence_id AND r.page = u.page) AND NOT EXISTS (SELECT 1 "
+                "FROM evidence_text t WHERE t.evidence_id = u.evidence_id AND t.page = u.page)",
+                (now, now, STOPPED, host_message_id, host_message_id, *records),
             ).rowcount
         if not stopped:
             return False

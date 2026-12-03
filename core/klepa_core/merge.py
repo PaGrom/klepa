@@ -16,6 +16,7 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from .documents import DocumentsFolder, DocumentsTimeout
 from .events import EventLog
@@ -120,42 +121,81 @@ def reindex(conn: sqlite3.Connection, record_id: str) -> None:
     index_pages(conn, record_id, pages)
 
 
+class _CopyChanged(Exception):
+    """The twin's documents copy is no longer the bytes Core wrote: the owner's, and kept."""
+
+
 async def clean_merged(
-    conn: sqlite3.Connection, incoming_dir: Path, documents: DocumentsFolder, events: EventLog
+    conn: sqlite3.Connection,
+    incoming_dir: Path,
+    documents: DocumentsFolder,
+    events: EventLog,
+    memo: dict[str, Any] | None = None,
 ) -> int:
-    """Remove the files of merged twins, each only when the record it went into still has the same bytes; how
-    many rows were cleaned. A file already gone counts as removed, so a run cut short is finished by the next. The
-    documents folder is reached only through its guard: it may hang or not be mounted, and then a later pass goes on."""
-    cleaned = 0
-    kept_back = 0
-    for row in conn.execute("SELECT * FROM merged_record WHERE cleaned = 0").fetchall():
-        into = resolve(conn, str(row["into_id"]))
-        kept = conn.execute("SELECT incoming_path, sha256 FROM evidence WHERE id = ?", (into,)).fetchone()
+    """Remove the files of merged twins; how many rows were cleaned. A twin's files go only when the record it went
+    into still has the same bytes, its documents copy only once that record's own copy is made and only when the
+    twin's copy is still the bytes Core wrote. A file already gone counts as removed, so a run cut short is finished
+    by the next. The documents folder is reached only through its guard. `memo`, kept by the caller across passes,
+    keeps a pass every few seconds from rereading kept files and from logging the same counts again."""
+    memo = {} if memo is None else memo
+    verified: set[str] = memo.setdefault("verified", set())
+    rows = conn.execute("SELECT * FROM merged_record WHERE cleaned = 0").fetchall()
+    if not rows:
+        return 0
+    folder: bool | None = None
+    cleaned = kept_back = 0
+    for row in rows:
+        kept = conn.execute(
+            "SELECT incoming_path, sha256, copy_state FROM evidence WHERE id = ?",
+            (resolve(conn, str(row["into_id"])),),
+        ).fetchone()
         if kept is None or kept["sha256"] != row["sha256"]:
             kept_back += 1
             continue
-        if not await asyncio.to_thread(_holds, incoming_dir, kept["incoming_path"], str(row["sha256"])):
-            kept_back += 1
-            continue
+        if row["documents_path"]:
+            if kept["copy_state"] != "copied":  # the twin's copy may be the folder's only one until then
+                kept_back += 1
+                continue
+            if folder is None:
+                try:
+                    folder = await documents.call(documents.root.is_dir)
+                except DocumentsTimeout:
+                    folder = False
+            if not folder:  # not mounted or hanging: a later pass goes on, with nothing reread
+                kept_back += 1
+                continue
+        if row["old_id"] not in verified:
+            if not await asyncio.to_thread(_holds, incoming_dir, kept["incoming_path"], str(row["sha256"])):
+                kept_back += 1
+                continue
+            verified.add(str(row["old_id"]))
         try:
             if row["documents_path"]:
-                await documents.call(_remove_copy, documents.root, str(row["documents_path"]), str(row["old_id"]))
+                await documents.call(
+                    _remove_copy, documents.root, str(row["documents_path"]), str(row["old_id"]), str(row["sha256"])
+                )
             if row["incoming_path"]:
                 (incoming_dir / row["incoming_path"]).unlink(missing_ok=True)
-        except (OSError, DocumentsTimeout):
+        except (OSError, DocumentsTimeout, _CopyChanged):
             kept_back += 1
             continue
         conn.execute("UPDATE merged_record SET cleaned = 1 WHERE old_id = ?", (row["old_id"],))
         cleaned += 1
-    if cleaned or kept_back:
+    if (cleaned or kept_back) and memo.get("last") != (cleaned, kept_back):
+        memo["last"] = (cleaned, kept_back)
         events.log("merged_cleaned", {"cleaned": cleaned, "kept_back": kept_back})
     return cleaned
 
 
-def _remove_copy(root: Path, documents_path: str, old_id: str) -> None:
+def _remove_copy(root: Path, documents_path: str, old_id: str, sha256: str) -> None:
     if not root.is_dir():  # never touch a root that is not there: it may live on a volume not mounted yet
         raise FileNotFoundError(errno.ENOENT, "documents folder is missing")
     copy = root / documents_path
+    try:
+        if hashlib.sha256(copy.read_bytes()).hexdigest() != sha256:
+            raise _CopyChanged(old_id)
+    except FileNotFoundError:
+        pass
     copy.unlink(missing_ok=True)
     copy.with_name(f"{old_id}.card.json").unlink(missing_ok=True)
 

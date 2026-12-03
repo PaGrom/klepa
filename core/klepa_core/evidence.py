@@ -99,6 +99,7 @@ class EvidenceStore:
         self.tz = ZoneInfo(timezone)
         self.events = events
         self._deferred: dict[str, int | None] = {}
+        self._merge_memo: dict[str, Any] = {}  # #62: the cleanup's memory across copy-loop passes
         self.documents = documents or DocumentsFolder(documents_dir)
         self.last_copy_error: tuple[str, int | None] | None = None  # the documents folder's, in the last pass
 
@@ -471,7 +472,7 @@ class EvidenceStore:
 
     async def clean_merged(self) -> int:
         """The files of twins merged into another record leave the disk (#62), through the folder's guard."""
-        return await merge.clean_merged(self.conn, self.incoming_dir, self.documents, self.events)
+        return await merge.clean_merged(self.conn, self.incoming_dir, self.documents, self.events, self._merge_memo)
 
     async def copy_pending(self, ready: Callable[[sqlite3.Row], bool] | None = None) -> int:
         self.last_copy_error = None

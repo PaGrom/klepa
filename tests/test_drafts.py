@@ -1260,3 +1260,17 @@ async def test_a_resent_photo_counts_as_a_loose_photo_by_its_arrival(d):
     d.drafts.tick()
     texts = [update["message"]["text"] for update in served(d)]
     assert texts[-1].endswith(loose(["m30"], "ev60"))
+
+
+async def test_a_draft_of_photos_another_member_sent_first_is_the_senders(d):
+    """The final review's I3: the member sends again two photos the owner sent first; the draft is the member's."""
+    from helpers import arrival
+
+    album(d, b"one", b"two")
+    d.drafts.tick()
+    for offset, record_id in enumerate(("ev10", "ev11")):
+        arrival(d.conn, record_id, chat_id=MEMBER, message_id=40 + offset)
+    message = d.queue.enqueue_attachment(MEMBER, [(40, 40, "ev10"), (41, 41, "ev11")])
+    d.drafts.tick()
+    draft = d.conn.execute("SELECT draft_id FROM host_message WHERE id = ?", (message,)).fetchone()[0]
+    assert d.conn.execute("SELECT person_id FROM draft WHERE id = ?", (draft,)).fetchone()[0] == "member"

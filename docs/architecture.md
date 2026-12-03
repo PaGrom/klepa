@@ -146,14 +146,14 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 
 **Merging twins** (`merge.py`). Schema 12 merged the twins stored before #62, and the settle sweep merges those made since:
 1. **The earliest record is kept.** Its id, card and month folder describe the first arrival.
-2. **The best reading moves to it:** the twin with the most pages of text, then the most processed. Paid model readings are never lost.
+2. **The best reading moves to it:** the twin with the most pages of text, then the most processed. A page only another twin's model reading holds is read again (rare: twins are mostly read once).
 3. **Every reference points at it:**
    - arrivals, batch items, draft pages, pictures;
    - facts' sources;
    - the disclosure log and pending forgets;
    - Core's records made from it.
 4. **The others' rows go**, and `merged_record` names each with its files. An old id still finds the document through it, in every tool that takes a record id.
-5. **The copy loop removes a merged twin's files:** its original, its documents copy and its card. It does so only once the kept record's file has the same bytes, and reaches the documents folder only through its guard.
+5. **The copy loop removes a merged twin's files:** its original, its documents copy and its card. It does so only once the kept record's file has the same bytes. The twin's copy goes only once the kept record's own copy is made, and only while it is still the bytes Core wrote; a copy the owner changed stays. The folder is reached only through its guard, and a pass that is held back logs only when its counts change.
 
 ```mermaid
 flowchart LR

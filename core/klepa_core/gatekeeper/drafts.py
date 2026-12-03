@@ -177,19 +177,30 @@ class Drafts:
         pages = self._images(int(row["id"]))
         records = [str(page["id"]) for page in pages]
         chat_id, message_id = int(row["chat_id"]), int(row["message_id"])
+        sender = self._sender(int(row["id"]))
         draft_id: int | None = None
         revision: int | None = None
         with transaction(self.conn):
             if len(pages) >= MIN_PAGES:
-                draft_id = self._create(chat_id, str(pages[0]["authenticated_subject"]), message_id, records)
+                draft_id = self._create(chat_id, sender, message_id, records)
                 revision = 1
             elif pages:
-                offered = self._offered(chat_id, str(pages[0]["authenticated_subject"]))
+                offered = self._offered(chat_id, sender)
                 draft_id = None if offered is None else int(offered["id"])
             self._looked_at(int(row["id"]), draft_id, revision)
         if revision is not None:
             self.events.log("draft_batch", {"draft": draft_id, "revision": revision, "images": len(pages)})
         self.queue.wake()
+
+    def _sender(self, host_message_id: int) -> str:
+        """Who sent the batch: its sending's sender, not a document's first one (#62: a photo sent again)."""
+        row = self.conn.execute(
+            "SELECT COALESCE(a.authenticated_subject, e.authenticated_subject) FROM host_message_item i "
+            "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
+            "WHERE i.host_message_id = ? ORDER BY i.position LIMIT 1",
+            (host_message_id,),
+        ).fetchone()
+        return str(row[0])
 
     def _offered(self, chat_id: int, person_id: str) -> sqlite3.Row | None:
         row = self.queue.latest_document(chat_id)

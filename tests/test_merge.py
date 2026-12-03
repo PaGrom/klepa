@@ -211,6 +211,7 @@ def twins(tmp_path, conn, kept_data=b"%PDF same"):
 async def test_cleanup_removes_a_merged_twins_files_and_card(tmp_path, core_db):
     _, conn, _ = core_db
     incoming, folder = twins(tmp_path, conn)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
     events = EventLog(conn)
     assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), events) == 1
     assert not (incoming / "2026/11/ev-b-a.pdf").exists()
@@ -237,6 +238,7 @@ async def test_cleanup_keeps_a_file_whose_twin_is_gone(tmp_path, core_db, kept):
 async def test_cleanup_after_a_crash_finishes_the_rest(tmp_path, core_db):
     _, conn, _ = core_db
     incoming, folder = twins(tmp_path, conn)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
     (incoming / "2026/11/ev-b-a.pdf").unlink()  # the run before got this far
     assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 1
     assert not (folder / "Shared/2026/11/ev-b-a.pdf").exists()
@@ -248,8 +250,49 @@ async def test_a_missing_documents_folder_defers_the_cleanup(tmp_path, core_db):
 
     _, conn, _ = core_db
     incoming, folder = twins(tmp_path, conn)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
     shutil.move(folder, tmp_path / "unmounted")
     assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 0
     assert (incoming / "2026/11/ev-b-a.pdf").exists()
     shutil.move(tmp_path / "unmounted", folder)
     assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 1
+
+
+async def test_cleanup_keeps_a_documents_copy_that_changed(tmp_path, core_db):
+    """The final review's I5a: only a copy byte-identical to the kept original is removed; an edited one stays."""
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
+    (folder / "Shared/2026/11/ev-b-a.pdf").write_bytes(b"%PDF annotated by the owner")
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 0
+    assert (folder / "Shared/2026/11/ev-b-a.pdf").read_bytes() == b"%PDF annotated by the owner"
+    assert (incoming / "2026/11/ev-b-a.pdf").exists()
+
+
+async def test_cleanup_waits_until_the_kept_record_is_copied(tmp_path, core_db):
+    """The final review's I5b: the twin's copy may be the folder's only one until the kept record's copy is made."""
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn)
+    conn.execute("UPDATE evidence SET copy_state = 'failed'")
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 0
+    assert (folder / "Shared/2026/11/ev-b-a.pdf").exists()
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
+    assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn)) == 1
+
+
+async def test_a_held_back_cleanup_logs_once_and_hashes_once(tmp_path, core_db, monkeypatch):
+    """The final review's I4: a pass every few seconds neither fills the event log nor rereads the kept file."""
+    import shutil
+
+    _, conn, _ = core_db
+    incoming, folder = twins(tmp_path, conn)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
+    shutil.move(folder, tmp_path / "unmounted")
+    hashed = []
+    real = merge._holds
+    monkeypatch.setattr(merge, "_holds", lambda *args: hashed.append(1) or real(*args))
+    memo: dict = {}
+    for _ in range(3):
+        assert await merge.clean_merged(conn, incoming, DocumentsFolder(folder), EventLog(conn), memo) == 0
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'merged_cleaned'").fetchone()[0] == 1
+    assert len(hashed) <= 1

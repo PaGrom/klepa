@@ -24,6 +24,7 @@ from ..db import transaction
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..knowledge import Knowledge
+from ..merge import resolve
 from ..processing.jobs import KINDS, job_kind
 from .peers import Peers
 from .served import (
@@ -121,6 +122,8 @@ class HostQueue:
         sent: one message, issued once their reading ends. A sending already in another message is left out (a batch
         redone after a crash), and the message takes the ids of the first one left; None when none is left. A document
         sent again is in the new message too (#62): the sending, not the record, is given once."""
+        # a record the settle sweep merged away while the batch was open names the document it went into (#62)
+        items = [(update_id, message_id, resolve(self.conn, record)) for update_id, message_id, record in items]
         keys = [f"telegram:{chat_id}:{message_id}" for _, message_id, _ in items]
         marks = ",".join("?" * len(keys))
         with transaction(self.conn):
