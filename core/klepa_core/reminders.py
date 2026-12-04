@@ -11,7 +11,8 @@ tokens, which guard against two senders, are not needed (a call recorded in the 
 After a sleep: a one-off up to a day late is sent with how late it is, later than that it is missed and logged; a
 repeated reminder's missed occurrences come as one message with their count when the latest is within a day. A
 flexible reminder that comes due in quiet hours waits for their end; an exact one in quiet hours is set only when the
-person allowed it at night. A send that became UNKNOWN in normal work gets one more, marked as a possible repeat.
+person allowed it at night. A send whose answer never came (Ambiguous) gets one more, marked as a possible repeat,
+while its reminder is still wanted; one a crash cut is never sent again by itself (spec 6.3).
 """
 
 from __future__ import annotations
@@ -23,13 +24,13 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
 from .config import Member
 from .db import transaction
-from .events import EventLog
+from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
@@ -92,18 +93,8 @@ class Reminders:
         run_id: str | None,
     ) -> Created:
         people = list(dict.fromkeys(recipients))
-        if not people or any(person not in self.members for person in people):
-            raise ReminderRefused("no such member")
-        if not self.for_others and any(person != creator for person in people):
-            raise ReminderRefused("reminders for other members are switched off")
-        if not text.strip():
-            raise ReminderRefused("a reminder needs its text")
+        first = self.prepare(creator, people, text, rule, start, at, exact, night_ok)
         now = self._now()
-        first = next_occurrence(rule, start, at, self.zone, now)
-        if first is None:
-            raise ReminderRefused("that time has passed")
-        if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
-            raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
         space = "shared" if len(people) > 1 or not private else f"personal:{creator}"
         with transaction(self.conn):
             cursor = self.conn.execute(
@@ -131,6 +122,32 @@ class Reminders:
         self.wake.set()
         return Created(reminder, first)
 
+    def prepare(
+        self,
+        creator: str,
+        recipients: Sequence[str],
+        text: str,
+        rule: Rule,
+        start: date,
+        at: time_of_day,
+        exact: bool,
+        night_ok: bool,
+    ) -> datetime:
+        """Every check `create` makes, and the first moment: also before a reminder waits for a button (the final
+        review's I5), so what the press would refuse is refused at once."""
+        if not recipients or any(person not in self.members for person in recipients):
+            raise ReminderRefused("no such member")
+        if not self.for_others and any(person != creator for person in recipients):
+            raise ReminderRefused("reminders for other members are switched off")
+        if not text.strip():
+            raise ReminderRefused("a reminder needs its text")
+        first = next_occurrence(rule, start, at, self.zone, self._now())
+        if first is None:
+            raise ReminderRefused("that time has passed")
+        if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
+            raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
+        return first
+
     def of(self, person: str) -> list[dict[str, object]]:
         """The person's active reminders: theirs, and those set for them."""
         items = []
@@ -155,25 +172,47 @@ class Reminders:
             self._withdraw(int(row["id"]))
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
 
-    def move(self, person: str, reminder: int, start: date, at: time_of_day) -> datetime:
+    def move(
+        self, person: str, reminder: int, start: date, at: time_of_day | None, exact: bool | None = None
+    ) -> tuple[datetime, int]:
+        """The reminder on a new date (and time, kept when none is given): a weekly, monthly or yearly rule takes the
+        new date as its anchor (the final review's I3). The new moment, and the reminder's new version."""
         row = self._own(person, reminder)
         rule = Rule.from_json(row["rule"])
+        if rule.kind == "weekly":
+            if len(rule.weekdays) > 1:
+                raise ReminderRefused("a weekly reminder on several days: cancel it and set a new one")
+            rule = Rule("weekly", rule.every, (start.weekday(),))
+        elif rule.kind == "monthly":
+            rule = Rule("monthly", day=start.day)
+        elif rule.kind == "yearly":
+            rule = Rule("yearly", day=start.day, month=start.month)
+        when = time_of_day.fromisoformat(row["at_time"]) if at is None else at
+        precise = bool(row["exact"]) if exact is None else exact
         now = self._now()
-        first = next_occurrence(rule, start, at, self.zone, now)
+        first = next_occurrence(rule, start, when, self.zone, now)
         if first is None:
             raise ReminderRefused("that time has passed")
-        if row["exact"] and not row["night_ok"] and in_quiet_hours(first, self.quiet, self.zone):
+        if precise and not row["night_ok"] and in_quiet_hours(first, self.quiet, self.zone):
             raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
         with transaction(self.conn):
             self.conn.execute(
-                "UPDATE reminder SET start_date = ?, at_time = ?, version = version + 1, fired_until = ?, "
-                "next_due = ?, state = 'active' WHERE id = ?",
-                (start.isoformat(), at.strftime("%H:%M"), now.timestamp(), first.timestamp(), row["id"]),
+                "UPDATE reminder SET start_date = ?, at_time = ?, rule = ?, exact = ?, version = version + 1, "
+                "fired_until = ?, next_due = ?, state = 'active' WHERE id = ?",
+                (
+                    start.isoformat(),
+                    when.strftime("%H:%M"),
+                    rule.to_json(),
+                    int(precise),
+                    now.timestamp(),
+                    first.timestamp(),
+                    row["id"],
+                ),
             )
             self._withdraw(int(row["id"]))
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
         self.wake.set()
-        return first
+        return first, int(row["version"]) + 1
 
     # ---- Core's own words to the person -----------------------------------------------------------------------------
     def when(self, moment: datetime) -> str:
@@ -230,7 +269,7 @@ class Reminders:
         payload = json.loads(pending["payload"])
         with transaction(self.conn):
             claimed = self.conn.execute(
-                "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (time.time(), button["id"])
+                "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (utc_now_iso(), button["id"])
             ).rowcount
             if not claimed:
                 return False
@@ -248,8 +287,11 @@ class Reminders:
                 private=payload["private"],
                 run_id=payload.get("run_id"),
             )
-        except ReminderRefused as exc:
+        except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
+            self.outbox.enqueue_text(
+                f"reminder_not_set:{action_id}", int(pending["chat_id"]), self.locale.text("reminder_not_set")
+            )
             return True
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(
@@ -278,7 +320,7 @@ class Reminders:
     def _fire(self, row: sqlite3.Row, now: datetime) -> int:
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
-        after = self._local(float(row["fired_until"])) - timedelta(microseconds=1)
+        after = self._local(float(row["fired_until"]))  # what fired at that moment is not due again (the review's M1)
         due = [moment for moment in occurrences(rule, start, at, self.zone, after, now) if moment <= now]
         following = next_occurrence(rule, start, at, self.zone, now)
         if not due:
@@ -331,15 +373,38 @@ class Reminders:
 
     def retry_unknown(self) -> int:
         """A reminder whose send may or may not have left (UNKNOWN) is sent once more, saying it may be a repeat."""
-        rows = self.conn.execute(
-            "SELECT o.idempotency_key, o.chat_id, o.payload FROM outbound o WHERE o.state = 'UNKNOWN' "
-            "AND o.idempotency_key LIKE 'reminder:%' AND o.idempotency_key NOT LIKE '%:again' "
-            "AND NOT EXISTS (SELECT 1 FROM outbound r WHERE r.idempotency_key = o.idempotency_key || ':again')"
-        ).fetchall()
+        rows = [
+            row
+            for row in self.conn.execute(
+                # in normal work only: Telegram's answer never came (Ambiguous); a send a crash cut is never sent
+                # again by itself (spec 6.3; the final review's I2)
+                "SELECT o.idempotency_key, o.chat_id, o.payload FROM outbound o WHERE o.state = 'UNKNOWN' "
+                "AND o.last_error = 'Ambiguous' AND o.idempotency_key LIKE 'reminder:%' "
+                "AND o.idempotency_key NOT LIKE '%:again' "
+                "AND NOT EXISTS (SELECT 1 FROM outbound r WHERE r.idempotency_key = o.idempotency_key || ':again')"
+            ).fetchall()
+            if self._still_wanted(str(row["idempotency_key"]))
+        ]
         for row in rows:
             text = json.loads(row["payload"])["text"] + "\n" + self.locale.text("reminder_duplicate")
             self.outbox.enqueue_text(f"{row['idempotency_key']}:again", int(row["chat_id"]), text)
         return len(rows)
+
+    def _still_wanted(self, key: str) -> bool:
+        """The send's reminder is not cancelled or moved since, and its occurrence still makes sense (the final
+        review's I1)."""
+        part = key.split(":")[1]
+        row = self.conn.execute(
+            "SELECT f.version AS fired, f.due_at, r.version, r.state FROM reminder_firing f "
+            "JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
+            (int(part) if part.isdigit() else -1,),
+        ).fetchone()
+        return (
+            row is not None
+            and row["state"] in ("active", "done")
+            and row["fired"] == row["version"]
+            and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
+        )
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -379,11 +444,17 @@ class Reminders:
         raise ReminderRefused("no such reminder")
 
     def _withdraw(self, reminder: int) -> None:
-        for firing in self.conn.execute("SELECT id FROM reminder_firing WHERE reminder_id = ?", (reminder,)):
-            for key in self.conn.execute(
-                "SELECT idempotency_key FROM outbound WHERE idempotency_key LIKE ?", (f"reminder:{firing[0]}:%",)
-            ):
-                self.outbox.withdraw(str(key[0]))
+        """Its sends not yet left: one pass over what waits, never a scan per firing (the final review's M4)."""
+        firings = {
+            str(row[0])
+            for row in self.conn.execute("SELECT id FROM reminder_firing WHERE reminder_id = ?", (reminder,))
+        }
+        for row in self.conn.execute(
+            "SELECT idempotency_key FROM outbound WHERE state IN ('PENDING', 'RETRY_WAIT') "
+            "AND idempotency_key LIKE 'reminder:%'"
+        ).fetchall():
+            if str(row[0]).split(":")[1] in firings:
+                self.outbox.withdraw(str(row[0]))
 
     def _name(self, person: str) -> str:
         member = self.members.get(person)

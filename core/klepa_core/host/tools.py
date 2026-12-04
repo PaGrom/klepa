@@ -30,7 +30,7 @@ from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, 
 from ..merge import resolve
 from ..names import sanitize_original_name
 from ..processing.jobs import KINDS, job_kind
-from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule, next_occurrence
+from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
 from ..reminders import ReminderRefused, Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
@@ -688,10 +688,13 @@ def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
 
 
 def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
-    """The session was given a record: what a document said may be steering the turn (spec 6.3)."""
+    """The session was given someone else's words: a record, or a forwarded message (the final review's I6), which
+    may be steering the turn (spec 6.3)."""
+    since = session_start(box.conn, caller.person_id)
     row = box.conn.execute(
-        "SELECT 1 FROM disclosure_log WHERE person_id = ? AND kind = 'record' AND at >= ? LIMIT 1",
-        (caller.person_id, session_start(box.conn, caller.person_id)),
+        "SELECT 1 FROM disclosure_log WHERE person_id = ? AND kind = 'record' AND at >= ? "
+        "UNION ALL SELECT 1 FROM host_message WHERE chat_id = ? AND forwarded = 1 AND created_at >= ? LIMIT 1",
+        (caller.person_id, since, caller.chat_id, since),
     ).fetchone()
     return row is not None
 
@@ -704,10 +707,14 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
     recipients = _recipients(box, caller, str(params.get("for", "me")))
-    first = next_occurrence(rule, day, at, reminders.zone, reminders._now())
-    if first is None:
-        raise ToolRefused("that time has passed")
     if any(person != caller.person_id for person in recipients) and _saw_a_record(box, caller):
+        try:  # every check the press would make, made now (the final review's I5)
+            first = reminders.prepare(
+                caller.person_id, recipients, str(params["text"]), rule, day, at, exact,
+                bool(params.get("night_ok", False)),
+            )  # fmt: skip
+        except ReminderRefused as exc:
+            raise ToolRefused(str(exc)) from None
         payload = {"recipients": recipients, "text": params["text"], "rule": rule.to_json(), "start": day.isoformat(),
                    "at": at.strftime("%H:%M"), "exact": exact, "night_ok": bool(params.get("night_ok", False)),
                    "private": bool(params.get("private", False)), "run_id": caller.run_id,
@@ -752,15 +759,16 @@ def _cancel_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
 
 def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders_of(box)
-    day, at, _ = _when(params)
+    day, at, exact = _when(params)
+    keep = "time" not in params and "part" not in params  # only a date: the time stays (the final review's I4)
     try:
-        first = reminders.move(caller.person_id, int(params["id"]), day, at)
+        first, version = reminders.move(
+            caller.person_id, int(params["id"]), day, None if keep else at, None if keep else exact
+        )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     text = reminders.locale.text("reminder_moved").format(when=reminders.when(first))
-    reminders.tell(
-        f"reminder_done:{params['id']}:moved:{first.timestamp():.0f}", caller.chat_id, text, caller.message_id
-    )
+    reminders.tell(f"reminder_done:{params['id']}:moved:{version}", caller.chat_id, text, caller.message_id)
     return {"status": "moved", "say": "Core told the person: say nothing more about it"}
 
 

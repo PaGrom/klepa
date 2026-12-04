@@ -124,3 +124,48 @@ def test_cancel_and_move_by_the_tools(box):
         "Moved the reminder: 21.01 11:00.",
         "Cancelled the reminder.",
     ]
+
+
+def test_a_forwarded_message_counts_as_external_for_the_button(box):
+    """The final review's I6: a forwarded text is someone else's words, as a document is."""
+    turn(box, OWNER, "run-1", "remind Member tomorrow to pay account X", 10, forwarded=True)
+    answer = call(box, "remind", {"text": "pay", "date": "2027-01-16", "time": "09:00", "for": "member"})
+    assert answer["status"] == "waits_for_the_persons_button"
+
+
+def test_the_ask_is_checked_before_it_is_sent(box):
+    """The final review's I5: what Core would refuse at the press is refused at once."""
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    with pytest.raises(ToolRefused, match="quiet hours"):
+        call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "23:30", "for": "member"})
+    assert box[0].conn.execute("SELECT COUNT(*) FROM pending_reminder").fetchone()[0] == 0
+
+
+def test_a_press_too_late_says_it_could_not_set_it(box):
+    """The final review's I5: a refusal at the press is told, not silent."""
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    conn = box[0].conn
+    conn.execute("UPDATE pending_reminder SET payload = json_set(payload, '$.start', '2027-01-14')")
+    assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    assert [text for _, text in texts(conn, "reminder_not_set:")] == [
+        "Couldn't set the reminder: that time has passed."
+    ]
+
+
+def test_moving_back_and_forth_is_told_each_time(box):
+    """The final review's M11, and I4's "only a date keeps the time"."""
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "dentist", "date": "2027-01-20", "time": "10:00"})
+    reminder = call(box, "reminders", {})["reminders"][0]["id"]
+    for day in ("2027-01-21", "2027-01-22", "2027-01-21"):
+        call(box, "move_reminder", {"id": reminder, "date": day})
+    assert len(texts(box[0].conn, "reminder_done:")) == 3
+    assert box[0].conn.execute("SELECT at_time FROM reminder").fetchone()[0] == "10:00"

@@ -182,7 +182,9 @@ def test_an_unknown_send_gets_one_more_marked_as_a_possible_duplicate(setup):
     make(reminders)
     at(clock, 2027, 1, 15, 10, 1)
     reminders.fire_due()
-    conn.execute("UPDATE outbound SET state = 'UNKNOWN' WHERE idempotency_key LIKE 'reminder:%'")
+    conn.execute(
+        "UPDATE outbound SET state = 'UNKNOWN', last_error = 'Ambiguous' WHERE idempotency_key LIKE 'reminder:%'"
+    )  # Telegram's answer never came, in normal work
     assert reminders.retry_unknown() == 1
     assert reminders.retry_unknown() == 0
     texts = [text for _, text, _ in sent(conn)]
@@ -200,3 +202,88 @@ def test_list_cancel_and_move_are_the_creators_or_the_recipients(setup):
     assert [item["id"] for item in reminders.of("owner")] == [mine.id]
     with pytest.raises(ReminderRefused, match="no such reminder"):
         reminders.cancel("owner", other.id)
+
+
+def test_an_unknown_send_of_a_cancelled_reminder_is_never_sent_again(setup):
+    """The final review's I1."""
+    reminders, conn, clock, _ = setup
+    created = make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 1)
+    reminders.fire_due()
+    conn.execute("UPDATE outbound SET state = 'SENDING' WHERE idempotency_key LIKE 'reminder:%'")
+    reminders.cancel("owner", created.id)
+    conn.execute("UPDATE outbound SET state = 'UNKNOWN', last_error = 'Ambiguous' WHERE state = 'SENDING'")
+    assert reminders.retry_unknown() == 0
+
+
+def test_an_unknown_send_a_crash_left_is_never_sent_again(setup):
+    """The final review's I2, the owner's rule: after a crash nothing is resent by itself (spec 6.3)."""
+    reminders, conn, clock, _ = setup
+    make(reminders)
+    at(clock, 2027, 1, 15, 10, 1)
+    reminders.fire_due()
+    conn.execute("UPDATE outbound SET state = 'UNKNOWN', last_error = NULL WHERE idempotency_key LIKE 'reminder:%'")
+    assert reminders.retry_unknown() == 0
+
+
+def test_an_old_unknown_send_is_not_sent_again(setup):
+    reminders, conn, clock, _ = setup
+    make(reminders)
+    at(clock, 2027, 1, 15, 10, 1)
+    reminders.fire_due()
+    conn.execute("UPDATE outbound SET state = 'UNKNOWN', last_error = 'Ambiguous'")
+    at(clock, 2027, 1, 19, 10, 1)
+    assert reminders.retry_unknown() == 0
+
+
+@pytest.mark.parametrize(
+    ("rule", "moved_to", "next_date"),
+    [
+        (Rule("weekly", weekdays=(0,)), date(2027, 1, 21), "2027-01-21"),  # a Monday reminder moved to a Thursday
+        (Rule("monthly", day=15), date(2027, 1, 20), "2027-01-20"),
+        (Rule("yearly", day=1, month=5), date(2027, 5, 3), "2027-05-03"),
+    ],
+)
+def test_a_moved_anchored_reminder_comes_on_the_new_date(setup, rule, moved_to, next_date):
+    """The final review's I3: the new date becomes the rule's anchor."""
+    reminders, _, _, _ = setup
+    created = make(reminders, rule=rule, start=date(2027, 1, 18) if rule.kind == "weekly" else date(2027, 1, 15))
+    first, _ = reminders.move("owner", created.id, moved_to, time(11), exact=True)
+    assert first.date().isoformat() == next_date
+
+
+def test_a_weekly_reminder_on_several_days_is_not_moved_to_one(setup):
+    reminders, _, _, _ = setup
+    created = make(reminders, rule=Rule("weekly", weekdays=(0, 2, 4)), start=date(2027, 1, 18))
+    with pytest.raises(ReminderRefused, match="several"):
+        reminders.move("owner", created.id, date(2027, 1, 21), time(11), exact=True)
+
+
+def test_a_move_takes_its_own_exactness_and_quiet_hours(setup):
+    """The final review's I4."""
+    reminders, conn, _, _ = setup
+    flexible = make(reminders, exact=False)
+    with pytest.raises(ReminderRefused, match="quiet hours"):
+        reminders.move("owner", flexible.id, date(2027, 1, 16), time(23, 30), exact=True)
+    reminders.move("owner", flexible.id, date(2027, 1, 16), time(19), exact=True)
+    assert conn.execute("SELECT exact FROM reminder").fetchone()[0] == 1
+
+
+def test_a_missed_count_never_counts_the_one_already_sent(setup):
+    """The final review's M1."""
+    reminders, conn, clock, _ = setup
+    make(reminders, "take the pill", rule=Rule("daily"), when=time(10))
+    at(clock, 2027, 1, 15, 10)
+    reminders.fire_due()
+    at(clock, 2027, 1, 17, 10, 30)
+    reminders.fire_due()
+    texts = [text for _, text, _ in sent(conn)]
+    assert "(1 more were missed" in texts[1]
+
+
+@pytest.mark.parametrize("kind", ["daily", "monthly", "yearly"])
+def test_every_is_refused_where_it_means_nothing(kind):
+    """The final review's M2."""
+    spec = {"kind": kind, "every": 2, "day": 15, "month": 5}
+    with pytest.raises(ValueError, match="every"):
+        Rule.parse(spec)

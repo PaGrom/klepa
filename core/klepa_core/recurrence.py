@@ -48,6 +48,8 @@ class Rule:
             raise ValueError("day must be 1 to 31")
         if month is not None and (not isinstance(month, int) or not 1 <= month <= 12):
             raise ValueError("month must be 1 to 12")
+        if every != 1 and kind in ("daily", "monthly", "yearly", "once"):
+            raise ValueError("every is only for weekly, days, weeks and months")
         if kind == "monthly" and day is None:
             raise ValueError("a monthly repeat needs its day")
         if kind == "yearly" and (day is None or month is None):
