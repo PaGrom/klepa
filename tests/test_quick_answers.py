@@ -56,7 +56,7 @@ def offered(answers, conn, labels, *, chat=OWNER, reply_to=10, telegram_id=900, 
 
 
 def press(journal, extra, index, *, update_id=77, chat=OWNER, message_id=900):
-    data = extra.markup["inline_keyboard"][0][index]["callback_data"]
+    data = [button for row in extra.markup["inline_keyboard"] for button in row][index]["callback_data"]
     journal.append_batch(
         [{"update_id": update_id, "callback_query": {"id": "cb", "data": data, "from": {"id": chat},
                                                     "message": {"message_id": message_id, "chat": {"id": chat}}}}],
@@ -95,6 +95,32 @@ async def test_a_press_is_the_persons_own_message_with_its_text(setup):
             ]
         },
     }
+
+
+async def test_long_answers_go_one_to_a_row_and_stay_so_when_answered(setup):
+    """The owner's test (2026-12-04): three in a row cut a long answer short on the phone."""
+    answers, attachments, _, journal, conn, _ = setup
+    extra = offered(answers, conn, ["Yes, at 23:30", "At 22:00", "The morning will do"])
+    rows = extra.markup["inline_keyboard"]
+    assert [[button["text"] for button in row] for row in rows] == [
+        ["Yes, at 23:30"],
+        ["At 22:00"],
+        ["The morning will do"],
+    ]
+    await attachments.press(press(journal, extra, 2), update_id=77)
+    answered = conn.execute("SELECT payload FROM outbound WHERE idempotency_key = 'answered:host:abc'").fetchone()
+    marked = json.loads(answered["payload"])["reply_markup"]["inline_keyboard"]
+    assert [[button["text"] for button in row] for row in marked] == [
+        ["Yes, at 23:30"],
+        ["At 22:00"],
+        ["✓ The morning will do"],
+    ]
+
+
+def test_short_answers_share_a_row(setup):
+    answers, _, _, _, conn, _ = setup
+    extra = offered(answers, conn, ["At 23:30", "At 22:00", "No"])
+    assert len(extra.markup["inline_keyboard"]) == 1
 
 
 async def test_a_message_takes_one_press_only(setup):

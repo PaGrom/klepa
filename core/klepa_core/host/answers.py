@@ -25,6 +25,7 @@ MAX_ANSWERS = 3
 MAX_LENGTH = 30
 TTL_SECONDS = 24 * 3600.0
 OFFER_SECONDS = 600.0  # an offer whose answer never came is dropped
+ROW_WIDTH = 40  # characters a phone's row holds, the pressed mark included (the owner's test, 2026-12-04)
 
 
 def answer_text(conn: sqlite3.Connection, press: dict[str, Any]) -> str | None:
@@ -40,6 +41,13 @@ def checked(labels: Sequence[str]) -> list[str]:
     if not cleaned or len(cleaned) > MAX_ANSWERS or any(not label or len(label) > MAX_LENGTH for label in cleaned):
         raise ValueError(f"1 to {MAX_ANSWERS} answers, each 1 to {MAX_LENGTH} characters")
     return list(dict.fromkeys(cleaned))
+
+
+def rows(buttons: list[dict[str, Any]], labels: Sequence[str]) -> list[list[dict[str, Any]]]:
+    """All in one row when each fits its share of a phone's width, marked or not; otherwise one to a row."""
+    if (max(len(label) for label in labels) + 2) * len(labels) <= ROW_WIDTH:
+        return [buttons]
+    return [[button] for button in buttons]
 
 
 class QuickAnswers:
@@ -70,7 +78,9 @@ class QuickAnswers:
         if offer is None:
             return None
         buttons = [(secrets.token_hex(16), label) for label in offer[1]]
-        markup = {"inline_keyboard": [[{"text": label, "callback_data": data} for data, label in buttons]]}
+        markup = {
+            "inline_keyboard": rows([{"text": label, "callback_data": data} for data, label in buttons], offer[1])
+        }
 
         def placed(key: str) -> None:  # in the transaction that queues the message: a press finds it by its key
             for data, label in buttons:
@@ -119,14 +129,15 @@ class QuickAnswers:
         message_id = self.outbox.message_id(key)
         if message_id is None:
             return
-        buttons = []
+        buttons, labels = [], []
         for row in self.conn.execute(
             "SELECT id, action FROM button_action WHERE outbound_key = ? AND action LIKE ? ORDER BY rowid",
             (key, ANSWER + "%"),
         ):
             label = str(row["action"])[len(ANSWER) :]
+            labels.append(label)
             if row["id"] == pressed:
                 buttons.append({"text": f"✓ {label}", "disabled": {}, "style": "success"})
             else:
                 buttons.append({"text": label, "disabled": {}})
-        self.outbox.enqueue_unbutton(f"answered:{key}", chat_id, message_id, {"inline_keyboard": [buttons]})
+        self.outbox.enqueue_unbutton(f"answered:{key}", chat_id, message_id, {"inline_keyboard": rows(buttons, labels)})
