@@ -114,7 +114,7 @@ async def test_another_persons_press_is_nothing(setup):
     assert queue.serve(None, 100, lambda *_: True) == []
 
 
-def test_the_persons_own_words_take_the_buttons_away(setup):
+def test_the_persons_own_words_disable_the_buttons(setup):
     answers, _, queue, journal, conn, _ = setup
     offered(answers, conn, ["Yes", "No"])
     journal.append_batch(
@@ -127,8 +127,14 @@ def test_the_persons_own_words_take_the_buttons_away(setup):
         "t",
     )
     queue.enqueue(80, OWNER, 11, OWNER, 1)
-    unbutton = conn.execute("SELECT method FROM outbound WHERE idempotency_key = 'unbutton:host:abc'").fetchone()
-    assert unbutton["method"] == "editMessageReplyMarkup"
+    # they stay in sight, disabled, none marked (the owner, 2026-12-04)
+    answered = conn.execute(
+        "SELECT method, payload FROM outbound WHERE idempotency_key = 'answered:host:abc'"
+    ).fetchone()
+    assert answered["method"] == "editMessageReplyMarkup"
+    assert json.loads(answered["payload"])["reply_markup"] == {
+        "inline_keyboard": [[{"text": "Yes", "disabled": {}}, {"text": "No", "disabled": {}}]]
+    }
     assert conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NULL").fetchone()[0] == 0
 
 

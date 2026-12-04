@@ -838,7 +838,7 @@ Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host
 
 - **Offered by the model:** in its turn, the model calls `klepa__offer_answers` with one to three short answers (up to 30 characters each: "Set it", "At 22:00"). The buttons go under its answer to the person's message, joined with Core's own addenda (`joined`: a reminder's question keeps its key, since its press finds the message by it). An offer whose answer never comes is dropped after ten minutes.
 - **A press is the person's message:** the press, checked as every press is (its chat, its message, one use, a day's life), spends the message's buttons and leaves them in sight, disabled, the pressed one marked green with a tick (Bot API `disabled` and `style`; the owner, 2026-12-04), and goes into the host queue as the person's own text message with the button's text. The model reads "At 22:00" as the person's answer; for the night of a reminder it is the person's yes in a later message, as typed.
-- **The person's own words take them away:** any message of the person's own, text or file, spends the chat's unpressed quick answers and takes the buttons off their messages.
+- **The person's own words disable them:** any message of the person's own, text or file, spends the chat's unpressed quick answers; their buttons stay in sight, disabled, none marked (the owner, 2026-12-04).
 - A yes or no the model writes as a word ("true") is taken as one for every tool.
 
 ```mermaid
@@ -860,7 +860,7 @@ sequenceDiagram
         M->>C: "Done, I'll remind you tomorrow at 23:30"
     else the person writes instead
         P->>C: "make it 22:00"
-        C->>P: the buttons go
+        C->>P: the buttons stay, disabled
         C->>M: the person's message
     end
 ```

@@ -2,7 +2,7 @@
 
 The model offers them in its turn; they go under its answer to the person's message (`HostOutbox.addenda`). A press is
 the person's own message with the button's text, for the model like any other: the person's answer, never the
-model's. The buttons of a message take one press, and any message of the person's own takes the chat's buttons away.
+model's. The buttons of a message take one press, and any message of the person's own disables the chat's buttons.
 """
 
 from __future__ import annotations
@@ -96,7 +96,7 @@ class QuickAnswers:
         return True
 
     def withdraw(self, chat_id: int) -> int:
-        """The person wrote: the chat's quick answers no one pressed go away."""
+        """The person wrote: the chat's quick answers no one pressed are disabled."""
         keys = [
             str(row[0])
             for row in self.conn.execute(
@@ -110,10 +110,10 @@ class QuickAnswers:
                 "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND action LIKE ? AND used_at IS NULL",
                 (str(self.clock()), key, ANSWER + "%"),
             )
-            self._unbutton(key, chat_id)
+            self._mark(key, chat_id, None)  # in sight, disabled, none marked (the owner, 2026-12-04)
         return len(keys)
 
-    def _mark(self, key: str, chat_id: int, pressed: str) -> None:
+    def _mark(self, key: str, chat_id: int, pressed: str | None) -> None:
         """The answered question keeps its buttons in sight, disabled, the pressed one marked (the owner,
         2026-12-04)."""
         message_id = self.outbox.message_id(key)
@@ -130,8 +130,3 @@ class QuickAnswers:
             else:
                 buttons.append({"text": label, "disabled": {}})
         self.outbox.enqueue_unbutton(f"answered:{key}", chat_id, message_id, {"inline_keyboard": [buttons]})
-
-    def _unbutton(self, key: str, chat_id: int) -> None:
-        message_id = self.outbox.message_id(key)
-        if message_id is not None:
-            self.outbox.enqueue_unbutton(f"unbutton:{key}", chat_id, message_id)
