@@ -64,8 +64,8 @@ def test_a_reminder_fires_once_on_time_to_each_recipient(setup):
     assert reminders.fire_due() == 1
     assert reminders.fire_due() == 0
     assert [(chat, text) for chat, text, _ in sent(conn)] == [
-        (OWNER, "⏰ pay the bill"),
-        (MEMBER, "⏰ pay the bill\nfrom Owner"),
+        (OWNER, "Reminder: pay the bill"),
+        (MEMBER, "Reminder: pay the bill\nfrom Owner"),
     ]
     assert conn.execute("SELECT state FROM reminder").fetchone()[0] == "done"
 
@@ -75,7 +75,7 @@ def test_another_persons_reminder_is_signed_with_the_creators_name(setup):
     make(reminders, creator="member", recipients=("owner",))
     at(clock, 2027, 1, 15, 10, 1)
     reminders.fire_due()
-    assert [text for _, text, _ in sent(conn)] == ["⏰ pay the bill\nfrom Member"]
+    assert [text for _, text, _ in sent(conn)] == ["Reminder: pay the bill\nfrom Member"]
 
 
 def test_a_long_sleep_sends_one_message_with_the_count(setup):
@@ -84,7 +84,7 @@ def test_a_long_sleep_sends_one_message_with_the_count(setup):
     at(clock, 2027, 1, 18, 10, 30)  # the Mac slept through three days and woke 30 minutes after the fourth
     assert reminders.fire_due() == 1
     [(_, text, _)] = sent(conn)
-    assert text.startswith("⏰ take the pill")
+    assert text.startswith("Reminder: take the pill")
     assert "3" in text.split("\n", 1)[1]  # three more were missed
     at(clock, 2027, 1, 19, 10, 0, 1)
     assert reminders.fire_due() == 1
