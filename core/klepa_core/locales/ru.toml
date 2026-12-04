@@ -33,6 +33,8 @@ reminder_not_set = "Не получилось поставить напомин�
 reminder_ask_line = "⏰ {text} · {who} · {when}"
 reminder_for_you = "тебе"
 reminder_for_both = "вам обоим"
+reminder_cancelled_by = "{who} отменяет твоё напоминание: {text}"
+reminder_restored_by = "{who} возвращает твоё напоминание: {text}"
 cancel_button = "Отменить"
 cancel_which = "Что отменить?"
 cancel_all = "Всё"
@@ -48,9 +50,6 @@ draft_name = "Документ {date}"
 draft_name_version = "Документ {date}, версия {version}"
 draft_name_titled = "{title} {date}"
 draft_name_titled_version = "{title} {date}, версия {version}"
-forget_confirm = "Скрыть ещё записи из моей памяти, как просили в этом разговоре? Их можно вернуть."
-forget_button = "Скрыть"
-forget_done = "Скрыла. Их можно вернуть."
 
 [receipts]
 one_file = "📄 получила"

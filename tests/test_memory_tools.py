@@ -240,22 +240,6 @@ def test_search_returns_matching_facts_before_records(mem):
     assert [fact["statement"] for fact in shared] == [PERMIT["statement"]]
 
 
-def forgets_of(mem, core_db):
-    from klepa_core.gatekeeper.forgets import Forgets
-
-    cfg = core_db[0]
-    box = mem[0]
-    box.forgets = Forgets(
-        box.conn,
-        Outbox(box.conn, None, EventLog(box.conn), bot="family"),
-        cfg.locale,
-        box.knowledge,
-        cfg.members_by_telegram_id(),
-        clock=lambda: NOW,
-    )
-    return box.forgets
-
-
 def four_facts(mem):
     turn(mem, OWNER, "run-1", "valid until 07.11.2026, 07.11.2027, 07.11.2028, 07.11.2029", 10)
     facts = []
@@ -274,50 +258,6 @@ def four_facts(mem):
             )["fact"]
         )
     return facts
-
-
-def test_three_forgets_go_through_the_fourth_needs_a_button(mem, core_db):
-    forgets = forgets_of(mem, core_db)
-    facts = four_facts(mem)
-    statuses = [call(mem, "forget", {"item": fact})["status"] for fact in facts]
-    assert statuses == ["hidden", "hidden", "hidden", "needs_button"]
-    assert len(call(mem, "recall", {})["items"]) == 1
-    assert forgets.flush("run-1") is True
-    assert forgets.flush("run-1") is False  # one message per turn
-    row = mem[0].conn.execute("SELECT payload FROM outbound WHERE idempotency_key = 'forget:run-1'").fetchone()
-    assert "Hide" in row[0]
-
-
-def press(conn, chat_id, from_id):
-    from klepa_core.gatekeeper.intake import Classified
-
-    button = conn.execute("SELECT * FROM button_action WHERE outbound_key = 'forget:run-1'").fetchone()
-    return button, Classified(
-        "press", chat_id=chat_id, from_id=from_id, message_id=None, callback_id="cb", data=button["id"]
-    )
-
-
-def test_the_persons_press_hides_them_all(mem, core_db):
-    forgets = forgets_of(mem, core_db)
-    facts = four_facts(mem)
-    for fact in facts:
-        call(mem, "forget", {"item": fact})
-    forgets.flush("run-1")
-    button, pressed = press(mem[0].conn, OWNER, OWNER)
-    assert forgets.pressed(button, pressed) is True
-    assert call(mem, "recall", {})["items"] == []
-    assert mem[0].conn.execute("SELECT COUNT(*) FROM pending_forget").fetchone()[0] == 0
-
-
-def test_another_members_press_does_nothing(mem, core_db):
-    forgets = forgets_of(mem, core_db)
-    facts = four_facts(mem)
-    for fact in facts:
-        call(mem, "forget", {"item": fact})
-    forgets.flush("run-1")
-    button, pressed = press(mem[0].conn, OWNER, MEMBER)
-    assert forgets.pressed(button, pressed) is False
-    assert len(call(mem, "recall", {})["items"]) == 1
 
 
 def test_recalling_own_habits_does_not_make_later_facts_personal(mem):
@@ -347,16 +287,6 @@ def test_a_personal_fact_tells_the_model_to_say_so(mem):
     turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026, keep it private", 10)
     done = call(mem, "remember", PERMIT | {"private": True})
     assert done["say"] == "kept for this person alone: say so in the line"
-
-
-def test_a_fifth_forget_of_nothing_is_refused_not_put_to_the_button(mem, core_db):
-    """The final review's M2: the button offers only what there is to forget."""
-    forgets_of(mem, core_db)
-    for fact in four_facts(mem)[:3]:
-        call(mem, "forget", {"item": fact})
-    with pytest.raises(ToolRefused, match="no such"):
-        call(mem, "forget", {"item": "fact:0000000000000000"})
-    assert mem[0].conn.execute("SELECT COUNT(*) FROM pending_forget").fetchone()[0] == 0
 
 
 def test_learn_habit_from_a_forwarded_voice_message_is_refused(mem):

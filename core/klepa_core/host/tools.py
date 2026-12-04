@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any
 from ..db import transaction
 from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
-from ..gatekeeper.forgets import FORGET_FREE
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused
 from ..merge import resolve
@@ -40,7 +39,6 @@ from .served import clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
-    from ..gatekeeper.forgets import Forgets
     from ..knowledge import Knowledge
     from .pictures import Pictures
 
@@ -124,6 +122,7 @@ class Caller:
     message_id: int | None = None  # the person's message the turn answers
     reading: tuple[str, int] | None = None  # a background reading's turn (stage 2c-2): its record and page
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
+    call_id: str = ""  # the tool call's own id in its turn
 
 
 @dataclass(frozen=True)
@@ -133,6 +132,8 @@ class Tool:
     properties: dict[str, dict[str, Any]]
     required: tuple[str, ...]
     run: Callable[[ToolBox, Caller, dict[str, Any]], Any]
+    # a call that takes something off a list (the owner, 2026-12-04): one a turn, the rest one by one with the person
+    removes: Callable[[Mapping[str, Any]], bool] | None = None
 
     def spec(self) -> dict[str, Any]:
         schema = {
@@ -217,7 +218,6 @@ class ToolBox:
         self.blocked: Callable[[], bool] = lambda: False
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
-        self.forgets: Forgets | None = None  # what a turn asks to forget beyond the few, at the person's button
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.tools = {tool.name: tool for tool in TOOLS}
@@ -266,7 +266,16 @@ class ToolBox:
                 raise ToolRefused("a reading may only look at its own page and save its text")
         elif name in READER_ONLY:
             raise ToolRefused("only a background reading saves a page's text")
-        return tool.run(self, caller, checked)
+        removing = tool.removes is not None and tool.removes(checked)
+        if removing and self._removed(caller.run_id):
+            raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
+        result = tool.run(self, caller, checked)
+        if removing:  # done: the turn's one removal is used (a refused one, raised above, is not)
+            self.conn.execute(
+                "UPDATE host_tool_call SET removed = 1 WHERE run_id = ? AND tool_call_id = ?",
+                (caller.run_id, caller.call_id),
+            )
+        return result
 
     def _authorize(self, name: str, klepa: object, params: dict[str, Any]) -> Caller:
         if not isinstance(klepa, dict) or set(klepa) != {"run_id", "tool_call_id", "sig"}:
@@ -306,7 +315,13 @@ class ToolBox:
         if person is None:
             raise ToolRefused("the turn is not a member's")
         message_id = None if run["message_id"] is None else int(run["message_id"])
-        return Caller(run_id, person, int(run["chat_id"]), ("shared", f"personal:{person}"), message_id)
+        return Caller(
+            run_id, person, int(run["chat_id"]), ("shared", f"personal:{person}"), message_id, call_id=call_id
+        )
+
+    def _removed(self, run_id: str) -> bool:
+        row = self.conn.execute("SELECT 1 FROM host_tool_call WHERE run_id = ? AND removed = 1", (run_id,)).fetchone()
+        return row is not None
 
     def _remembered(self, run_id: str) -> int:
         return int(
@@ -661,6 +676,12 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+ONE_AT_A_TIME = (
+    "One removal per message of the person's (the owner's rule): name the next one and ask, with offer_answers "
+    "(e.g. Cancel / Keep); their answer is a new message and allows the next"
+)
+
+
 # ---- reminders (stage 4a) -------------------------------------------------------------------------------------------
 SAID_SET = (
     "Set. Confirm it in your own words, warmly, as the person's friend: what you will remind of and when, from `when`; "
@@ -801,6 +822,9 @@ def _reminders(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 def _cancel_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders_of(box)
     try:
+        if params.get("undo", False):  # every removal can be undone (the owner, 2026-12-04)
+            moment = reminders.restore(caller.person_id, int(params["id"]))
+            return {"status": "restored", "when": reminders.moment(moment), "say": SAID_DONE}
         reminders.cancel(caller.person_id, int(params["id"]))
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
@@ -884,15 +908,6 @@ def _fact_space(box: ToolBox, item: str) -> str:
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
-    if not undo and box.forgets is not None:
-        asked = box.conn.execute(
-            "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND tool = 'forget'", (caller.run_id,)
-        ).fetchone()[0]
-        if asked > FORGET_FREE:  # beyond the few a turn hides itself: the person's button (spec 4.5)
-            if not knowledge.exists(caller.spaces, caller.person_id, params["item"]):
-                raise ToolRefused("no such fact or habit")  # the button offers only what is there (M2)
-            box.forgets.defer(caller.run_id, caller.person_id, caller.chat_id, params["item"])
-            return {"status": "needs_button", "item": params["item"]}
     try:
         (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
@@ -1311,10 +1326,11 @@ TOOLS = (
     ),
     Tool(
         "cancel_reminder",
-        "Cancel a reminder by id.",
-        {"id": {"type": "integer"}},
+        "Cancel a reminder by id; undo brings it back.",
+        {"id": {"type": "integer"}, "undo": {"type": "boolean"}},
         ("id",),
         _cancel_reminder,
+        removes=lambda params: not params.get("undo", False),
     ),
     Tool(
         "move_reminder",
@@ -1353,10 +1369,10 @@ TOOLS = (
     ),
     Tool(
         "forget",
-        "Hide a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back. A turn hides "
-        "a few by itself; needs_button: the person confirms the rest with a button once you have answered.",
+        "Hide a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back.",
         {"item": {"type": "string"}, "undo": {"type": "boolean"}},
         ("item",),
         _forget,
+        removes=lambda params: not params.get("undo", False),
     ),
 )

@@ -832,29 +832,6 @@ async def test_cancel_before_the_reader_queued_anything_still_stops_it(bg):
     assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Stopped: read 0 of 27 pages. The file is saved."
 
 
-async def test_a_forget_button_goes_to_memory(setup):
-    """Stage 3a: a press of the button that confirms hiding what a turn asked reaches the memory's handler."""
-    attachments, _queue, conn, clock, api, _ = setup
-    seen = []
-
-    class Forgets:
-        def pressed(self, row, c):
-            seen.append((row["action"], c.from_id))
-            return True
-
-    attachments.forgets = Forgets()
-    markup = {"inline_keyboard": [[{"text": "Hide", "callback_data": "f" * 32}]]}
-    attachments.outbox.enqueue_text("forget:run-1", OWNER, "hide more?", reply_markup=markup)
-    conn.execute(
-        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, 'forget:run-1', ?, ?, ?)",
-        ("f" * 32, OWNER, "forget:run-1", clock() + 60),
-    )
-    confirm(conn, "forget:run-1", 555)
-    await attachments.press(press_of(conn, "forget:run-1", 555))
-    assert seen == [("forget:run-1", OWNER)]
-    assert api.answered == [("cb", None)]
-
-
 async def test_a_press_that_fails_midway_cancels_nothing_and_its_button_still_works(setup, monkeypatch):
     """Stage 2b-2's deferred minor: the press's claim, the batch's cancel and its jobs' cancel are one transaction."""
     attachments, queue, conn, clock, *_ = setup

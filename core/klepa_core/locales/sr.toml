@@ -33,6 +33,8 @@ reminder_not_set = "Nisam uspela da postavim podsetnik: to vreme je već prošlo
 reminder_ask_line = "⏰ {text} · {who} · {when}"
 reminder_for_you = "tebi"
 reminder_for_both = "vama oboma"
+reminder_cancelled_by = "{who} otkazuje tvoj podsetnik: {text}"
+reminder_restored_by = "{who} vraća tvoj podsetnik: {text}"
 cancel_button = "Otkaži"
 cancel_which = "Šta da otkažem?"
 cancel_all = "Sve"
@@ -48,9 +50,6 @@ draft_name = "Dokument {date}"
 draft_name_version = "Dokument {date}, verzija {version}"
 draft_name_titled = "{title} {date}"
 draft_name_titled_version = "{title} {date}, verzija {version}"
-forget_confirm = "Da sakrijem još zapisa iz svoje memorije, kako je traženo u ovom razgovoru? Mogu da se vrate."
-forget_button = "Sakrij"
-forget_done = "Sakrila sam. Mogu da se vrate."
 
 [receipts]
 one_file = "📄 primila sam"

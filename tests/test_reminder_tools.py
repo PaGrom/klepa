@@ -331,3 +331,44 @@ def test_a_press_under_the_models_answer_takes_the_button_away_and_says_it_is_se
         ("editMessageReplyMarkup", {"message_id": 555}),
         ("sendMessage", {"text": "Done, it is set: 15.01 18:00, Member.", "reply_to": 555}),
     ]
+
+
+def test_a_cancelled_reminder_can_be_brought_back(box):
+    """The owner (2026-12-04): every removal can be undone."""
+    turn(box, OWNER, "run-1", "cancel the dentist", 10)
+    reminder = call(box, "remind", {"text": "dentist", "date": "2027-01-20", "time": "10:00"})["id"]
+    call(box, "cancel_reminder", {"id": reminder})
+    back = call(box, "cancel_reminder", {"id": reminder, "undo": True})
+    assert (back["status"], back["when"]["date"], back["when"]["time"]) == ("restored", "2027-01-20", "10:00")
+    assert [item["id"] for item in call(box, "reminders", {})["reminders"]] == [reminder]
+
+
+def test_one_whose_time_has_passed_is_not_brought_back(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    reminder = call(box, "remind", {"text": "tea", "date": "2027-01-15", "time": "12:00"})["id"]
+    call(box, "cancel_reminder", {"id": reminder})
+    reminders = box[0].reminders
+    reminders.clock = lambda: NOW + 6 * 3600  # 15:00 there
+    with pytest.raises(ToolRefused, match="set it anew"):
+        call(box, "cancel_reminder", {"id": reminder, "undo": True})
+
+
+def test_the_author_is_told_when_someone_else_cancels_or_brings_back(box):
+    """The owner (2026-12-04): a reminder set for another, cancelled by them, tells its author."""
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    reminder = call(box, "remind", {"text": "trash", "date": "2027-01-20", "time": "19:00", "for": "member"})["id"]
+    turn(box, MEMBER, "run-2", "cancel it", 20)
+    call(box, "cancel_reminder", {"id": reminder}, run_id="run-2")
+    turn(box, MEMBER, "run-3", "no, bring it back", 21)
+    call(box, "cancel_reminder", {"id": reminder, "undo": True}, run_id="run-3")
+    assert texts(box[0].conn, "reminder_") == [
+        (OWNER, "Member cancelled your reminder: trash"),
+        (OWNER, "Member brought back your reminder: trash"),
+    ]
+
+
+def test_the_author_is_not_told_about_their_own_cancel(box):
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    reminder = call(box, "remind", {"text": "trash", "date": "2027-01-20", "time": "19:00", "for": "member"})["id"]
+    call(box, "cancel_reminder", {"id": reminder})
+    assert texts(box[0].conn, "reminder_") == []
