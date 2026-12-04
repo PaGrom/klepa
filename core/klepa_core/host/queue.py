@@ -102,6 +102,7 @@ class HostQueue:
         self.clock = clock
         self.drafts = False  # True once Core makes drafts of documents: a batch waits until it was looked at for one
         self.changed = asyncio.Event()
+        self.answered: Callable[[int], object] | None = None  # the person wrote in a chat (quick answers go)
         # The digests of served texts, by message, in memory only: core.db never holds what people wrote, nor a
         # digest a short text could be guessed from. After a restart a turn takes its chat's oldest message.
         # An attachment's mark may change before a repeat, so each serving's digest is kept.
@@ -117,6 +118,8 @@ class HostQueue:
         self, update_id: int, chat_id: int, message_id: int, sender_id: int, date: int, *, forwarded: bool = False
     ) -> bool:
         """A member's text for the host. The same message under a new update id is kept once."""
+        if self.answered is not None:  # the person wrote: quick answers no one pressed go
+            self.answered(chat_id)
         cursor = self.conn.execute(
             "INSERT OR IGNORE INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, "
             "forwarded, created_at) VALUES (?, 'text', ?, ?, ?, ?, ?, ?)",
@@ -130,6 +133,8 @@ class HostQueue:
         sent: one message, issued once their reading ends. A sending already in another message is left out (a batch
         redone after a crash), and the message takes the ids of the first one left; None when none is left. A document
         sent again is in the new message too (#62): the sending, not the record, is given once."""
+        if self.answered is not None:
+            self.answered(chat_id)
         # a record the settle sweep merged away while the batch was open names the document it went into (#62)
         items = [(update_id, message_id, resolve(self.conn, record)) for update_id, message_id, record in items]
         keys = [f"telegram:{chat_id}:{message_id}" for _, message_id, _ in items]
@@ -532,6 +537,10 @@ class HostQueue:
         else:
             update = self.journal.get(int(row["source_update_id"])) or {}
             original = (update.get("message") or {}).get("text")
+            if "callback_query" in update:  # a quick answer pressed: the person's message with its text
+                from .answers import answer_text
+
+                original = answer_text(self.conn, update["callback_query"])
             member = self.members.get(sender_id)
             if not isinstance(original, str) or member is None:
                 return None

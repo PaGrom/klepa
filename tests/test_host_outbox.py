@@ -272,12 +272,12 @@ def test_cores_question_joins_the_answer_with_its_button_and_its_key(setup):
             "Set it at night?",
             key="reminder_ask:abc",
             markup=markup,
-            placed=lambda: placed.append(conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0]),
+            placed=lambda key: placed.append((key, conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0])),
         )
     }
     outbox.addenda = lambda chat, reply_to: said.pop((chat, reply_to), None)
     outbox.accept(OWNER, "Sure.", 10)
-    assert placed == [1]  # after the message is queued
+    assert placed == [("reminder_ask:abc", 1)]  # after the message is queued
     row = conn.execute("SELECT idempotency_key, origin, payload FROM outbound").fetchone()
     payload = json.loads(row["payload"])
     assert (row["idempotency_key"], row["origin"]) == ("reminder_ask:abc", "host")
@@ -293,3 +293,21 @@ async def test_the_joined_question_leaves_with_its_button(setup, fake_tg):
     outbox.accept(OWNER, "Sure.", 10)
     await outbox.release_due()
     assert fake_tg.sent[0]["params"]["reply_markup"] == markup
+
+
+def test_cores_question_and_quick_answers_share_one_message_and_its_key():
+    """A reminder's button and the model's quick answers under one answer: one key, the question's, for both presses."""
+    from klepa_core.host.outbox import joined
+
+    seen = []
+    ask = Addendum("Set it?", key="reminder_ask:abc", markup={"inline_keyboard": [[{"text": "Set it"}]]},
+                   placed=lambda key: seen.append(("ask", key)))  # fmt: skip
+    answers = Addendum(
+        "", markup={"inline_keyboard": [[{"text": "Yes"}]]}, placed=lambda key: seen.append(("yes", key))
+    )
+    extra = joined(lambda *_: ask, lambda *_: None, lambda *_: answers)(OWNER, 10)
+    assert (extra.text, extra.key) == ("Set it?", "reminder_ask:abc")
+    assert extra.markup == {"inline_keyboard": [[{"text": "Set it"}], [{"text": "Yes"}]]}
+    extra.placed(extra.key)
+    assert seen == [("ask", "reminder_ask:abc"), ("yes", "reminder_ask:abc")]
+    assert joined(lambda *_: None)(OWNER, 10) is None

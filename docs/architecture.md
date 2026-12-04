@@ -832,6 +832,39 @@ flowchart LR
     outbox --> telegram[Telegram]
 ```
 
+## Quick answers
+
+Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host/tools.py`, `joined` in `klepa_core/host/outbox.py`. The owner's wish of 2026-12-04: a question Klepa asks that can be answered in a word gets buttons, in any situation where they fit, not only for reminders.
+
+- **Offered by the model:** in its turn, the model calls `klepa__offer_answers` with one to three short answers (up to 30 characters each: "Set it", "At 22:00"). The buttons go under its answer to the person's message, joined with Core's own addenda (`joined`: a reminder's question keeps its key, since its press finds the message by it). An offer whose answer never comes is dropped after ten minutes.
+- **A press is the person's message:** the press, checked as every press is (its chat, its message, one use, a day's life), spends the message's buttons, takes them away, and goes into the host queue as the person's own text message with the button's text. The model reads "At 22:00" as the person's answer; for the night of a reminder it is the person's yes in a later message, as typed.
+- **The person's own words take them away:** any message of the person's own, text or file, spends the chat's unpressed quick answers and takes the buttons off their messages.
+- A yes or no the model writes as a word ("true") is taken as one for every tool.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant C as Core
+    participant M as Model
+    P->>C: remind me tomorrow at 23:30
+    C->>M: the message
+    M->>C: klepa__remind (quiet hours: not set, ask)
+    M->>C: klepa__offer_answers ["Set it", "At 22:00"]
+    M->>C: "23:30 is night already. Set it anyway?"
+    C->>P: the answer, with buttons Set it / At 22:00
+    alt the person presses Set it
+        P->>C: press
+        C->>P: the buttons go
+        C->>M: the person's message "Set it"
+        M->>C: klepa__remind night: true
+        M->>C: "Done, I'll remind you tomorrow at 23:30"
+    else the person writes instead
+        P->>C: "make it 22:00"
+        C->>P: the buttons go
+        C->>M: the person's message
+    end
+```
+
 ## Delivery
 
 Code: `klepa_core/gatekeeper/outbox.py`, `klepa_core/gatekeeper/receipts.py`.

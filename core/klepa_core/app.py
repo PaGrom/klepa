@@ -32,12 +32,13 @@ from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
 from .host import reference, sessions
 from .host.adapter import AdapterServer
+from .host.answers import QuickAnswers
 from .host.api import HostApi
 from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
 from .host.messages import OwnMessages
-from .host.outbox import HostOutbox
+from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import HostQueue
@@ -643,8 +644,13 @@ async def run_service(
                 )
                 if host is not None:
                     host.tools.reminders = reminders
+                    # quick answers: buttons under the model's question, a press its person's message (2026-12-04)
+                    answers = QuickAnswers(conn, outbox, host.queue)
+                    host.tools.answers, host.queue.answered = answers, answers.withdraw
                     if host.outbox is not None:
-                        host.outbox.addenda = reminders.addendum
+                        host.outbox.addenda = joined(reminders.addendum, answers.addendum)
+                    if attachments is not None:
+                        attachments.answers = answers
                 if attachments is not None:
                     attachments.reminders = reminders
                 side_loops: list[tuple[str, Loop]] = [

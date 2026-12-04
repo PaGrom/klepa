@@ -280,7 +280,7 @@ def test_a_press_under_the_models_answer_takes_the_button_away_and_says_it_is_se
         "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, '{}', 'CONFIRMED', 555, 'x', 'x')",
         (extra.key, OWNER),
     )
-    extra.placed()  # the host's message is queued: its button is live
+    extra.placed(extra.key)  # the host's message is queued: its button is live
     assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
     rows = conn.execute("SELECT method, payload FROM outbound WHERE origin = 'core' ORDER BY id").fetchall()
     sent = [(row["method"], json.loads(row["payload"])) for row in rows]

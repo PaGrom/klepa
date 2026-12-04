@@ -132,7 +132,7 @@ class Gatekeeper:
     async def _press(self, update_id: int, c: Classified) -> None:
         """A press of Core's button: handled at once, past the chat's queue (spec 6.1 item 6)."""
         if self.attachments is not None:
-            await self.attachments.press(c)
+            await self.attachments.press(c, update_id)
         else:  # without a host Core shows no buttons in this bot
             assert c.callback_id is not None
             with contextlib.suppress(TelegramError, NotSent, Ambiguous):

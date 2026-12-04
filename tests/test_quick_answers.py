@@ -1,0 +1,149 @@
+"""Quick answers (the owner, 2026-12-04): buttons under Klepa's question that can be answered in a word. A press is the
+person's own message with that text; their own words take the buttons away."""
+
+import json
+
+import pytest
+
+from helpers import MEMBER, OWNER, Clock, host_peers
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.attachments import Attachments
+from klepa_core.gatekeeper.intake import Classified
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.host.answers import QuickAnswers
+from klepa_core.host.queue import HostQueue
+from klepa_core.host.tools import ToolRefused
+from klepa_core.processing.jobs import Jobs
+from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+
+
+class Api:
+    def __init__(self):
+        self.answered = []
+
+    async def answer_callback_query(self, callback_query_id, text=None, *, show_alert=False):
+        self.answered.append((callback_query_id, text))
+
+
+@pytest.fixture
+def setup(core_db):
+    cfg, conn, journal = core_db
+    clock = Clock()
+    events = EventLog(conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    outbox = Outbox(conn, None, events, clock=clock)
+    api = Api()
+    attachments = Attachments(
+        conn, queue, outbox, api, cfg.locale, events, jobs=Jobs(conn, events, clock=clock), clock=clock
+    )
+    answers = QuickAnswers(conn, outbox, queue, clock=clock)
+    attachments.answers = answers
+    queue.answered = answers.withdraw
+    return answers, attachments, queue, journal, conn, api
+
+
+def offered(answers, conn, labels, *, chat=OWNER, reply_to=10, telegram_id=900, key="host:abc"):
+    """The model offered answers in its turn for the person's message; its answer went out with them."""
+    answers.offer(chat, reply_to, labels)
+    extra = answers.addendum(chat, reply_to)
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, telegram_message_id, "
+        "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, '{}', 'CONFIRMED', ?, 'x', 'x')",
+        (key, chat, telegram_id),
+    )
+    extra.placed(key)
+    return extra
+
+
+def press(journal, extra, index, *, update_id=77, chat=OWNER, message_id=900):
+    data = extra.markup["inline_keyboard"][0][index]["callback_data"]
+    journal.append_batch(
+        [{"update_id": update_id, "callback_query": {"id": "cb", "data": data, "from": {"id": chat},
+                                                    "message": {"message_id": message_id, "chat": {"id": chat}}}}],
+        "t",
+    )  # fmt: skip
+    return Classified("press", chat_id=chat, from_id=chat, message_id=message_id, callback_id="cb", data=data)
+
+
+def test_the_offered_answers_go_under_the_models_answer_as_buttons(setup):
+    answers, _, _, _, conn, _ = setup
+    extra = offered(answers, conn, ["Set it", "At 22:00"])
+    assert extra.text == ""
+    assert [button["text"] for button in extra.markup["inline_keyboard"][0]] == ["Set it", "At 22:00"]
+    assert conn.execute("SELECT COUNT(*) FROM button_action WHERE outbound_key = 'host:abc'").fetchone()[0] == 2
+    assert answers.addendum(OWNER, 10) is None  # once
+
+
+async def test_a_press_is_the_persons_own_message_with_its_text(setup):
+    answers, attachments, queue, journal, conn, api = setup
+    extra = offered(answers, conn, ["Set it", "At 22:00"])
+    await attachments.press(press(journal, extra, 1), update_id=77)
+    assert api.answered == [("cb", None)]
+    [served] = queue.serve(None, 100, lambda *_: True)
+    assert served["message"]["text"] == "At 22:00"
+    assert served["message"]["from"]["first_name"] == "Owner"
+    unbutton = conn.execute(
+        "SELECT method, payload FROM outbound WHERE idempotency_key = 'unbutton:host:abc'"
+    ).fetchone()
+    assert (unbutton["method"], json.loads(unbutton["payload"])) == ("editMessageReplyMarkup", {"message_id": 900})
+
+
+async def test_a_message_takes_one_press_only(setup):
+    answers, attachments, queue, journal, conn, api = setup
+    extra = offered(answers, conn, ["Set it", "At 22:00"])
+    await attachments.press(press(journal, extra, 0), update_id=77)
+    await attachments.press(press(journal, extra, 1, update_id=78), update_id=78)
+    assert api.answered[1] == ("cb", "This button no longer works.")
+    assert len(queue.serve(None, 100, lambda *_: True)) == 1
+
+
+async def test_another_persons_press_is_nothing(setup):
+    answers, attachments, queue, journal, conn, api = setup
+    extra = offered(answers, conn, ["Yes"])
+    await attachments.press(press(journal, extra, 0, chat=MEMBER), update_id=77)
+    assert api.answered == [("cb", "This button no longer works.")]
+    assert queue.serve(None, 100, lambda *_: True) == []
+
+
+def test_the_persons_own_words_take_the_buttons_away(setup):
+    answers, _, queue, journal, conn, _ = setup
+    offered(answers, conn, ["Yes", "No"])
+    journal.append_batch(
+        [
+            {
+                "update_id": 80,
+                "message": {"message_id": 11, "chat": {"id": OWNER}, "from": {"id": OWNER}, "text": "later"},
+            }
+        ],
+        "t",
+    )
+    queue.enqueue(80, OWNER, 11, OWNER, 1)
+    unbutton = conn.execute("SELECT method FROM outbound WHERE idempotency_key = 'unbutton:host:abc'").fetchone()
+    assert unbutton["method"] == "editMessageReplyMarkup"
+    assert conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NULL").fetchone()[0] == 0
+
+
+def test_the_model_offers_answers_through_its_tool(mem):  # noqa: F811
+    box = mem[0]
+    box.answers = QuickAnswers(box.conn, box.outbox, None)
+    turn(mem, OWNER, "run-1", "remind me at 23:30", 10)
+    assert call(mem, "offer_answers", {"answers": ["Set it"]})["status"] == "offered"
+    extra = box.answers.addendum(OWNER, 10)
+    assert [button["text"] for button in extra.markup["inline_keyboard"][0]] == ["Set it"]
+
+
+@pytest.mark.parametrize("labels", [[], ["a", "b", "c", "d"], ["x" * 31], [" "]])
+def test_answers_are_few_and_short(mem, labels):  # noqa: F811
+    mem[0].answers = QuickAnswers(mem[0].conn, mem[0].outbox, None)
+    turn(mem, OWNER, "run-1", "hi", 10)
+    with pytest.raises(ToolRefused):
+        call(mem, "offer_answers", {"answers": labels})
+
+
+def test_a_yes_or_no_may_come_as_a_word(mem):  # noqa: F811
+    """The owner's test (2026-12-04): the model passed night as "true" and gave up when it was refused."""
+    from klepa_core.host.tools import TOOLS
+
+    [remind] = [tool for tool in TOOLS if tool.name == "remind"]
+    assert remind.check({"text": "x", "date": "2027-01-15", "night": "true"})["night"] is True
+    assert remind.check({"text": "x", "date": "2027-01-15", "night": "false"})["night"] is False
