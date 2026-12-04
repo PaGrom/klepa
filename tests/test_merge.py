@@ -116,7 +116,6 @@ def test_merge_points_every_reference_at_the_kept_record(conn):
         "INSERT INTO disclosure_log(at, person_id, tool, kind, item, space_id) "
         "VALUES (1, 'owner', 'get', 'record', 'ev-b', 'shared')"
     )
-    conn.execute("INSERT INTO pending_forget(run_id, person_id, chat_id, item) VALUES ('r', 'owner', 1, 'ev-b')")
     original(conn, "ev-pdf", sha="c" * 64, channel="core")
     conn.execute("UPDATE evidence SET derived_from = ? WHERE id = 'ev-pdf'", (json.dumps(["ev-b", "ev-x"]),))
     merge.merge_records(conn, ["ev-a", "ev-b"])
@@ -126,7 +125,6 @@ def test_merge_points_every_reference_at_the_kept_record(conn):
     assert conn.execute("SELECT evidence_id FROM draft_page").fetchone()[0] == "ev-a"
     assert conn.execute("SELECT source_evidence_id FROM fact").fetchone()[0] == "ev-a"
     assert conn.execute("SELECT item FROM disclosure_log").fetchone()[0] == "ev-a"
-    assert conn.execute("SELECT item FROM pending_forget").fetchone()[0] == "ev-a"
     derived = conn.execute("SELECT derived_from FROM evidence WHERE id = 'ev-pdf'").fetchone()[0]
     assert json.loads(derived) == ["ev-a", "ev-x"]
 

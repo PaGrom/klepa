@@ -432,15 +432,6 @@ class Knowledge:
     def restore(self, spaces: Sequence[str], person: str, item: str) -> None:
         self._set_hidden(spaces, person, item, hidden=False)
 
-    def forget_many(self, spaces: Sequence[str], person: str, items: Sequence[str]) -> None:
-        """Hide each item inside the caller's transaction (the final review's M3); one gone or hidden since is
-        skipped."""
-        for item in items:
-            try:
-                self._hide(spaces, person, item, hidden=True)
-            except Refused:
-                continue
-
     def retire_extracted(self, record: str, keep: Collection[str], extraction_id: int) -> int:
         """Stage 3b: a new extraction of the record's text is done; the facts an earlier extraction of it remembered
         and this one did not are hidden, in the caller's transaction. A fact a person confirmed, and one a person's own
@@ -464,18 +455,6 @@ class Knowledge:
             self.events.log("memory_hidden", {"item": f"fact:{row['key']}", "reason": "new_text"})
             hidden += 1
         return hidden
-
-    def exists(self, spaces: Sequence[str], person: str, item: str) -> bool:
-        """The item names a current fact in these spaces or one of the person's habits: something to forget."""
-        kind, _, ident = item.partition(":")
-        if kind == "fact":
-            return self._fact_row(spaces, ident) is not None
-        if kind == "habit" and ident.isdigit():
-            row = self.conn.execute(
-                "SELECT 1 FROM habit WHERE id = ? AND person_id = ? AND superseded_by IS NULL", (int(ident), person)
-            ).fetchone()
-            return row is not None
-        return False
 
     def _set_hidden(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
         with transaction(self.conn):

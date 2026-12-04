@@ -235,7 +235,6 @@ def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
     conn.execute("UPDATE OR IGNORE host_picture_record SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
     conn.execute("DELETE FROM host_picture_record WHERE evidence_id = ?", (old,))
     conn.execute("UPDATE disclosure_log SET item = ? WHERE kind = 'record' AND item = ?", (keep, old))
-    conn.execute("UPDATE pending_forget SET item = ? WHERE item = ?", (keep, old))
     for row in conn.execute(
         "SELECT id, derived_from FROM evidence WHERE derived_from LIKE ?", (f'%"{old}"%',)
     ).fetchall():

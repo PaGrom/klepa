@@ -543,6 +543,13 @@ SCHEMA_V14 = (
         created_at REAL NOT NULL)""",
 )
 
+# one removal per message (the owner, 2026-12-04): the call that took something off a list is marked; the old button
+# for forgetting many is gone with its table
+SCHEMA_V15 = (
+    "ALTER TABLE host_tool_call ADD COLUMN removed INTEGER NOT NULL DEFAULT 0",
+    "DROP TABLE pending_forget",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -635,6 +642,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (14)")
         current = 14
+    if current < 15:
+        with transaction(conn):
+            for statement in SCHEMA_V15:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (15)")
+        current = 15
     return current
 
 

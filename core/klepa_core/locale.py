@@ -40,6 +40,8 @@ TEXT_KEYS = (
     "reminder_ask_line",
     "reminder_for_you",
     "reminder_for_both",
+    "reminder_cancelled_by",
+    "reminder_restored_by",
     "interim_listening",
     "interim_reading",
     "interim_listened",
@@ -63,9 +65,6 @@ TEXT_KEYS = (
     "draft_name_version",
     "draft_name_titled",
     "draft_name_titled_version",
-    "forget_confirm",
-    "forget_button",
-    "forget_done",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "cancelled_named": ("what",),

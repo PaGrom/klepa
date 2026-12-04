@@ -202,9 +202,47 @@ class Reminders:
     def cancel(self, person: str, reminder: int) -> None:
         row = self._own(person, reminder)
         with transaction(self.conn):
-            self.conn.execute("UPDATE reminder SET state = 'cancelled', next_due = NULL WHERE id = ?", (row["id"],))
+            self.conn.execute(
+                "UPDATE reminder SET state = 'cancelled', next_due = NULL, version = version + 1 WHERE id = ?",
+                (row["id"],),
+            )
             self._withdraw(int(row["id"]))
+            self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
+
+    def restore(self, person: str, reminder: int) -> datetime:
+        """A cancelled reminder back, at its next moment from now (the owner, 2026-12-04: every removal can be
+        undone); one whose time has passed is refused, to be set anew."""
+        row = self._own(person, reminder, ("active", "done", "cancelled"))
+        if row["state"] == "active" and row["next_due"] is not None:
+            return self._local(float(row["next_due"]))
+        if row["state"] != "cancelled":
+            raise ReminderRefused("it has come already: set it anew")
+        now = self._now()
+        rule = Rule.from_json(row["rule"])
+        start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+        first = next_occurrence(rule, start, at, self.zone, now)
+        if first is None:
+            raise ReminderRefused("its time has passed: set it anew")
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE reminder SET state = 'active', version = version + 1, fired_until = ?, next_due = ? "
+                "WHERE id = ?",
+                (now.timestamp(), first.timestamp(), row["id"]),
+            )
+            self._tell_author(row, person, "reminder_restored_by", "restored")
+        self.events.log("reminder_restored", {"reminder": int(row["id"])})
+        self.wake.set()
+        return first
+
+    def _tell_author(self, row: sqlite3.Row, person: str, key: str, what: str) -> None:
+        """Someone else cancelled or brought back the author's reminder: Core tells the author (the owner,
+        2026-12-04)."""
+        author = self.members.get(str(row["created_by"]))
+        if author is None or author.person_id == person:
+            return
+        text = self.locale.text(key).format(who=self._name(person), text=row["text"])
+        self.outbox.enqueue_text(f"reminder_{what}:{row['id']}:{row['version'] + 1}", author.telegram_id, text)
 
     def move(
         self,
@@ -564,9 +602,9 @@ class Reminders:
         ).fetchall()
         return [row for row in rows if row["created_by"] == person or person in json.loads(row["recipients"])]
 
-    def _own(self, person: str, reminder: int) -> sqlite3.Row:
+    def _own(self, person: str, reminder: int, states: tuple[str, ...] = ("active", "done")) -> sqlite3.Row:
         """The person's reminder, also one that fired its last time: its send may not have left yet."""
-        for row in self._visible(person, ("active", "done")):
+        for row in self._visible(person, states):
             if int(row["id"]) == reminder:
                 found: sqlite3.Row = row
                 return found

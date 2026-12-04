@@ -35,8 +35,6 @@ from ..processing.jobs import Jobs
 from ..reminders import ACTION as REMIND_ACTION
 from ..reminders import Reminders
 from ..telegram.client import Ambiguous, BotApi, NotSent, TelegramError
-from .forgets import ACTION as FORGET_ACTION
-from .forgets import Forgets
 from .intake import Classified
 from .outbox import Outbox
 
@@ -107,7 +105,6 @@ class Attachments:
         # The family may write in any of the languages Klepa speaks: a cancel word of each of them counts.
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
-        self.forgets: Forgets | None = None  # stage 3a: the person's button to hide what their turn asked
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
@@ -327,8 +324,6 @@ class Attachments:
             action = str(row["action"])
             if action.startswith(_CANCEL) and self._cancel_pressed(row, c):
                 answer = None
-            elif action.startswith(FORGET_ACTION) and self.forgets is not None and self.forgets.pressed(row, c):
-                answer = None  # stage 3a: the person confirmed hiding what their turn asked
             elif (
                 action.startswith(REMIND_ACTION)
                 and self.reminders is not None

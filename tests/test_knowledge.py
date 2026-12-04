@@ -346,28 +346,6 @@ def test_since_is_the_date_in_the_familys_zone(core_db):
     )  # 23:30 UTC on 2 December is past midnight in Belgrade
 
 
-def test_forget_many_hides_inside_the_callers_transaction(memory):
-    """The final review's M3: the press hides its items in the transaction that deletes their rows; a gone item is
-    skipped."""
-    from klepa_core.db import transaction
-
-    knowledge, conn, _ = memory
-    done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
-    with transaction(conn):
-        knowledge.forget_many(["shared"], "owner", [f"fact:{done.key}", "fact:gone"])
-    assert knowledge.recall(["shared"]) == []
-
-
-def test_exists_names_only_what_the_person_could_forget(memory):
-    knowledge, _, _ = memory
-    done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
-    assert knowledge.exists(["shared"], "owner", f"fact:{done.key}")
-    assert not knowledge.exists(["personal:owner"], "owner", f"fact:{done.key}")
-    assert not knowledge.exists(["shared"], "owner", "habit:99")
-    assert not knowledge.exists(["shared"], "owner", "nonsense")
-
-
-# ---- stage 3b: a new text version supersedes ----------------------------------------------------------------------
 def extracted(memory, record_id, text, value, extraction_id, *, entity="the owner's residence permit"):
     """A fact an extraction of the record remembered, and the extraction's note of it."""
     knowledge, conn, _ = memory
