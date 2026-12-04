@@ -503,6 +503,46 @@ SCHEMA_V13 = (
         PRIMARY KEY (extraction_id, fact_key))""",
 )
 
+# stage 4a: reminders Core keeps and sends itself (spec 6.3): a reminder, each occurrence it fired once, and a reminder
+# for another person that waits for its creator's button
+SCHEMA_V14 = (
+    """CREATE TABLE reminder (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL,
+        created_by TEXT NOT NULL REFERENCES member(person_id),
+        recipients TEXT NOT NULL,
+        text TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        at_time TEXT NOT NULL,
+        exact INTEGER NOT NULL,
+        night_ok INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active', 'cancelled', 'done')),
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at REAL NOT NULL,
+        fired_until REAL NOT NULL,
+        next_due REAL,
+        run_id TEXT)""",
+    "CREATE INDEX reminder_due ON reminder(state, next_due)",
+    """CREATE TABLE reminder_firing (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reminder_id INTEGER NOT NULL REFERENCES reminder(id),
+        version INTEGER NOT NULL,
+        occurrence TEXT NOT NULL,
+        due_at REAL NOT NULL,
+        missed INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL CHECK (state IN ('sent', 'missed')),
+        created_at REAL NOT NULL,
+        UNIQUE (reminder_id, version, occurrence))""",
+    """CREATE TABLE pending_reminder (
+        action_id TEXT PRIMARY KEY,
+        run_id TEXT,
+        person_id TEXT NOT NULL,
+        chat_id INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        created_at REAL NOT NULL)""",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -589,6 +629,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (13)")
         current = 13
+    if current < 14:
+        with transaction(conn):
+            for statement in SCHEMA_V14:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (14)")
+        current = 14
     return current
 
 

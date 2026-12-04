@@ -1,0 +1,307 @@
+"""Stage 4a: reminders Core keeps and sends itself (spec 6.3; design 2026-12-04-klepa-stage4a-reminders-design.md).
+
+A reminder is a text, its recipients, a rule (`recurrence.Rule`), a local start date and time in the family's zone,
+and whether its time is exact. Core sends it through the family bot's outbox without the model, also while the host
+is held or stopped: one firing per occurrence (unique by the reminder, its version and the occurrence's local time),
+and in the same transaction one outbox row per recipient, keyed `reminder:<firing>:<person>`. The outbox keeps what
+spec 6.3 asks of a send: SENDING is written before Telegram is called, a send cut by a crash is UNKNOWN and never sent
+again by itself, a send not yet left can be withdrawn. Core runs as one process under its lock, so the spec's lease
+tokens, which guard against two senders, are not needed (a call recorded in the design).
+
+After a sleep: a one-off up to a day late is sent with how late it is, later than that it is missed and logged; a
+repeated reminder's missed occurrences come as one message with their count when the latest is within a day. A
+flexible reminder that comes due in quiet hours waits for their end; an exact one in quiet hours is set only when the
+person allowed it at night. A send that became UNKNOWN in normal work gets one more, marked as a possible repeat.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as time_of_day
+from zoneinfo import ZoneInfo
+
+from .config import Member
+from .db import transaction
+from .events import EventLog
+from .gatekeeper.outbox import Outbox
+from .locale import Locale
+from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
+
+CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
+LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
+TICK_SECONDS = 1.0
+
+
+class ReminderRefused(Exception):
+    """A reminder Core cannot keep, and why, for the model to tell the person."""
+
+
+@dataclass(frozen=True)
+class Created:
+    id: int
+    first: datetime
+
+
+class Reminders:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        outbox: Outbox,
+        locale: Locale,
+        members: Mapping[str, Member],
+        zone: ZoneInfo,
+        quiet: tuple[time_of_day, time_of_day],
+        for_others: bool,
+        events: EventLog,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.conn = conn
+        self.outbox = outbox
+        self.locale = locale
+        self.members = members
+        self.zone = zone
+        self.quiet = quiet
+        self.for_others = for_others
+        self.events = events
+        self.clock = clock
+        self.wake = asyncio.Event()
+
+    # ---- setting --------------------------------------------------------------------------------------------------
+    def create(
+        self,
+        *,
+        creator: str,
+        recipients: Sequence[str],
+        text: str,
+        rule: Rule,
+        start: date,
+        at: time_of_day,
+        exact: bool,
+        night_ok: bool,
+        private: bool,
+        run_id: str | None,
+    ) -> Created:
+        people = list(dict.fromkeys(recipients))
+        if not people or any(person not in self.members for person in people):
+            raise ReminderRefused("no such member")
+        if not self.for_others and any(person != creator for person in people):
+            raise ReminderRefused("reminders for other members are switched off")
+        if not text.strip():
+            raise ReminderRefused("a reminder needs its text")
+        now = self._now()
+        first = next_occurrence(rule, start, at, self.zone, now)
+        if first is None:
+            raise ReminderRefused("that time has passed")
+        if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
+            raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
+        space = "shared" if len(people) > 1 or not private else f"personal:{creator}"
+        with transaction(self.conn):
+            cursor = self.conn.execute(
+                "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
+                "night_ok, state, created_at, fired_until, next_due, run_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+                (
+                    space,
+                    creator,
+                    json.dumps(people),
+                    text.strip(),
+                    rule.to_json(),
+                    start.isoformat(),
+                    at.strftime("%H:%M"),
+                    int(exact),
+                    int(night_ok),
+                    now.timestamp(),
+                    now.timestamp(),
+                    first.timestamp(),
+                    run_id,
+                ),
+            )
+        reminder = int(cursor.lastrowid or 0)
+        self.events.log("reminder_set", {"reminder": reminder, "recipients": len(people)})
+        self.wake.set()
+        return Created(reminder, first)
+
+    def of(self, person: str) -> list[dict[str, object]]:
+        """The person's active reminders: theirs, and those set for them."""
+        items = []
+        for row in self._visible(person):
+            rule = Rule.from_json(row["rule"])
+            items.append(
+                {
+                    "id": int(row["id"]),
+                    "text": row["text"],
+                    "when": None if row["next_due"] is None else self._local(float(row["next_due"])).isoformat(),
+                    "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
+                    "for": [self.members[p].name for p in json.loads(row["recipients"]) if p in self.members],
+                    "from": self._name(str(row["created_by"])),
+                }
+            )
+        return items
+
+    def cancel(self, person: str, reminder: int) -> None:
+        row = self._own(person, reminder)
+        with transaction(self.conn):
+            self.conn.execute("UPDATE reminder SET state = 'cancelled', next_due = NULL WHERE id = ?", (row["id"],))
+            self._withdraw(int(row["id"]))
+        self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
+
+    def move(self, person: str, reminder: int, start: date, at: time_of_day) -> datetime:
+        row = self._own(person, reminder)
+        rule = Rule.from_json(row["rule"])
+        now = self._now()
+        first = next_occurrence(rule, start, at, self.zone, now)
+        if first is None:
+            raise ReminderRefused("that time has passed")
+        if row["exact"] and not row["night_ok"] and in_quiet_hours(first, self.quiet, self.zone):
+            raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE reminder SET start_date = ?, at_time = ?, version = version + 1, fired_until = ?, "
+                "next_due = ?, state = 'active' WHERE id = ?",
+                (start.isoformat(), at.strftime("%H:%M"), now.timestamp(), first.timestamp(), row["id"]),
+            )
+            self._withdraw(int(row["id"]))
+        self.events.log("reminder_moved", {"reminder": int(row["id"])})
+        self.wake.set()
+        return first
+
+    # ---- firing ---------------------------------------------------------------------------------------------------
+    def fire_due(self) -> int:
+        """Send what is due; how many firings were sent."""
+        now = self._now()
+        sent = 0
+        rows = self.conn.execute(
+            "SELECT * FROM reminder WHERE state = 'active' AND next_due IS NOT NULL AND next_due <= ? "
+            "ORDER BY next_due",
+            (now.timestamp(),),
+        ).fetchall()
+        for row in rows:
+            sent += self._fire(row, now)
+        return sent
+
+    def _fire(self, row: sqlite3.Row, now: datetime) -> int:
+        rule = Rule.from_json(row["rule"])
+        start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+        after = self._local(float(row["fired_until"])) - timedelta(microseconds=1)
+        due = [moment for moment in occurrences(rule, start, at, self.zone, after, now) if moment <= now]
+        following = next_occurrence(rule, start, at, self.zone, now)
+        if not due:
+            self._advance(int(row["id"]), now, following)
+            return 0
+        latest = due[-1]
+        late = (now - latest).total_seconds()
+        if late <= CATCH_UP_SECONDS and not row["exact"] and in_quiet_hours(now, self.quiet, self.zone):
+            # flexible, and quiet now: it waits until the quiet hours end
+            self.conn.execute(
+                "UPDATE reminder SET next_due = ? WHERE id = ?",
+                (quiet_end(now, self.quiet, self.zone).timestamp(), row["id"]),
+            )
+            return 0
+        state = "sent" if late <= CATCH_UP_SECONDS else "missed"
+        with transaction(self.conn):
+            firing = self.conn.execute(
+                "INSERT OR IGNORE INTO reminder_firing(reminder_id, version, occurrence, due_at, missed, state, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["id"],
+                    row["version"],
+                    latest.isoformat(),
+                    latest.timestamp(),
+                    len(due) - 1,
+                    state,
+                    now.timestamp(),
+                ),
+            )
+            fired = firing.rowcount == 1
+            if fired and state == "sent":
+                for person in json.loads(row["recipients"]):
+                    member = self.members.get(person)
+                    if member is None:
+                        continue
+                    text = self._text(row, person, late, len(due) - 1)
+                    self.outbox.enqueue_text(f"reminder:{firing.lastrowid}:{person}", member.telegram_id, text)
+            self._advance(int(row["id"]), now, following)
+        if fired and state == "missed":
+            self.events.log("reminder_missed", {"reminder": int(row["id"]), "late_hours": int(late // 3600)})
+        return int(fired and state == "sent")
+
+    def _advance(self, reminder: int, now: datetime, following: datetime | None) -> None:
+        stamp = None if following is None else following.timestamp()
+        self.conn.execute(
+            "UPDATE reminder SET fired_until = ?, next_due = ?, state = CASE WHEN ? IS NULL THEN 'done' ELSE state END "
+            "WHERE id = ?",
+            (now.timestamp(), stamp, stamp, reminder),
+        )
+
+    def retry_unknown(self) -> int:
+        """A reminder whose send may or may not have left (UNKNOWN) is sent once more, saying it may be a repeat."""
+        rows = self.conn.execute(
+            "SELECT o.idempotency_key, o.chat_id, o.payload FROM outbound o WHERE o.state = 'UNKNOWN' "
+            "AND o.idempotency_key LIKE 'reminder:%' AND o.idempotency_key NOT LIKE '%:again' "
+            "AND NOT EXISTS (SELECT 1 FROM outbound r WHERE r.idempotency_key = o.idempotency_key || ':again')"
+        ).fetchall()
+        for row in rows:
+            text = json.loads(row["payload"])["text"] + "\n" + self.locale.text("reminder_duplicate")
+            self.outbox.enqueue_text(f"{row['idempotency_key']}:again", int(row["chat_id"]), text)
+        return len(rows)
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            self.fire_due()
+            self.retry_unknown()
+            self.wake.clear()
+            stopped = asyncio.ensure_future(stop.wait())
+            woken = asyncio.ensure_future(self.wake.wait())
+            await asyncio.wait({stopped, woken}, timeout=TICK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+            for task in (stopped, woken):
+                task.cancel()
+
+    # ---- helpers --------------------------------------------------------------------------------------------------
+    def _text(self, row: sqlite3.Row, person: str, late: float, missed: int) -> str:
+        lines = [self.locale.text("reminder_fire").format(text=row["text"])]
+        if row["created_by"] != person:
+            lines.append(self.locale.text("reminder_from").format(name=self._name(str(row["created_by"]))))
+        if late >= LATE_MARK_SECONDS:
+            hours, minutes = divmod(int(late // 60), 60)
+            lines.append(self.locale.text("reminder_late").format(late=f"{hours}:{minutes:02d}"))
+        if missed:
+            lines.append(self.locale.text("reminder_missed").format(count=missed))
+        return "\n".join(lines)
+
+    def _visible(self, person: str, states: tuple[str, ...] = ("active",)) -> list[sqlite3.Row]:
+        rows: list[sqlite3.Row] = self.conn.execute(
+            f"SELECT * FROM reminder WHERE state IN ({','.join('?' * len(states))}) ORDER BY next_due", states
+        ).fetchall()
+        return [row for row in rows if row["created_by"] == person or person in json.loads(row["recipients"])]
+
+    def _own(self, person: str, reminder: int) -> sqlite3.Row:
+        """The person's reminder, also one that fired its last time: its send may not have left yet."""
+        for row in self._visible(person, ("active", "done")):
+            if int(row["id"]) == reminder:
+                found: sqlite3.Row = row
+                return found
+        raise ReminderRefused("no such reminder")
+
+    def _withdraw(self, reminder: int) -> None:
+        for firing in self.conn.execute("SELECT id FROM reminder_firing WHERE reminder_id = ?", (reminder,)):
+            for key in self.conn.execute(
+                "SELECT idempotency_key FROM outbound WHERE idempotency_key LIKE ?", (f"reminder:{firing[0]}:%",)
+            ):
+                self.outbox.withdraw(str(key[0]))
+
+    def _name(self, person: str) -> str:
+        member = self.members.get(person)
+        return member.name if member is not None else person
+
+    def _now(self) -> datetime:
+        return self._local(self.clock())
+
+    def _local(self, stamp: float) -> datetime:
+        return datetime.fromtimestamp(stamp, UTC).astimezone(self.zone)

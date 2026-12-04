@@ -105,6 +105,8 @@ class Config:
     private_keywords: tuple[str, ...]
     host: HostConfig | None = None
     processing: ProcessingConfig | None = None  # absent: attachments are kept, not read
+    quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
+    reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
 
     @property
     def keys_dir(self) -> Path:
@@ -370,6 +372,18 @@ def load_config(path: Path) -> Config:
     except ValueError as exc:
         raise ConfigError(f"schedule.daily_line_at: {exc}") from None
 
+    reminders = raw.get("reminders", {})
+    try:
+        begin, _, end = str(reminders.get("quiet_hours", "23:00-08:00")).partition("-")
+        quiet = (parse_time_of_day(begin.strip()), parse_time_of_day(end.strip()))
+        if quiet[0] is None or quiet[1] is None:
+            raise ValueError("both ends are needed")
+    except ValueError as exc:
+        raise ConfigError(f"reminders.quiet_hours: {exc}") from None
+    for_others = reminders.get("for_others", True)
+    if not isinstance(for_others, bool):
+        raise ConfigError("reminders.for_others must be true or false")
+
     return Config(
         data_dir=data_dir,
         documents_dir=_abs_path(paths.get("documents_dir"), "paths.documents_dir"),
@@ -391,6 +405,8 @@ def load_config(path: Path) -> Config:
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", locale.private_keywords)),
         host=_host(raw.get("host"), data_dir),
         processing=_processing(raw.get("processing"), code),
+        quiet_hours=(quiet[0], quiet[1]),
+        reminders_for_others=for_others,
     )
 
 

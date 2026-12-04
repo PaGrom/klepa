@@ -28,6 +28,7 @@ from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, 
 from ..merge import resolve
 from ..names import sanitize_original_name
 from ..processing.jobs import KINDS, job_kind
+from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from .messages import OwnMessages, session_start
@@ -202,6 +203,7 @@ class ToolBox:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.forgets: Forgets | None = None  # what a turn asks to forget beyond the few, at the person's button
+        self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:

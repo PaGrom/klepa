@@ -266,3 +266,15 @@ def test_the_languages_of_scans_follow_the_installation(make_config, code, langu
 def test_processing_values_are_checked(make_config, line, message):
     with pytest.raises(ConfigError, match=message):
         make_config(text=BASE_CONFIG + "\n[processing]\n" + line + "\n")
+
+
+def test_reminders_config_defaults_and_values(make_config):
+    """Stage 4a: quiet hours 23:00 to 08:00 and reminders for each other, unless the config says otherwise."""
+    from datetime import time
+
+    cfg = make_config()
+    assert (cfg.quiet_hours, cfg.reminders_for_others) == ((time(23), time(8)), True)
+    cfg = make_config(text=BASE_CONFIG + '\n[reminders]\nquiet_hours = "22:30-07:00"\nfor_others = false\n')
+    assert (cfg.quiet_hours, cfg.reminders_for_others) == ((time(22, 30), time(7)), False)
+    with pytest.raises(ConfigError, match=r"reminders\.quiet_hours"):
+        make_config(text=BASE_CONFIG + '\n[reminders]\nquiet_hours = "late"\n')
