@@ -16,7 +16,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from datetime import time as time_of_day
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -651,10 +651,17 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 # ---- reminders (stage 4a) -------------------------------------------------------------------------------------------
-SAID = "Core adds its line about it under your answer: never repeat the time or say it is set"
 SAID_SET = (
-    "Core adds the date and time under your answer: confirm warmly in your own words what you will remind of and why,"
-    " without the date or time"
+    "Set. Confirm it in your own words, warmly, as the person's friend: what you will remind of and when, from `when`; "
+    "Core adds nothing"
+)
+SAID_DONE = "Done. Say it in your own words; Core adds nothing"
+ASK_NIGHT = (
+    "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
+    "all the same or at another time; if they say yes, call again with night: true"
+)
+NIGHT_UNASKED = (
+    "the night needs the person's own yes: ask the person first, and call again with night after they answer"
 )
 
 
@@ -715,26 +722,21 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(str(exc)) from None
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
-    night = False
+    night_ok = False
     try:  # every check the press would make, made now (the final review's I5)
         first = reminders.prepare(caller.person_id, recipients, text, rule, day, at, exact, False)
-    except QuietHours:
-        # the person allows the night with their own press, never the model (the owner's test, 2026-12-04)
-        night = True
-        first = reminders.prepare(caller.person_id, recipients, text, rule, day, at, exact, True)
+    except QuietHours as quiet:
+        first, night_ok = quiet.moment, _night(reminders, caller, quiet.moment, bool(params.get("night", False)))
+        if not night_ok:
+            return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(first), "say": ASK_NIGHT}
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    if night or (any(person != caller.person_id for person in recipients) and _saw_a_record(box, caller)):
+    if any(person != caller.person_id for person in recipients) and _saw_a_record(box, caller):
         payload = {"recipients": recipients, "text": text, "rule": rule.to_json(), "start": day.isoformat(),
-                   "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night, "private": private,
+                   "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night_ok, "private": private,
                    "run_id": caller.run_id, "first": first.isoformat()}  # fmt: skip
-        reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload, night=night)
-        say = (
-            "Not set: Core adds its question with a button under your answer. In a short line say the time is at "
-            "night and they may allow it or give another time; never say it is set"
-            if night
-            else "Not set: Core adds its button under your answer for the person to press; never say it is set"
-        )
+        reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload)
+        say = "Not set: Core adds its button under your answer for the person to press; never say it is set"
         return {"status": "waits_for_the_persons_button", "say": say}
     try:
         created = reminders.create(
@@ -745,14 +747,25 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             start=day,
             at=at,
             exact=exact,
-            night_ok=False,
+            night_ok=night_ok,
             private=private,
             run_id=caller.run_id,
         )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    reminders.confirm(created, caller.person_id, recipients, caller.chat_id, caller.message_id)
-    return {"status": "set", "id": created.id, "say": SAID_SET}
+    when = reminders.moment(created.first)
+    return {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients), "say": SAID_SET}
+
+
+def _night(reminders: Reminders, caller: Caller, moment: datetime, wanted: bool) -> bool:
+    """A time in quiet hours: the model asks the person in its own words, and the night is allowed only by their
+    answer in a later message (the owner's re-check, 2026-12-04: no button to explain)."""
+    if wanted and reminders.night_answered(caller.person_id, caller.chat_id, moment, caller.message_id):
+        return True
+    reminders.night_question(caller.person_id, caller.chat_id, moment, caller.message_id)
+    if wanted:
+        raise ToolRefused(NIGHT_UNASKED)
+    return False
 
 
 def _reminders(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -765,26 +778,26 @@ def _cancel_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
         reminders.cancel(caller.person_id, int(params["id"]))
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    reminders.tell(
-        f"reminder_done:{params['id']}:cancelled", caller.chat_id, reminders.locale.text("reminder_cancelled"),
-        caller.message_id,
-    )  # fmt: skip
-    return {"status": "cancelled", "say": SAID}
+    return {"status": "cancelled", "say": SAID_DONE}
 
 
 def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders_of(box)
     day, at, exact = _when(params)
     keep = "time" not in params and "part" not in params  # only a date: the time stays (the final review's I4)
+    reminder = int(params["id"])
     try:
-        first, version = reminders.move(
-            caller.person_id, int(params["id"]), day, None if keep else at, None if keep else exact
+        first, _ = reminders.move(caller.person_id, reminder, day, None if keep else at, None if keep else exact)
+    except QuietHours as quiet:
+        if not _night(reminders, caller, quiet.moment, bool(params.get("night", False))):
+            return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(quiet.moment),
+                    "say": ASK_NIGHT}  # fmt: skip
+        first, _ = reminders.move(
+            caller.person_id, reminder, day, None if keep else at, None if keep else exact, night_ok=True
         )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    text = reminders.locale.text("reminder_moved").format(when=reminders.when(first))
-    reminders.tell(f"reminder_done:{params['id']}:moved:{version}", caller.chat_id, text, caller.message_id)
-    return {"status": "moved", "say": SAID}
+    return {"status": "moved", "when": reminders.moment(first), "say": SAID_DONE}
 
 
 _TEXTS = ("statement", "quote", "about", "value")
@@ -1229,15 +1242,15 @@ TOOLS = (
     ),
     Tool(
         "remind",
-        "Core sends it at its time, with text as it is. "
+        "Core sends it at its time. "
         "for: me, a member or both; date YYYY-MM-DD; time HH:MM or part. repeat {kind: "
         "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}. Offer one for "
         "appointments and deadlines.",
         {
             "text": {
                 "type": "string",
-                "description": "The whole message they read then, never a bare title: warm, in their language, with "
-                "the why and an emoji if it fits, as 'Time to water the flowers 🌱, they dry out by Friday'",
+                "description": "What to remind of, as an action in their language, with an emoji if it fits: "
+                "'water the flowers 🌱', 'write to the landlord about the flat 🏠'. Core sends 'Reminder: <text>'",
             },
             "date": {"type": "string"},
             "time": {"type": "string"},
@@ -1245,6 +1258,7 @@ TOOLS = (
             "repeat": {"type": "object"},
             "for": {"type": "string"},
             "private": {"type": "boolean"},
+            "night": {"type": "boolean"},
         },
         ("text", "date"),
         _remind,
@@ -1265,6 +1279,7 @@ TOOLS = (
             "date": {"type": "string"},
             "time": {"type": "string"},
             "part": {"type": "string", "enum": ["morning", "day", "evening"]},
+            "night": {"type": "boolean"},
         },
         ("id", "date"),
         _move_reminder,

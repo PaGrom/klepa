@@ -40,6 +40,7 @@ from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quie
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
 BUTTON_TTL_SECONDS = 24 * 3600.0
 ASK_KEY = "reminder_ask:"
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 SAY_WAIT_SECONDS = 120.0  # Core's line waits this long for the model's answer to join, then goes alone
 CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
@@ -51,7 +52,11 @@ class ReminderRefused(Exception):
 
 
 class QuietHours(ReminderRefused):
-    """An exact time in quiet hours: only the person's own press allows the night (spec 6.3)."""
+    """An exact time in quiet hours: the model asks the person, and only their answer allows the night (spec 6.3)."""
+
+    def __init__(self, moment: datetime) -> None:
+        super().__init__("quiet hours")
+        self.moment = moment
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,7 @@ class Reminders:
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
         # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
+        self._night_asked: dict[tuple[str, int], tuple[str, int]] = {}  # (person, chat) -> (moment, message id)
         self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None, str]]] = {}
 
     # ---- setting --------------------------------------------------------------------------------------------------
@@ -157,7 +163,7 @@ class Reminders:
         if first is None:
             raise ReminderRefused("that time has passed")
         if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
-            raise QuietHours("quiet hours")
+            raise QuietHours(first)
         return first
 
     def of(self, person: str) -> list[dict[str, object]]:
@@ -185,7 +191,13 @@ class Reminders:
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
 
     def move(
-        self, person: str, reminder: int, start: date, at: time_of_day | None, exact: bool | None = None
+        self,
+        person: str,
+        reminder: int,
+        start: date,
+        at: time_of_day | None,
+        exact: bool | None = None,
+        night_ok: bool = False,
     ) -> tuple[datetime, int]:
         """The reminder on a new date (and time, kept when none is given): a weekly, monthly or yearly rule takes the
         new date as its anchor (the final review's I3). The new moment, and the reminder's new version."""
@@ -205,12 +217,12 @@ class Reminders:
         first = next_occurrence(rule, start, when, self.zone, now)
         if first is None:
             raise ReminderRefused("that time has passed")
-        if precise and not row["night_ok"] and in_quiet_hours(first, self.quiet, self.zone):
-            raise QuietHours("quiet hours: ask the person for another time")
+        if precise and not (night_ok or row["night_ok"]) and in_quiet_hours(first, self.quiet, self.zone):
+            raise QuietHours(first)
         with transaction(self.conn):
             self.conn.execute(
                 "UPDATE reminder SET start_date = ?, at_time = ?, rule = ?, exact = ?, version = version + 1, "
-                "fired_until = ?, next_due = ?, state = 'active' WHERE id = ?",
+                "fired_until = ?, next_due = ?, state = 'active', night_ok = MAX(night_ok, ?) WHERE id = ?",
                 (
                     start.isoformat(),
                     when.strftime("%H:%M"),
@@ -218,6 +230,7 @@ class Reminders:
                     int(precise),
                     now.timestamp(),
                     first.timestamp(),
+                    int(night_ok),
                     row["id"],
                 ),
             )
@@ -238,12 +251,33 @@ class Reminders:
             return self.locale.text("reminder_for_both")
         return ", ".join(self._name(person) for person in people)
 
-    def confirm(
-        self, created: Created, creator: str, recipients: Sequence[str], chat_id: int, reply_to: int | None
-    ) -> None:
-        """Core tells the person the reminder is set, from its own record (spec 6.3)."""
-        text = self.locale.text("reminder_set").format(when=self.when(created.first), who=self.who(creator, recipients))
-        self.tell(f"reminder_set:{created.id}", chat_id, text, reply_to)
+    def moment(self, first: datetime) -> dict[str, object]:
+        """A reminder's moment as the model says it in its own words (the owner's re-check, 2026-12-04)."""
+        local = first.astimezone(self.zone)
+        today = self._now().astimezone(self.zone).date()
+        return {
+            "date": local.date().isoformat(),
+            "weekday": WEEKDAYS[local.weekday()],
+            "time": local.strftime("%H:%M"),
+            "days_from_today": (local.date() - today).days,
+        }
+
+    def names(self, recipients: Sequence[str]) -> list[str]:
+        return [self._name(person) for person in dict.fromkeys(recipients)]
+
+    def night_question(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> None:
+        """The model was told to ask the person about a time in their quiet hours, in the turn for this message."""
+        if message_id is not None:
+            self._night_asked[(person, chat_id)] = (moment.isoformat(), message_id)
+
+    def night_answered(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> bool:
+        """The person's own later message answers the question about this very moment: only then is the night allowed,
+        and once."""
+        asked = self._night_asked.get((person, chat_id))
+        if asked is None or message_id is None or asked[0] != moment.isoformat() or message_id <= asked[1]:
+            return False
+        del self._night_asked[(person, chat_id)]
+        return True
 
     def tell(
         self,
@@ -304,9 +338,7 @@ class Reminders:
                 del self._unsaid[(chat_id, reply_to)]
         return said
 
-    def ask(
-        self, person: str, chat_id: int, reply_to: int | None, payload: dict[str, object], *, night: bool = False
-    ) -> None:
+    def ask(self, person: str, chat_id: int, reply_to: int | None, payload: dict[str, object]) -> None:
         """A reminder for another person after the session was given a record waits for the creator's own press
         (spec 6.3): what a document said cannot set it alone."""
         action_id = secrets.token_hex(16)
@@ -317,9 +349,9 @@ class Reminders:
             "who": self.who(person, [str(item) for item in payload["recipients"]]),  # type: ignore[attr-defined]
             "when": self.when(first),
         }
-        alone = self.locale.text("reminder_night_ask" if night else "reminder_ask").format(**values)
-        line = self.locale.text("reminder_night_line" if night else "reminder_ask_line").format(**values)
-        button = self.locale.text("reminder_night_button" if night else "reminder_button")
+        alone = self.locale.text("reminder_ask").format(**values)
+        line = self.locale.text("reminder_ask_line").format(**values)
+        button = self.locale.text("reminder_button")
         markup = {"inline_keyboard": [[{"text": button, "callback_data": action_id}]]}
         with transaction(self.conn):
             self.conn.execute(
