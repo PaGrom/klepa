@@ -642,6 +642,8 @@ async def run_service(
                 )
                 if host is not None:
                     host.tools.reminders = reminders
+                if attachments is not None:
+                    attachments.reminders = reminders
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),

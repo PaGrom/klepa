@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -33,6 +34,8 @@ from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
 
+ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
+BUTTON_TTL_SECONDS = 24 * 3600.0
 CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
 TICK_SECONDS = 1.0
@@ -171,6 +174,92 @@ class Reminders:
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
         self.wake.set()
         return first
+
+    # ---- Core's own words to the person -----------------------------------------------------------------------------
+    def when(self, moment: datetime) -> str:
+        return moment.astimezone(self.zone).strftime("%d.%m %H:%M")
+
+    def who(self, creator: str, recipients: Sequence[str]) -> str:
+        people = list(dict.fromkeys(recipients))
+        if people == [creator]:
+            return self.locale.text("reminder_for_you")
+        if len(people) > 1 and set(people) == set(self.members):
+            return self.locale.text("reminder_for_both")
+        return ", ".join(self._name(person) for person in people)
+
+    def confirm(
+        self, created: Created, creator: str, recipients: Sequence[str], chat_id: int, reply_to: int | None
+    ) -> None:
+        """Core tells the person the reminder is set, from its own record (spec 6.3)."""
+        text = self.locale.text("reminder_set").format(when=self.when(created.first), who=self.who(creator, recipients))
+        self.outbox.enqueue_text(f"reminder_set:{created.id}", chat_id, text, reply_to=reply_to)
+
+    def tell(self, key: str, chat_id: int, text: str, reply_to: int | None) -> None:
+        self.outbox.enqueue_text(key, chat_id, text, reply_to=reply_to)
+
+    def ask(self, person: str, chat_id: int, reply_to: int | None, payload: dict[str, object]) -> None:
+        """A reminder for another person after the session was given a record waits for the creator's own press
+        (spec 6.3): what a document said cannot set it alone."""
+        action_id = secrets.token_hex(16)
+        key = f"reminder_ask:{action_id}"
+        first = datetime.fromisoformat(str(payload["first"]))
+        text = self.locale.text("reminder_ask").format(
+            text=payload["text"],
+            who=self.who(person, [str(item) for item in payload["recipients"]]),  # type: ignore[attr-defined]
+            when=self.when(first),
+        )
+        markup = {"inline_keyboard": [[{"text": self.locale.text("reminder_button"), "callback_data": action_id}]]}
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO pending_reminder(action_id, run_id, person_id, chat_id, payload, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (action_id, payload.get("run_id"), person, chat_id, json.dumps(payload), self.clock()),
+            )
+            self.outbox.enqueue_text(key, chat_id, text, reply_to=reply_to, reply_markup=markup)
+            self.conn.execute(
+                "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (action_id, ACTION + action_id, chat_id, key, self.clock() + BUTTON_TTL_SECONDS),
+            )
+
+    def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
+        """The creator's own press sets the reminder that waited; anyone else's does nothing."""
+        action_id = str(button["action"])[len(ACTION) :]
+        pending = self.conn.execute("SELECT * FROM pending_reminder WHERE action_id = ?", (action_id,)).fetchone()
+        if pending is None or person is None or pending["person_id"] != person:
+            return False
+        payload = json.loads(pending["payload"])
+        with transaction(self.conn):
+            claimed = self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (time.time(), button["id"])
+            ).rowcount
+            if not claimed:
+                return False
+            self.conn.execute("DELETE FROM pending_reminder WHERE action_id = ?", (action_id,))
+        try:
+            created = self.create(
+                creator=person,
+                recipients=payload["recipients"],
+                text=payload["text"],
+                rule=Rule.from_json(payload["rule"]),
+                start=date.fromisoformat(payload["start"]),
+                at=time_of_day.fromisoformat(payload["at"]),
+                exact=payload["exact"],
+                night_ok=payload["night_ok"],
+                private=payload["private"],
+                run_id=payload.get("run_id"),
+            )
+        except ReminderRefused as exc:
+            self.events.log("reminder_refused_at_press", {"reason": str(exc)})
+            return True
+        message_id = self.outbox.message_id(str(button["outbound_key"]))
+        text = self.locale.text("reminder_set").format(
+            when=self.when(created.first), who=self.who(person, payload["recipients"])
+        )
+        if message_id is not None:
+            self.outbox.enqueue_edit(f"edit:{button['outbound_key']}", int(pending["chat_id"]), message_id, text)
+        else:
+            self.outbox.enqueue_text(f"reminder_set:{created.id}", int(pending["chat_id"]), text)
+        return True
 
     # ---- firing ---------------------------------------------------------------------------------------------------
     def fire_due(self) -> int:
