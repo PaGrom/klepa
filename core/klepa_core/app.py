@@ -237,6 +237,7 @@ class HostParts:
     adapter: AdapterServer | None = None
     reader: Reader | None = None  # background readings by the model (stage 2c-2), with pictures
     forgets: Forgets | None = None  # stage 3a: what a turn asked to forget beyond the few, at the person's button
+    outbox: HostOutbox | None = None  # the host's sends: Core's line about a reminder joins its answer (stage 4a)
 
 
 def _host(
@@ -313,7 +314,7 @@ def _host(
         ("supervisor", supervisor.run),
         ("host_outbox", host_outbox.run),
     ]
-    return HostParts(queue, supervisor, tools, loops, adapter, forgets=forgets)
+    return HostParts(queue, supervisor, tools, loops, adapter, forgets=forgets, outbox=host_outbox)
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -642,6 +643,8 @@ async def run_service(
                 )
                 if host is not None:
                     host.tools.reminders = reminders
+                    if host.outbox is not None:
+                        host.outbox.addenda = reminders.addendum
                 if attachments is not None:
                     attachments.reminders = reminders
                 side_loops: list[tuple[str, Loop]] = [

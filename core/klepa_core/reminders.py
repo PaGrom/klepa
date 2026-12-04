@@ -37,6 +37,7 @@ from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quie
 
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
 BUTTON_TTL_SECONDS = 24 * 3600.0
+SAY_WAIT_SECONDS = 120.0  # Core's line waits this long for the model's answer to join, then goes alone
 CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
 TICK_SECONDS = 1.0
@@ -44,6 +45,10 @@ TICK_SECONDS = 1.0
 
 class ReminderRefused(Exception):
     """A reminder Core cannot keep, and why, for the model to tell the person."""
+
+
+class QuietHours(ReminderRefused):
+    """An exact time in quiet hours: only the person's own press allows the night (spec 6.3)."""
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,9 @@ class Reminders:
         self.events = events
         self.clock = clock
         self.wake = asyncio.Event()
+        # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
+        # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
+        self._unsaid: dict[tuple[int, int], list[tuple[float, str, str]]] = {}
 
     # ---- setting --------------------------------------------------------------------------------------------------
     def create(
@@ -145,7 +153,7 @@ class Reminders:
         if first is None:
             raise ReminderRefused("that time has passed")
         if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
-            raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
+            raise QuietHours("quiet hours")
         return first
 
     def of(self, person: str) -> list[dict[str, object]]:
@@ -194,7 +202,7 @@ class Reminders:
         if first is None:
             raise ReminderRefused("that time has passed")
         if precise and not row["night_ok"] and in_quiet_hours(first, self.quiet, self.zone):
-            raise ReminderRefused("quiet hours: ask the person whether to move it or allow it at night")
+            raise QuietHours("quiet hours: ask the person for another time")
         with transaction(self.conn):
             self.conn.execute(
                 "UPDATE reminder SET start_date = ?, at_time = ?, rule = ?, exact = ?, version = version + 1, "
@@ -231,23 +239,48 @@ class Reminders:
     ) -> None:
         """Core tells the person the reminder is set, from its own record (spec 6.3)."""
         text = self.locale.text("reminder_set").format(when=self.when(created.first), who=self.who(creator, recipients))
-        self.outbox.enqueue_text(f"reminder_set:{created.id}", chat_id, text, reply_to=reply_to)
+        self.tell(f"reminder_set:{created.id}", chat_id, text, reply_to)
 
     def tell(self, key: str, chat_id: int, text: str, reply_to: int | None) -> None:
-        self.outbox.enqueue_text(key, chat_id, text, reply_to=reply_to)
+        """Core's line joins the model's answer to the same message (`addendum`), or goes alone if none comes."""
+        if reply_to is None:
+            self.outbox.enqueue_text(key, chat_id, text)
+            return
+        self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), key, text))
 
-    def ask(self, person: str, chat_id: int, reply_to: int | None, payload: dict[str, object]) -> None:
+    def addendum(self, chat_id: int, reply_to: int | None) -> str | None:
+        """What Core has to say under the model's answer to this message, once."""
+        items = self._unsaid.pop((chat_id, reply_to), []) if reply_to is not None else []
+        return "\n".join(text for _, _, text in items) or None
+
+    def say_unsaid(self, older_than: float = SAY_WAIT_SECONDS) -> int:
+        """Core's lines no answer took within `older_than` seconds go alone."""
+        said = 0
+        for (chat_id, reply_to), items in list(self._unsaid.items()):
+            due = [item for item in items if self.clock() - item[0] >= older_than]
+            for item in due:
+                self.outbox.enqueue_text(item[1], chat_id, item[2], reply_to=reply_to)
+                items.remove(item)
+                said += 1
+            if not items:
+                del self._unsaid[(chat_id, reply_to)]
+        return said
+
+    def ask(
+        self, person: str, chat_id: int, reply_to: int | None, payload: dict[str, object], *, night: bool = False
+    ) -> None:
         """A reminder for another person after the session was given a record waits for the creator's own press
         (spec 6.3): what a document said cannot set it alone."""
         action_id = secrets.token_hex(16)
         key = f"reminder_ask:{action_id}"
         first = datetime.fromisoformat(str(payload["first"]))
-        text = self.locale.text("reminder_ask").format(
+        text = self.locale.text("reminder_night_ask" if night else "reminder_ask").format(
             text=payload["text"],
             who=self.who(person, [str(item) for item in payload["recipients"]]),  # type: ignore[attr-defined]
             when=self.when(first),
         )
-        markup = {"inline_keyboard": [[{"text": self.locale.text("reminder_button"), "callback_data": action_id}]]}
+        button = self.locale.text("reminder_night_button" if night else "reminder_button")
+        markup = {"inline_keyboard": [[{"text": button, "callback_data": action_id}]]}
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO pending_reminder(action_id, run_id, person_id, chat_id, payload, created_at) "
@@ -410,6 +443,7 @@ class Reminders:
         while not stop.is_set():
             self.fire_due()
             self.retry_unknown()
+            self.say_unsaid()
             self.wake.clear()
             stopped = asyncio.ensure_future(stop.wait())
             woken = asyncio.ensure_future(self.wake.wait())

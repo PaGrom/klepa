@@ -39,6 +39,7 @@ def test_remind_sets_a_reminder_and_core_confirms_it(box):
     turn(box, OWNER, "run-1", "remind us at 18:30 to pay", 10)
     answer = call(box, "remind", {"text": "pay the bill", "date": "2027-01-15", "time": "18:30", "for": "both"})
     assert answer["status"] == "set"
+    box[0].reminders.say_unsaid(older_than=0)
     conn = box[0].conn
     assert texts(conn, "reminder_set:") == [(OWNER, "Set: 15.01 18:30, for you both.")]
     row = conn.execute("SELECT recipients, exact, created_by FROM reminder").fetchone()
@@ -64,8 +65,6 @@ def test_a_repeated_reminder_for_another_member_by_name(box):
 
 def test_a_time_core_cannot_keep_is_refused_with_why(box):
     turn(box, OWNER, "run-1", "remind me", 10)
-    with pytest.raises(ToolRefused, match="quiet hours"):
-        call(box, "remind", {"text": "x", "date": "2027-01-15", "time": "23:30"})
     with pytest.raises(ToolRefused, match="passed"):
         call(box, "remind", {"text": "x", "date": "2027-01-14", "time": "10:00"})
     with pytest.raises(ToolRefused, match="no such member"):
@@ -120,6 +119,7 @@ def test_cancel_and_move_by_the_tools(box):
     assert box[0].conn.execute("SELECT start_date, at_time FROM reminder").fetchone()[:] == ("2027-01-21", "11:00")
     assert call(box, "cancel_reminder", {"id": reminder})["status"] == "cancelled"
     assert call(box, "reminders", {})["reminders"] == []
+    box[0].reminders.say_unsaid(older_than=0)
     assert [text for _, text in texts(box[0].conn, "reminder_done:")] == [
         "Moved the reminder: 21.01 11:00.",
         "Cancelled the reminder.",
@@ -139,8 +139,8 @@ def test_the_ask_is_checked_before_it_is_sent(box):
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")
     read_as(box[0].conn, "ev-letter", "Pay by Friday.")
     call(box, "get", {"id": "ev-letter"})
-    with pytest.raises(ToolRefused, match="quiet hours"):
-        call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "23:30", "for": "member"})
+    with pytest.raises(ToolRefused, match="passed"):
+        call(box, "remind", {"text": "pay", "date": "2027-01-14", "time": "10:00", "for": "member"})
     assert box[0].conn.execute("SELECT COUNT(*) FROM pending_reminder").fetchone()[0] == 0
 
 
@@ -167,5 +167,38 @@ def test_moving_back_and_forth_is_told_each_time(box):
     reminder = call(box, "reminders", {})["reminders"][0]["id"]
     for day in ("2027-01-21", "2027-01-22", "2027-01-21"):
         call(box, "move_reminder", {"id": reminder, "date": day})
+    box[0].reminders.say_unsaid(older_than=0)
     assert len(texts(box[0].conn, "reminder_done:")) == 3
     assert box[0].conn.execute("SELECT at_time FROM reminder").fetchone()[0] == "10:00"
+
+
+def test_a_time_in_quiet_hours_gets_cores_question_with_a_button(box):
+    """The owner's test (2026-12-04): Klepa set 23:30 without asking. Core asks the person itself (spec 6.3), and only
+    their press allows the night."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    answer = call(box, "remind", {"text": "tea", "date": "2027-01-15", "time": "23:30"})
+    assert answer["status"] == "waits_for_the_persons_button"
+    conn = box[0].conn
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    [(chat, text)] = texts(conn, "reminder_ask:")
+    assert (chat, text) == (OWNER, "That time is in quiet hours. Set it all the same? tea · for you · 15.01 23:30")
+    assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+    assert tuple(conn.execute("SELECT at_time, night_ok FROM reminder").fetchone()) == ("23:30", 1)
+
+
+def test_the_model_cannot_allow_the_night_itself(box):
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    with pytest.raises(ToolRefused, match="unknown parameters: night_ok"):
+        call(box, "remind", {"text": "tea", "date": "2027-01-15", "time": "23:30", "night_ok": True})
+
+
+def test_core_adds_its_confirmation_to_the_models_answer_or_says_it_alone(box):
+    turn(box, OWNER, "run-1", "remind me at 18:30", 10)
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:30"})
+    reminders = box[0].reminders
+    assert texts(box[0].conn, "reminder_set:") == []
+    assert reminders.addendum(OWNER, 10) == "Set: 15.01 18:30, for you."
+    assert reminders.addendum(OWNER, 10) is None
+    call(box, "remind", {"text": "call", "date": "2027-01-15", "time": "19:00"})
+    reminders.say_unsaid(older_than=0)  # no answer came: Core says it alone
+    assert texts(box[0].conn, "reminder_set:") == [(OWNER, "Set: 15.01 19:00, for you.")]

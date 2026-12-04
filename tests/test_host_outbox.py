@@ -246,3 +246,16 @@ async def test_an_unreadable_message_is_dropped_and_other_chats_go_on(setup, fak
     row = conn.execute("SELECT state, last_error FROM outbound WHERE idempotency_key='host:restored'").fetchone()
     assert tuple(row) == ("FAILED", "unreadable")
     assert [item["params"]["text"] for item in fake_tg.sent] == ["other chat"]
+
+
+def test_cores_addendum_joins_the_answer_it_belongs_to(setup):
+    """Stage 4a, the owner's test (2026-12-04): Core's line about a reminder goes into the model's answer to the same
+    message, escaped, so the person gets one message, not two."""
+    outbox, queue, journal, conn, _, _ = setup
+    issue(queue, journal, 1, OWNER, 10)
+    said = {(OWNER, 10): "Set: 04.12 08:45 <for you>."}
+    outbox.addenda = lambda chat, reply_to: said.pop((chat, reply_to), None)
+    outbox.accept(OWNER, "<b>Done</b>", 10)
+    outbox.accept(OWNER, "more", 10)
+    texts = [json.loads(row["payload"])["text"] for row in conn.execute("SELECT payload FROM outbound ORDER BY id")]
+    assert texts == ["<b>Done</b>\n\nSet: 04.12 08:45 &lt;for you&gt;.", "more"]

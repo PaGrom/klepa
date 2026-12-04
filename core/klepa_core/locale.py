@@ -39,6 +39,8 @@ TEXT_KEYS = (
     "reminder_ask",
     "reminder_button",
     "reminder_not_set",
+    "reminder_night_ask",
+    "reminder_night_button",
     "reminder_for_you",
     "reminder_for_both",
     "interim_listening",
