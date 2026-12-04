@@ -91,7 +91,7 @@ class QuickAnswers:
         ).rowcount
         if not spent:
             return False
-        self._unbutton(str(button["outbound_key"]), c.chat_id)
+        self._mark(str(button["outbound_key"]), c.chat_id, str(button["id"]))
         self.queue.enqueue(update_id, c.chat_id, c.message_id, c.from_id, int(self.clock()))
         return True
 
@@ -112,6 +112,24 @@ class QuickAnswers:
             )
             self._unbutton(key, chat_id)
         return len(keys)
+
+    def _mark(self, key: str, chat_id: int, pressed: str) -> None:
+        """The answered question keeps its buttons in sight, disabled, the pressed one marked (the owner,
+        2026-12-04)."""
+        message_id = self.outbox.message_id(key)
+        if message_id is None:
+            return
+        buttons = []
+        for row in self.conn.execute(
+            "SELECT id, action FROM button_action WHERE outbound_key = ? AND action LIKE ? ORDER BY rowid",
+            (key, ANSWER + "%"),
+        ):
+            label = str(row["action"])[len(ANSWER) :]
+            if row["id"] == pressed:
+                buttons.append({"text": f"✓ {label}", "disabled": {}, "style": "success"})
+            else:
+                buttons.append({"text": label, "disabled": {}})
+        self.outbox.enqueue_unbutton(f"answered:{key}", chat_id, message_id, {"inline_keyboard": [buttons]})
 
     def _unbutton(self, key: str, chat_id: int) -> None:
         message_id = self.outbox.message_id(key)

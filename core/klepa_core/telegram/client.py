@@ -191,9 +191,14 @@ class BotApi:
             raise Ambiguous("sendPhoto: unexpected result")
         return result
 
-    async def edit_message_reply_markup(self, chat_id: int, message_id: int) -> None:
-        """Take the buttons off one of Core's messages; its text or picture stays."""
-        await self.call("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": message_id}, timeout=30)
+    async def edit_message_reply_markup(
+        self, chat_id: int, message_id: int, reply_markup: dict[str, Any] | None = None
+    ) -> None:
+        """Take the buttons off one of Core's messages, or put others in their place; its text or picture stays."""
+        params: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
+        if reply_markup is not None:
+            params["reply_markup"] = reply_markup
+        await self.call("editMessageReplyMarkup", params, timeout=30)
 
     async def edit_message_text(
         self, chat_id: int, message_id: int, text: str, *, reply_markup: dict[str, Any] | None = None

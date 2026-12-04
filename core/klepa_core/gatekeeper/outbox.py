@@ -105,9 +105,14 @@ class Outbox:
         payload = photo | {"caption": caption, "reply_to": reply_to, "reply_markup": reply_markup}
         return self._enqueue(key, "sendPhoto", chat_id, payload)
 
-    def enqueue_unbutton(self, key: str, chat_id: int, message_id: int) -> bool:
-        """Take the buttons off a message Core sent, by Telegram's id for it."""
-        return self._enqueue(key, "editMessageReplyMarkup", chat_id, {"message_id": message_id})
+    def enqueue_unbutton(
+        self, key: str, chat_id: int, message_id: int, reply_markup: dict[str, Any] | None = None
+    ) -> bool:
+        """Take the buttons off a message Core sent, by Telegram's id for it, or put `reply_markup` in their place."""
+        payload: dict[str, Any] = {"message_id": message_id}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        return self._enqueue(key, "editMessageReplyMarkup", chat_id, payload)
 
     def _enqueue(self, key: str, method: str, chat_id: int, payload: dict[str, Any]) -> bool:
         now = utc_now_iso()
@@ -256,7 +261,7 @@ class Outbox:
     async def _unbutton(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.api is not None
         try:
-            await self.api.edit_message_reply_markup(chat_id, payload["message_id"])
+            await self.api.edit_message_reply_markup(chat_id, payload["message_id"], payload.get("reply_markup"))
         except BadRequest as exc:
             if "not modified" not in exc.description.lower():  # it has no buttons any more: done
                 raise

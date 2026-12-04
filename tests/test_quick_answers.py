@@ -82,10 +82,19 @@ async def test_a_press_is_the_persons_own_message_with_its_text(setup):
     [served] = queue.serve(None, 100, lambda *_: True)
     assert served["message"]["text"] == "At 22:00"
     assert served["message"]["from"]["first_name"] == "Owner"
-    unbutton = conn.execute(
-        "SELECT method, payload FROM outbound WHERE idempotency_key = 'unbutton:host:abc'"
+    # the buttons stay, disabled, and the one pressed is marked (the owner, 2026-12-04)
+    answered = conn.execute(
+        "SELECT method, payload FROM outbound WHERE idempotency_key = 'answered:host:abc'"
     ).fetchone()
-    assert (unbutton["method"], json.loads(unbutton["payload"])) == ("editMessageReplyMarkup", {"message_id": 900})
+    assert answered["method"] == "editMessageReplyMarkup"
+    assert json.loads(answered["payload"]) == {
+        "message_id": 900,
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "Set it", "disabled": {}}, {"text": "✓ At 22:00", "disabled": {}, "style": "success"}]
+            ]
+        },
+    }
 
 
 async def test_a_message_takes_one_press_only(setup):

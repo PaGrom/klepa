@@ -308,3 +308,13 @@ async def test_the_send_loop_stops_at_once_when_asked(api, outbox_factory):
     started = loop.time()
     await outbox.run(stop)
     assert loop.time() - started < 0.5
+
+
+async def test_buttons_can_be_replaced_rather_than_taken_off(fake_tg, api, outbox_factory):
+    """Quick answers (the owner, 2026-12-04): the pressed answer stays in sight, its buttons disabled."""
+    outbox = outbox_factory(api)
+    markup = {"inline_keyboard": [[{"text": "✓ Yes", "disabled": {}, "style": "success"}]]}
+    outbox.enqueue_unbutton("answered:1", OWNER, 500, reply_markup=markup)
+    await outbox.send_due()
+    [sent] = fake_tg.unbuttoned
+    assert (sent["message_id"], sent["reply_markup"]) == (500, markup)
