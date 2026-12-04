@@ -1144,6 +1144,8 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     from zoneinfo import ZoneInfo
 
     target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
+    if not 8 <= target.hour < 23:
+        pytest.skip("in quiet hours Core asks the person first: run this one in the day")
     turns = []
 
     def script(request):
@@ -1151,8 +1153,7 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         if "remind me" in request.human and not request.tool_results:
             return fakemodel.Call(
                 "klepa__remind",
-                {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
-                 "night_ok": True},
+                {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M")},
             )  # fmt: skip
         return fakemodel.Say("OK")
 
@@ -1160,6 +1161,7 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     async with live_stand(*stand_args, model=fake_model) as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
         live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
-        await wait_until(lambda: any(text.startswith("Set: ") for text in live.sent()), timeout=90)
+        # Core's line joins the model's answer: one message (the owner's test, 2026-12-04)
+        await wait_until(lambda: any(text.startswith("OK\n\n⏰ ") for text in live.sent()), timeout=90)
         await wait_until(lambda: "⏰ water the plants" in live.sent(), timeout=240)
         assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing

@@ -3,7 +3,7 @@ import math
 from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
 
-TOKEN_BUDGET = 5000  # spec 10: the instruction with the tools' descriptions
+TOKEN_BUDGET = 7000  # spec 10: the instruction with the tools' descriptions (the owner raised it from 5000, 2026-12-04)
 
 
 def tokens(text: str) -> int:

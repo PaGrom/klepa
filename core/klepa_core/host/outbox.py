@@ -16,6 +16,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable
+from html import escape
 from typing import Any
 
 from ..aio import wake_or_stop
@@ -63,6 +64,7 @@ class HostOutbox:
         self.timing = timing or HostTiming()
         self.alerts = alerts
         self._wake = asyncio.Event()
+        self.addenda: Callable[[int, int | None], str | None] | None = None  # stage 4a: Core's line to an answer
         # Sends left SENDING by a crash became UNKNOWN in Outbox.recover; none of them keeps its text.
         for row in conn.execute(
             "SELECT id, payload FROM outbound WHERE origin='host' AND state IN ('CONFIRMED','FAILED','UNKNOWN') "
@@ -71,7 +73,11 @@ class HostOutbox:
             conn.execute("UPDATE outbound SET payload=? WHERE id=?", (self._final(str(row["payload"])), row["id"]))
 
     def accept(self, chat_id: int, html: str, reply_to: int | None) -> int:
-        """Take the host's message into the durable queue and answer with Core's message id for it."""
+        """Take the host's message into the durable queue and answer with Core's message id for it. What Core has to
+        say under the answer to this message (a reminder set: stage 4a) joins it, escaped."""
+        extra = self.addenda(chat_id, reply_to) if self.addenda is not None and reply_to is not None else None
+        if extra:
+            html = f"{html}\n\n{escape(extra, quote=False)}"
         now = utc_now_iso()
         payload = {"text": html, "reply_to": reply_to, "accepted_at": self.clock()}
         with transaction(self.conn):
