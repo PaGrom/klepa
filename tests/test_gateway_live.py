@@ -1144,8 +1144,8 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     from zoneinfo import ZoneInfo
 
     target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
-    if not 8 <= target.hour < 23:
-        pytest.skip("in quiet hours Core asks the person first: run this one in the day")
+    # quiet hours well away from the target, so the test runs at any time of day (it was skipped at night)
+    quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
     turns = []
 
     def script(request):
@@ -1158,7 +1158,8 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with live_stand(*stand_args, model=fake_model) as live:
+    extra = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with live_stand(*stand_args, model=fake_model, extra=extra) as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
         live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
         # the model says it in its own words and Core adds nothing (the owner's re-check, 2026-12-04)
