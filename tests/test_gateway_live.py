@@ -1162,6 +1162,6 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
         live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
         # Core's line joins the model's answer: one message (the owner's test, 2026-12-04)
-        await wait_until(lambda: any(text.startswith("OK") and "Set: " in text for text in live.sent()), timeout=90)
+        await wait_until(lambda: any(text.startswith("OK\n\n⏰ ") for text in live.sent()), timeout=90)
         await wait_until(lambda: "⏰ water the plants" in live.sent(), timeout=240)
         assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing

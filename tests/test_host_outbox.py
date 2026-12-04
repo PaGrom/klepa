@@ -253,9 +253,9 @@ def test_cores_addendum_joins_the_answer_it_belongs_to(setup):
     message, escaped, so the person gets one message, not two."""
     outbox, queue, journal, conn, _, _ = setup
     issue(queue, journal, 1, OWNER, 10)
-    said = {(OWNER, 10): "Set: 04.12 08:45 <for you>."}
+    said = {(OWNER, 10): "⏰ 04.12 08:45 · <for you>"}
     outbox.addenda = lambda chat, reply_to: said.pop((chat, reply_to), None)
     outbox.accept(OWNER, "<b>Done</b>", 10)
     outbox.accept(OWNER, "more", 10)
     texts = [json.loads(row["payload"])["text"] for row in conn.execute("SELECT payload FROM outbound ORDER BY id")]
-    assert texts == ["<b>Done</b>\n\nSet: 04.12 08:45 &lt;for you&gt;.", "more"]
+    assert texts == ["<b>Done</b>\n\n⏰ 04.12 08:45 · &lt;for you&gt;", "more"]

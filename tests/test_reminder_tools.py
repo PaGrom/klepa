@@ -41,9 +41,17 @@ def test_remind_sets_a_reminder_and_core_confirms_it(box):
     assert answer["status"] == "set"
     box[0].reminders.say_unsaid(older_than=0)
     conn = box[0].conn
-    assert texts(conn, "reminder_set:") == [(OWNER, "Set: 15.01 18:30, for you both.")]
+    assert texts(conn, "reminder_set:") == [(OWNER, "⏰ 15.01 18:30 · for you both")]
     row = conn.execute("SELECT recipients, exact, created_by FROM reminder").fetchone()
     assert (json.loads(row["recipients"]), row["exact"], row["created_by"]) == (["owner", "member"], 1, "owner")
+
+
+def test_the_model_confirms_a_reminder_in_its_own_words_without_the_time(box):
+    # the old Klepa confirmed warmly, what and why; Core's footer carries the date (the owner, 2026-12-04)
+    turn(box, OWNER, "run-1", "remind me at 18:30 to pay", 10)
+    answer = call(box, "remind", {"text": "pay the bill", "date": "2027-01-15", "time": "18:30"})
+    assert "own words" in answer["say"]
+    assert "without the date or time" in answer["say"]
 
 
 def test_a_part_of_the_day_and_a_bare_date_get_the_owners_times(box):
@@ -197,8 +205,8 @@ def test_core_adds_its_confirmation_to_the_models_answer_or_says_it_alone(box):
     call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:30"})
     reminders = box[0].reminders
     assert texts(box[0].conn, "reminder_set:") == []
-    assert reminders.addendum(OWNER, 10) == "Set: 15.01 18:30, for you."
+    assert reminders.addendum(OWNER, 10) == "⏰ 15.01 18:30 · for you"
     assert reminders.addendum(OWNER, 10) is None
     call(box, "remind", {"text": "call", "date": "2027-01-15", "time": "19:00"})
     reminders.say_unsaid(older_than=0)  # no answer came: Core says it alone
-    assert texts(box[0].conn, "reminder_set:") == [(OWNER, "Set: 15.01 19:00, for you.")]
+    assert texts(box[0].conn, "reminder_set:") == [(OWNER, "⏰ 15.01 19:00 · for you")]

@@ -652,6 +652,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 # ---- reminders (stage 4a) -------------------------------------------------------------------------------------------
 SAID = "Core adds its line about it under your answer: never repeat the time or say it is set"
+SAID_SET = (
+    "Core adds the date and time under your answer: confirm warmly in your own words what you will remind of and why,"
+    " without the date or time"
+)
 
 
 def _reminders_of(box: ToolBox) -> Reminders:
@@ -745,7 +749,7 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     reminders.confirm(created, caller.person_id, recipients, caller.chat_id, caller.message_id)
-    return {"status": "set", "id": created.id, "say": SAID}
+    return {"status": "set", "id": created.id, "say": SAID_SET}
 
 
 def _reminders(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1222,8 +1226,10 @@ TOOLS = (
     ),
     Tool(
         "remind",
-        "A reminder Core sends: for me, a member or both; date YYYY-MM-DD, time HH:MM or part. repeat {kind: "
-        "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}.",
+        "Core sends it at its time. text: what they read then, warm, in their language, why, maybe an emoji. "
+        "for: me, a member or both; date YYYY-MM-DD; time HH:MM or part. repeat {kind: "
+        "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}. Offer one for "
+        "appointments and deadlines.",
         {
             "text": {"type": "string"},
             "date": {"type": "string"},
@@ -1246,7 +1252,7 @@ TOOLS = (
     ),
     Tool(
         "move_reminder",
-        "Move a reminder: date, time or part, as remind.",
+        "Move a reminder.",
         {
             "id": {"type": "integer"},
             "date": {"type": "string"},
