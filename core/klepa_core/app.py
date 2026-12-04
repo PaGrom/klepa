@@ -54,6 +54,7 @@ from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
 from .processing.sandbox import sandbox_available, sandbox_for
+from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
 from .servicebot import ServiceBot
 from .snapshot import SnapshotError, Snapshotter
@@ -629,10 +630,25 @@ async def run_service(
                     attachments=attachments,
                 )
                 scheduler = Scheduler(conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn), events)
+                reminders = Reminders(  # stage 4a: sent by Core itself, also while the host is held
+                    conn,
+                    outbox,
+                    cfg.locale,
+                    {member.person_id: member for member in cfg.members},
+                    ZoneInfo(cfg.timezone),
+                    cfg.quiet_hours,
+                    cfg.reminders_for_others,
+                    events,
+                )
+                if host is not None:
+                    host.tools.reminders = reminders
+                if attachments is not None:
+                    attachments.reminders = reminders
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
+                    ("reminders", reminders.run),
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]

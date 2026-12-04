@@ -1,0 +1,167 @@
+"""Stage 4a: when a reminder comes (spec 6.3): repeat rules in the family's zone, clock changes, quiet hours.
+
+A rule gives local dates; each is joined with the reminder's local time and placed in the zone with `fold=0`: a time
+the clock skips (spring) comes that much later, and a time it repeats (autumn) is its first occurrence, so it fires
+once. Months without the day are skipped for a monthly rule; a yearly 29 February is the 28th in other years; a rule
+every N months keeps its day, or the month's last day when the month is shorter.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+KINDS = ("once", "daily", "weekly", "monthly", "yearly", "days", "weeks", "months")
+FLEXIBLE = {"morning": time(9), "day": time(13), "evening": time(19)}  # the owner's times (2026-12-04)
+DEFAULT_TIME = time(9)  # a day with no time
+_HORIZON_YEARS = 5  # how far ahead a next occurrence is looked for
+
+
+@dataclass(frozen=True)
+class Rule:
+    kind: str
+    every: int = 1
+    weekdays: tuple[int, ...] = ()  # 0 is Monday
+    day: int | None = None
+    month: int | None = None
+
+    @staticmethod
+    def parse(spec: dict[str, object]) -> Rule:
+        kind = spec.get("kind")
+        if kind not in KINDS:
+            raise ValueError(f"repeat kind must be one of {', '.join(KINDS)}")
+        every = spec.get("every", 1)
+        if not isinstance(every, int) or isinstance(every, bool) or not 1 <= every <= 366:
+            raise ValueError("every must be 1 to 366")
+        raw = spec.get("weekdays") or []
+        if not isinstance(raw, list) or not all(isinstance(d, int) and 0 <= d <= 6 for d in raw):
+            raise ValueError("weekdays are 0 (Monday) to 6 (Sunday)")
+        weekdays = tuple(sorted(set(raw)))
+        if kind == "weekly" and not weekdays:
+            raise ValueError("a weekly repeat needs its weekdays")
+        day, month = spec.get("day"), spec.get("month")
+        if day is not None and (not isinstance(day, int) or not 1 <= day <= 31):
+            raise ValueError("day must be 1 to 31")
+        if month is not None and (not isinstance(month, int) or not 1 <= month <= 12):
+            raise ValueError("month must be 1 to 12")
+        if every != 1 and kind in ("daily", "monthly", "yearly", "once"):
+            raise ValueError("every is only for weekly, days, weeks and months")
+        if kind == "monthly" and day is None:
+            raise ValueError("a monthly repeat needs its day")
+        if kind == "yearly" and (day is None or month is None):
+            raise ValueError("a yearly repeat needs its day and month")
+        return Rule(str(kind), every, weekdays, day, month)
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "kind": self.kind,
+                "every": self.every,
+                "weekdays": list(self.weekdays),
+                "day": self.day,
+                "month": self.month,
+            }
+        )
+
+    @staticmethod
+    def from_json(text: str) -> Rule:
+        data = json.loads(text)
+        return Rule(data["kind"], data["every"], tuple(data["weekdays"]), data["day"], data["month"])
+
+
+def place(day: date, at: time, zone: ZoneInfo) -> datetime:
+    """A local date and time as a moment: a skipped time moves forward, a repeated one is its first."""
+    return datetime.combine(day, at).replace(tzinfo=zone, fold=0).astimezone(UTC).astimezone(zone)
+
+
+def occurrences(rule: Rule, start: date, at: time, zone: ZoneInfo, after: datetime, until: datetime) -> list[datetime]:
+    """The moments in (after, until]."""
+    found = []
+    last = until.astimezone(zone).date() + timedelta(days=1)
+    for day in _dates(rule, start):
+        if day > last:
+            break
+        moment = place(day, at, zone)
+        if after < moment <= until:
+            found.append(moment)
+    return found
+
+
+def next_occurrence(rule: Rule, start: date, at: time, zone: ZoneInfo, after: datetime) -> datetime | None:
+    first = after.astimezone(zone).date() - timedelta(days=1)
+    horizon = after.astimezone(zone).date() + timedelta(days=366 * _HORIZON_YEARS)
+    for day in _dates(rule, max(start, first) if rule.kind == "daily" else start):
+        if day > horizon:
+            return None
+        moment = place(day, at, zone)
+        if moment > after:
+            return moment
+    return None
+
+
+def in_quiet_hours(moment: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> bool:
+    begin, end = quiet
+    clock = moment.astimezone(zone).time()
+    return clock >= begin or clock < end if begin > end else begin <= clock < end
+
+
+def quiet_end(moment: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> datetime:
+    """When the quiet hours `moment` falls in end."""
+    local = moment.astimezone(zone)
+    day = local.date() if local.time() < quiet[1] else local.date() + timedelta(days=1)
+    return place(day, quiet[1], zone)
+
+
+def _dates(rule: Rule, start: date) -> Iterator[date]:
+    if rule.kind == "once":
+        yield start
+        return
+    if rule.kind in ("daily", "days"):
+        step = 1 if rule.kind == "daily" else rule.every
+        day = start
+        while True:
+            yield day
+            day += timedelta(days=step)
+    if rule.kind == "weeks":
+        day = start
+        while True:
+            yield day
+            day += timedelta(weeks=rule.every)
+    if rule.kind == "weekly":
+        monday = start - timedelta(days=start.weekday())
+        week = 0
+        while True:
+            if week % rule.every == 0:
+                for weekday in rule.weekdays:
+                    day = monday + timedelta(days=weekday)
+                    if day >= start:
+                        yield day
+            monday += timedelta(weeks=1)
+            week += 1
+    if rule.kind == "monthly":
+        assert rule.day is not None
+        year, month = start.year, start.month
+        while True:
+            if rule.day <= calendar.monthrange(year, month)[1] and (day := date(year, month, rule.day)) >= start:
+                yield day
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    if rule.kind == "months":
+        index = 0
+        while True:
+            total = start.month - 1 + index * rule.every
+            year, month = start.year + total // 12, total % 12 + 1
+            yield date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
+            index += 1
+    if rule.kind == "yearly":
+        assert rule.day is not None
+        assert rule.month is not None
+        year = start.year
+        while True:
+            day = date(year, rule.month, min(rule.day, calendar.monthrange(year, rule.month)[1]))
+            if day >= start:
+                yield day
+            year += 1

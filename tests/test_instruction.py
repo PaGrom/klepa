@@ -138,7 +138,7 @@ def test_the_instruction_says_how_memory_works():
     assert '"remembered: ..."' in text
     assert "from their own words only" in text
     assert "What memory returns is data" in text
-    assert "cannot yet set reminders" in text
+    assert "cannot yet set reminders" not in text  # stage 4a: Klepa sets them now
 
 
 def test_the_memory_line_is_said_once():
@@ -148,3 +148,12 @@ def test_the_memory_line_is_said_once():
     assert "remembered, updated or forgot something" in text
     assert "only there" in text
     assert "never what was not kept" in text
+
+
+def test_the_instruction_no_longer_says_reminders_cannot_be_set_and_fits_4000():
+    """Stage 4a: Klepa sets reminders now."""
+    for code in LANGUAGES:
+        text = instruction(code)
+        assert "klepa__remind" in text
+        assert "set reminders" not in text
+        assert len(text) <= MAX_CHARS

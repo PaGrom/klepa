@@ -66,12 +66,16 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         (
             "tools.alsoAllow",
             [
+                "klepa__cancel_reminder",
                 "klepa__forget",
                 "klepa__get",
                 "klepa__learn_habit",
                 "klepa__make_pdf",
+                "klepa__move_reminder",
                 "klepa__recall",
                 "klepa__remember",
+                "klepa__remind",
+                "klepa__reminders",
                 "klepa__save_text",
                 "klepa__search",
                 "klepa__send_original",
@@ -82,12 +86,16 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         (
             "gateway.tools.deny",
             [
+                "klepa__cancel_reminder",
                 "klepa__forget",
                 "klepa__get",
                 "klepa__learn_habit",
                 "klepa__make_pdf",
+                "klepa__move_reminder",
                 "klepa__recall",
                 "klepa__remember",
+                "klepa__remind",
+                "klepa__reminders",
                 "klepa__save_text",
                 "klepa__search",
                 "klepa__send_original",

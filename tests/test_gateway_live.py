@@ -1135,3 +1135,31 @@ async def test_a_stored_document_gets_its_facts_in_the_background(stand_args, fa
         assert seen
         assert all("# Klepa extractor" in system for system in seen)
         assert live.sent() == ["ANSWERED"]  # the person's turn came first; nobody reads the extractor's word
+
+
+async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fake_model):
+    """Stage 4a: the model sets a reminder with Core's signed tool; Core confirms it, and later sends it itself,
+    with no model turn."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
+    turns = []
+
+    def script(request):
+        turns.append(request.human)
+        if "remind me" in request.human and not request.tool_results:
+            return fakemodel.Call(
+                "klepa__remind",
+                {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
+                 "night_ok": True},
+            )  # fmt: skip
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with live_stand(*stand_args, model=fake_model) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
+        await wait_until(lambda: any(text.startswith("Set: ") for text in live.sent()), timeout=90)
+        await wait_until(lambda: "⏰ water the plants" in live.sent(), timeout=240)
+        assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing

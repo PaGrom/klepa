@@ -31,6 +31,8 @@ from ..events import EventLog, utc_now_iso
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
 from ..processing.jobs import Jobs
+from ..reminders import ACTION as REMIND_ACTION
+from ..reminders import Reminders
 from ..telegram.client import Ambiguous, BotApi, NotSent, TelegramError
 from .forgets import ACTION as FORGET_ACTION
 from .forgets import Forgets
@@ -105,6 +107,7 @@ class Attachments:
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
         self.forgets: Forgets | None = None  # stage 3a: the person's button to hide what their turn asked
+        self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
 
     # ---- what is being read -----------------------------------------------------------------------------------------
     def pending(self, chat_id: int) -> list[sqlite3.Row]:
@@ -324,6 +327,12 @@ class Attachments:
                 answer = None
             elif action.startswith(FORGET_ACTION) and self.forgets is not None and self.forgets.pressed(row, c):
                 answer = None  # stage 3a: the person confirmed hiding what their turn asked
+            elif (
+                action.startswith(REMIND_ACTION)
+                and self.reminders is not None
+                and self.reminders.pressed(row, c.person_id)
+            ):
+                answer = None  # stage 4a: the creator set the reminder their turn could not set alone
         try:
             assert c.callback_id is not None
             await self.api.answer_callback_query(c.callback_id, answer)

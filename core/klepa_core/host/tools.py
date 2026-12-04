@@ -16,6 +16,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import date
+from datetime import time as time_of_day
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +30,8 @@ from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, 
 from ..merge import resolve
 from ..names import sanitize_original_name
 from ..processing.jobs import KINDS, job_kind
+from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
+from ..reminders import ReminderRefused, Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from .messages import OwnMessages, session_start
@@ -169,6 +173,8 @@ def _typed(value: Any, schema: Mapping[str, Any]) -> bool:
         return isinstance(value, bool)
     if kind == "array":
         return isinstance(value, list) and all(_typed(item, schema["items"]) for item in value)
+    if kind == "object":  # its own content is checked by the tool (a reminder's repeat: recurrence.Rule.parse)
+        return isinstance(value, dict)
     return False
 
 
@@ -202,6 +208,7 @@ class ToolBox:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.forgets: Forgets | None = None  # what a turn asks to forget beyond the few, at the person's button
+        self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -643,6 +650,128 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+# ---- reminders (stage 4a) -------------------------------------------------------------------------------------------
+def _reminders_of(box: ToolBox) -> Reminders:
+    if box.reminders is None:
+        raise ToolRefused("Klepa keeps no reminders here")
+    return box.reminders
+
+
+def _when(params: dict[str, Any]) -> tuple[date, time_of_day, bool]:
+    """The local date and time asked, and whether the time is exact: a part of the day or a bare date takes the
+    owner's times (2026-12-04)."""
+    try:
+        day = date.fromisoformat(str(params["date"]))
+    except ValueError:
+        raise ToolRefused("date must be YYYY-MM-DD") from None
+    if "time" in params:
+        try:
+            return day, time_of_day.fromisoformat(str(params["time"])), True
+        except ValueError:
+            raise ToolRefused("time must be HH:MM") from None
+    if "part" in params:
+        return day, FLEXIBLE[str(params["part"])], False
+    return day, DEFAULT_TIME, False
+
+
+def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
+    everyone = list(box.reminders.members) if box.reminders is not None else [caller.person_id]
+    if who == "me":
+        return [caller.person_id]
+    if who == "both":
+        return everyone
+    wanted = who.strip().casefold()
+    for person in everyone:
+        if person.casefold() == wanted or box.names.get(person, "").casefold() == wanted:
+            return [person]
+    raise ToolRefused("no such member")
+
+
+def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
+    """The session was given someone else's words: a record, or a forwarded message (the final review's I6), which
+    may be steering the turn (spec 6.3)."""
+    since = session_start(box.conn, caller.person_id)
+    row = box.conn.execute(
+        "SELECT 1 FROM disclosure_log WHERE person_id = ? AND kind = 'record' AND at >= ? "
+        "UNION ALL SELECT 1 FROM host_message WHERE chat_id = ? AND forwarded = 1 AND created_at >= ? LIMIT 1",
+        (caller.person_id, since, caller.chat_id, since),
+    ).fetchone()
+    return row is not None
+
+
+def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    reminders = _reminders_of(box)
+    day, at, exact = _when(params)
+    try:
+        rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
+    except ValueError as exc:
+        raise ToolRefused(str(exc)) from None
+    recipients = _recipients(box, caller, str(params.get("for", "me")))
+    if any(person != caller.person_id for person in recipients) and _saw_a_record(box, caller):
+        try:  # every check the press would make, made now (the final review's I5)
+            first = reminders.prepare(
+                caller.person_id, recipients, str(params["text"]), rule, day, at, exact,
+                bool(params.get("night_ok", False)),
+            )  # fmt: skip
+        except ReminderRefused as exc:
+            raise ToolRefused(str(exc)) from None
+        payload = {"recipients": recipients, "text": params["text"], "rule": rule.to_json(), "start": day.isoformat(),
+                   "at": at.strftime("%H:%M"), "exact": exact, "night_ok": bool(params.get("night_ok", False)),
+                   "private": bool(params.get("private", False)), "run_id": caller.run_id,
+                   "first": first.isoformat()}  # fmt: skip
+        reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload)
+        return {"status": "waits_for_the_persons_button", "say": "Core asked the person to press its button"}
+    try:
+        created = reminders.create(
+            creator=caller.person_id,
+            recipients=recipients,
+            text=str(params["text"]),
+            rule=rule,
+            start=day,
+            at=at,
+            exact=exact,
+            night_ok=bool(params.get("night_ok", False)),
+            private=bool(params.get("private", False)),
+            run_id=caller.run_id,
+        )
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    reminders.confirm(created, caller.person_id, recipients, caller.chat_id, caller.message_id)
+    return {"status": "set", "id": created.id, "say": "Core told the person it is set: say nothing more about it"}
+
+
+def _reminders(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    return {"reminders": _reminders_of(box).of(caller.person_id)}
+
+
+def _cancel_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    reminders = _reminders_of(box)
+    try:
+        reminders.cancel(caller.person_id, int(params["id"]))
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    reminders.tell(
+        f"reminder_done:{params['id']}:cancelled", caller.chat_id, reminders.locale.text("reminder_cancelled"),
+        caller.message_id,
+    )  # fmt: skip
+    return {"status": "cancelled", "say": "Core told the person: say nothing more about it"}
+
+
+def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    reminders = _reminders_of(box)
+    day, at, exact = _when(params)
+    keep = "time" not in params and "part" not in params  # only a date: the time stays (the final review's I4)
+    try:
+        first, version = reminders.move(
+            caller.person_id, int(params["id"]), day, None if keep else at, None if keep else exact
+        )
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    text = reminders.locale.text("reminder_moved").format(when=reminders.when(first))
+    reminders.tell(f"reminder_done:{params['id']}:moved:{version}", caller.chat_id, text, caller.message_id)
+    return {"status": "moved", "say": "Core told the person: say nothing more about it"}
+
+
 _TEXTS = ("statement", "quote", "about", "value")
 
 
@@ -1082,6 +1211,44 @@ TOOLS = (
         },
         ("statement", "quote"),
         _remember,
+    ),
+    Tool(
+        "remind",
+        "A reminder Core sends: for me, a member or both; date YYYY-MM-DD, time HH:MM or part. repeat {kind: "
+        "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}. Quiet hours: ask to "
+        "move it, or night_ok.",
+        {
+            "text": {"type": "string"},
+            "date": {"type": "string"},
+            "time": {"type": "string"},
+            "part": {"type": "string", "enum": ["morning", "day", "evening"]},
+            "repeat": {"type": "object"},
+            "for": {"type": "string"},
+            "night_ok": {"type": "boolean"},
+            "private": {"type": "boolean"},
+        },
+        ("text", "date"),
+        _remind,
+    ),
+    Tool("reminders", "The person's reminders, with ids.", {}, (), _reminders),
+    Tool(
+        "cancel_reminder",
+        "Cancel a reminder by id.",
+        {"id": {"type": "integer"}},
+        ("id",),
+        _cancel_reminder,
+    ),
+    Tool(
+        "move_reminder",
+        "Move a reminder: date, time or part, as remind.",
+        {
+            "id": {"type": "integer"},
+            "date": {"type": "string"},
+            "time": {"type": "string"},
+            "part": {"type": "string", "enum": ["morning", "day", "evening"]},
+        },
+        ("id", "date"),
+        _move_reminder,
     ),
     Tool(
         "learn_habit",

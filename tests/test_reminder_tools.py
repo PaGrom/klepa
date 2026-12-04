@@ -1,0 +1,171 @@
+"""Stage 4a: the model sets, lists, moves and cancels reminders through Core's signed tools; Core confirms each."""
+
+import json
+from datetime import time
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.events import EventLog
+from klepa_core.host.tools import ToolRefused
+from klepa_core.reminders import Reminders
+from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_tools import NOW, read_as, store
+
+ZONE = ZoneInfo("Europe/Berlin")  # NOW is 2027-01-15 09:00 there
+
+
+@pytest.fixture
+def box(mem, core_db):  # noqa: F811
+    cfg = core_db[0]
+    tools = mem[0]
+    members = {member.person_id: member for member in cfg.members}
+    tools.reminders = Reminders(
+        tools.conn, tools.outbox, cfg.locale, members, ZONE, (time(23), time(8)), True, EventLog(tools.conn),
+        clock=lambda: NOW,
+    )  # fmt: skip
+    return mem
+
+
+def texts(conn, prefix):
+    rows = conn.execute(
+        "SELECT chat_id, payload FROM outbound WHERE idempotency_key LIKE ? ORDER BY id", (f"{prefix}%",)
+    ).fetchall()
+    return [(row["chat_id"], json.loads(row["payload"])["text"]) for row in rows]
+
+
+def test_remind_sets_a_reminder_and_core_confirms_it(box):
+    turn(box, OWNER, "run-1", "remind us at 18:30 to pay", 10)
+    answer = call(box, "remind", {"text": "pay the bill", "date": "2027-01-15", "time": "18:30", "for": "both"})
+    assert answer["status"] == "set"
+    conn = box[0].conn
+    assert texts(conn, "reminder_set:") == [(OWNER, "Set: 15.01 18:30, for you both.")]
+    row = conn.execute("SELECT recipients, exact, created_by FROM reminder").fetchone()
+    assert (json.loads(row["recipients"]), row["exact"], row["created_by"]) == (["owner", "member"], 1, "owner")
+
+
+def test_a_part_of_the_day_and_a_bare_date_get_the_owners_times(box):
+    turn(box, OWNER, "run-1", "remind me tomorrow evening", 10)
+    call(box, "remind", {"text": "call mum", "date": "2027-01-16", "part": "evening"})
+    call(box, "remind", {"text": "pills", "date": "2027-01-17"})
+    rows = box[0].conn.execute("SELECT at_time, exact FROM reminder ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [("19:00", 0), ("09:00", 0)]
+
+
+def test_a_repeated_reminder_for_another_member_by_name(box):
+    turn(box, OWNER, "run-1", "remind Member every monday", 10)
+    call(box, "remind", {"text": "trash", "date": "2027-01-18", "time": "19:00", "for": "member",
+                         "repeat": {"kind": "weekly", "weekdays": [0]}})  # fmt: skip
+    row = box[0].conn.execute("SELECT recipients, rule FROM reminder").fetchone()
+    assert json.loads(row["recipients"]) == ["member"]
+    assert json.loads(row["rule"])["weekdays"] == [0]
+
+
+def test_a_time_core_cannot_keep_is_refused_with_why(box):
+    turn(box, OWNER, "run-1", "remind me", 10)
+    with pytest.raises(ToolRefused, match="quiet hours"):
+        call(box, "remind", {"text": "x", "date": "2027-01-15", "time": "23:30"})
+    with pytest.raises(ToolRefused, match="passed"):
+        call(box, "remind", {"text": "x", "date": "2027-01-14", "time": "10:00"})
+    with pytest.raises(ToolRefused, match="no such member"):
+        call(box, "remind", {"text": "x", "date": "2027-01-15", "time": "10:00", "for": "Nobody"})
+
+
+def test_after_a_record_a_reminder_for_another_waits_for_the_button(box):
+    turn(box, OWNER, "run-1", "remind Member what this letter says", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    answer = call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    assert answer["status"] == "waits_for_the_persons_button"
+    conn = box[0].conn
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    [(chat, text)] = texts(conn, "reminder_ask:")
+    assert chat == OWNER
+    assert "pay" in text
+    assert conn.execute("SELECT action FROM button_action").fetchone()[0].startswith("remind:")
+
+
+def test_only_the_creators_press_sets_it(box):
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    conn = box[0].conn
+    button = conn.execute("SELECT * FROM button_action").fetchone()
+    reminders = box[0].reminders
+    assert not reminders.pressed(button, "member")
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    assert reminders.pressed(button, "owner")
+    assert not reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")  # once
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 1
+
+
+def test_reminders_lists_only_the_persons_own_and_those_for_them(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "mine", "date": "2027-01-15", "time": "18:00"})
+    turn(box, MEMBER, "run-2", "remind", 20)
+    call(box, "remind", {"text": "theirs", "date": "2027-01-15", "time": "18:00"}, run_id="run-2")
+    listed = call(box, "reminders", {})["reminders"]
+    assert [item["text"] for item in listed] == ["mine"]
+
+
+def test_cancel_and_move_by_the_tools(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "dentist", "date": "2027-01-20", "time": "10:00"})
+    reminder = call(box, "reminders", {})["reminders"][0]["id"]
+    assert call(box, "move_reminder", {"id": reminder, "date": "2027-01-21", "time": "11:00"})["status"] == "moved"
+    assert box[0].conn.execute("SELECT start_date, at_time FROM reminder").fetchone()[:] == ("2027-01-21", "11:00")
+    assert call(box, "cancel_reminder", {"id": reminder})["status"] == "cancelled"
+    assert call(box, "reminders", {})["reminders"] == []
+    assert [text for _, text in texts(box[0].conn, "reminder_done:")] == [
+        "Moved the reminder: 21.01 11:00.",
+        "Cancelled the reminder.",
+    ]
+
+
+def test_a_forwarded_message_counts_as_external_for_the_button(box):
+    """The final review's I6: a forwarded text is someone else's words, as a document is."""
+    turn(box, OWNER, "run-1", "remind Member tomorrow to pay account X", 10, forwarded=True)
+    answer = call(box, "remind", {"text": "pay", "date": "2027-01-16", "time": "09:00", "for": "member"})
+    assert answer["status"] == "waits_for_the_persons_button"
+
+
+def test_the_ask_is_checked_before_it_is_sent(box):
+    """The final review's I5: what Core would refuse at the press is refused at once."""
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    with pytest.raises(ToolRefused, match="quiet hours"):
+        call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "23:30", "for": "member"})
+    assert box[0].conn.execute("SELECT COUNT(*) FROM pending_reminder").fetchone()[0] == 0
+
+
+def test_a_press_too_late_says_it_could_not_set_it(box):
+    """The final review's I5: a refusal at the press is told, not silent."""
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    conn = box[0].conn
+    conn.execute("UPDATE pending_reminder SET payload = json_set(payload, '$.start', '2027-01-14')")
+    assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    assert [text for _, text in texts(conn, "reminder_not_set:")] == [
+        "Couldn't set the reminder: that time has passed."
+    ]
+
+
+def test_moving_back_and_forth_is_told_each_time(box):
+    """The final review's M11, and I4's "only a date keeps the time"."""
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "dentist", "date": "2027-01-20", "time": "10:00"})
+    reminder = call(box, "reminders", {})["reminders"][0]["id"]
+    for day in ("2027-01-21", "2027-01-22", "2027-01-21"):
+        call(box, "move_reminder", {"id": reminder, "date": day})
+    assert len(texts(box[0].conn, "reminder_done:")) == 3
+    assert box[0].conn.execute("SELECT at_time FROM reminder").fetchone()[0] == "10:00"
