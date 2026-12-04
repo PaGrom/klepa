@@ -323,7 +323,7 @@ class Reminders:
         if asked is None:
             return Addendum("\n".join(lines))
         key = asked[1]
-        return Addendum("\n".join(lines), key=key, markup=asked[3], placed=lambda: self._button(key, chat_id))
+        return Addendum("\n".join(lines), key=key, markup=asked[3], placed=lambda _: self._button(key, chat_id))
 
     def say_unsaid(self, older_than: float = SAY_WAIT_SECONDS) -> int:
         """Core's lines no answer took within `older_than` seconds go alone."""

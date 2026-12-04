@@ -34,6 +34,7 @@ from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
 from ..reminders import QuietHours, ReminderRefused, Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
+from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
 from .served import clean
 
@@ -150,6 +151,7 @@ class Tool:
         missing = [name for name in self.required if name not in params]
         if missing:
             raise ToolRefused(f"missing parameters: {', '.join(missing)}")
+        params = {name: _yes_or_no(value, self.properties[name]) for name, value in params.items()}
         for name, value in params.items():
             schema = self.properties[name]
             if not _typed(value, schema):
@@ -159,6 +161,14 @@ class Tool:
                     what = "one of " + ", ".join(str(choice) for choice in schema["enum"])
                 raise ToolRefused(f"{name} must be {what}")
         return dict(params)
+
+
+def _yes_or_no(value: Any, schema: Mapping[str, Any]) -> Any:
+    """A yes or no the model wrote as a word is taken as one (the owner's test, 2026-12-04: "true" was refused and the
+    model gave up)."""
+    if schema["type"] == "boolean" and isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    return value
 
 
 def _typed(value: Any, schema: Mapping[str, Any]) -> bool:
@@ -209,6 +219,7 @@ class ToolBox:
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.forgets: Forgets | None = None  # what a turn asks to forget beyond the few, at the person's button
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
+        self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -800,6 +811,16 @@ def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "moved", "when": reminders.moment(first), "say": SAID_DONE}
 
 
+def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.answers is None or caller.message_id is None:
+        raise ToolRefused("no buttons here")
+    try:
+        box.answers.offer(caller.chat_id, caller.message_id, params["answers"])
+    except ValueError as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "offered", "say": "Ask your question in your answer; the buttons go under it"}
+
+
 _TEXTS = ("statement", "quote", "about", "value")
 
 
@@ -1264,6 +1285,14 @@ TOOLS = (
         _remind,
     ),
     Tool("reminders", "The person's reminders, with ids.", {}, (), _reminders),
+    Tool(
+        "offer_answers",
+        "Buttons under your answer when you ask what they can answer in a word or two (Yes, Set it, At 22:00): up "
+        "to 3, short. A press is their message with that text; their own words take the buttons away.",
+        {"answers": {"type": "array", "items": {"type": "string"}}},
+        ("answers",),
+        _offer_answers,
+    ),
     Tool(
         "cancel_reminder",
         "Cancel a reminder by id.",

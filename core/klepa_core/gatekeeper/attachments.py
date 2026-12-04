@@ -28,6 +28,7 @@ from typing import Any
 
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
+from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
 from ..processing.jobs import Jobs
@@ -108,6 +109,7 @@ class Attachments:
         self.wake = asyncio.Event()
         self.forgets: Forgets | None = None  # stage 3a: the person's button to hide what their turn asked
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
+        self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
     # ---- what is being read -----------------------------------------------------------------------------------------
     def pending(self, chat_id: int) -> list[sqlite3.Row]:
@@ -309,7 +311,7 @@ class Attachments:
             )
         return True
 
-    async def press(self, c: Classified) -> None:
+    async def press(self, c: Classified, update_id: int | None = None) -> None:
         """A press of one of Core's buttons in the family bot: one use, its own chat and message, before it expires
         (scenario 45). A cancel button cancels at once; any other press, a draft's sheet's from before 2026-10-27
         too, says the button no longer works."""
@@ -333,6 +335,13 @@ class Attachments:
                 and self.reminders.pressed(row, c.person_id)
             ):
                 answer = None  # stage 4a: the creator set the reminder their turn could not set alone
+            elif (
+                action.startswith(ANSWER)
+                and self.answers is not None
+                and update_id is not None
+                and self.answers.pressed(row, c, update_id)
+            ):
+                answer = None  # a quick answer: the person's message with its text
         try:
             assert c.callback_id is not None
             await self.api.answer_callback_query(c.callback_id, answer)

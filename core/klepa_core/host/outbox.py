@@ -45,7 +45,32 @@ class Addendum:
     text: str
     key: str | None = None
     markup: dict[str, Any] | None = None
-    placed: Callable[[], None] | None = field(default=None, compare=False)  # in the transaction that queues it
+    placed: Callable[[str], None] | None = field(default=None, compare=False)  # given the key, as it is queued
+
+
+def joined(*sources: Callable[[int, int | None], Addendum | None]) -> Callable[[int, int | None], Addendum | None]:
+    """Several of Core's addenda to one answer: their lines and buttons together, under one key (a question of
+    Core's keeps its own, since its press finds the message by it)."""
+
+    def addendum(chat_id: int, reply_to: int | None) -> Addendum | None:
+        parts = [part for part in (source(chat_id, reply_to) for source in sources) if part is not None]
+        if not parts:
+            return None
+        rows = [row for part in parts if part.markup is not None for row in part.markup["inline_keyboard"]]
+        placed = [part.placed for part in parts if part.placed is not None]
+
+        def place(key: str) -> None:
+            for each in placed:
+                each(key)
+
+        return Addendum(
+            "\n".join(part.text for part in parts if part.text),
+            key=next((part.key for part in parts if part.key is not None), None),
+            markup={"inline_keyboard": rows} if rows else None,
+            placed=place if placed else None,
+        )
+
+    return addendum
 
 
 class HostOutbox:
@@ -91,9 +116,10 @@ class HostOutbox:
         key = f"host:{secrets.token_hex(16)}"
         markup = None
         if extra is not None:
-            html = f"{html}\n\n{escape(extra.text, quote=False)}"
-            if extra.markup is not None and extra.key is not None:
-                key, markup = extra.key, extra.markup
+            if extra.text:
+                html = f"{html}\n\n{escape(extra.text, quote=False)}"
+            if extra.markup is not None:  # a press finds the message by its key
+                key, markup = extra.key or key, extra.markup
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": html, "reply_to": reply_to, "accepted_at": self.clock()}
         if markup is not None:
@@ -105,7 +131,7 @@ class HostOutbox:
                 (key, chat_id, json.dumps(payload, ensure_ascii=False), now, now),
             )
             if markup is not None and extra is not None and extra.placed is not None:
-                extra.placed()  # the press finds this message by its key
+                extra.placed(key)
             self.queue.mark_answered(chat_id, prefer=self.turns.active_message(chat_id))
         assert cursor.lastrowid is not None
         if not self.supervisor.may_release():  # the trace of holding (scenario 38)
