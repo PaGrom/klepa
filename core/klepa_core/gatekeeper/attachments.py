@@ -33,6 +33,8 @@ from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
 from ..processing.jobs import Jobs
 from ..reminders import ACTION as REMIND_ACTION
+from ..reminders import DONE as REMINDER_DONE
+from ..reminders import LATER as REMINDER_LATER
 from ..reminders import Reminders
 from ..telegram.client import Ambiguous, BotApi, NotSent, TelegramError
 from .intake import Classified
@@ -330,6 +332,12 @@ class Attachments:
                 and self.reminders.pressed(row, c.person_id)
             ):
                 answer = None  # stage 4a: the creator set the reminder their turn could not set alone
+            elif (
+                action.startswith((REMINDER_DONE, REMINDER_LATER))
+                and self.reminders is not None
+                and self.reminders.marked(row, c.person_id)
+            ):
+                answer = None  # stage 4b: a recipient marked the reminder done, or put it off an hour
             elif (
                 action.startswith(ANSWER)
                 and self.answers is not None

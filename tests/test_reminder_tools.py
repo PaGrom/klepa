@@ -372,3 +372,15 @@ def test_the_author_is_not_told_about_their_own_cancel(box):
     reminder = call(box, "remind", {"text": "trash", "date": "2027-01-20", "time": "19:00", "for": "member"})["id"]
     call(box, "cancel_reminder", {"id": reminder})
     assert texts(box[0].conn, "reminder_") == []
+
+
+def test_a_reminder_without_repeats_when_the_persons_habit_says_so(box):
+    """Stage 4b (the owner, 2026-12-04): repeats are on unless the person's reminding habit says otherwise."""
+    turn(box, OWNER, "run-1", "do not repeat small things", 10)
+    habit = call(box, "learn_habit", {"kind": "reminding", "value": "do not repeat small things",
+                                      "quote": "do not repeat small things"})  # fmt: skip
+    assert habit["status"] == "learned"
+    call(box, "remind", {"text": "tea", "date": "2027-01-15", "time": "18:00", "until_done": False})
+    call(box, "remind", {"text": "pay the fine", "date": "2027-01-15", "time": "19:00"})
+    rows = box[0].conn.execute("SELECT text, until_done FROM reminder ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [("tea", 0), ("pay the fine", 1)]

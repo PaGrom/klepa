@@ -45,6 +45,11 @@ SAY_WAIT_SECONDS = 120.0  # Core's line waits this long for the model's answer t
 CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
 TICK_SECONDS = 1.0
+# stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
+REPEAT_SECONDS = 3600.0
+MAX_REPEATS = 3
+DONE = "reminder_done:"
+LATER = "reminder_later:"
 
 
 class ReminderRefused(Exception):
@@ -57,6 +62,11 @@ class QuietHours(ReminderRefused):
     def __init__(self, moment: datetime) -> None:
         super().__init__("quiet hours")
         self.moment = moment
+
+
+def _message_key(firing: int, n: int, person: str) -> str:
+    """An occurrence's message to a recipient: the first, then each repeat."""
+    return f"reminder:{firing}:{person}" + (f":{n}" if n else "")
 
 
 def _gist(text: str) -> str:
@@ -114,6 +124,7 @@ class Reminders:
         night_ok: bool,
         private: bool,
         run_id: str | None,
+        until_done: bool = True,
     ) -> Created:
         people = list(dict.fromkeys(recipients))
         first = self.prepare(creator, people, text, rule, start, at, exact, night_ok)
@@ -122,8 +133,8 @@ class Reminders:
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
-                "night_ok, state, created_at, fired_until, next_due, run_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
+                "night_ok, state, created_at, fired_until, next_due, run_id, until_done) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
                 (
                     space,
                     creator,
@@ -138,6 +149,7 @@ class Reminders:
                     now.timestamp(),
                     first.timestamp(),
                     run_id,
+                    int(until_done),
                 ),
             )
         reminder = int(cursor.lastrowid or 0)
@@ -443,6 +455,7 @@ class Reminders:
                 night_ok=payload["night_ok"],
                 private=payload["private"],
                 run_id=payload.get("run_id"),
+                until_done=bool(payload.get("until_done", True)),
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
@@ -518,16 +531,173 @@ class Reminders:
             )
             fired = firing.rowcount == 1
             if fired and state == "sent":
+                fired_id = int(firing.lastrowid or 0)
+                self._end_repeats(int(row["id"]), fired_id)
                 for person in json.loads(row["recipients"]):
-                    member = self.members.get(person)
-                    if member is None:
-                        continue
-                    text = self._text(row, person, late, len(due) - 1)
-                    self.outbox.enqueue_text(f"reminder:{firing.lastrowid}:{person}", member.telegram_id, text)
+                    if person in self.members:
+                        self._send(fired_id, 0, person, self._text(row, person, late, len(due) - 1), row["until_done"])
+                if row["until_done"]:
+                    self.conn.execute(
+                        "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",
+                        (now.timestamp() + REPEAT_SECONDS, fired_id),
+                    )
             self._advance(int(row["id"]), now, following)
         if fired and state == "missed":
             self.events.log("reminder_missed", {"reminder": int(row["id"]), "late_hours": int(late // 3600)})
         return int(fired and state == "sent")
+
+    # ---- until done (stage 4b, part 1) ------------------------------------------------------------------------------
+    def repeat_due(self) -> int:
+        """Occurrences nobody marked done come again, an hour on, at most three times, never in quiet hours; how many
+        came again."""
+        now = self._now()
+        rows = self.conn.execute(
+            "SELECT f.id AS firing, f.repeats, f.version AS fired, r.* FROM reminder_firing f "
+            "JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE f.next_repeat_at IS NOT NULL AND f.next_repeat_at <= ? AND f.done_at IS NULL",
+            (now.timestamp(),),
+        ).fetchall()
+        repeated = 0
+        for row in rows:
+            firing = int(row["firing"])
+            stale = row["state"] == "cancelled" or row["fired"] != row["version"]
+            if stale or (row["next_due"] is not None and float(row["next_due"]) <= now.timestamp()):
+                # cancelled or moved since, or its next occurrence is due: this one is over
+                self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (firing,))
+                continue
+            if in_quiet_hours(now, self.quiet, self.zone):
+                self.conn.execute(
+                    "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",
+                    (quiet_end(now, self.quiet, self.zone).timestamp(), firing),
+                )
+                continue
+            n = int(row["repeats"]) + 1
+            with transaction(self.conn):
+                for person in json.loads(row["recipients"]):
+                    if person in self.members:
+                        self._mark_message(firing, n - 1, person, None)
+                        self._send(firing, n, person, self._text(row, person, 0, 0), True, later=n < MAX_REPEATS)
+                self.conn.execute(
+                    "UPDATE reminder_firing SET repeats = ?, next_repeat_at = ? WHERE id = ?",
+                    (n, now.timestamp() + REPEAT_SECONDS if n < MAX_REPEATS else None, firing),
+                )
+            repeated += 1
+        return repeated
+
+    def marked(self, button: sqlite3.Row, person: str | None) -> bool:
+        """✅ or ⏰ under a reminder, pressed by one of its recipients in their own chat."""
+        action = str(button["action"])
+        kind = DONE if action.startswith(DONE) else LATER
+        firing = int(action[len(kind) :])
+        row = self.conn.execute(
+            "SELECT f.id, f.repeats, f.done_at, r.recipients FROM reminder_firing f "
+            "JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
+            (firing,),
+        ).fetchone()
+        if row is None or person is None or person not in json.loads(row["recipients"]) or row["done_at"] is not None:
+            return False
+        now = self.clock()
+        with transaction(self.conn):
+            spent = self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
+                (str(now), button["outbound_key"]),
+            ).rowcount
+            if not spent:
+                return False
+            if kind == DONE:
+                self.conn.execute(
+                    "UPDATE reminder_firing SET done_by = ?, done_at = ?, next_repeat_at = NULL WHERE id = ?",
+                    (person, now, firing),
+                )
+                self.conn.execute(
+                    "UPDATE button_action SET used_at = ? WHERE used_at IS NULL AND (action = ? OR action = ?)",
+                    (str(now), f"{DONE}{firing}", f"{LATER}{firing}"),
+                )
+                for recipient in json.loads(row["recipients"]):
+                    if recipient in self.members:
+                        self._mark_message(firing, int(row["repeats"]), recipient, ("done", person))
+            else:
+                self.conn.execute(
+                    "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (now + REPEAT_SECONDS, firing)
+                )
+                self._mark_message(firing, int(row["repeats"]), person, ("later", person))
+        self.events.log("reminder_marked", {"firing": firing, "kind": kind.rstrip(":")})
+        return True
+
+    def _send(self, firing: int, n: int, person: str, text: str, buttons: bool, *, later: bool = True) -> None:
+        """One recipient's message of an occurrence, the nth repeat, with its buttons in the same transaction."""
+        key = _message_key(firing, n, person)
+        markup = None
+        actions: list[tuple[str, str]] = []
+        if buttons:
+            actions = [(secrets.token_hex(16), f"{DONE}{firing}")]
+            if later:
+                actions.append((secrets.token_hex(16), f"{LATER}{firing}"))
+            labels = [self.locale.text("reminder_done_button"), self.locale.text("reminder_later_button")]
+            markup = {
+                "inline_keyboard": [[{"text": labels[i], "callback_data": data} for i, (data, _) in enumerate(actions)]]
+            }
+        if not self.outbox.enqueue_text(key, self.members[person].telegram_id, text, reply_markup=markup):
+            return
+        for data, action in actions:
+            self.conn.execute(
+                "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (data, action, self.members[person].telegram_id, key, self.clock() + BUTTON_TTL_SECONDS),
+            )
+
+    def _mark_message(self, firing: int, n: int, person: str, pressed: tuple[str, str] | None) -> None:
+        """The recipient's latest message of the occurrence keeps its buttons in sight, disabled: ✅ marked with who
+        did it, ⏰ marked when pressed, none when a repeat took its place."""
+        key = _message_key(firing, n, person)
+        message_id = self.outbox.message_id(key)
+        if message_id is None:
+            return
+        if (
+            pressed is None
+            and not self.conn.execute(
+                "SELECT 1 FROM button_action WHERE outbound_key = ? AND used_at IS NULL", (key,)
+            ).fetchone()
+        ):
+            return  # pressed already: its mark stays
+        self.conn.execute(
+            "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (str(self.clock()), key)
+        )
+        kinds = [
+            str(row[0]).split(":")[0] + ":"
+            for row in self.conn.execute(
+                "SELECT action FROM button_action WHERE outbound_key = ? ORDER BY rowid", (key,)
+            )
+        ]
+        line = []
+        for kind in kinds:
+            label = self.locale.text("reminder_done_button" if kind == DONE else "reminder_later_button")
+            button: dict[str, Any] = {"text": label, "disabled": {}}
+            if pressed is not None and kind == DONE and pressed[0] == "done":
+                who = pressed[1]
+                mark = label.split(" ", 1)[-1] if who == person else self._name(who)
+                button = {"text": f"✓ {mark}", "disabled": {}, "style": "success"}
+            elif pressed is not None and kind == LATER and pressed[0] == "later":
+                button = {"text": f"✓ {label.split(' ', 1)[-1]}", "disabled": {}, "style": "success"}
+            line.append(button)
+        if line:
+            self.outbox.enqueue_unbutton(
+                f"marked:{key}:{pressed[0] if pressed else 'over'}",
+                self.members[person].telegram_id,
+                message_id,
+                {"inline_keyboard": [line]},
+            )
+
+    def _end_repeats(self, reminder: int, newer: int) -> None:
+        """A new occurrence came: the earlier ones of the reminder come no more, their buttons disabled."""
+        for row in self.conn.execute(
+            "SELECT f.id, f.repeats, r.recipients FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE f.reminder_id = ? AND f.id <> ? AND f.done_at IS NULL AND f.next_repeat_at IS NOT NULL",
+            (reminder, newer),
+        ).fetchall():
+            self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (row["id"],))
+            for person in json.loads(row["recipients"]):
+                if person in self.members:
+                    self._mark_message(int(row["id"]), int(row["repeats"]), person, None)
 
     def _advance(self, reminder: int, now: datetime, following: datetime | None) -> None:
         stamp = None if following is None else following.timestamp()
@@ -561,12 +731,13 @@ class Reminders:
         review's I1)."""
         part = key.split(":")[1]
         row = self.conn.execute(
-            "SELECT f.version AS fired, f.due_at, r.version, r.state FROM reminder_firing f "
+            "SELECT f.version AS fired, f.due_at, f.done_at, r.version, r.state FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
             (int(part) if part.isdigit() else -1,),
         ).fetchone()
         return (
             row is not None
+            and row["done_at"] is None
             and row["state"] in ("active", "done")
             and row["fired"] == row["version"]
             and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
@@ -575,6 +746,7 @@ class Reminders:
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self.fire_due()
+            self.repeat_due()
             self.retry_unknown()
             self.say_unsaid()
             self.wake.clear()

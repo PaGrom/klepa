@@ -42,6 +42,8 @@ TEXT_KEYS = (
     "reminder_for_both",
     "reminder_cancelled_by",
     "reminder_restored_by",
+    "reminder_done_button",
+    "reminder_later_button",
     "interim_listening",
     "interim_reading",
     "interim_listened",

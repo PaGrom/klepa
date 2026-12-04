@@ -550,6 +550,33 @@ SCHEMA_V15 = (
     "DROP TABLE pending_forget",
 )
 
+# stage 4b, part 1: a reminder until done (the owner, 2026-12-04): whether it repeats, and each occurrence's repeats
+# and who marked it done
+SCHEMA_V16 = (
+    "ALTER TABLE reminder ADD COLUMN until_done INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE reminder_firing ADD COLUMN repeats INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE reminder_firing ADD COLUMN next_repeat_at REAL",
+    "ALTER TABLE reminder_firing ADD COLUMN done_by TEXT",
+    "ALTER TABLE reminder_firing ADD COLUMN done_at REAL",
+    "CREATE INDEX reminder_firing_repeat ON reminder_firing(next_repeat_at)",
+    # a habit of how the person likes to be reminded: SQLite changes a CHECK only by building the table anew
+    """CREATE TABLE habit_v16 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('language', 'length', 'format', 'naming', 'tone', 'reminding')),
+        value TEXT NOT NULL,
+        quote TEXT NOT NULL,
+        source_chat_id INTEGER NOT NULL,
+        source_message_id INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'hidden')),
+        superseded_by INTEGER,
+        created_at REAL NOT NULL)""",
+    "INSERT INTO habit_v16 SELECT * FROM habit",
+    "DROP TABLE habit",
+    "ALTER TABLE habit_v16 RENAME TO habit",
+    "CREATE INDEX habit_person ON habit(person_id, status)",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -648,6 +675,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (15)")
         current = 15
+    if current < 16:
+        with transaction(conn):
+            for statement in SCHEMA_V16:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (16)")
+        current = 16
     return current
 
 

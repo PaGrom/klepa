@@ -41,7 +41,7 @@ def at(clock, *args):
 
 
 def make(reminders, text="pay the bill", *, rule=None, start=date(2027, 1, 15), when=time(10), creator="owner",
-         recipients=("owner",), exact=True, night_ok=False):  # fmt: skip
+         recipients=("owner",), exact=True, night_ok=False, until_done=True):  # fmt: skip
     return reminders.create(
         creator=creator,
         recipients=list(recipients),
@@ -53,6 +53,7 @@ def make(reminders, text="pay the bill", *, rule=None, start=date(2027, 1, 15), 
         night_ok=night_ok,
         private=False,
         run_id=None,
+        until_done=until_done,
     )
 
 
