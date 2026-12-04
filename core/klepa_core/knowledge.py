@@ -26,7 +26,7 @@ from .search import fold, plain
 
 QUOTE_MAX = 300
 HABIT_MAX = 120
-HABIT_KINDS = ("language", "length", "format", "naming", "tone")
+HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding")
 ENTITY_TYPES = ("person", "pet", "vehicle", "place", "document", "organization", "other")
 _DIGITS = re.compile(r"\d+")
 _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
