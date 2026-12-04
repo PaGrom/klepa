@@ -1229,13 +1229,16 @@ TOOLS = (
     ),
     Tool(
         "remind",
-        "Core sends it at its time. text: the whole message they read then, never a bare title: warm, in their "
-        "language, with the why and an emoji if it fits. "
+        "Core sends it at its time, with text as it is. "
         "for: me, a member or both; date YYYY-MM-DD; time HH:MM or part. repeat {kind: "
         "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}. Offer one for "
         "appointments and deadlines.",
         {
-            "text": {"type": "string"},
+            "text": {
+                "type": "string",
+                "description": "The whole message they read then, never a bare title: warm, in their language, with "
+                "the why and an emoji if it fits, as 'Time to water the flowers 🌱, they dry out by Friday'",
+            },
             "date": {"type": "string"},
             "time": {"type": "string"},
             "part": {"type": "string", "enum": ["morning", "day", "evening"]},

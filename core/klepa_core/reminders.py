@@ -86,7 +86,8 @@ class Reminders:
         self.wake = asyncio.Event()
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
-        self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None]]] = {}
+        # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
+        self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None, str]]] = {}
 
     # ---- setting --------------------------------------------------------------------------------------------------
     def create(
@@ -245,14 +246,20 @@ class Reminders:
         self.tell(f"reminder_set:{created.id}", chat_id, text, reply_to)
 
     def tell(
-        self, key: str, chat_id: int, text: str, reply_to: int | None, markup: dict[str, Any] | None = None
+        self,
+        key: str,
+        chat_id: int,
+        text: str,
+        reply_to: int | None,
+        markup: dict[str, Any] | None = None,
+        alone: str | None = None,
     ) -> None:
         """Core's line, or its question with a button, joins the model's answer to the same message (`addendum`), or
         goes alone if none comes."""
         if reply_to is None:
-            self._alone(key, chat_id, text, None, markup)
+            self._alone(key, chat_id, alone or text, None, markup)
             return
-        self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), key, text, markup))
+        self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), key, text, markup, alone or text))
 
     def _alone(self, key: str, chat_id: int, text: str, reply_to: int | None, markup: dict[str, Any] | None) -> None:
         with transaction(self.conn):
@@ -275,7 +282,7 @@ class Reminders:
         asked = next((item for item in items if item[3] is not None), None)
         for item in items:
             if item[3] is not None and item is not asked:
-                self._alone(item[1], chat_id, item[2], reply_to, item[3])
+                self._alone(item[1], chat_id, item[4], reply_to, item[3])
         lines = [item[2] for item in items if item[3] is None or item is asked]
         if not lines:
             return None
@@ -290,7 +297,7 @@ class Reminders:
         for (chat_id, reply_to), items in list(self._unsaid.items()):
             due = [item for item in items if self.clock() - item[0] >= older_than]
             for item in due:
-                self._alone(item[1], chat_id, item[2], reply_to, item[3])
+                self._alone(item[1], chat_id, item[4], reply_to, item[3])
                 items.remove(item)
                 said += 1
             if not items:
@@ -305,11 +312,13 @@ class Reminders:
         action_id = secrets.token_hex(16)
         key = ASK_KEY + action_id
         first = datetime.fromisoformat(str(payload["first"]))
-        text = self.locale.text("reminder_night_ask" if night else "reminder_ask").format(
-            text=payload["text"],
-            who=self.who(person, [str(item) for item in payload["recipients"]]),  # type: ignore[attr-defined]
-            when=self.when(first),
-        )
+        values = {
+            "text": payload["text"],
+            "who": self.who(person, [str(item) for item in payload["recipients"]]),  # type: ignore[attr-defined]
+            "when": self.when(first),
+        }
+        alone = self.locale.text("reminder_night_ask" if night else "reminder_ask").format(**values)
+        line = self.locale.text("reminder_night_line" if night else "reminder_ask_line").format(**values)
         button = self.locale.text("reminder_night_button" if night else "reminder_button")
         markup = {"inline_keyboard": [[{"text": button, "callback_data": action_id}]]}
         with transaction(self.conn):
@@ -318,7 +327,9 @@ class Reminders:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (action_id, payload.get("run_id"), person, chat_id, json.dumps(payload), self.clock()),
             )
-        self.tell(key, chat_id, text, reply_to, markup)  # under the model's answer: one message (the owner, 2026-12-04)
+        self.tell(
+            key, chat_id, line, reply_to, markup, alone
+        )  # under the model's answer: one message (the owner, 2026-12-04)
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """The creator's own press sets the reminder that waited; anyone else's does nothing."""

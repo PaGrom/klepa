@@ -228,7 +228,8 @@ def test_cores_question_and_its_button_join_the_models_answer(box):
     assert texts(conn, "reminder_ask:") == []
     extra = box[0].reminders.addendum(OWNER, 10)
     assert extra is not None
-    assert extra.text == "That time is in quiet hours. Set it all the same? tea · for you · 15.01 23:30"
+    # the model's words say why it asks: under them Core's line is short (the owner's re-check, 2026-12-04)
+    assert extra.text == "🌙 tea · for you · 15.01 23:30"
     assert extra.key.startswith("reminder_ask:")
     assert extra.markup == {
         "inline_keyboard": [[{"text": "Allow at night", "callback_data": extra.key.removeprefix("reminder_ask:")}]]
@@ -256,3 +257,13 @@ def test_a_press_under_the_models_answer_takes_the_button_away_and_confirms_in_r
         ("editMessageReplyMarkup", {"message_id": 555}),
         ("sendMessage", {"text": "⏰ 15.01 23:30 · for you", "reply_to": 555}),
     ]
+
+
+def test_the_reminders_text_is_asked_as_the_whole_message_at_the_field_itself():
+    """The owner's re-check (2026-12-04): the model wrote a bare title, with the rule in the tool's
+    description; the rule now sits on the field the model fills."""
+    from klepa_core.host.tools import TOOLS
+
+    [remind] = [tool for tool in TOOLS if tool.name == "remind"]
+    described = remind.spec()["inputSchema"]["properties"]["text"]["description"]
+    assert "never a bare title" in described
