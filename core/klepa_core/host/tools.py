@@ -729,9 +729,12 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                    "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night, "private": private,
                    "run_id": caller.run_id, "first": first.isoformat()}  # fmt: skip
         reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload, night=night)
-        say = "Core asked the person whether to allow the night; they may give another time" if night else (
-            "Core asked the person to press its button"
-        )  # fmt: skip
+        say = (
+            "Not set: Core adds its question with a button under your answer. In a short line say the time is at "
+            "night and they may allow it or give another time; never say it is set"
+            if night
+            else "Not set: Core adds its button under your answer for the person to press; never say it is set"
+        )
         return {"status": "waits_for_the_persons_button", "say": say}
     try:
         created = reminders.create(
@@ -1226,7 +1229,8 @@ TOOLS = (
     ),
     Tool(
         "remind",
-        "Core sends it at its time. text: what they read then, warm, in their language, why, maybe an emoji. "
+        "Core sends it at its time. text: the whole message they read then, never a bare title: warm, in their "
+        "language, with the why and an emoji if it fits. "
         "for: me, a member or both; date YYYY-MM-DD; time HH:MM or part. repeat {kind: "
         "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}. Offer one for "
         "appointments and deadlines.",

@@ -5,7 +5,7 @@ import pytest
 from helpers import MEMBER, OWNER, Clock, host_peers
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.outbox import HELD_ID_BASE, HostOutbox
+from klepa_core.host.outbox import HELD_ID_BASE, Addendum, HostOutbox
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.supervisor import HostTiming
 from klepa_core.host.turns import TurnRegistry
@@ -253,9 +253,43 @@ def test_cores_addendum_joins_the_answer_it_belongs_to(setup):
     message, escaped, so the person gets one message, not two."""
     outbox, queue, journal, conn, _, _ = setup
     issue(queue, journal, 1, OWNER, 10)
-    said = {(OWNER, 10): "⏰ 04.12 08:45 · <for you>"}
+    said = {(OWNER, 10): Addendum("⏰ 04.12 08:45 · <for you>")}
     outbox.addenda = lambda chat, reply_to: said.pop((chat, reply_to), None)
     outbox.accept(OWNER, "<b>Done</b>", 10)
     outbox.accept(OWNER, "more", 10)
     texts = [json.loads(row["payload"])["text"] for row in conn.execute("SELECT payload FROM outbound ORDER BY id")]
     assert texts == ["<b>Done</b>\n\n⏰ 04.12 08:45 · &lt;for you&gt;", "more"]
+
+
+def test_cores_question_joins_the_answer_with_its_button_and_its_key(setup):
+    """A press finds the message by Core's key for its question, so the joined message takes that key."""
+    outbox, queue, journal, conn, _, _ = setup
+    issue(queue, journal, 1, OWNER, 10)
+    markup = {"inline_keyboard": [[{"text": "Allow at night", "callback_data": "abc"}]]}
+    placed = []
+    said = {
+        (OWNER, 10): Addendum(
+            "Set it at night?",
+            key="reminder_ask:abc",
+            markup=markup,
+            placed=lambda: placed.append(conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0]),
+        )
+    }
+    outbox.addenda = lambda chat, reply_to: said.pop((chat, reply_to), None)
+    outbox.accept(OWNER, "Sure.", 10)
+    assert placed == [1]  # after the message is queued
+    row = conn.execute("SELECT idempotency_key, origin, payload FROM outbound").fetchone()
+    payload = json.loads(row["payload"])
+    assert (row["idempotency_key"], row["origin"]) == ("reminder_ask:abc", "host")
+    assert (payload["text"], payload["reply_markup"]) == ("Sure.\n\nSet it at night?", markup)
+
+
+async def test_the_joined_question_leaves_with_its_button(setup, fake_tg):
+    outbox, queue, journal, _, _, _ = setup
+    issue(queue, journal, 1, OWNER, 10)
+    markup = {"inline_keyboard": [[{"text": "Allow at night", "callback_data": "abc"}]]}
+    said = {(OWNER, 10): Addendum("Set it at night?", key="reminder_ask:abc", markup=markup)}
+    outbox.addenda = lambda chat, reply_to: said.pop((chat, reply_to), None)
+    outbox.accept(OWNER, "Sure.", 10)
+    await outbox.release_due()
+    assert fake_tg.sent[0]["params"]["reply_markup"] == markup

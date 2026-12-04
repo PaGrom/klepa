@@ -16,6 +16,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from html import escape
 from typing import Any
 
@@ -34,6 +35,17 @@ HELD_ID_BASE = 2**41  # message ids Core gives the host; Telegram's own are far 
 MAX_WAITING_PER_CHAT = 50  # more unsent messages in one chat than any answer needs
 _FINAL = "{}"  # a finished send keeps no text; one that answered a message keeps that message's Telegram id only
 _WAITING = ("PENDING", "SENDING", "RETRY_WAIT")
+
+
+@dataclass(frozen=True)
+class Addendum:
+    """What Core has to say under the model's answer to a message (stage 4a): its text and, for Core's question, the
+    button and the key its press finds the message by."""
+
+    text: str
+    key: str | None = None
+    markup: dict[str, Any] | None = None
+    placed: Callable[[], None] | None = field(default=None, compare=False)  # in the transaction that queues it
 
 
 class HostOutbox:
@@ -64,7 +76,7 @@ class HostOutbox:
         self.timing = timing or HostTiming()
         self.alerts = alerts
         self._wake = asyncio.Event()
-        self.addenda: Callable[[int, int | None], str | None] | None = None  # stage 4a: Core's line to an answer
+        self.addenda: Callable[[int, int | None], Addendum | None] | None = None  # stage 4a: Core's line to an answer
         # Sends left SENDING by a crash became UNKNOWN in Outbox.recover; none of them keeps its text.
         for row in conn.execute(
             "SELECT id, payload FROM outbound WHERE origin='host' AND state IN ('CONFIRMED','FAILED','UNKNOWN') "
@@ -76,16 +88,24 @@ class HostOutbox:
         """Take the host's message into the durable queue and answer with Core's message id for it. What Core has to
         say under the answer to this message (a reminder set: stage 4a) joins it, escaped."""
         extra = self.addenda(chat_id, reply_to) if self.addenda is not None and reply_to is not None else None
-        if extra:
-            html = f"{html}\n\n{escape(extra, quote=False)}"
+        key = f"host:{secrets.token_hex(16)}"
+        markup = None
+        if extra is not None:
+            html = f"{html}\n\n{escape(extra.text, quote=False)}"
+            if extra.markup is not None and extra.key is not None:
+                key, markup = extra.key, extra.markup
         now = utc_now_iso()
-        payload = {"text": html, "reply_to": reply_to, "accepted_at": self.clock()}
+        payload: dict[str, Any] = {"text": html, "reply_to": reply_to, "accepted_at": self.clock()}
+        if markup is not None:
+            payload["reply_markup"] = markup
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, created_at, "
                 "updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, ?, 'PENDING', ?, ?)",
-                (f"host:{secrets.token_hex(16)}", chat_id, json.dumps(payload, ensure_ascii=False), now, now),
+                (key, chat_id, json.dumps(payload, ensure_ascii=False), now, now),
             )
+            if markup is not None and extra is not None and extra.placed is not None:
+                extra.placed()  # the press finds this message by its key
             self.queue.mark_answered(chat_id, prefer=self.turns.active_message(chat_id))
         assert cursor.lastrowid is not None
         if not self.supervisor.may_release():  # the trace of holding (scenario 38)
@@ -198,7 +218,11 @@ class HostOutbox:
         attempts = int(row["attempts"]) + 1
         try:
             result = await self.api.send_message(
-                int(row["chat_id"]), payload["text"], self._telegram_id(payload.get("reply_to")), parse_mode="HTML"
+                int(row["chat_id"]),
+                payload["text"],
+                self._telegram_id(payload.get("reply_to")),
+                payload.get("reply_markup"),
+                parse_mode="HTML",
             )
         except (NotSent, Unauthorized) as exc:
             if attempts >= MAX_ATTEMPTS:
