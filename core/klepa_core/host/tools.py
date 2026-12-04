@@ -671,6 +671,11 @@ ASK_NIGHT = (
     "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
     "all the same or at another time; if they say yes, call again with night: true"
 )
+SAME_SET = (
+    "Not set: the same is already set, at `when`. Asked again, it is most likely a change of time: ask whether to "
+    "move it (move_reminder); a second one only if they say so, then call again with again: true"
+)
+SAME_AT_NIGHT = " The new time is in their quiet hours: ask that in the same question; on their yes, night: true"
 NIGHT_UNASKED = (
     "the night needs the person's own yes: ask the person first, and call again with night after they answer"
 )
@@ -733,15 +738,25 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(str(exc)) from None
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
-    night_ok = False
+    night_ok, quiet = False, False
     try:  # every check the press would make, made now (the final review's I5)
         first = reminders.prepare(caller.person_id, recipients, text, rule, day, at, exact, False)
-    except QuietHours as quiet:
-        first, night_ok = quiet.moment, _night(reminders, caller, quiet.moment, bool(params.get("night", False)))
-        if not night_ok:
-            return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(first), "say": ASK_NIGHT}
+    except QuietHours as exc:
+        first, quiet = exc.moment, True
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    same = None if params.get("again") else reminders.same(caller.person_id, recipients, text)
+    if same is not None:
+        answer = {"status": "not_set", "reason": "already set", "id": same[0], "when": reminders.moment(same[1]),
+                  "say": SAME_SET}  # fmt: skip
+        if quiet:  # one question for both: the person's yes to it allows the night (the owner's test, 2026-12-04)
+            reminders.night_question(caller.person_id, caller.chat_id, first, caller.message_id)
+            answer |= {"quiet_hours": True, "say": SAME_SET + SAME_AT_NIGHT}
+        return answer
+    if quiet:
+        night_ok = _night(reminders, caller, first, bool(params.get("night", False)))
+        if not night_ok:
+            return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(first), "say": ASK_NIGHT}
     if any(person != caller.person_id for person in recipients) and _saw_a_record(box, caller):
         payload = {"recipients": recipients, "text": text, "rule": rule.to_json(), "start": day.isoformat(),
                    "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night_ok, "private": private,
@@ -1280,6 +1295,7 @@ TOOLS = (
             "for": {"type": "string"},
             "private": {"type": "boolean"},
             "night": {"type": "boolean"},
+            "again": {"type": "boolean"},
         },
         ("text", "date"),
         _remind,

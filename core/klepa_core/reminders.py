@@ -59,6 +59,11 @@ class QuietHours(ReminderRefused):
         self.moment = moment
 
 
+def _gist(text: str) -> str:
+    """What a reminder is of, its case, spaces, punctuation and emoji aside."""
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
 @dataclass(frozen=True)
 class Created:
     id: int
@@ -165,6 +170,17 @@ class Reminders:
         if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
             raise QuietHours(first)
         return first
+
+    def same(self, person: str, recipients: Sequence[str], text: str) -> tuple[int, datetime] | None:
+        """An active reminder of the same thing for the same people, and its next moment: asked again, it is most
+        likely a change of time (the owner's test, 2026-12-04: "why twice?")."""
+        wanted, people = _gist(text), set(recipients)
+        for row in self._visible(person):
+            if row["next_due"] is None or _gist(row["text"]) != wanted:
+                continue
+            if set(json.loads(row["recipients"])) == people:
+                return int(row["id"]), self._local(float(row["next_due"]))
+        return None
 
     def of(self, person: str) -> list[dict[str, object]]:
         """The person's active reminders: theirs, and those set for them."""

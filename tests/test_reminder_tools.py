@@ -198,6 +198,49 @@ def test_moving_to_a_date_alone_keeps_the_time(box):
     assert box[0].conn.execute("SELECT at_time FROM reminder").fetchone()[0] == "10:00"
 
 
+def test_the_same_thing_asked_again_is_offered_as_a_move(box):
+    """The owner's test (2026-12-04): the flowers were set for 9:00, the same was asked for later, and the model set a
+    second one ("why twice?"). The same thing for the same people is not set again: the model offers to move it."""
+    turn(box, OWNER, "run-1", "remind me tomorrow at 9 to water the flowers", 10)
+    first = call(box, "remind", {"text": "water the flowers 🌱", "date": "2027-01-16", "time": "09:00"})
+    turn(box, OWNER, "run-2", "remind me tomorrow at 20:00 to water the flowers", 11)
+    asked = {"text": "Water the flowers", "date": "2027-01-16", "time": "20:00"}
+    answer = call(box, "remind", asked, run_id="run-2")
+    assert (answer["status"], answer["reason"], answer["id"]) == ("not_set", "already set", first["id"])
+    assert answer["when"]["time"] == "09:00"
+    assert "move_reminder" in answer["say"]
+    assert "quiet_hours" not in answer
+    conn = box[0].conn
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 1
+    assert call(box, "remind", asked | {"again": True}, run_id="run-2")["status"] == "set"  # both, in their words
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 2
+
+
+def test_the_same_thing_for_someone_else_or_after_a_cancel_is_new(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    first = call(box, "remind", {"text": "pills", "date": "2027-01-16", "time": "09:00"})
+    assert (
+        call(box, "remind", {"text": "pills", "date": "2027-01-16", "time": "10:00", "for": "member"})["status"]
+        == "set"
+    )
+    call(box, "cancel_reminder", {"id": first["id"]})
+    assert call(box, "remind", {"text": "pills", "date": "2027-01-16", "time": "11:00"})["status"] == "set"
+
+
+def test_the_same_thing_moved_into_the_night_is_asked_in_one_question(box):
+    """Moving to a time in quiet hours is asked together with the move: one answer of the person's allows both."""
+    turn(box, OWNER, "run-1", "remind me tomorrow at 9", 10)
+    first = call(box, "remind", {"text": "water the flowers", "date": "2027-01-16", "time": "09:00"})
+    turn(box, OWNER, "run-2", "remind me tomorrow at 23:30", 11)
+    answer = call(box, "remind", {"text": "water the flowers", "date": "2027-01-16", "time": "23:30"}, run_id="run-2")
+    assert (answer["reason"], answer["quiet_hours"]) == ("already set", True)
+    turn(box, OWNER, "run-3", "yes, move it", 12)
+    moved = call(box, "move_reminder", {"id": first["id"], "date": "2027-01-16", "time": "23:30", "night": True},
+                 run_id="run-3")  # fmt: skip
+    assert moved["status"] == "moved"
+    assert tuple(box[0].conn.execute("SELECT at_time, night_ok FROM reminder").fetchone()) == ("23:30", 1)
+
+
 def test_a_time_in_quiet_hours_is_asked_in_words_and_not_set(box):
     """The owner's re-check (2026-12-04): no button to explain; the model asks in its own words, as the old Klepa
     did, and nothing is set or sent."""
