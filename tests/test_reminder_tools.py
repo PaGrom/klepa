@@ -8,6 +8,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.events import EventLog
+from klepa_core.host.outbox import Addendum
 from klepa_core.host.tools import ToolRefused
 from klepa_core.reminders import Reminders
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
@@ -88,6 +89,7 @@ def test_after_a_record_a_reminder_for_another_waits_for_the_button(box):
     assert answer["status"] == "waits_for_the_persons_button"
     conn = box[0].conn
     assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    box[0].reminders.say_unsaid(older_than=0)
     [(chat, text)] = texts(conn, "reminder_ask:")
     assert chat == OWNER
     assert "pay" in text
@@ -100,6 +102,7 @@ def test_only_the_creators_press_sets_it(box):
     read_as(box[0].conn, "ev-letter", "Pay by Friday.")
     call(box, "get", {"id": "ev-letter"})
     call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    box[0].reminders.say_unsaid(older_than=0)  # no answer came: the question went alone
     conn = box[0].conn
     button = conn.execute("SELECT * FROM button_action").fetchone()
     reminders = box[0].reminders
@@ -159,6 +162,7 @@ def test_a_press_too_late_says_it_could_not_set_it(box):
     read_as(box[0].conn, "ev-letter", "Pay by Friday.")
     call(box, "get", {"id": "ev-letter"})
     call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    box[0].reminders.say_unsaid(older_than=0)
     conn = box[0].conn
     conn.execute("UPDATE pending_reminder SET payload = json_set(payload, '$.start', '2027-01-14')")
     assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
@@ -188,6 +192,7 @@ def test_a_time_in_quiet_hours_gets_cores_question_with_a_button(box):
     assert answer["status"] == "waits_for_the_persons_button"
     conn = box[0].conn
     assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    box[0].reminders.say_unsaid(older_than=0)
     [(chat, text)] = texts(conn, "reminder_ask:")
     assert (chat, text) == (OWNER, "That time is in quiet hours. Set it all the same? tea · for you · 15.01 23:30")
     assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
@@ -205,8 +210,49 @@ def test_core_adds_its_confirmation_to_the_models_answer_or_says_it_alone(box):
     call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:30"})
     reminders = box[0].reminders
     assert texts(box[0].conn, "reminder_set:") == []
-    assert reminders.addendum(OWNER, 10) == "⏰ 15.01 18:30 · for you"
+    assert reminders.addendum(OWNER, 10) == Addendum("⏰ 15.01 18:30 · for you")
     assert reminders.addendum(OWNER, 10) is None
     call(box, "remind", {"text": "call", "date": "2027-01-15", "time": "19:00"})
     reminders.say_unsaid(older_than=0)  # no answer came: Core says it alone
     assert texts(box[0].conn, "reminder_set:") == [(OWNER, "⏰ 15.01 19:00 · for you")]
+
+
+def test_cores_question_and_its_button_join_the_models_answer(box):
+    """The owner's test (2026-12-04): the question about the night came as a message of its own, and the model's answer
+    under it said the reminder was set. Now the question and its button go under the model's answer, in one message,
+    and the model hears it is not set."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    answer = call(box, "remind", {"text": "tea", "date": "2027-01-15", "time": "23:30"})
+    assert "never say it is set" in answer["say"]
+    conn = box[0].conn
+    assert texts(conn, "reminder_ask:") == []
+    extra = box[0].reminders.addendum(OWNER, 10)
+    assert extra is not None
+    assert extra.text == "That time is in quiet hours. Set it all the same? tea · for you · 15.01 23:30"
+    assert extra.key.startswith("reminder_ask:")
+    assert extra.markup == {
+        "inline_keyboard": [[{"text": "Allow at night", "callback_data": extra.key.removeprefix("reminder_ask:")}]]
+    }
+    assert box[0].reminders.addendum(OWNER, 10) is None
+
+
+def test_a_press_under_the_models_answer_takes_the_button_away_and_confirms_in_reply(box):
+    """The model's words in that message are not Core's to rewrite (and Core keeps no host text): the press takes the
+    button away and Core's footer answers it."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    call(box, "remind", {"text": "tea", "date": "2027-01-15", "time": "23:30"})
+    conn = box[0].conn
+    extra = box[0].reminders.addendum(OWNER, 10)
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, telegram_message_id, "
+        "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, '{}', 'CONFIRMED', 555, 'x', 'x')",
+        (extra.key, OWNER),
+    )
+    extra.placed()  # the host's message is queued: its button is live
+    assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+    rows = conn.execute("SELECT method, payload FROM outbound WHERE origin = 'core' ORDER BY id").fetchall()
+    sent = [(row["method"], json.loads(row["payload"])) for row in rows]
+    assert sent == [
+        ("editMessageReplyMarkup", {"message_id": 555}),
+        ("sendMessage", {"text": "⏰ 15.01 23:30 · for you", "reply_to": 555}),
+    ]
