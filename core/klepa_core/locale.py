@@ -22,6 +22,8 @@ TEXT_KEYS = (
     "no_commands",
     "unsupported",
     "too_large",
+    "too_large_local",
+    "big_file_downloading",
     "failed",
     "hold",
     "held_dropped",

@@ -6,6 +6,7 @@ Error messages never include the request URL, because the URL carries the bot to
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -55,9 +56,12 @@ def upload_seconds(size: int) -> float:
 
 
 class BotApi:
-    def __init__(self, session: aiohttp.ClientSession, api_root: str, token: str) -> None:
+    def __init__(
+        self, session: aiohttp.ClientSession, api_root: str, token: str, *, local_dir: Path | None = None
+    ) -> None:
         self._session = session
         self._base = api_root.rstrip("/")
+        self.local_dir = local_dir  # an own Bot API server's folder (2026-12-05): files are taken from its disk
         self._token = token
 
     async def call(
@@ -101,8 +105,21 @@ class BotApi:
             raise Ambiguous("getUpdates: unexpected result")
         return result
 
-    async def get_file(self, file_id: str) -> dict[str, Any]:
-        return await self._call_for_object("getFile", {"file_id": file_id}, timeout=30)
+    async def get_file(self, file_id: str, *, timeout: float = 30) -> dict[str, Any]:
+        """On an own Bot API server (--local), getFile returns once the whole file is on its disk: minutes for 2 GB."""
+        return await self._call_for_object("getFile", {"file_id": file_id}, timeout=timeout)
+
+    def local_file(self, file_path: str) -> Path:
+        """The file an own Bot API server put on its disk: a regular file inside its folder, nothing else."""
+        if self.local_dir is None:
+            raise DownloadFailed("not on an own Bot API server")
+        try:
+            path = Path(file_path).resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise DownloadFailed("the server's file is missing") from None
+        if not path.is_relative_to(self.local_dir.resolve()) or not path.is_file():
+            raise DownloadFailed("the server's file is outside its folder")
+        return path
 
     async def download(self, file_path: str, max_bytes: int, *, read_timeout: float = 60.0) -> bytes:
         """A silent connection fails after `read_timeout`, so one stalled download cannot hold intake for long."""

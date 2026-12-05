@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import db
+from . import botapi, db
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .config import Config, ConfigError, bot_id, read_service_token, read_token
@@ -578,7 +578,8 @@ async def run_service(
             store.retry_failed_copies()
             stop = stop or asyncio.Event()
             async with aiohttp.ClientSession() as session:
-                api = BotApi(session, cfg.api_root, token)
+                root, local_dir = botapi.family_root(cfg, conn)  # an own Bot API server, when in use (#137)
+                api = BotApi(session, root, token, local_dir=local_dir)
                 outbox = Outbox(conn, api, events)
                 outbox.recover()
                 service_outbox: Outbox | None = None

@@ -6,11 +6,13 @@ import asyncio
 import copy
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
 MAX_BOT_FILE = 20 * 1024 * 1024
+LOCAL_MAX_FILE = 2000 * 1024 * 1024
 
 
 class FakeTelegram:
@@ -28,6 +30,8 @@ class FakeTelegram:
         self.sent: list[dict[str, Any]] = []
         self.edited: list[dict[str, Any]] = []
         self.documents: list[dict[str, Any]] = []
+        # an own Bot API server in --local mode (2026-12-05): getFile puts the file in this folder and gives its path
+        self.local_dir: Path | None = None
         self.by_id: list[dict[str, Any]] = []  # files Core sent by Telegram's id for them, without an upload
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
@@ -253,6 +257,16 @@ class FakeTelegram:
             return web.json_response(
                 {"ok": False, "error_code": 400, "description": "Bad Request: invalid file_id"}, status=400
             )
+        if self.local_dir is not None:
+            if entry["size"] > LOCAL_MAX_FILE:
+                return web.json_response(
+                    {"ok": False, "error_code": 400, "description": "Bad Request: file is too big"}, status=400
+                )
+            local = self.local_dir / self.token / entry["path"]
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(entry["data"])
+            return {"file_id": params["file_id"], "file_unique_id": "U" + params["file_id"],
+                    "file_size": entry["size"], "file_path": str(local)}  # fmt: skip
         if entry["size"] > MAX_BOT_FILE:
             return web.json_response(
                 {"ok": False, "error_code": 400, "description": "Bad Request: file is too big"}, status=400

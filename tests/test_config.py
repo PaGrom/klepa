@@ -278,3 +278,20 @@ def test_reminders_config_defaults_and_values(make_config):
     assert (cfg.quiet_hours, cfg.reminders_for_others) == ((time(22, 30), time(7)), False)
     with pytest.raises(ConfigError, match=r"reminders\.quiet_hours"):
         make_config(text=BASE_CONFIG + '\n[reminders]\nquiet_hours = "late"\n')
+
+
+@pytest.mark.parametrize(
+    ("line", "error"),
+    [('bot_api = "nearby"', "bot_api must be"), ("bot_api_port = 80", "bot_api_port must be"),
+     ('bot_api_port = "8081"', "bot_api_port must be")],
+)  # fmt: skip
+def test_the_own_bot_api_settings_are_checked(make_config, line, error):
+    from helpers import BASE_CONFIG
+
+    with pytest.raises(ConfigError, match=error):
+        make_config(text=BASE_CONFIG.replace('api_root = "{api_root}"', f'api_root = "{{api_root}}"\n{line}'))
+
+
+def test_the_own_bot_api_is_off_by_default(make_config):
+    cfg = make_config()
+    assert (cfg.bot_api, cfg.bot_api_port) == ("cloud", 8081)
