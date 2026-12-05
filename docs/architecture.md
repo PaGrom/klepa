@@ -1101,10 +1101,14 @@ flowchart LR
 **How the suite runs** (#71):
 - **In parallel.** `uv run pytest` runs on every core (pytest-xdist, `-n auto` in `pyproject.toml`). No test shares a port, a folder or a launchd label with another: each fake server takes a free port, each test has its own `tmp_path`, and `launchctl` and `tmutil` are faked (`tests/conftest.py`). One test at a time: `-n 0`.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
-- **The live suites run alone.** `tests/test_gateway_live.py` loads launchd agents and `tests/test_readers_real.py` runs the real readers, so with `KLEPA_TEST_RUNTIME` or `KLEPA_TEST_PROCESSORS` set the run refuses anything but `-n 0` (`tests/test_suite_rules.py`).
+- **The live suites:**
+  - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
+  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite then takes about ten minutes instead of 25. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
+  - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, five tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, and that Core restarts under a running gateway.
-  - The whole gateway suite takes some 25 minutes, nearly all of it spent starting a real gateway for each test. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - The whole gateway suite takes some 25 minutes on one worker, nearly all of it spent starting a real gateway for each test, or about ten on four (`-n 4`). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -1118,7 +1122,7 @@ flowchart LR
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 0, ~25 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~10 min"]
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:
@@ -1176,7 +1180,7 @@ flowchart LR
   - `tests/test_acceptance_stage2c1.py`: S48 and the forum's example #77177 (3) (an album, its PDF after the model's answer, the order fixed in words after a restart, version 2 of the originals in that order, search citing the latest version and its page, both in the documents folder), the model ordering an album by what its pages show, leaving out a second photo of one page and adding the missing page sent later as version 2, an album of a trip getting an answer and no PDF, two people with a page whose words ask to send the document to the other staying data, S37 (a cancelled album whose page hung makes no draft, the next one does).
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
-- **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0`, and each loads a launchd agent of its own:
+- **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;
   - an album of three photos shows Core's reading mark at the hand-off and ends saying all three were read;

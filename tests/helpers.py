@@ -245,10 +245,22 @@ def job_of(conn, record_id, kind, state="queued", *pages, note=None):
 LIVE_SUITES = ("KLEPA_TEST_RUNTIME", "KLEPA_TEST_PROCESSORS")
 
 
+LIVE_WORKERS = 4  # the gateway suite on up to four workers (the owner, 2026-12-05); more would starve the gateways
+
+
 def live_suite_refusal(environ, numprocesses) -> str | None:
-    """Why this run may not go on, or None (#71). The live suites load launchd agents and real readers, so they run
-    alone, one test at a time: `-n 0`."""
+    """Why this run may not go on, or None (#71). The readers suite runs the real readers and runs alone (`-n 0`). The
+    gateway suite loads launchd agents, each with a label, ports and folders of its own: up to four at a time."""
     live = [name for name in LIVE_SUITES if environ.get(name)]
-    if live and numprocesses not in (None, 0):
-        return f"{', '.join(live)} runs the live suite, which runs alone: add -n 0"
-    return None
+    if not live or numprocesses in (None, 0):
+        return None
+    if live == ["KLEPA_TEST_RUNTIME"] and isinstance(numprocesses, int) and numprocesses <= LIVE_WORKERS:
+        return None
+    if live == ["KLEPA_TEST_RUNTIME"]:
+        return f"the gateway's live suite runs on {LIVE_WORKERS} workers at most: add -n {LIVE_WORKERS} (or -n 0)"
+    return f"{', '.join(live)} runs the live suite, which runs alone: add -n 0"
+
+
+def agents_left_behind(launchctl_list: str) -> list[str]:
+    """The live tests' gateway agents still loaded, from `launchctl list`."""
+    return [line.split("\t")[-1] for line in launchctl_list.splitlines() if "\tklepa.gateway.test-" in line]

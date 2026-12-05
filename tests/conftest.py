@@ -127,3 +127,19 @@ def pytest_configure(config):
     refusal = live_suite_refusal(os.environ, getattr(config.option, "numprocesses", None))
     if refusal:
         raise pytest.UsageError(refusal)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """After a live gateway run, once every worker is done: no test's gateway agent may stay loaded."""
+    import os
+    import subprocess
+
+    from helpers import agents_left_behind
+
+    if hasattr(session.config, "workerinput") or not os.environ.get("KLEPA_TEST_RUNTIME"):
+        return
+    listed = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False).stdout
+    left = agents_left_behind(listed)
+    if left:
+        session.config.get_terminal_writer().line(f"live tests left these agents loaded: {', '.join(left)}", red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

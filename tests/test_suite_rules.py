@@ -4,13 +4,30 @@ from helpers import live_suite_refusal
 
 
 def test_the_live_suites_refuse_to_run_in_parallel():
+    """The readers suite runs alone. The gateway suite may run on up to four workers (the owner, 2026-12-05: about nine
+    minutes instead of 25); every test has its own launchd label, ports and folders. More would starve the gateways."""
     live = {"KLEPA_TEST_RUNTIME": "/runtime"}
     assert live_suite_refusal(live, "auto")
+    assert live_suite_refusal(live, 5)
+    assert live_suite_refusal(live, 4) is None
+    assert live_suite_refusal(live, 2) is None
     assert live_suite_refusal({"KLEPA_TEST_PROCESSORS": "/model.bin"}, 4)
+    assert live_suite_refusal({**live, "KLEPA_TEST_PROCESSORS": "/model.bin"}, 2)
     assert live_suite_refusal(live, 0) is None
     assert live_suite_refusal(live, None) is None
     assert live_suite_refusal({}, "auto") is None
     assert live_suite_refusal({"KLEPA_TEST_RUNTIME": ""}, "auto") is None
+
+
+def test_agents_a_live_run_left_behind_fail_the_run():
+    """The check that no test's gateway agent stays loaded runs once every worker is done, not as a test that would
+    see its neighbours' agents."""
+    from helpers import agents_left_behind
+
+    assert agents_left_behind("123\t0\tklepa.gateway.test-ab12cd34\n-\t0\tklepa.core\n") == [
+        "klepa.gateway.test-ab12cd34"
+    ]
+    assert agents_left_behind("-\t0\tklepa.core\n-\t0\tklepa.gateway\n") == []
 
 
 def test_the_live_smoke_set_is_the_gateways_basics():
