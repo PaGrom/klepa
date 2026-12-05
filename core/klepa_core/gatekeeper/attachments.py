@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..db import transaction
+from ..deadlines import ACTION as DEADLINE_ACTION
+from ..deadlines import FACT_ACTION, Deadlines
 from ..events import EventLog, utc_now_iso
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
@@ -108,6 +110,7 @@ class Attachments:
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
+        self.deadlines: Deadlines | None = None  # stage 4b part 2: offers of the archive's deadlines, and questions
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
     # ---- what is being read -----------------------------------------------------------------------------------------
@@ -338,6 +341,18 @@ class Attachments:
                 and self.reminders.marked(row, c.person_id)
             ):
                 answer = None  # stage 4b: a recipient marked the reminder done, or put it off an hour
+            elif (
+                action.startswith(DEADLINE_ACTION)
+                and self.deadlines is not None
+                and self.deadlines.pressed(row, c.person_id)
+            ):
+                answer = None  # stage 4b part 2: an offer of a deadline's reminder answered
+            elif (
+                action.startswith(FACT_ACTION)
+                and self.deadlines is not None
+                and self.deadlines.changed_pressed(row, c.person_id)
+            ):
+                answer = None  # stage 4b part 2: move or keep a reminder whose deadline changed
             elif (
                 action.startswith(ANSWER)
                 and self.answers is not None

@@ -661,7 +661,7 @@ async def run_service(
                     if attachments is not None:
                         attachments.answers = answers
                 if attachments is not None:
-                    attachments.reminders = reminders
+                    attachments.reminders, attachments.deadlines = reminders, deadlines
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),

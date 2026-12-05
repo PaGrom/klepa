@@ -361,3 +361,163 @@ def test_the_digest_text_is_cleaned(dl):
     assert "⟦" not in text
     assert "⟧" not in text
     assert RUNTIME_CARRIER[0] not in text
+
+
+# ---- offers sent and pressed --------------------------------------------------------------------------------------
+from test_until_done import delivered, edits  # noqa: E402
+
+
+def sends(conn, prefix="deadline"):
+    rows = conn.execute(
+        "SELECT idempotency_key, chat_id, payload FROM outbound "
+        "WHERE idempotency_key LIKE ? AND method = 'sendMessage' ORDER BY id",
+        (prefix + "%",),
+    ).fetchall()
+    out = []
+    for row in rows:
+        payload = json.loads(row["payload"])
+        buttons = [b["text"] for line in payload.get("reply_markup", {}).get("inline_keyboard", []) for b in line]
+        out.append((row["idempotency_key"], row["chat_id"], payload["text"], buttons))
+    return out
+
+
+def offered(dl, space="shared", keys=("soon",)):
+    """A digest that offered each of `keys` and ended."""
+    for n, key in enumerate(keys):
+        fact(dl.conn, key, f"2027-0{n + 2}-01", space=space)
+    found = digest(dl.conn, space, keys)
+    for n, key in enumerate(keys):
+        offer(dl, found, key, line=f"{key} ends on 01.0{n + 2}.")
+    dl.conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
+    return found
+
+
+def press(dl, person, kind, chat):
+
+    row = dl.conn.execute(
+        "SELECT * FROM button_action WHERE action LIKE ? AND chat_id = ?", (f"deadline:{kind}:%", chat)
+    ).fetchone()
+    return dl.pressed(row, person) if row is not None else None
+
+
+def test_offers_go_to_the_spaces_people_after_one_header(dl):
+    from helpers import MEMBER, OWNER
+
+    found = offered(dl, keys=("later", "sooner"))
+    dl.conn.execute("UPDATE fact SET field_value = '2027-01-20' WHERE key = 'sooner'")
+    dl.conn.execute("UPDATE deadline_offer SET deadline = '2027-01-20' WHERE fact_key = 'sooner'")
+    assert dl.send(found) == 6
+    got = sends(dl.conn)
+    header = dl.locale.text("deadline_digest_shared")
+    buttons = [dl.locale.text(f"deadline_{kind}_button") for kind in ("me", "both", "no")]
+    for chat in (OWNER, MEMBER):
+        mine = [item for item in got if item[1] == chat]
+        assert [item[2] for item in mine] == [header, "sooner ends on 01.03.", "later ends on 01.02."]
+        assert mine[0][3] == []
+        assert mine[1][3] == mine[2][3] == buttons
+    assert dl.send(found) == 0
+    assert len(sends(dl.conn)) == 6
+
+
+def test_a_personal_offer_goes_to_its_owner_with_two_buttons(dl):
+    from helpers import OWNER
+
+    found = offered(dl, space="personal:owner")
+    dl.send(found)
+    got = sends(dl.conn)
+    assert [item[1] for item in got] == [OWNER, OWNER]
+    assert got[0][2] == dl.locale.text("deadline_digest_personal")
+    assert got[1][3] == [dl.locale.text("deadline_me_button"), dl.locale.text("deadline_no_button")]
+
+
+def test_a_digest_that_offered_nothing_sends_nothing(dl):
+    found = digest(dl.conn, candidates=["x"], state="done")
+    assert dl.send(found) == 0
+    assert sends(dl.conn) == []
+
+
+def test_remind_me_sets_a_bound_reminder_for_the_presser(dl):
+    from helpers import OWNER
+
+    found = offered(dl)
+    dl.send(found)
+    key = "deadline_offer:1:owner"
+    delivered(dl.conn, key, 501)
+    assert press(dl, "owner", "me", OWNER)
+    row = dl.conn.execute("SELECT * FROM reminder").fetchone()
+    assert (row["created_by"], json.loads(row["recipients"]), row["text"]) == ("owner", ["owner"], "renew the permit")
+    assert (row["start_date"], row["at_time"], row["exact"]) == ("2027-01-24", "09:00", 0)
+    assert (row["fact_key"], row["fact_version"]) == ("soon", 1)
+    state = dl.conn.execute("SELECT state, answered_by FROM deadline_offer").fetchone()
+    assert tuple(state) == ("accepted", "owner")
+    [(_, chat, text, _)] = sends(dl.conn, "reminder_set")
+    assert chat == OWNER
+    assert text == dl.locale.text("reminder_set").format(when="24.01 09:00", who=dl.locale.text("reminder_for_you"))
+    reply = json.loads(dl.conn.execute(
+        "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_set%'").fetchone()[0])  # fmt: skip
+    assert reply["reply_to"] == 501
+
+
+def test_both_of_us_sets_it_for_both_with_one_press(dl):
+    from helpers import MEMBER
+
+    dl.send(offered(dl))
+    assert press(dl, "member", "both", MEMBER)
+    row = dl.conn.execute("SELECT created_by, recipients FROM reminder").fetchone()
+    assert (row["created_by"], sorted(json.loads(row["recipients"]))) == ("member", ["member", "owner"])
+
+
+def test_no_declines_and_says_nothing(dl):
+    from helpers import OWNER
+
+    dl.send(offered(dl))
+    assert press(dl, "owner", "no", OWNER)
+    assert dl.conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    assert tuple(dl.conn.execute("SELECT state, answered_by FROM deadline_offer").fetchone()) == ("declined", "owner")
+    assert sends(dl.conn, "reminder_set") == []
+
+
+def test_a_shared_offer_is_answered_once(dl):
+    from helpers import MEMBER, OWNER
+
+    dl.send(offered(dl))
+    delivered(dl.conn, "deadline_offer:1:owner", 501)
+    delivered(dl.conn, "deadline_offer:1:member", 502)
+    assert press(dl, "owner", "me", OWNER)
+    assert not press(dl, "member", "both", MEMBER)
+    assert not press(dl, "owner", "me", OWNER)
+    assert dl.conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 1
+    assert dl.conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NULL").fetchone()[0] == 0
+    marks = {chat: [b for line in keyboard for b in line] for chat, keyboard in edits(dl.conn)}
+    me = dl.locale.text("deadline_me_button")
+    assert marks[OWNER][0]["text"] == f"✓ {me}"
+    assert marks[MEMBER][0]["text"] == f"✓ {dl.members['owner'].name}"
+    assert all("disabled" in b for b in marks[OWNER] + marks[MEMBER])
+    assert marks[OWNER][0]["style"] == "success"
+
+
+def test_a_late_press_says_it_could_not_be_set(dl):
+    from helpers import OWNER
+
+    dl.send(offered(dl))
+    dl.clock = lambda: NOW + 10 * 86400  # the reminder's moment, 24.01, has passed
+    dl.reminders.clock = dl.clock
+    dl.conn.execute("UPDATE button_action SET expires_at = expires_at + 864000")
+    assert press(dl, "owner", "me", OWNER)
+    assert dl.conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    [(_, chat, text, _)] = sends(dl.conn, "reminder_not_set")
+    assert (chat, text) == (OWNER, dl.locale.text("reminder_not_set"))
+
+
+def test_someone_outside_the_space_cannot_press(dl):
+
+    dl.send(offered(dl, space="personal:owner"))
+    row = dl.conn.execute("SELECT * FROM button_action WHERE action LIKE 'deadline:me:%'").fetchone()
+    assert not dl.pressed(row, "member")
+    assert dl.conn.execute("SELECT state FROM deadline_offer").fetchone()[0] == "offered"
+
+
+def test_offer_buttons_live_a_week(dl):
+    dl.send(offered(dl))
+    expires = {row[0] for row in dl.conn.execute("SELECT expires_at FROM button_action")}
+    assert expires == {NOW + 7 * 86400}

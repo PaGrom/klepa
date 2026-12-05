@@ -1,6 +1,7 @@
 """While a file is read (spec 6.1 items 4-6, the owner's choices of 2026-10-18): Core's interim answer after two
 seconds, its edit when the reading ends, and cancel by button or by word."""
 
+import dataclasses
 import json
 
 import pytest
@@ -899,3 +900,31 @@ def test_a_stop_after_the_hand_off_leaves_a_reading_another_batch_waits_for(bg):
     queue.enqueue_attachment(MEMBER, [(30, 30, "ev1")])
     attachments.stop_reading_of(message)
     assert conn.execute("SELECT COUNT(*) FROM reading WHERE state = 'queued'").fetchone()[0] == 27
+
+
+@pytest.mark.parametrize("action", ["deadline:me:1", "fact_change:keep:1:k:2"])
+async def test_a_press_under_a_deadline_offer_or_question_goes_to_the_deadlines(setup, action):
+    """Stage 4b part 2: Core's buttons under a deadline's offer and under a changed deadline's question."""
+    attachments, _queue, conn, clock, api, _ = setup
+    seen = []
+
+    class Deadlines:
+        def pressed(self, row, person):
+            seen.append(("pressed", row["action"], person))
+            return True
+
+        def changed_pressed(self, row, person):
+            seen.append(("changed", row["action"], person))
+            return True
+
+    attachments.deadlines = Deadlines()
+    attachments.outbox.enqueue_text("deadline_offer:1:owner", OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "Remind me", "callback_data": "d" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("d" * 32, action, OWNER, "deadline_offer:1:owner", clock() + 3600),
+    )
+    confirm(conn, "deadline_offer:1:owner", 777)
+    await attachments.press(dataclasses.replace(press_of(conn, "deadline_offer:1:owner", 777), person_id="owner"))
+    assert api.answered == [("cb", None)]
+    assert seen == [("changed" if action.startswith("fact") else "pressed", action, "owner")]

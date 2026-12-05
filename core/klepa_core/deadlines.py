@@ -11,20 +11,24 @@ later gets another date, the reminder's creator is asked whether to move it; Cor
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from .config import Member
+from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
+from .host.answers import rows
 from .host.served import clean
 from .locale import Locale
-from .recurrence import in_quiet_hours
-from .reminders import Reminders
+from .recurrence import Rule, in_quiet_hours
+from .reminders import ReminderRefused, Reminders
 
 DIGEST_DAYS = 183  # the coming half year
 MAX_CANDIDATES = 40
@@ -186,8 +190,139 @@ class Deadlines:
         return head + "\n\n" + "\n".join(lines)
 
     def send(self, digest: int) -> int:
-        """The digest's offers to the space's people; how many messages were queued (Task 4)."""
-        return 0
+        """The digest's offers to the space's people, once: a header, then each offer by its deadline, with Core's
+        buttons. How many messages were queued."""
+        row = self.conn.execute("SELECT * FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
+        if row is None or row["sent_at"] is not None:
+            return 0
+        space = str(row["space_id"])
+        offers = [item for item in self._offers(digest) if item["state"] == "offered"]
+        people = self._people(space)
+        kinds = ("me", "both", "no") if space == "shared" and len(people) > 1 else ("me", "no")
+        sent = 0
+        with transaction(self.conn):
+            for person in people if offers else []:
+                chat = self.members[person].telegram_id
+                header = "deadline_digest_shared" if space == "shared" else "deadline_digest_personal"
+                sent += self.outbox.enqueue_text(f"deadline_digest:{digest}:{person}", chat, self.locale.text(header))
+                for item in offers:
+                    sent += self._send_offer(item, person, kinds)
+            self.conn.execute("UPDATE deadline_digest SET sent_at = ? WHERE id = ?", (self.clock(), digest))
+        self.events.log("deadline_digest_sent", {"offers": len(offers), "people": len(people)})
+        return sent
+
+    def _send_offer(self, item: sqlite3.Row, person: str, kinds: Sequence[str]) -> int:
+        key = f"deadline_offer:{item['id']}:{person}"
+        chat = self.members[person].telegram_id
+        actions = [(secrets.token_hex(16), f"{ACTION}{kind}:{item['id']}") for kind in kinds]
+        labels = [self.locale.text(f"deadline_{kind}_button") for kind in kinds]
+        buttons = [{"text": label, "callback_data": data} for label, (data, _) in zip(labels, actions, strict=True)]
+        if not self.outbox.enqueue_text(
+            key, chat, str(item["line"]), reply_markup={"inline_keyboard": rows(buttons, labels)}
+        ):
+            return 0
+        for data, action in actions:
+            self.conn.execute(
+                "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (data, action, chat, key, self.clock() + OFFER_TTL_SECONDS),
+            )
+        return 1
+
+    # ---- a press under an offer --------------------------------------------------------------------------------------
+    def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
+        """«Remind me», «Both of us» or «No need» under an offer, by one of its space's people: the first press answers
+        it for everyone it went to."""
+        kind, _, ident = str(button["action"])[len(ACTION) :].partition(":")
+        item = self.conn.execute("SELECT * FROM deadline_offer WHERE id = ?", (int(ident) if ident.isdigit() else -1,))
+        item = item.fetchone()
+        if item is None or person is None or person not in self._people(str(item["space_id"])):
+            return False
+        if kind not in ("me", "both", "no"):
+            return False
+        now = self.clock()
+        with transaction(self.conn):
+            claimed = self.conn.execute(
+                "UPDATE deadline_offer SET state = ?, answered_by = ? WHERE id = ? AND state = 'offered'",
+                ("declined" if kind == "no" else "accepted", person, item["id"]),
+            ).rowcount
+            if not claimed:
+                return False
+            self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE used_at IS NULL AND action IN (?, ?, ?)",
+                (str(now), *(f"{ACTION}{each}:{item['id']}" for each in ("me", "both", "no"))),
+            )
+            for each in self._people(str(item["space_id"])):
+                self._mark(item, each, kind, person)
+        self.events.log("deadline_answered", {"offer": int(item["id"]), "kind": kind})
+        if kind != "no":
+            self._set(item, person, kind)
+        return True
+
+    def _set(self, item: sqlite3.Row, person: str, kind: str) -> None:
+        """The reminder the press asked for, bound to the deadline's fact; told under the person's message."""
+        recipients = list(self.members) if kind == "both" else [person]
+        chat = self.members[person].telegram_id
+        message = self.outbox.message_id(f"deadline_offer:{item['id']}:{person}")
+        try:
+            created = self.reminders.create(
+                creator=person,
+                recipients=recipients,
+                text=str(item["text"]),
+                rule=Rule("once"),
+                start=date.fromisoformat(str(item["remind_date"])),
+                at=time_of_day.fromisoformat(str(item["remind_time"])),
+                exact=False,  # a flexible moment the model proposed: quiet hours make it wait, never refuse it
+                night_ok=False,
+                private=str(item["space_id"]) != "shared",
+                run_id=None,
+                fact=(str(item["fact_key"]), int(item["fact_version"])),
+            )
+        except ReminderRefused as exc:  # told, never silent
+            self.events.log("reminder_refused_at_press", {"reason": str(exc)})
+            self.outbox.enqueue_text(
+                f"reminder_not_set:deadline:{item['id']}", chat, self.locale.text("reminder_not_set"), reply_to=message
+            )
+            return
+        text = self.locale.text("reminder_set").format(
+            when=self.reminders.when(created.first), who=self.reminders.who(person, recipients)
+        )
+        self.outbox.enqueue_text(f"reminder_set:{created.id}", chat, text, reply_to=message)
+
+    def _mark(self, item: sqlite3.Row, person: str, kind: str, presser: str) -> None:
+        """The person's copy of the offer keeps its buttons in sight, disabled, the pressed one marked: with what it
+        said on the presser's, with the presser's name on the others'."""
+        key = f"deadline_offer:{item['id']}:{person}"
+        message = self.outbox.message_id(key)
+        if message is None:
+            return
+        kinds = [
+            str(row[0])[len(ACTION) :].split(":")[0]
+            for row in self.conn.execute(
+                "SELECT action FROM button_action WHERE outbound_key = ? ORDER BY rowid", (key,)
+            )
+        ]
+        labels = [self.locale.text(f"deadline_{each}_button") for each in kinds]
+        buttons: list[dict[str, Any]] = []
+        for each, label in zip(kinds, labels, strict=True):
+            if each == kind:
+                mark = label if person == presser else self.members[presser].name
+                buttons.append({"text": f"✓ {mark}", "disabled": {}, "style": "success"})
+            else:
+                buttons.append({"text": label, "disabled": {}})
+        self.outbox.enqueue_unbutton(
+            f"marked:{key}", self.members[person].telegram_id, message, {"inline_keyboard": rows(buttons, labels)}
+        )
+
+    def changed_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
+        """«Move it» or «Keep it» under a changed deadline's question (Task 5)."""
+        return False
+
+    def _people(self, space: str) -> list[str]:
+        """Whom a space's offers go to: everyone for the shared space, its owner for a personal one."""
+        if space == "shared":
+            return list(self.members)
+        owner = space.removeprefix("personal:")
+        return [owner] if owner in self.members else []
 
     # ---- helpers -----------------------------------------------------------------------------------------------------
     def _offers(self, digest: int) -> list[sqlite3.Row]:
