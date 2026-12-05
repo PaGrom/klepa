@@ -28,7 +28,14 @@ export const HOOKS = [
   "before_agent_run",
   "before_tool_call",
   "reply_payload_sending",
+  "message_sending",
 ] as const;
+// OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
+// person reads, and a notice Core took for an answer would make it refuse the recovered turn that really answers.
+export const RECOVERY_NOTICES: readonly string[] = [
+  "I'm continuing your interrupted request now (the gateway has just restarted).  Don't be concerned with the lack of typing; I am working behind the scenes and I'll send a message when I'm done!",
+  "I couldn\u2019t confirm whether my previous reply reached this chat, so I won\u2019t resend it automatically. Please ask for any missing remainder.",
+];
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
@@ -458,6 +465,11 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void) {
     },
     // A second layer behind the gatekeeper, which takes no files: a MEDIA line would make OpenClaw drop the whole
     // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
+    message_sending(event: { content?: unknown; to?: unknown } | undefined, _ctx: unknown) {
+      const content = typeof event?.content === "string" ? event.content.trim() : undefined;
+      if (content !== undefined && RECOVERY_NOTICES.includes(content)) return { cancel: true };
+      return undefined;
+    },
     reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const payload = event?.payload;
       if (!isRecord(payload)) return undefined;

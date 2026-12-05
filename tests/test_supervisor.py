@@ -17,6 +17,7 @@ FULL = {
         "before_agent_run",
         "before_tool_call",
         "reply_payload_sending",
+        "message_sending",
         "service",
     ],
     "plugin_sha256": "a" * 64,

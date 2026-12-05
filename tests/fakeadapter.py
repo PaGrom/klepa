@@ -17,7 +17,14 @@ import aiohttp
 from klepa_core.host.adapter import SIGNATURE_HEADER, sign_body
 from klepa_core.host.tools import signature
 
-HOOKS = ["before_dispatch", "before_prompt_build", "before_agent_run", "before_tool_call", "reply_payload_sending"]
+HOOKS = [
+    "before_dispatch",
+    "before_prompt_build",
+    "before_agent_run",
+    "before_tool_call",
+    "reply_payload_sending",
+    "message_sending",
+]
 
 
 def session_key(peer: int) -> str:
