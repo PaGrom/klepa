@@ -250,6 +250,7 @@ class PlainRunner:
 
     async def run(self, argv, job_dir, *, timeout, env=None, gpu=False):
         import asyncio
+        import contextlib
         import os
 
         from klepa_core.processing.sandbox import ProcessingTimeout, Result
@@ -267,10 +268,12 @@ class PlainRunner:
         try:
             out, err = await asyncio.wait_for(process.communicate(), timeout)
         except TimeoutError:
-            os.killpg(process.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):  # as the sandbox's _kill: a group already gone is no error
+                os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
             raise ProcessingTimeout("timeout") from None
         except asyncio.CancelledError:
-            os.killpg(process.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             raise
         return Result(process.returncode, out.decode(), err.decode())
