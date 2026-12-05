@@ -373,6 +373,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "make_pdf",
         "move_reminder",
         "offer_answers",
+        "offer_deadline",
         "recall",
         "remember",
         "remind",
@@ -581,3 +582,26 @@ async def test_an_extraction_turn_gets_the_extractor_instruction_and_tools(serve
     assert answer["instruction"] == extractor_instruction()
     assert answer["tools_allow"] == list(EXTRACTOR_TOOLS) == ["klepa__get", "klepa__view_page", "klepa__remember"]
     assert len(extractor_instruction()) <= 1500
+
+
+async def test_a_digest_turn_gets_its_instruction_and_one_tool(server):
+    """Stage 4b part 2: the reader peer serving a deadline digest may only offer deadlines, in the family's language."""
+    from helpers import reader_of
+    from klepa_core.host.instruction import DIGEST_TOOLS, MAX_CHARS, digest_instruction
+
+    adapter_server, adapter, _, _ = server
+    peer = reader_of("shared", KEY)
+
+    class Reader:
+        def current_kind(self, sender):
+            return "digest" if sender == peer else None
+
+    adapter_server.reader = Reader()
+    _, answer = await adapter.prompt_built("run-x", peer)
+    assert answer["instruction"] == digest_instruction(adapter_server.locale.code)
+    assert answer["tools_allow"] == list(DIGEST_TOOLS) == ["klepa__offer_deadline"]
+    text = digest_instruction("ru")
+    assert "Russian" in text
+    assert "klepa__offer_deadline" in text
+    assert text.isascii()
+    assert len(text) <= MAX_CHARS

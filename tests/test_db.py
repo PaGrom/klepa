@@ -15,8 +15,8 @@ def test_connect_sets_durability_pragmas(tmp_path):
 
 def test_migrate_is_idempotent(tmp_path):
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 16
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
+    assert db.migrate(conn) == 17
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     expected = {"member", "space", "evidence", "outbound", "event_log", "schema_version", "service_binding"}
     assert expected | {"button_action", "alert_state", "snapshot", "job_run"} <= tables
@@ -61,7 +61,7 @@ def test_v1_database_is_upgraded_in_place(tmp_path):
         "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at) "
         "VALUES ('k', 'core', 'sendMessage', 1, '{}', 'PENDING', 't', 't')"
     )
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     assert conn.execute("SELECT bot FROM outbound").fetchone()[0] == "family"
 
 
@@ -110,7 +110,7 @@ def test_records_stored_before_stage_2b_are_found_by_name_and_caption(tmp_path):
         "VALUES ('ev1', 'shared', 'file', 'Insurance_policy.pdf', 'd', 'p', 'application/pdf', 1, 'h', 't', "
         "'telegram', 1, 1, 1, 'owner', 'k1', 'stored', 'for the car of the \u0111ak')"
     )
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     rows = conn.execute("SELECT evidence_id, page FROM evidence_fts WHERE evidence_fts MATCH 'insur* car'").fetchall()
     assert [(row[0], row[1]) for row in rows] == [("ev1", 0)]
     # folded as the index folds what it is given later: d with stroke as "dj"
@@ -154,7 +154,7 @@ def test_batches_closed_before_stage_2c1_are_never_looked_at_for_a_draft(tmp_pat
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
         "VALUES ('attachment', 1, 1, 1, 1, 0)"
     )
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     assert conn.execute("SELECT draft_checked, draft_id FROM host_message").fetchone()[:] == (1, None)
     conn.execute(
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
@@ -182,7 +182,7 @@ def test_schema_9_holds_pictures_readings_and_draft_titles(tmp_path):
         "INSERT INTO draft(id, chat_id, person_id, state, revision, reply_to, created_at, updated_at) "
         "VALUES (1, 1, 'owner', 'declined', 1, NULL, 0, 0)"
     )
-    assert db.migrate(conn) == 16  # and on to the latest
+    assert db.migrate(conn) == 17  # and on to the latest
     assert tuple(conn.execute("SELECT closed_reason, title FROM draft WHERE id = 1").fetchone()) == ("model", None)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE draft SET closed_reason = 'other' WHERE id = 1")
@@ -203,7 +203,7 @@ def test_schema_10_adds_memory_and_seeds_member_entities(tmp_path, make_config):
     member is an entity of the shared space."""
     cfg = make_config()
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"entity", "fact", "habit", "disclosure_log"} <= tables
     db.seed(conn, cfg)
@@ -230,7 +230,7 @@ def test_v11_fills_the_latin_copy_of_old_rows(tmp_path):
         "INSERT INTO evidence_fts(body, name, caption, evidence_id, page) VALUES (?, '', '', 'ev1', 1)",
         ("\u041f\u0430\u0440\u043a\u0438\u043d\u0433 \u0441\u0435\u0440\u0432\u0438\u0441",),
     )
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     rows = conn.execute("SELECT evidence_id FROM evidence_fts WHERE evidence_fts MATCH 'latin : parking*'").fetchall()
     assert [row[0] for row in rows] == ["ev1"]
 
@@ -272,7 +272,7 @@ def test_v12_gives_every_original_an_arrival_and_merges_twins(tmp_path):
                 f"telegram:1:{message_id}",
             ),
         )
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     assert [row[0] for row in conn.execute("SELECT id FROM evidence ORDER BY id")] == ["ev-a", "ev-c"]
     arrivals = conn.execute("SELECT ingest_key, evidence_id FROM arrival ORDER BY ingest_key").fetchall()
     assert [tuple(row) for row in arrivals] == [
@@ -286,7 +286,7 @@ def test_v12_gives_every_original_an_arrival_and_merges_twins(tmp_path):
 def test_v13_has_the_extraction_tables(core_db):
     """Stage 3b: each record's extraction per text version, and the facts each one touched."""
     _, conn, _ = core_db
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     columns = {row[1] for row in conn.execute("PRAGMA table_info(extraction)")}
     assert {"evidence_id", "text_hash", "state", "attempts", "host_message_id"} <= columns
     assert {row[1] for row in conn.execute("PRAGMA table_info(extraction_fact)")} == {
@@ -298,7 +298,7 @@ def test_v13_has_the_extraction_tables(core_db):
 
 def test_v14_has_the_reminder_tables(core_db):
     _, conn, _ = core_db
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"reminder", "reminder_firing", "pending_reminder"} <= names
 
@@ -329,7 +329,7 @@ def test_v16_keeps_habits_and_takes_a_reminding_one(tmp_path):
         "VALUES ('owner', ?, 'short', 'short', 1, 1, 1)"
     )
     conn.execute(habit, ("length",))
-    assert db.migrate(conn) == 16
+    assert db.migrate(conn) == 17
     conn.execute(habit, ("reminding",))
     assert [tuple(row) for row in conn.execute("SELECT id, kind FROM habit ORDER BY id")] == [
         (1, "length"),
@@ -337,3 +337,23 @@ def test_v16_keeps_habits_and_takes_a_reminding_one(tmp_path):
     ]
     columns = [row[1] for row in conn.execute("PRAGMA table_info(reminder_firing)")]
     assert {"repeats", "next_repeat_at", "done_by", "done_at"} <= set(columns)
+
+
+def test_v17_binds_reminders_to_facts_and_keeps_deadline_offers(core_db):
+    """Stage 4b part 2: a reminder knows its deadline's fact; a digest per space, an offer per fact in it."""
+    _, conn, _ = core_db
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 17
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(reminder)")}
+    assert {"fact_key", "fact_version"} <= columns
+    digest = "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('shared', 'queued', '[]', 1)"
+    conn.execute(digest)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(digest)
+    offer = (
+        "INSERT INTO deadline_offer(digest_id, space_id, fact_key, fact_version, line, text, remind_date, "
+        "remind_time, deadline, state, created_at) VALUES (1, 'shared', 'k', 1, 'l', 't', '2027-01-01', '09:00', "
+        "'2027-02-01', 'offered', 1)"
+    )
+    conn.execute(offer)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(offer)

@@ -1166,3 +1166,57 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "Reminder: water the plants" in live.sent(), timeout=240)
         assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing
+
+
+async def test_a_digest_turn_offers_through_the_real_gateway(stand_args, fake_model, tmp_path):
+    """Stage 4b part 2: once the archive's facts are extracted, the space's reader peer looks over its deadlines through
+    the real gateway with the digest's instruction and its one tool, and Core sends the offer with its buttons."""
+    import re
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    deadline = now.date() + timedelta(days=60)
+    quote = f"Policy 4512 is valid until {deadline:%d.%m.%Y}."
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"  # away from now and from 09:00
+    seen = []
+
+    def script(request):
+        extraction = re.search(r"Find the facts of record (ev\w+)", request.human)
+        digest = re.search(r"fact:(\w+)", request.human) if "Deadlines found" in request.human else None
+        if extraction is not None:
+            if not request.tool_results:
+                return fakemodel.Call(
+                    "klepa__remember",
+                    {"statement": f"Policy 4512 is valid until {deadline.isoformat()}.", "quote": quote,
+                     "record": extraction.group(1), "page": 1, "about": "policy 4512", "about_type": "document",
+                     "field": "date", "what": "expiry", "value": deadline.isoformat()},
+                )  # fmt: skip
+            return fakemodel.Say("done")
+        if digest is not None:
+            seen.append(request.system)
+            if not request.tool_results:
+                return fakemodel.Call(
+                    "klepa__offer_deadline",
+                    {"fact": f"fact:{digest.group(1)}", "line": "Policy 4512 ends soon.", "text": "renew the policy",
+                     "date": (deadline - timedelta(days=30)).isoformat()},
+                )  # fmt: skip
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    extra = readers + f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with live_stand(*stand_args, model=fake_model, extra=extra) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
+        await wait_until(lambda: "ANSWERED" in live.sent(), timeout=120)
+        await wait_until(
+            lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM deadline_digest WHERE state = 'done'")[0]["n"] >= 1,
+            timeout=240,
+        )
+        [offer] = query(live.cfg, "SELECT line, state FROM deadline_offer")
+        assert (offer["line"], offer["state"]) == ("Policy 4512 ends soon.", "offered")
+        assert seen
+        assert all("# Klepa deadlines" in system for system in seen)
+        await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)

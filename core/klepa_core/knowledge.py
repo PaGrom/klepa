@@ -17,7 +17,7 @@ import time
 import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, date, datetime, tzinfo
 from typing import Any, Literal
 
 from .db import transaction
@@ -76,6 +76,13 @@ class Remembered:
     version: int
 
 
+def _iso_date(value: str | None) -> bool:
+    try:
+        return value is not None and len(value) == 10 and bool(date.fromisoformat(value))
+    except ValueError:
+        return False
+
+
 def normalize(text: str) -> str:
     return " ".join(fold(text).casefold().split())
 
@@ -120,6 +127,8 @@ class Knowledge:
         self.events = events
         self.clock = clock
         self.zone = zone  # the family's: `since` is a date there (the final review's M8)
+        # stage 4b part 2: (old key, old version, new key, new version, new date) of a deadline that moved
+        self.date_changed: Callable[[str, int, str, int, str], None] | None = None
 
     # ---- facts ------------------------------------------------------------------------------------------------------
     def remember(
@@ -212,6 +221,15 @@ class Knowledge:
                     (row, current["id"]),
                 )
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
+        if (  # stage 4b part 2: a reminder bound to this deadline asks its creator, once this is committed
+            self.date_changed is not None
+            and current is not None
+            and result in ("updated", "conflict")
+            and (field_kind or "").startswith("date")
+            and _iso_date(field_value)
+            and normalize(current["field_value"] or "") != normalize(field_value or "")
+        ):
+            self.date_changed(str(current["key"]), int(current["version"]), key, version, str(field_value))
         return Remembered(result, key, version)
 
     def _older(self, source: Source, current: sqlite3.Row) -> bool:
@@ -459,6 +477,11 @@ class Knowledge:
     def _set_hidden(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
         with transaction(self.conn):
             self._hide(spaces, person, item, hidden=hidden)
+
+    def fact(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
+        """The fact's current version in these spaces, unless hidden (stage 4b: a reminder for a deadline)."""
+        row = self._fact_row(spaces, key)
+        return None if row is None or row["status"] == "hidden" else row
 
     def _fact_row(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
         marks = ", ".join("?" * len(spaces))

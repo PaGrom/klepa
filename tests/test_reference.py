@@ -73,6 +73,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__make_pdf",
                 "klepa__move_reminder",
                 "klepa__offer_answers",
+                "klepa__offer_deadline",
                 "klepa__recall",
                 "klepa__remember",
                 "klepa__remind",
@@ -94,6 +95,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__make_pdf",
                 "klepa__move_reminder",
                 "klepa__offer_answers",
+                "klepa__offer_deadline",
                 "klepa__recall",
                 "klepa__remember",
                 "klepa__remind",
@@ -201,9 +203,9 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
         "args": ["/rt/adapter/mcp.ts"],
         "env": {"KLEPA_SOCKET": "/run/adapter.sock"},
     }
-    from klepa_core.host.instruction import READER_TOOLS
+    from klepa_core.host.instruction import DIGEST_TOOLS, READER_TOOLS
 
-    assert sorted(table["tools.alsoAllow"]) == sorted({*TOOLS, *READER_TOOLS})  # exact names only (spec 4.3)
+    assert sorted(table["tools.alsoAllow"]) == sorted({*TOOLS, *READER_TOOLS, *DIGEST_TOOLS})  # exact names (spec 4.3)
     assert table["gateway.tools.deny"] == table["tools.alsoAllow"]  # never through /tools/invoke
     assert "mcp.servers.klepa" in ref.policy(table)  # every heartbeat proves the gateway runs this server
 
@@ -246,3 +248,13 @@ def test_each_spaces_reader_peer_is_admitted_and_keeps_one_turn_of_history(make_
     table = ref.table(settings, ref.layout_of(cfg))
     assert table["channels.telegram.allowFrom"][-3:] == [str(peer) for peer in settings.readers]
     assert table["channels.telegram.dms"] == {str(peer): {"historyLimit": 1} for peer in settings.readers}
+
+
+def test_the_gateway_allows_and_hides_every_one_of_cores_tools():
+    """The live run of stage 4b part 2: a tool Core added but the gateway's allow list left out never reaches Core."""
+    from klepa_core.host.tools import TOOLS
+
+    names = sorted(f"klepa__{tool.name}" for tool in TOOLS)
+    found = ref.table(SETTINGS, LAYOUT)
+    assert found["tools.alsoAllow"] == names
+    assert found["gateway.tools.deny"] == names

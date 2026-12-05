@@ -36,7 +36,15 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
-from .instruction import EXTRACTOR_TOOLS, READER_TOOLS, TOOLS, extractor_instruction, reader_instruction
+from .instruction import (
+    DIGEST_TOOLS,
+    EXTRACTOR_TOOLS,
+    READER_TOOLS,
+    TOOLS,
+    digest_instruction,
+    extractor_instruction,
+    reader_instruction,
+)
 from .queue import HostQueue
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
@@ -275,7 +283,11 @@ class AdapterServer:
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
-            if self.reader is not None and self.reader.current_kind(sender_id) == "extraction":  # stage 3b
+            kind = None if self.reader is None else self.reader.current_kind(sender_id)
+            if kind == "digest":  # stage 4b part 2: the archive's deadlines, offered once
+                return {"ok": True, "instruction": digest_instruction(self.locale.code),
+                        "tools_allow": list(DIGEST_TOOLS), "failure": ""}  # fmt: skip
+            if kind == "extraction":  # stage 3b
                 return {"ok": True, "instruction": extractor_instruction(), "tools_allow": list(EXTRACTOR_TOOLS),
                         "failure": ""}  # fmt: skip
             return {

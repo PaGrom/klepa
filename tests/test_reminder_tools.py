@@ -384,3 +384,48 @@ def test_a_reminder_without_repeats_when_the_persons_habit_says_so(box):
     call(box, "remind", {"text": "pay the fine", "date": "2027-01-15", "time": "19:00"})
     rows = box[0].conn.execute("SELECT text, until_done FROM reminder ORDER BY id").fetchall()
     assert [tuple(row) for row in rows] == [("tea", 0), ("pay the fine", 1)]
+
+
+# ---- stage 4b part 2: a reminder bound to its deadline's fact -------------------------------------------------------
+PERMIT_SAID = "my residence permit is valid until 07.11.2027"
+PERMIT_FACT = {
+    "statement": "the residence permit is valid until 2027-11-07",
+    "quote": "valid until 07.11.2027",
+    "about": "residence permit",
+    "about_type": "document",
+    "field": "date",
+    "what": "expiry",
+    "value": "2027-11-07",
+}
+
+
+def test_a_reminder_set_for_a_fact_is_bound_to_its_version(box):
+    turn(box, OWNER, "run-1", PERMIT_SAID, 10)
+    fact = call(box, "remember", PERMIT_FACT)["fact"]
+    call(box, "remind", {"text": "renew the permit", "date": "2027-10-07", "fact": fact})
+    row = box[0].conn.execute("SELECT fact_key, fact_version FROM reminder").fetchone()
+    assert (row["fact_key"], row["fact_version"]) == (fact.removeprefix("fact:"), 1)
+
+
+def test_a_fact_the_person_cannot_see_is_refused(box):
+    turn(box, MEMBER, "run-1", PERMIT_SAID, 10)
+    fact = call(box, "remember", PERMIT_FACT | {"private": True}, run_id="run-1")["fact"]
+    turn(box, OWNER, "run-2", "remind me", 11)
+    with pytest.raises(ToolRefused, match="no such fact"):
+        call(box, "remind", {"text": "renew", "date": "2027-10-07", "fact": fact}, run_id="run-2")
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+
+
+def test_a_reminder_for_both_after_a_record_keeps_its_fact_through_the_button(box):
+    turn(box, OWNER, "run-1", PERMIT_SAID, 10)
+    fact = call(box, "remember", PERMIT_FACT)["fact"]
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Valid until 07.11.2027.")
+    call(box, "get", {"id": "ev-letter"})
+    answer = call(box, "remind", {"text": "renew", "date": "2027-10-07", "for": "both", "fact": fact})
+    assert answer["status"] == "waits_for_the_persons_button"
+    box[0].reminders.say_unsaid(older_than=0)
+    button = box[0].conn.execute("SELECT * FROM button_action").fetchone()
+    assert box[0].reminders.pressed(button, "owner")
+    row = box[0].conn.execute("SELECT fact_key, fact_version FROM reminder").fetchone()
+    assert (row["fact_key"], row["fact_version"]) == (fact.removeprefix("fact:"), 1)

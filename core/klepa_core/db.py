@@ -577,6 +577,45 @@ SCHEMA_V16 = (
     "CREATE INDEX habit_person ON habit(person_id, status)",
 )
 
+# Stage 4b part 2: deadlines from documents. A reminder set for a deadline knows its fact (key and version), so a new
+# version with another date asks its creator whether to move it. The archive's deadlines are offered once per space by
+# a background turn (its row is the space's mark), one offer per fact, each answered by one press.
+SCHEMA_V17 = (
+    "ALTER TABLE reminder ADD COLUMN fact_key TEXT",
+    "ALTER TABLE reminder ADD COLUMN fact_version INTEGER",
+    "CREATE INDEX reminder_fact ON reminder(fact_key) WHERE fact_key IS NOT NULL",
+    """CREATE TABLE deadline_digest (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        candidates TEXT NOT NULL,
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        error TEXT,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        sent_at REAL)""",
+    """CREATE TABLE deadline_offer (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        digest_id INTEGER NOT NULL REFERENCES deadline_digest(id),
+        space_id TEXT NOT NULL,
+        fact_key TEXT NOT NULL,
+        fact_version INTEGER NOT NULL,
+        also TEXT NOT NULL DEFAULT '[]',
+        line TEXT NOT NULL,
+        text TEXT NOT NULL,
+        remind_date TEXT NOT NULL,
+        remind_time TEXT NOT NULL,
+        deadline TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('offered', 'accepted', 'declined')),
+        answered_by TEXT,
+        created_at REAL NOT NULL,
+        UNIQUE (digest_id, fact_key))""",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -681,6 +720,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (16)")
         current = 16
+    if current < 17:
+        with transaction(conn):
+            for statement in SCHEMA_V17:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (17)")
+        current = 17
     return current
 
 
