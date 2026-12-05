@@ -683,3 +683,13 @@ def test_a_personal_original_is_not_sent_by_id_to_another(box):
     with pytest.raises(ToolRefused, match="no such record"):
         box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
     assert box.conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+
+
+def test_a_kept_upload_id_goes_before_an_id_telegram_refused(box):
+    """The final review: a video note's id fails with sendVideo; once an upload gave the record an id, that one goes."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "note.mp4")
+    came_in(box, "ev-1", OWNER, kind="video", file_id="DQAC-note")
+    box.conn.execute("UPDATE evidence SET sent_file_id = 'uploaded-3' WHERE id = 'ev-1'")
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    assert sent_payload(box)["by_id"] == {"method": "sendDocument", "field": "document", "file_id": "uploaded-3"}

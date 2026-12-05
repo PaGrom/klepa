@@ -621,11 +621,11 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     # By Telegram's id for the file, with no upload, as a reply where it came in (the owner, 2026-12-05); the outbox
     # uploads the stored bytes when there is none or Telegram refuses it.
     by_id: dict[str, str] | None = None
-    if row["file_id"] and row["kind"] in BY_ID:
+    if row["sent_file_id"]:  # Core's own upload: kept only when an id it came with was missing or refused
+        by_id = {"method": "sendDocument", "field": "document", "file_id": str(row["sent_file_id"])}
+    elif row["file_id"] and row["kind"] in BY_ID:
         method, field = BY_ID[row["kind"]]
         by_id = {"method": method, "field": field, "file_id": str(row["file_id"])}
-    elif row["sent_file_id"]:
-        by_id = {"method": "sendDocument", "field": "document", "file_id": str(row["sent_file_id"])}
     if by_id is not None:
         document["by_id"] = by_id
     here = row["channel"] == "telegram" and row["chat_id"] == caller.chat_id and row["message_id"]

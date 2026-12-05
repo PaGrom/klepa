@@ -290,8 +290,13 @@ class Outbox:
                 return await self.api.send_by_id(
                     str(by_id["method"]), str(by_id["field"]), chat_id, str(by_id["file_id"]), payload.get("reply_to")
                 )
-            except BadRequest as exc:  # an id Telegram no longer holds, or one this method does not take
-                self.events.log("sent_by_id_refused", {"code": exc.code})
+            except BadRequest as exc:
+                if exc.code != 400:  # a blocked bot or a gone chat: the upload would fail the same way
+                    raise
+                # an id Telegram no longer holds, or one this method does not take: the stored bytes go instead
+                self.events.log(
+                    "sent_by_id_refused", {"method": str(by_id["method"]), "description": exc.description[:200]}
+                )
         data = _checked(payload, "sendDocument")
         result = await self.api.send_document(
             chat_id, data, payload["name"], payload["mime"], payload.get("reply_to"), caption=payload.get("caption")

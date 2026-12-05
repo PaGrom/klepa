@@ -1150,7 +1150,7 @@ flowchart LR
   - S31 — a message sent while the model thinks gets its own turn, and each answer replies to its own message; S32 — a turn cut by a crash is answered once after the restart;
   - the model's error: a refused token stops the host at the gate with an alert; a provider busy for 100 seconds at the start lets the host run without waking the owner; in a person's turn the person reads Core's words and the owner gets one alert;
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
-  - `send_original` — Core sends the person their file, with its name and its exact bytes; when the stored file is gone, the person hears so;
+  - `send_original` — Core sends the person their file, by Telegram's id for it, or else with its name and its exact bytes; when neither can go, the person hears so;
   - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.

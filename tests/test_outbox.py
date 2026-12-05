@@ -374,3 +374,35 @@ async def test_an_upload_remembers_its_file_id(fake_tg, api, outbox_factory, tmp
     assert await outbox.send_due() == 1
     sent_id = fake_tg.documents[0]["message"]["document"]["file_id"]
     assert outbox.conn.execute("SELECT sent_file_id FROM evidence WHERE id = 'ev-1'").fetchone()[0] == sent_id
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ({"drop": True}, "UNKNOWN"),
+        ({"status": 429, "retry_after": 5, "description": "Too Many Requests"}, "RETRY_WAIT"),
+    ],
+)
+async def test_a_by_id_send_that_may_have_left_is_never_followed_by_an_upload(
+    fake_tg, api, outbox_factory, tmp_path, failure, expected
+):
+    """The final review: only Telegram's clear no (400) leads to the upload; anything else may have been delivered."""
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"by_id": BY_ID})
+    fake_tg.fail("sendDocument", **failure)
+    await outbox.send_due()
+    assert state(outbox, "original:r:1")["state"] == expected
+    assert fake_tg.documents == []
+
+
+async def test_a_by_id_send_to_a_chat_that_blocked_the_bot_uploads_nothing(fake_tg, api, outbox_factory, tmp_path):
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"by_id": BY_ID})
+    fake_tg.fail("sendDocument", status=403, description="Forbidden: bot was blocked by the user")
+    await outbox.send_due()
+    assert fake_tg.documents == []
+    assert state(outbox, "original:r:1")["state"] == "FAILED"
