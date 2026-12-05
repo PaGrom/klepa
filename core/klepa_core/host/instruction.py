@@ -30,6 +30,8 @@ TOOLS = (
 )  # a person's turn
 SAVE_TEXT = "klepa__save_text"
 READER_TOOLS = (VIEW_PAGE, SAVE_TEXT)  # a background reading's turn (stage 2c-2)
+OFFER_DEADLINE = "klepa__offer_deadline"
+DIGEST_TOOLS = (OFFER_DEADLINE,)  # a deadline digest's turn (stage 4b part 2)
 
 _READER = """\
 # Klepa reader

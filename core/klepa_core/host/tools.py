@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..db import transaction
+from ..deadlines import Deadlines, OfferRefused
 from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
@@ -54,6 +55,7 @@ _MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
 _READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what get reads and search lists
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
 EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
+DIGEST_TOOLS = ("offer_deadline",)  # what a deadline digest may call (stage 4b part 2)
 EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
 SAVE_BYTES = 12 * 1024  # one part of a page's text, inside the 16 KiB a call may carry (review 1's I3)
@@ -122,6 +124,7 @@ class Caller:
     message_id: int | None = None  # the person's message the turn answers
     reading: tuple[str, int] | None = None  # a background reading's turn (stage 2c-2): its record and page
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
+    digest: tuple[int, str] | None = None  # a deadline digest's turn (stage 4b part 2): its id and its space
     call_id: str = ""  # the tool call's own id in its turn
 
 
@@ -219,6 +222,7 @@ class ToolBox:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
+        self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.tools = {tool.name: tool for tool in TOOLS}
 
@@ -234,6 +238,12 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        if (caller.digest is not None) != (name in DIGEST_TOOLS):  # before the parameters say anything
+            if caller.digest is not None:
+                raise ToolRefused("a deadline digest may only offer deadlines")
+            raise ToolRefused("only a deadline digest offers deadlines")
+        if caller.digest is not None:
+            return tool.run(self, caller, tool.check(params))
         if caller.extraction is not None and name not in EXTRACTOR_TOOLS:  # before the parameters say anything
             raise ToolRefused("an extraction may only read its own record and remember from it")
         checked = tool.check(params)
@@ -357,7 +367,9 @@ class ToolBox:
             "WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None or row["state"] != "running":
+        if row is None:  # stage 4b part 2: the background turn may be a deadline digest
+            return self._digest(run_id, chat_id, message_id)
+        if row["state"] != "running":
             raise ToolRefused("the extraction is over")
         owner = str(row["authenticated_subject"])
         mid = None if message_id is None else int(str(message_id))
@@ -369,6 +381,21 @@ class ToolBox:
             mid,
             extraction=(int(row["id"]), str(row["evidence_id"])),
         )
+
+    def _digest(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A deadline digest's turn (stage 4b part 2) acts for its space and may only offer its deadlines; one that
+        ended, or an attempt a newer one superseded, may do nothing."""
+        row = self.conn.execute(
+            "SELECT d.id, d.space_id, d.state FROM host_run h "
+            "JOIN deadline_digest d ON d.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None or row["state"] != "running":
+            raise ToolRefused("the digest is over")
+        space = str(row["space_id"])
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, space.removeprefix("personal:") if space != "shared" else "", chat_id, (space,), mid,
+                      digest=(int(row["id"]), space))  # fmt: skip
 
 
 def _stems(query: str) -> list[str]:
@@ -435,7 +462,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
     """What a person's turn was given, for the session's flags (stage 3a); a background reading or extraction is no
     person's (the final review's I1)."""
-    if box.knowledge is not None and caller.reading is None and caller.extraction is None:
+    if box.knowledge is not None and caller.reading is None and caller.extraction is None and caller.digest is None:
         box.knowledge.disclose(
             person=caller.person_id, run_id=caller.run_id, tool=tool, kind=kind, item=item, space=space
         )
@@ -862,6 +889,24 @@ def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "moved", "when": reminders.moment(first), "say": SAID_DONE}
+
+
+def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.deadlines is None or caller.digest is None:
+        raise ToolRefused("no deadlines here")
+    try:
+        box.deadlines.offer(
+            caller.digest[0],
+            str(params["fact"]),
+            str(params["line"]),
+            str(params["text"]),
+            str(params["date"]),
+            None if params.get("time") is None else str(params["time"]),
+            [str(item) for item in params.get("also", [])],
+        )
+    except OfferRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "offered"}
 
 
 def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1338,6 +1383,20 @@ TOOLS = (
         _remind,
     ),
     Tool("reminders", "The person's reminders, with ids.", {}, (), _reminders),
+    Tool(
+        "offer_deadline",
+        "Offer the family a reminder for one listed deadline; Core sends it with its buttons.",
+        {
+            "fact": {"type": "string"},
+            "line": {"type": "string", "description": "One line, what ends when"},
+            "text": {"type": "string", "description": "What to remind of, as an action"},
+            "date": {"type": "string", "description": "YYYY-MM-DD, when to remind"},
+            "time": {"type": "string", "description": "HH:MM, else 09:00"},
+            "also": {"type": "array", "items": {"type": "string"}, "description": "The same deadline's other facts"},
+        },
+        ("fact", "line", "text", "date"),
+        _offer_deadline,
+    ),
     Tool(
         "offer_answers",
         "Buttons under your answer when you ask what they can answer in a word or two (Yes, Set it, At 22:00): up "

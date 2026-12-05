@@ -345,9 +345,7 @@ def test_v17_binds_reminders_to_facts_and_keeps_deadline_offers(core_db):
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 17
     columns = {row[1] for row in conn.execute("PRAGMA table_info(reminder)")}
     assert {"fact_key", "fact_version"} <= columns
-    digest = (
-        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('shared', 'queued', '[]', 1)"
-    )
+    digest = "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('shared', 'queued', '[]', 1)"
     conn.execute(digest)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(digest)
