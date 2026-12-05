@@ -334,3 +334,35 @@ def test_a_named_field_still_needs_its_value_in_the_quote(mem):
         call(mem, "remember", {"statement": "valid until 2033-09-24", "quote": "Date of expiry 24.09.2032",
                                "about": "passport", "field": "date", "value": "2033-09-24", "what": "expiry",
                                "record": "ev-doc", "page": 1})  # fmt: skip
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_a_page_still_being_read_is_refused_with_what_to_do_instead(mem, state):
+    """The owner's test of 2026-12-05: a photo's text was read in the background while the person's turn looked at it;
+    told only that the page had no text, the model told the person the photo was not read yet."""
+    from test_tools import store
+
+    box = mem[0]
+    store(box.conn, "ev-photo", "owner", "fine.jpg")
+    box.conn.execute(
+        "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES ('ev-photo', 1, 'shared', ?, 1)",
+        (state,),
+    )
+    turn(mem, OWNER, "run-1", "what is this?", 10)
+    with pytest.raises(ToolRefused) as refused:
+        call(mem, "remember", PERMIT | {"record": "ev-photo", "page": 1})
+    why = str(refused.value)
+    assert "being read in the background" in why
+    assert "answer from what view_page showed" in why
+    assert "never tell the person it is not read" in why
+    assert "remind without fact" in why
+
+
+def test_a_page_with_no_text_and_no_reading_is_refused_as_before(mem):
+    from test_tools import store
+
+    box = mem[0]
+    store(box.conn, "ev-photo", "owner", "fine.jpg")
+    turn(mem, OWNER, "run-1", "what is this?", 10)
+    with pytest.raises(ToolRefused, match=r"^page 1 of the record has no text$"):
+        call(mem, "remember", PERMIT | {"record": "ev-photo", "page": 1})
