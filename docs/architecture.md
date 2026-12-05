@@ -943,6 +943,7 @@ Code: `klepa_core/gatekeeper/outbox.py`, `klepa_core/gatekeeper/receipts.py`.
 **An original sent back** (the owner, 2026-12-05: «she would not have to send it again»). Telegram keeps every file the bot received, and the bot can send it again by Telegram's id for it: no upload, at any size, in any chat.
 - **In the chat the file came in,** Core sends it as a reply to the message it came in. A deleted message does not stop the send.
 - **In another chat,** for example a member asking for a shared file the other one sent, it goes without the reply. Who may see the record is checked as before, so a personal record never goes to the other member.
+- **Never downloaded:** a file over the download limit (`too_large`) has no bytes here, but Telegram holds it; it goes back by its id all the same (the owner, 2026-12-05). If Telegram refuses the id, the person hears that it could not be sent.
 - **By its own type:** a photo goes back as a photo, and a video, a voice note or an audio as such. A file goes as a document.
 - **Without an id,** for an imported file or a document Core made before it was ever sent, or when Telegram refuses the id (one it no longer holds, a video note to `sendVideo`), the same outbox row uploads the stored bytes, checked by sha256 as before (spec 6.5).
 - **The id is kept:** Telegram's id for an upload goes into `evidence.sent_file_id`, so the next send of that file needs none.

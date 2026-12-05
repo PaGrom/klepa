@@ -606,13 +606,16 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "send_original")
-    if row["state"] not in _SENDABLE or not row["incoming_path"] or box.outbox is None or box.incoming_dir is None:
+    # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05)
+    held = row["state"] == "too_large" and bool(row["file_id"]) and row["kind"] in BY_ID
+    stored = row["state"] in _SENDABLE and bool(row["incoming_path"])
+    if not (held or stored) or box.outbox is None or box.incoming_dir is None:
         raise ToolRefused("this record has no file to send")
     # The name and the type came from the sender's device: a control character in either would stop the upload.
     mime = row["mime"] if row["mime"] and _MIME.fullmatch(row["mime"]) else "application/octet-stream"
     document = {
         "evidence_id": row["id"],
-        "path": str(box.incoming_dir / row["incoming_path"]),
+        "path": str(box.incoming_dir / row["incoming_path"]) if stored else "",  # none: only Telegram's id
         "sha256": row["sha256"],
         "size": row["size"],
         "mime": mime,
