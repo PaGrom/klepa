@@ -460,6 +460,11 @@ class Knowledge:
         with transaction(self.conn):
             self._hide(spaces, person, item, hidden=hidden)
 
+    def fact(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
+        """The fact's current version in these spaces, unless hidden (stage 4b: a reminder for a deadline)."""
+        row = self._fact_row(spaces, key)
+        return None if row is None or row["status"] == "hidden" else row
+
     def _fact_row(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
         marks = ", ".join("?" * len(spaces))
         row: sqlite3.Row | None = self.conn.execute(

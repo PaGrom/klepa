@@ -125,6 +125,7 @@ class Reminders:
         private: bool,
         run_id: str | None,
         until_done: bool = True,
+        fact: tuple[str, int] | None = None,
     ) -> Created:
         people = list(dict.fromkeys(recipients))
         first = self.prepare(creator, people, text, rule, start, at, exact, night_ok)
@@ -133,8 +134,8 @@ class Reminders:
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
-                "night_ok, state, created_at, fired_until, next_due, run_id, until_done) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
+                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, fact_key, fact_version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
                 (
                     space,
                     creator,
@@ -150,6 +151,8 @@ class Reminders:
                     first.timestamp(),
                     run_id,
                     int(until_done),
+                    None if fact is None else fact[0],
+                    None if fact is None else fact[1],
                 ),
             )
         reminder = int(cursor.lastrowid or 0)
@@ -456,6 +459,7 @@ class Reminders:
                 private=payload["private"],
                 run_id=payload.get("run_id"),
                 until_done=bool(payload.get("until_done", True)),
+                fact=None if payload.get("fact") is None else (str(payload["fact"][0]), int(payload["fact"][1])),
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})

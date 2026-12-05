@@ -759,6 +759,7 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(str(exc)) from None
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
+    fact = _deadline_fact(box, caller, params.get("fact"))
     night_ok, quiet = False, False
     try:  # every check the press would make, made now (the final review's I5)
         first = reminders.prepare(caller.person_id, recipients, text, rule, day, at, exact, False)
@@ -782,7 +783,7 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         payload = {"recipients": recipients, "text": text, "rule": rule.to_json(), "start": day.isoformat(),
                    "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night_ok, "private": private,
                    "run_id": caller.run_id, "first": first.isoformat(),
-                   "until_done": bool(params.get("until_done", True))}  # fmt: skip
+                   "until_done": bool(params.get("until_done", True)), "fact": fact}  # fmt: skip
         reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload)
         say = "Not set: Core adds its button under your answer for the person to press; never say it is set"
         return {"status": "waits_for_the_persons_button", "say": say}
@@ -799,11 +800,22 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             private=private,
             run_id=caller.run_id,
             until_done=bool(params.get("until_done", True)),
+            fact=fact,
         )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     when = reminders.moment(created.first)
     return {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients), "say": SAID_SET}
+
+
+def _deadline_fact(box: ToolBox, caller: Caller, ident: object) -> tuple[str, int] | None:
+    """The fact a reminder is for (stage 4b part 2), as the person may see it now: its key and current version."""
+    if ident is None:
+        return None
+    row = None if box.knowledge is None else box.knowledge.fact(caller.spaces, str(ident).removeprefix("fact:"))
+    if row is None:
+        raise ToolRefused("no such fact")
+    return str(row["key"]), int(row["version"])
 
 
 def _night(reminders: Reminders, caller: Caller, moment: datetime, wanted: bool) -> bool:
@@ -1298,7 +1310,9 @@ TOOLS = (
         "Core sends it at its time. "
         "for: me, a member or both; date YYYY-MM-DD; time HH:MM or part. repeat {kind: "
         "daily|weekly+weekdays (0=Mon)|monthly+day|yearly+day,month|days|weeks|months+every}. Offer one for "
-        "appointments and deadlines.",
+        "appointments and deadlines. A record they sent has a deadline: remember it, then offer a reminder with "
+        "offer_answers (Remind me / Both of us / No), proposing when by its sense (a permit a month before, a payment "
+        "the day before), and set it with fact.",
         {
             "text": {
                 "type": "string",
@@ -1313,6 +1327,7 @@ TOOLS = (
             "private": {"type": "boolean"},
             "night": {"type": "boolean"},
             "again": {"type": "boolean"},
+            "fact": {"type": "string", "description": "The deadline's fact id (remember gives it)"},
             "until_done": {
                 "type": "boolean",
                 "description": "Comes again hourly until marked done; false only when the person's reminding habit "
