@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
 def _botapi(cfg: Config, action: str, config_path: Path) -> int:
     """An own Telegram Bot API server (#137): the owner types the keys; nothing secret is printed."""
     if action == "keys":
-        api_id = input("api_id from my.telegram.org: ")
+        api_id = getpass.getpass("api_id from my.telegram.org (it is not shown): ")
         api_hash = getpass.getpass("api_hash (it is not shown): ")
         botapi.write_keys(cfg, api_id, api_hash)
         print("klepa-core: the Bot API keys are stored")
@@ -281,6 +281,8 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
         botapi.read_keys(cfg)
         print("klepa-core: building Telegram's Bot API server; this takes ten to twenty minutes")
         program = botapi.build()
+        for problem in botapi.exclude_from_backups(cfg):
+            print(f"klepa-core: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
         print(f"klepa-core: built {program} and installed {path}")
         print('Then: set bot_api = "local" under [telegram] in the config, and run klepa-core botapi use')

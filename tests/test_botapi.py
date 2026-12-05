@@ -108,3 +108,13 @@ def test_serve_passes_the_keys_in_the_environment(make_config, tmp_path):
         "1234567", "0123456789abcdef0123456789abcdef")  # fmt: skip
     assert not any("0123456789abcdef" in word for word in seen["argv"])
     assert stat.S_IMODE(os.stat(cfg.botapi_dir).st_mode) == 0o700
+
+
+def test_the_servers_folder_and_logs_stay_out_of_time_machine(make_config):
+    """The final review's I5: the server keeps the bot's token and session under its folder (spec 5.3)."""
+    cfg = make_config()
+    run = Runner()
+    botapi.exclude_from_backups(cfg, run=run)
+    excluded = [call[2] for call in run.calls if call[:2] == ["tmutil", "addexclusion"]]
+    assert str(cfg.botapi_dir) in excluded
+    assert str(cfg.data_dir / "logs" / "botapi.log") in excluded

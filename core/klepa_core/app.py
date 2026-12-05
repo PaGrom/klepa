@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fcntl
 import functools
 import logging
@@ -112,6 +113,11 @@ def acquire_lock(path: Path) -> int:
         os.close(fd)
         raise AlreadyRunning(str(path)) from None
     return fd
+
+
+async def _sleep_unless(stop: asyncio.Event, seconds: float) -> None:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
 def _stopped_unexpectedly(conn: sqlite3.Connection) -> bool:
@@ -704,6 +710,7 @@ async def run_service(
                                 listening=functools.partial(botapi.listening, session, cfg),
                                 log_out_cloud=functools.partial(botapi.log_out_cloud, session, cfg, token),
                                 set_agent=lambda enabled: botapi.set_agent(enabled),
+                                pause=functools.partial(_sleep_unless, stop),
                             )
                             botapi_watch = tasks.create_task(watch.run(stop))
                         # Family intake: when it fails, Core stops and launchd starts it again.

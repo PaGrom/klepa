@@ -942,13 +942,21 @@ Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatek
 - **Files up to 2 GB.** On the own server, `getFile` returns once the server has the whole file on disk, which can take minutes for 2 GB. Its path must be a regular file inside the server's folder. Core copies it into its incoming store in 1 MiB chunks, hashing on the way, then deletes the server's copy. Copying to the documents folder and checking hashes stream too, so no original is ever held whole in memory.
 - **Intake waits.** Intake takes one update at a time, so the wait holds back the rest of the family's incoming messages. The owner accepted that for big files, which are rare. The person hears at once that a big file is downloading (`big_file_downloading`). Sending is a separate loop and goes on meanwhile.
 - **Over 2 GB** is `too_large`, with its own text.
+- **Sending back.** An original over Telegram's 50 MB upload limit goes back by its id only. Uploading it would read it whole, and Telegram would refuse it anyway. If the id is refused, the person is told.
+- **Not in Time Machine.** The server keeps the bot's token and session under its folder, so `botapi install` keeps that folder and the server's logs out of Time Machine (spec 5.3). The owner's keys are typed with no echo.
 - **Which server.** The config only allows the own server. The server in use is Core's state (`host_setting` `botapi_mode`), set by the owner's `botapi use`/`leave` and by Core's own fallback and return. Core never writes the owner's config.
-- **Watched.** Core probes the server every 30 seconds. Only a server that does not answer at all counts as down. A server that answers but cannot reach Telegram means the home internet is out, and the cloud would not help with that.
+- **Watched.** Core probes the server every 30 seconds with `getMe`.
+  - **Down:** nothing listens, it drops the request without an answer, or it refuses the bot (4xx).
+  - **Neither down nor up:** slow, or answering 5xx. That is Telegram out of its reach, the home internet, which the cloud would not help with. The clock neither starts nor stops.
   - Down for two minutes: the owner is told (`botapi_down`).
-  - Down for 15 minutes (the owner's choice): Core disables the agent, so a login cannot start it again; sets the cloud; tells the owner (`botapi_fallback`); and restarts.
+  - Down for 15 minutes (the owner's choice): Core disables the agent (from a thread, never on the event loop), so a login cannot start it again; sets the cloud; tells the owner (`botapi_fallback`); and restarts.
+  - A failing check is logged and the watch goes on: it never takes intake down.
 - **Coming back by itself** (the owner: «Клепа должна сама уметь это делать»). Core tries the server again after one hour, then two, four, up to once a day.
   - It enables the agent and waits for two minutes of answers without the bot's token, which takes nothing from the cloud.
-  - Only then does it take the bot off the cloud, set the own server, tell the owner (`botapi_back`), and restart.
+  - Only then does it take the bot off the cloud. If the server then takes the bot (`getMe`), Core sets the own server, tells the owner (`botapi_back`) and restarts. If not, the bot stays on the cloud, which takes it back 10 minutes later.
+  - A fallback soon after such a return doubles the wait before the next try, so a server that keeps dying is tried less and less often.
+  - Core's stop ends a try at once and leaves the server off.
+  - All of this state is written to `host_setting` in one transaction per change.
   - A try that fails disables the agent again.
 
 ```mermaid

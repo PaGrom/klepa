@@ -28,6 +28,9 @@ def backoff_seconds(attempts: int) -> float:
     return float(min(300, 2 ** min(attempts, 9)))
 
 
+UPLOAD_MAX_BYTES = 50 * 1024 * 1024  # what Telegram takes from a bot's upload
+
+
 def tell_failed_original(outbox: Outbox, text: str, key: str, chat_id: int, payload: dict[str, Any]) -> None:
     """An original that will not go out: the person who asked for it hears so, once, in Core's words ({name}). The
     name goes in a code span, so Telegram never links a name such as evil.com/x.pdf (2a's deferred minor)."""
@@ -297,6 +300,8 @@ class Outbox:
                 self.events.log(
                     "sent_by_id_refused", {"method": str(by_id["method"]), "description": exc.description[:200]}
                 )
+        if int(payload.get("size") or 0) > UPLOAD_MAX_BYTES:  # read whole, and refused by Telegram all the same
+            raise BadRequest("sendDocument", 400, "larger than the upload limit: it goes by Telegram's id only")
         data = _checked(payload, "sendDocument")
         result = await self.api.send_document(
             chat_id, data, payload["name"], payload["mime"], payload.get("reply_to"), caption=payload.get("caption")

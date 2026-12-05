@@ -23,15 +23,18 @@ class Server:
     """The own server as Core's probes see it."""
 
     def __init__(self):
-        self.state = "up"  # "up", "refused" (nothing listens), "unreachable" (it answers; Telegram is out of reach)
+        self.state = "up"  # "up"; "down" (nothing listens, a dropped request, a refusal); "unsure" (slow, 5xx)
+        self.takes_bot = True  # getMe with the bot's token, once the bot is on it
         self.logged_out = []
         self.agent = []
 
     async def probe(self):
+        if self.state == "up" and not self.takes_bot:
+            return "down"
         return self.state
 
     async def listening(self):
-        return self.state != "refused"
+        return self.state != "down"
 
     async def log_out_cloud(self):
         self.logged_out.append("cloud")
@@ -65,7 +68,7 @@ def step(w):
 
 def test_a_dead_server_alerts_then_falls_back_after_15_minutes(watch):
     w, conn, clock, alerts, server = watch
-    server.state = "refused"
+    server.state = "down"
     assert not step(w)
     clock.advance(121)
     assert not step(w)
@@ -79,7 +82,7 @@ def test_a_dead_server_alerts_then_falls_back_after_15_minutes(watch):
 
 def test_a_server_that_answers_starts_no_fallback(watch):
     w, conn, clock, alerts, server = watch
-    server.state = "unreachable"
+    server.state = "unsure"
     for _ in range(40):
         clock.advance(30)
         assert not step(w)
@@ -89,7 +92,7 @@ def test_a_server_that_answers_starts_no_fallback(watch):
 
 def test_a_fallback_survives_a_restart(watch, core_db):
     w, conn, clock, _alerts, server = watch
-    server.state = "refused"
+    server.state = "down"
     step(w)
     clock.advance(901)
     assert step(w)
@@ -102,7 +105,7 @@ def test_a_fallback_survives_a_restart(watch, core_db):
 
 def test_klepa_comes_back_when_the_server_stays_up(watch):
     w, conn, clock, alerts, server = watch
-    server.state = "refused"
+    server.state = "down"
     step(w)
     clock.advance(901)
     step(w)
@@ -117,7 +120,7 @@ def test_klepa_comes_back_when_the_server_stays_up(watch):
 
 def test_a_server_that_does_not_stay_up_is_not_switched_to(watch):
     w, conn, clock, _alerts, server = watch
-    server.state = "refused"
+    server.state = "down"
     step(w)
     clock.advance(901)
     step(w)
@@ -195,3 +198,87 @@ def test_the_service_bot_never_uses_the_local_root(make_config):
     cfg = make_config(api_root="https://api.telegram.org", text=text)
     assert cfg.service_api_root == "https://api.telegram.org"
     assert "127.0.0.1" not in cfg.service_api_root
+
+
+def test_a_server_that_drops_requests_while_it_restarts_is_down(watch):
+    """The final review's I1: launchd restarts a server that crashes on each request; probes see it gone or dropping
+    the request, never an answer, and the clock runs on."""
+    w, conn, clock, alerts, server = watch
+    for state in ["down", "unsure"] * 16:
+        server.state = state
+        step(w)
+        clock.advance(30)
+    assert botapi.mode(conn) == "cloud"
+    assert "botapi_fallback" in alerts.raised
+
+
+def test_coming_back_checks_the_server_takes_the_bot(watch):
+    """The final review's I2: it listened two minutes but refuses the bot's token: the bot stays on the cloud."""
+    w, conn, clock, alerts, server = watch
+    server.state = "down"
+    step(w)
+    clock.advance(901)
+    step(w)
+    server.state, server.takes_bot = "up", False
+    clock.advance(3601)
+    assert not step(w)
+    assert botapi.mode(conn) == "cloud"
+    assert server.agent == [False, True, False]
+    assert alerts.raised[-1] == "botapi_fallback"
+
+
+def test_a_server_that_comes_back_and_dies_again_is_tried_less_often(watch):
+    """The final review's I3: the back-off does not start over after each short return."""
+    w, _conn, clock, _alerts, server = watch
+    server.state = "down"
+    step(w)
+    clock.advance(901)
+    step(w)
+    server.state = "up"
+    clock.advance(3601)
+    assert step(w)  # back on it
+    server.state = "down"
+    step(w)
+    clock.advance(901)
+    assert step(w)  # fallen back again soon after coming back
+    server.state = "up"
+    clock.advance(3601)
+    assert not step(w)  # not after one hour this time
+    clock.advance(3600)
+    assert step(w)
+
+
+def test_a_stop_during_a_try_ends_it_at_once_and_disables_the_server(watch):
+    """The final review's I6: Core stopping is not held up by the two minutes of listening."""
+    w, _conn, clock, _alerts, server = watch
+    server.state = "down"
+    step(w)
+    clock.advance(901)
+    step(w)
+    server.state = "up"
+    clock.advance(3601)
+    stop = asyncio.Event()
+    stop.set()
+    w.stop = stop
+    assert not step(w)
+    assert server.agent[-1] is False
+    assert server.logged_out == []
+
+
+def test_a_failing_step_never_ends_the_watch(watch, monkeypatch):
+    w, _conn, _clock, _alerts, _server = watch
+
+    async def broken():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(w, "step", broken)
+    stop = asyncio.Event()
+
+    async def run():
+        task = asyncio.create_task(w.run(stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        return await task
+
+    assert asyncio.run(run()) is False
+    assert "botapi_watch_failed" in w.events.kinds()
