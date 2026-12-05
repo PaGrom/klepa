@@ -93,6 +93,7 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
         "before_agent_run",
         "before_tool_call",
         "reply_payload_sending",
+        "message_sending",
     ]
     assert steps["member_dispatch"] is None  # every issued message goes on to a turn
     assert steps["probe_dispatch"] is None

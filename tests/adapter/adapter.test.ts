@@ -9,6 +9,7 @@ import { test } from "node:test";
 import {
   CoreLink,
   HOOKS,
+  RECOVERY_NOTICES,
   TOOL_DOMAIN,
   canonical,
   failureKind,
@@ -413,6 +414,7 @@ test("a hook OpenClaw refuses to register is left out of the heartbeat", async (
       "before_prompt_build",
       "before_tool_call",
       "reply_payload_sending",
+      "message_sending",
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -589,4 +591,14 @@ test("a failure is named by its kind, never by its text", () => {
   assert.equal(failureKind(copy("Couldn't reach the AI service. Try again in a moment.")), "provider");
   assert.equal(failureKind(copy("Couldn't connect to the AI service. For details")), "provider");
   assert.equal(failureKind(undefined), "other");
+});
+
+test("OpenClaw's own notices after a restart never reach the person, so Core never takes one for an answer", () => {
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {});
+  for (const notice of RECOVERY_NOTICES) {
+    assert.deepEqual(hooks.message_sending({ content: notice, to: "telegram:1" }, {}), { cancel: true });
+    assert.deepEqual(hooks.message_sending({ content: `  ${notice}\n`, to: "telegram:1" }, {}), { cancel: true });
+  }
+  assert.equal(hooks.message_sending({ content: "STUB: recovered", to: "telegram:1" }, {}), undefined);
+  assert.equal(hooks.message_sending({ content: undefined, to: "telegram:1" }, {}), undefined);
 });

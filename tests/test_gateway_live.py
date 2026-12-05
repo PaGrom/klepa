@@ -1230,3 +1230,21 @@ async def test_a_digest_turn_offers_through_the_real_gateway(stand_args, fake_mo
         assert seen
         assert all("# Klepa deadlines" in system for system in seen)
         await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)
+
+
+def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
+    """The adapter cancels OpenClaw's own notices after a gateway restart by their exact text: the pinned OpenClaw
+    must still say them so, or a notice would reach the person and be taken for an answer (found running the live
+    suite on four workers, 2026-12-05)."""
+    import re as _re
+
+    adapter = (Path(host.__file__).parent / "openclaw" / "adapter" / "index.ts").read_text(encoding="utf-8")
+    block = adapter[adapter.index("RECOVERY_NOTICES") : adapter.index("];", adapter.index("RECOVERY_NOTICES"))]
+    notices = [json.loads(f'"{text}"') for text in _re.findall(r'^  "(.*)",$', block, _re.M)]
+    assert len(notices) == 2
+    dist = Path(os.environ["KLEPA_TEST_RUNTIME"]).glob(
+        f"openclaw-{rt.OPENCLAW_VERSION}-*/node_modules/openclaw/dist/*.mjs"
+    )
+    shipped = "".join(path.read_text(encoding="utf-8", errors="replace") for path in dist)
+    for notice in notices:
+        assert notice in shipped

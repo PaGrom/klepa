@@ -33,7 +33,14 @@ from ..signing import canonical_json
 from .queue import HostQueue
 
 REQUIRED_HOOKS = frozenset(
-    {"before_dispatch", "before_prompt_build", "before_agent_run", "before_tool_call", "reply_payload_sending"}
+    {
+        "before_dispatch",
+        "before_prompt_build",
+        "before_agent_run",
+        "before_tool_call",
+        "reply_payload_sending",
+        "message_sending",  # OpenClaw's own notices after a restart never reach the person
+    }
 )
 # What the adapter returns for the probe's turn, and what the host must then write to the probe's chat: the
 # host's "Your message could not be sent: …" (spike report, point 15) proves the turn was blocked.
