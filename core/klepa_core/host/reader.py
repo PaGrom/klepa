@@ -18,6 +18,7 @@ many the reading is held and the owner told. A reading no reader serves waits fo
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
@@ -27,6 +28,7 @@ from typing import Protocol
 
 from ..alerts import Alerts
 from ..db import transaction
+from ..deadlines import Deadlines
 from ..events import EventLog
 from ..knowledge import Knowledge
 from . import extraction
@@ -62,11 +64,11 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading" or "extraction"
+    kind: str = "reading"  # "reading", "extraction" or "digest"
 
     @property
     def table(self) -> str:
-        return "extraction" if self.kind == "extraction" else "reading"
+        return {"extraction": "extraction", "digest": "deadline_digest"}.get(self.kind, "reading")
 
 
 class Reader:
@@ -97,6 +99,7 @@ class Reader:
         self._backoffs: dict[tuple[str, int], int] = {}  # a unit's back-offs in a row; a restart starts them anew
         self.wake = asyncio.Event()
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
+        self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once per space
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -162,13 +165,20 @@ class Reader:
             "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",  # a failed one waits for a new text
             (NO_READER,),
         )
+        for row in self.conn.execute("SELECT host_message_id FROM deadline_digest WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(
+            "UPDATE deadline_digest SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
+            "not_before = 0 WHERE state = 'running'"
+        )
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
         return self.current is not None and host_message_id == self.current.message_id
 
     def current_kind(self, peer: int | None) -> str | None:
-        """What the peer's running background turn is: "reading", "extraction", or None (stage 3b)."""
+        """What the peer's running background turn is: "reading", "extraction", "digest", or None."""
         if self.current is None or peer != self.current.peer:
             return None
         return self.current.kind
@@ -211,7 +221,7 @@ class Reader:
         if reading is None or reading["state"] != "running":
             self._close(current)
             return
-        if current.kind == "extraction":
+        if current.kind in ("extraction", "digest"):  # both end with their turn's reply
             self._settle_extraction(current, reading)
             return
         if current.reply is not None:
@@ -317,6 +327,8 @@ class Reader:
                 "host_message_id = CASE WHEN ? = 'done' THEN host_message_id END WHERE id = ?",
                 (state, attempts, uncounted, not_before, self.clock(), state, current.reading_id),
             )
+        if current.kind == "digest" and state in ("done", "failed") and self.deadlines is not None:
+            self.deadlines.send(current.reading_id)  # what it offered, also when its last attempt failed
         outcome = "done" if state == "done" else "failed" if state == "failed" else "retried"
         self.events.log(f"{current.kind}_{outcome}", {})
         if state != "queued" or not_before == 0.0:
@@ -423,6 +435,7 @@ class Reader:
             return
         row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet)
         if row is None:
+            self._issue_digest()  # stage 4b part 2: once the archive is read, its deadlines
             return
         space = str(row["now_space"])
         peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
@@ -445,6 +458,56 @@ class Reader:
         message = self.queue.add_extraction(int(row["id"]), peer)
         self.current = _Current(int(row["id"]), message, peer, kind="extraction")
         self.events.log("extraction_issued", {})
+
+    def _issue_digest(self) -> None:
+        """Each reader space's deadlines, once: after the archive's extraction is done, never in quiet hours. A space
+        with nothing to offer is marked done without a turn."""
+        if self.deadlines is None or self.deadlines.quiet_now():
+            return
+        pending = self.conn.execute("SELECT 1 FROM extraction WHERE state IN ('queued', 'running') LIMIT 1")
+        if pending.fetchone() is not None:
+            return
+        peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
+        row = self.conn.execute(
+            "SELECT id, space_id FROM deadline_digest WHERE state = 'queued' AND not_before <= ? ORDER BY id LIMIT 1",
+            (self.clock(),),
+        ).fetchone()
+        if row is None:
+            done = {str(item[0]) for item in self.conn.execute("SELECT space_id FROM deadline_digest")}
+            space = next((s for s in sorted(peers, key=lambda s: (s != "shared", s)) if s not in done), None)
+            if space is None:
+                return
+            candidates = self.deadlines.candidates(space)
+            cursor = self.conn.execute(
+                "INSERT INTO deadline_digest(space_id, state, candidates, queued_at, ended_at) VALUES (?, ?, ?, ?, ?)",
+                (space, "queued" if candidates else "done", json.dumps(candidates), self.clock(),
+                 None if candidates else self.clock()),
+            )  # fmt: skip
+            if not candidates:
+                self.events.log("digest_done", {"offers": 0})
+                return
+            digest, space = int(cursor.lastrowid or 0), space
+        else:
+            digest, space = int(row["id"]), str(row["space_id"])
+        peer = peers.get(space)
+        if peer is None:  # its reader is gone since (a member removed): never offered
+            self.conn.execute(
+                "UPDATE deadline_digest SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                (self.clock(), NO_READER, digest),
+            )
+            return
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute(
+                "UPDATE deadline_digest SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), digest)
+            )
+        message = self.queue.add_digest(digest, peer)
+        self.current = _Current(digest, message, peer, kind="digest")
+        self.events.log("digest_issued", {})
 
     # ---- the loop ----------------------------------------------------------------------------------------------------
     async def run(self, stop: asyncio.Event) -> None:

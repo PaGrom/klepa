@@ -152,6 +152,39 @@ class Deadlines:
         self.events.log("deadline_offered", {"digest": digest})
         return int(cursor.lastrowid or 0)
 
+    def digest_text(self, digest: int) -> str:
+        """The digest turn's message: the space's candidates not offered yet, each by its fact id, with what memory
+        holds of it. What documents said is cleaned of Core's and the gateway's marks: it is data."""
+        row = self.conn.execute("SELECT * FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
+        if row is None:
+            return ""
+        offered = self._offered(digest)
+        keys = [key for key in json.loads(row["candidates"]) if key not in offered]
+        lines = []
+        for key in keys:
+            fact = self.conn.execute(
+                "SELECT f.*, e.original_name FROM fact f LEFT JOIN evidence e ON e.id = f.source_evidence_id "
+                "WHERE f.key = ? AND f.superseded_by IS NULL",
+                (key,),
+            ).fetchone()
+            if fact is None:
+                continue
+            parts = [
+                f"fact:{key}",
+                f"{fact['field_kind']} {fact['field_value']}",
+                clean(str(fact["statement"])),
+                "quote: " + clean(str(fact["quote"])),
+            ]
+            if fact["original_name"]:
+                parts.append("record: " + clean(str(fact["original_name"])))
+            lines.append("- " + " | ".join(part.replace("\n", " ") for part in parts))
+        whose = "the family's shared documents" if row["space_id"] == "shared" else "one person's own documents"
+        head = (
+            f"Deadlines found in {whose}. Today is {self._today().isoformat()}. For each real deadline call "
+            "klepa__offer_deadline once, then answer with the one word: done."
+        )
+        return head + "\n\n" + "\n".join(lines)
+
     def send(self, digest: int) -> int:
         """The digest's offers to the space's people; how many messages were queued (Task 4)."""
         return 0
