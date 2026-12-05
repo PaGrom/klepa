@@ -479,7 +479,12 @@ class Reader:
         ).fetchone()
         if row is None:
             done = {str(item[0]) for item in self.conn.execute("SELECT space_id FROM deadline_digest")}
-            space = next((s for s in sorted(peers, key=lambda s: (s != "shared", s)) if s not in done), None)
+            read = {  # a space whose archive was never read (a fresh install) waits for its first facts
+                str(item[0])
+                for item in self.conn.execute("SELECT DISTINCT space_id FROM fact WHERE source_kind = 'record'")
+            }
+            ordered = sorted(peers, key=lambda s: (s != "shared", s))
+            space = next((s for s in ordered if s not in done and s in read), None)
             if space is None:
                 return
             candidates = self.deadlines.candidates(space)

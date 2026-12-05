@@ -283,18 +283,20 @@ def test_a_digest_runs_once_per_space_after_the_archive_is_read(dworker):
     assert digests(conn) == [("shared", "running")]
     assert reader.current_kind(reader_of("shared")) == "digest"
     reader.on_reply(digest_message(conn), ok=True, kind=None)
-    asyncio.run(reader.step())  # shared ends; the member's space has nothing to offer
+    asyncio.run(reader.step())  # shared ends; the member's space was never read: it gets none
     asyncio.run(reader.step())
-    assert digests(conn) == [("shared", "done"), ("personal:member", "done"), ("personal:owner", "running")]
+    assert digests(conn) == [("shared", "done"), ("personal:owner", "running")]
     reader.on_reply(digest_message(conn), ok=True, kind=None)
     for _ in range(3):
         asyncio.run(reader.step())
-    assert digests(conn) == [("shared", "done"), ("personal:member", "done"), ("personal:owner", "done")]
+    assert digests(conn) == [("shared", "done"), ("personal:owner", "done")]
     assert reader.current is None
 
 
 def test_a_space_with_no_candidates_is_marked_done_without_a_turn(dworker):
     reader, conn = dworker[0], dworker[1]
+    for space in ("shared", "personal:owner", "personal:member"):
+        fact(conn, f"past-{space}", "2026-12-01", space=space)  # read, but nothing ahead
     for _ in range(4):
         asyncio.run(reader.step())
     assert digests(conn) == [("shared", "done"), ("personal:member", "done"), ("personal:owner", "done")]
@@ -744,3 +746,14 @@ def test_the_digest_text_keeps_one_line_per_fact(dl):
     found = digest(dl.conn, candidates=["soon"])
     lines = [item for item in dl.digest_text(found).splitlines() if item.startswith("- ")]
     assert len(lines) == 1
+
+
+def test_no_digest_for_a_space_whose_archive_was_never_read(dworker):
+    """The live run's find: a fresh install's empty archive is not its archive; the digest waits for its first facts."""
+    reader, conn = dworker[0], dworker[1]
+    for _ in range(3):
+        asyncio.run(reader.step())
+    assert digests(conn) == []
+    fact(conn, "ours", "2027-02-01")
+    asyncio.run(reader.step())
+    assert digests(conn) == [("shared", "running")]
