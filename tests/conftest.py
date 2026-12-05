@@ -105,13 +105,17 @@ async def service_api(service_tg):
 
 
 @pytest.fixture(autouse=True)
-def no_launchctl_or_tmutil(monkeypatch):
-    """No test ever changes the machine's launchd agents or Time Machine settings, the gateway's included."""
+def no_launchctl_or_tmutil(monkeypatch, tmp_path_factory):
+    """No test ever changes the machine's launchd agents or Time Machine settings, the gateway's included: launchctl
+    is faked, and the launch agents folder is a test's own (a CLI test of `service uninstall` once deleted the real
+    klepa.core.plist on every run, so Core did not come back after a reboot)."""
 
     def pretend(argv):
         return subprocess.CompletedProcess(list(argv), 0, stdout="", stderr="")
 
+    agents = tmp_path_factory.mktemp("LaunchAgents")
     monkeypatch.setattr(macos, "_run", pretend)
+    monkeypatch.setattr(macos, "_agents", lambda agents_dir: agents_dir or agents)
     monkeypatch.setattr(gateway, "_run", lambda argv, **kwargs: pretend(argv))
 
 
