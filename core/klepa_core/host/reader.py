@@ -37,6 +37,7 @@ from .queue import HostQueue
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
 EXTRACT_SECONDS = 300.0  # stage 3b: an extraction's turn reads a whole record and remembers its facts
 SAVE_IDLE_SECONDS = 20.0  # saved, and its tools quiet this long: the turn is over even if no reply comes
+DIGEST_IDLE_SECONDS = 120.0  # a digest's model thinks between offers: it runs once, so it is not cut off early
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 BACKOFF_SECONDS = (60.0, 300.0, 1800.0)  # after the provider said it is busy
@@ -205,6 +206,8 @@ class Reader:
             self.backfill()
             extraction.backfill(self.conn, self.clock)
             self._next_backfill = self.clock() + BACKFILL_SECONDS
+        if self.deadlines is not None:
+            self.deadlines.send_pending()  # a digest that ended in quiet hours, or whose send a stop cut off
         if self.current is not None:
             self._settle()
         if self.current is not None:
@@ -261,7 +264,9 @@ class Reader:
             else:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif self._called(current) and self._idle(current) >= SAVE_IDLE_SECONDS:
+        elif self._called(current) and self._idle(current) >= (
+            DIGEST_IDLE_SECONDS if current.kind == "digest" else SAVE_IDLE_SECONDS
+        ):
             self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
         elif current.running_seconds >= EXTRACT_SECONDS:
             uncounted = int(row["uncounted"]) + 1
@@ -489,6 +494,12 @@ class Reader:
             digest, space = int(cursor.lastrowid or 0), space
         else:
             digest, space = int(row["id"]), str(row["space_id"])
+            if not self.deadlines.remaining(digest):  # a rerun with everything offered: no turn, its offers sent
+                self.conn.execute(
+                    "UPDATE deadline_digest SET state = 'done', ended_at = ? WHERE id = ?", (self.clock(), digest)
+                )
+                self.deadlines.send(digest)
+                return
         peer = peers.get(space)
         if peer is None:  # its reader is gone since (a member removed): never offered
             self.conn.execute(

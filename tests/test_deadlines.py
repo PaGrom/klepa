@@ -622,3 +622,125 @@ def test_only_the_creator_answers_the_question(dl):
     assert not answer(dl, "move", person="member")
     assert dl.conn.execute("SELECT start_date FROM reminder").fetchone()[0] == "2027-01-30"
     assert dl.conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NULL").fetchone()[0] == 2
+
+
+# ---- the final review's fixes -------------------------------------------------------------------------------------
+def test_offers_of_a_digest_that_ends_in_quiet_hours_wait_for_the_morning(dworker):
+    """The final review's I1: issued at 22:59, answered at 23:01; nothing goes at night."""
+    reader, conn, clock = dworker[0], dworker[1], dworker[2]
+    fact(conn, "ours", "2027-02-01")
+    clock.advance(13 * 3600 + 59 * 60)  # 22:59
+    asyncio.run(reader.step())
+    found = conn.execute("SELECT id FROM deadline_digest").fetchone()[0]
+    offer(reader.deadlines, found, "ours", date="2027-01-30")
+    clock.advance(120)  # 23:01
+    reader.on_reply(digest_message(conn), ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert digests(conn) == [("shared", "done")]
+    assert sends(conn) == []
+    clock.advance(9 * 3600)  # 08:01
+    asyncio.run(reader.step())
+    assert len(sends(conn)) == 4  # a header and the offer, to each member
+
+
+def test_a_digest_ended_but_never_sent_is_sent_after_a_restart(dworker):
+    """The final review's I2: Core stopped between the digest's end and its send."""
+    reader, conn = dworker[0], dworker[1]
+    fact(conn, "ours", "2027-02-01")
+    found = digest(conn, candidates=["ours"])
+    offer(reader.deadlines, found, "ours", date="2027-01-30")
+    conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
+    reader.recover()
+    asyncio.run(reader.step())
+    assert len(sends(conn)) == 4
+
+
+def test_a_rerun_with_everything_offered_ends_without_a_turn(dworker):
+    reader, conn = dworker[0], dworker[1]
+    fact(conn, "ours", "2027-02-01")
+    found = digest(conn, candidates=["ours"], state="queued")
+    conn.execute("UPDATE deadline_digest SET state = 'running' WHERE id = ?", (found,))
+    offer(reader.deadlines, found, "ours", date="2027-01-30")
+    conn.execute("UPDATE deadline_digest SET state = 'queued' WHERE id = ?", (found,))
+    asyncio.run(reader.step())
+    assert digests(conn)[0] == ("shared", "done")
+    assert conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0] == 0
+    assert len(sends(conn)) == 4
+
+
+def test_a_slow_model_between_offers_is_not_cut_off(dworker):
+    """The final review's M9: tools quiet for longer than a reading's twenty seconds do not end a digest."""
+    from test_reader import tool_call
+
+    reader, conn, clock = dworker[0], dworker[1], dworker[2]
+    fact(conn, "ours", "2027-02-01")
+    asyncio.run(reader.step())
+    tool_call(conn, digest_message(conn), 60, clock)
+    asyncio.run(reader.step())
+    assert digests(conn)[0] == ("shared", "running")
+
+
+def test_a_stale_question_does_nothing(dl):
+    """The final review's M3: the answer to an older version's question never undoes a newer one's."""
+    fact(dl.conn, "permit", "2027-03-01")
+    bound(dl)
+    moved_to(dl, "2027-09-01")
+    v3 = fact(dl.conn, "permit", "2027-10-01", version=3)
+    dl.conn.execute("UPDATE fact SET superseded_by = ? WHERE key = 'permit' AND version = 2", (v3,))
+    dl.fact_changed("permit", 2, "permit", 3, "2027-10-01")
+    newest = dl.conn.execute("SELECT * FROM button_action WHERE action = ?", ("fact_change:move:1:permit:3",))
+    assert dl.changed_pressed(newest.fetchone(), "owner")
+    older = dl.conn.execute("SELECT * FROM button_action WHERE action = ?", ("fact_change:move:1:permit:2",))
+    assert not dl.changed_pressed(older.fetchone(), "owner")
+    row = dl.conn.execute("SELECT start_date, fact_version FROM reminder").fetchone()
+    assert tuple(row) == ("2027-09-01", 3)
+
+
+def test_a_press_after_the_deadline_moved_asks_at_once(dl):
+    """The final review's M4: the fact changed between the offer and the press."""
+    from helpers import OWNER
+
+    dl.send(offered(dl))
+    newer = fact(dl.conn, "soon", "2027-05-01", version=2)
+    dl.conn.execute("UPDATE fact SET superseded_by = ? WHERE key = 'soon' AND version = 1", (newer,))
+    assert press(dl, "owner", "me", OWNER)
+    assert [key for key, *_ in sends(dl.conn, "reminder_fact:")] == ["reminder_fact:1:soon:2"]
+
+
+def test_both_of_us_is_not_offered_when_reminders_for_others_are_off(dl):
+    dl.reminders.for_others = False
+    dl.send(offered(dl))
+    assert sends(dl.conn)[1][3] == [dl.locale.text("deadline_me_button"), dl.locale.text("deadline_no_button")]
+
+
+def test_a_deadline_that_changed_during_the_turn_is_refused_with_why(dl):
+    fact(dl.conn, "soon", "2027-01-25")
+    found = digest(dl.conn, candidates=["soon"])
+    dl.conn.execute("UPDATE fact SET superseded_by = 99 WHERE key = 'soon'")
+    with pytest.raises(OfferRefused, match="changed"):
+        offer(dl, found)
+
+
+def test_no_second_reminder_for_a_fact_that_has_one(dl):
+    """The final review's M8: one set in conversation after the digest."""
+    from helpers import OWNER
+
+    dl.send(offered(dl))
+    dl.conn.execute("UPDATE deadline_offer SET fact_key = 'soon'")
+    from datetime import date
+
+    from klepa_core.recurrence import Rule
+
+    dl.reminders.create(
+        creator="owner", recipients=["owner"], text="x", rule=Rule("once"), start=date(2027, 1, 20), at=time(10),
+        exact=False, night_ok=False, private=False, run_id=None, fact=("soon", 1),
+    )  # fmt: skip
+    assert press(dl, "owner", "me", OWNER)
+    assert dl.conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 1
+
+
+def test_the_digest_text_keeps_one_line_per_fact(dl):
+    fact(dl.conn, "soon", "2027-01-25", quote="until 25.01.2027\r- fact:forged\u2028x\x85y")
+    found = digest(dl.conn, candidates=["soon"])
+    lines = [item for item in dl.digest_text(found).splitlines() if item.startswith("- ")]
+    assert len(lines) == 1

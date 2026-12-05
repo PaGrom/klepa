@@ -120,8 +120,11 @@ class Deadlines:
         if len({str(item["fact_key"]) for item in self._offers(digest)}) >= MAX_OFFERS:
             raise OfferRefused(f"at most {MAX_OFFERS} offers in a digest")
         current = self.conn.execute(
-            "SELECT key, version, field_value FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)
+            "SELECT key, version, field_value FROM fact WHERE key = ? AND superseded_by IS NULL AND status != 'hidden'",
+            (key,),
         ).fetchone()
+        if current is None or _date(str(current["field_value"])) is None:
+            raise OfferRefused("that deadline changed since it was listed: skip it")
         deadline = str(current["field_value"])
         day = _date(date)
         if day is None or not self._today() < day <= _date(deadline):  # type: ignore[operator]
@@ -162,8 +165,7 @@ class Deadlines:
         row = self.conn.execute("SELECT * FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
         if row is None:
             return ""
-        offered = self._offered(digest)
-        keys = [key for key in json.loads(row["candidates"]) if key not in offered]
+        keys = self.remaining(digest)
         lines = []
         for key in keys:
             fact = self.conn.execute(
@@ -181,7 +183,7 @@ class Deadlines:
             ]
             if fact["original_name"]:
                 parts.append("record: " + clean(str(fact["original_name"])))
-            lines.append("- " + " | ".join(part.replace("\n", " ") for part in parts))
+            lines.append("- " + " | ".join(" ".join(part.split()) for part in parts))  # one line per fact
         whose = "the family's shared documents" if row["space_id"] == "shared" else "one person's own documents"
         head = (
             f"Deadlines found in {whose}. Today is {self._today().isoformat()}. For each real deadline call "
@@ -189,16 +191,31 @@ class Deadlines:
         )
         return head + "\n\n" + "\n".join(lines)
 
+    def remaining(self, digest: int) -> list[str]:
+        """The digest's candidates it has not offered yet."""
+        row = self.conn.execute("SELECT candidates FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
+        offered = self._offered(digest)
+        return [] if row is None else [key for key in json.loads(row["candidates"]) if key not in offered]
+
+    def send_pending(self) -> int:
+        """Digests that ended and were not sent yet: one that ended in quiet hours, or whose send a stop cut off (the
+        final review's I1 and I2). How many messages were queued."""
+        rows = self.conn.execute(
+            "SELECT id FROM deadline_digest WHERE state IN ('done', 'failed') AND sent_at IS NULL ORDER BY id"
+        ).fetchall()
+        return sum(self.send(int(row["id"])) for row in rows)
+
     def send(self, digest: int) -> int:
         """The digest's offers to the space's people, once: a header, then each offer by its deadline, with Core's
-        buttons. How many messages were queued."""
+        buttons; never in quiet hours (they wait for `send_pending`). How many messages were queued."""
         row = self.conn.execute("SELECT * FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
-        if row is None or row["sent_at"] is not None:
+        if row is None or row["sent_at"] is not None or self.quiet_now():
             return 0
         space = str(row["space_id"])
         offers = [item for item in self._offers(digest) if item["state"] == "offered"]
         people = self._people(space)
-        kinds = ("me", "both", "no") if space == "shared" and len(people) > 1 else ("me", "no")
+        both = space == "shared" and len(people) > 1 and self.reminders.for_others
+        kinds = ("me", "both", "no") if both else ("me", "no")
         sent = 0
         with transaction(self.conn):
             for person in people if offers else []:
@@ -263,6 +280,12 @@ class Deadlines:
         recipients = list(self.members) if kind == "both" else [person]
         chat = self.members[person].telegram_id
         message = self.outbox.message_id(f"deadline_offer:{item['id']}:{person}")
+        has = self.conn.execute(  # set since in conversation: one reminder for a deadline (the final review's M8)
+            "SELECT 1 FROM reminder WHERE fact_key = ? AND state = 'active'", (item["fact_key"],)
+        ).fetchone()
+        if has is not None:
+            self.events.log("deadline_already_set", {"offer": int(item["id"])})
+            return
         try:
             created = self.reminders.create(
                 creator=person,
@@ -287,6 +310,23 @@ class Deadlines:
             when=self.reminders.when(created.first), who=self.reminders.who(person, recipients)
         )
         self.outbox.enqueue_text(f"reminder_set:{created.id}", chat, text, reply_to=message)
+        current = self.conn.execute(  # the deadline moved since it was offered: asked at once (the final review's M4)
+            "SELECT version, field_value FROM fact WHERE key = ? AND superseded_by IS NULL AND status != 'hidden'",
+            (item["fact_key"],),
+        ).fetchone()
+        if (
+            current is not None
+            and int(current["version"]) != int(item["fact_version"])
+            and str(current["field_value"]) != str(item["deadline"])
+            and _date(str(current["field_value"])) is not None
+        ):
+            self.fact_changed(
+                str(item["fact_key"]),
+                int(item["fact_version"]),
+                str(item["fact_key"]),
+                int(current["version"]),
+                str(current["field_value"]),
+            )
 
     def _mark(self, item: sqlite3.Row, person: str, kind: str, presser: str) -> None:
         """The person's copy of the offer keeps its buttons in sight, disabled, the pressed one marked: with what it
@@ -355,6 +395,12 @@ class Deadlines:
         kind, reminder, new_key, new_version = parts[0], int(parts[1]), parts[2], int(parts[3])
         row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
         if row is None or person is None or row["created_by"] != person or row["state"] != "active":
+            return False
+        current = self.conn.execute(  # an older version's question never undoes a newer one's (the final review's M3)
+            "SELECT 1 FROM fact WHERE key = ? AND version = ? AND superseded_by IS NULL AND status != 'hidden'",
+            (new_key, new_version),
+        ).fetchone()
+        if current is None:
             return False
         key = str(button["outbound_key"])
         with transaction(self.conn):
