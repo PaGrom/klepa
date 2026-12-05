@@ -693,3 +693,27 @@ def test_a_kept_upload_id_goes_before_an_id_telegram_refused(box):
     box.conn.execute("UPDATE evidence SET sent_file_id = 'uploaded-3' WHERE id = 'ev-1'")
     box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
     assert sent_payload(box)["by_id"] == {"method": "sendDocument", "field": "document", "file_id": "uploaded-3"}
+
+
+def test_a_file_too_large_to_download_goes_back_by_its_id(box):
+    """The owner, 2026-12-05: why download it again when Telegram already holds it."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "photos.zip", state="too_large", path="")
+    box.conn.execute(
+        "UPDATE evidence SET chat_id = ?, message_id = 40, file_id = 'BQAC-big', sha256 = NULL, size = 900000000 "
+        "WHERE id = 'ev-1'",
+        (OWNER,),
+    )
+    assert box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))["sent"] is True
+    [row] = box.conn.execute("SELECT payload FROM outbound").fetchall()
+    payload = json.loads(row["payload"])
+    assert payload["by_id"] == {"method": "sendDocument", "field": "document", "file_id": "BQAC-big"}
+    assert payload["reply_to"] == 40
+
+
+def test_a_file_too_large_without_an_id_has_nothing_to_send(box):
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "photos.zip", state="too_large", path="")
+    box.conn.execute("UPDATE evidence SET file_id = NULL WHERE id = 'ev-1'")
+    with pytest.raises(ToolRefused, match="no file to send"):
+        box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))

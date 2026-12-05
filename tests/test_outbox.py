@@ -406,3 +406,16 @@ async def test_a_by_id_send_to_a_chat_that_blocked_the_bot_uploads_nothing(fake_
     await outbox.send_due()
     assert fake_tg.documents == []
     assert state(outbox, "original:r:1")["state"] == "FAILED"
+
+
+async def test_a_file_never_downloaded_whose_id_is_refused_is_told_not_uploaded(fake_tg, api, outbox_factory):
+    outbox = outbox_factory(api)
+    told = []
+    outbox.on_failed = lambda key, chat, payload: told.append(key)
+    payload = {"path": "", "sha256": None, "size": None, "mime": "application/zip", "name": "photos.zip"}
+    outbox.enqueue_document("original:r:1", OWNER, payload | {"by_id": BY_ID})
+    fake_tg.fail("sendDocument", status=400, description="Bad Request: wrong file identifier")
+    await outbox.send_due()
+    assert state(outbox, "original:r:1")["state"] == "FAILED"
+    assert fake_tg.documents == []
+    assert told == ["original:r:1"]
