@@ -47,6 +47,8 @@ testpaths = ["tests"]
 # #71: the suite runs on every core; the live suites refuse it and run with -n 0 (tests/conftest.py)
 addopts = "-n auto"
 pythonpath = ["tests"]
+# the owner, 2026-12-05: a host change runs its own live tests and these; the whole live suite at a stage's end
+markers = ["smoke: the live gateway suite's basics, run with every change to the host"]
 
 [tool.ruff]
 line-length = 120

@@ -1039,18 +1039,23 @@ flowchart LR
 - **In parallel.** `uv run pytest` runs on every core (pytest-xdist, `-n auto` in `pyproject.toml`). No test shares a port, a folder or a launchd label with another: each fake server takes a free port, each test has its own `tmp_path`, and `launchctl` and `tmutil` are faked (`tests/conftest.py`). One test at a time: `-n 0`.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites run alone.** `tests/test_gateway_live.py` loads launchd agents and `tests/test_readers_real.py` runs the real readers, so with `KLEPA_TEST_RUNTIME` or `KLEPA_TEST_PROCESSORS` set the run refuses anything but `-n 0` (`tests/test_suite_rules.py`).
-- **When the live suites run:** before a pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version), the gateway suite; one that changes the readers or the sandbox, the readers suite; and both at each stage's acceptance. Not on every step.
+- **When the live suites run** (the owner, 2026-12-05):
+  - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, five tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, and that Core restarts under a running gateway.
+  - The whole gateway suite takes some 25 minutes, nearly all of it spent starting a real gateway for each test. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - A pull request that changes the readers or the sandbox runs the readers suite.
+  - Not on every step.
 
 ```mermaid
 flowchart LR
     change[a change] --> suite["uv run pytest<br/>(every core)"]
     suite --> host{touches the host?}
-    host -- yes --> gw["test_gateway_live.py<br/>-n 0, before the PR"]
+    host -- yes --> gw["test_gateway_live.py -n 0:<br/>its own live tests + -m smoke"]
     host -- no --> readers{touches the readers?}
     readers -- yes --> rr["test_readers_real.py<br/>-n 0, before the PR"]
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 0, ~25 min"]
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:
