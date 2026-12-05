@@ -318,3 +318,91 @@ async def test_buttons_can_be_replaced_rather_than_taken_off(fake_tg, api, outbo
     await outbox.send_due()
     [sent] = fake_tg.unbuttoned
     assert (sent["message_id"], sent["reply_markup"]) == (500, markup)
+
+
+# ---- an original sent by its file id (the owner, 2026-12-05) ------------------------------------------------------
+BY_ID = {"method": "sendDocument", "field": "document", "file_id": "BQACAgIAAx0"}
+
+
+async def test_an_original_goes_by_its_file_id_without_an_upload(fake_tg, api, outbox_factory, tmp_path):
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"by_id": BY_ID}, reply_to=7)
+    assert await outbox.send_due() == 1
+    [sent] = fake_tg.by_id
+    assert (sent["method"], sent["params"]["document"], int(sent["params"]["chat_id"])) == (
+        "sendDocument",
+        "BQACAgIAAx0",
+        OWNER,
+    )
+    assert sent["params"]["reply_parameters"] == {"message_id": 7, "allow_sending_without_reply": True}
+    assert fake_tg.documents == []
+    assert state(outbox, "original:r:1")["state"] == "CONFIRMED"
+
+
+async def test_an_id_telegram_refuses_falls_back_to_the_upload(fake_tg, api, outbox_factory, tmp_path):
+    original = tmp_path / "x.mp4"
+    original.write_bytes(b"video bytes")
+    outbox = outbox_factory(api)
+    by_id = {"method": "sendVideo", "field": "video", "file_id": "DQACAgIAAx0"}
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"video bytes") | {"by_id": by_id})
+    fake_tg.fail("sendVideo", status=400, description="Bad Request: wrong file identifier/HTTP URL specified")
+    assert await outbox.send_due() == 1
+    [sent] = fake_tg.documents
+    assert sent["data"] == b"video bytes"
+    assert state(outbox, "original:r:1")["state"] == "CONFIRMED"
+
+
+async def test_a_good_id_needs_no_file_on_disk(fake_tg, api, outbox_factory, tmp_path):
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(tmp_path / "gone.pdf", b"%PDF") | {"by_id": BY_ID})
+    assert await outbox.send_due() == 1
+    assert len(fake_tg.by_id) == 1
+    assert state(outbox, "original:r:1")["state"] == "CONFIRMED"
+
+
+async def test_an_upload_remembers_its_file_id(fake_tg, api, outbox_factory, tmp_path):
+    from helpers import record
+
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.conn.execute("PRAGMA foreign_keys = OFF")  # the record alone, no members seeded here
+    record(outbox.conn, "ev-1", chat_id=OWNER, message_id=5)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"evidence_id": "ev-1"})
+    assert await outbox.send_due() == 1
+    sent_id = fake_tg.documents[0]["message"]["document"]["file_id"]
+    assert outbox.conn.execute("SELECT sent_file_id FROM evidence WHERE id = 'ev-1'").fetchone()[0] == sent_id
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ({"drop": True}, "UNKNOWN"),
+        ({"status": 429, "retry_after": 5, "description": "Too Many Requests"}, "RETRY_WAIT"),
+    ],
+)
+async def test_a_by_id_send_that_may_have_left_is_never_followed_by_an_upload(
+    fake_tg, api, outbox_factory, tmp_path, failure, expected
+):
+    """The final review: only Telegram's clear no (400) leads to the upload; anything else may have been delivered."""
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"by_id": BY_ID})
+    fake_tg.fail("sendDocument", **failure)
+    await outbox.send_due()
+    assert state(outbox, "original:r:1")["state"] == expected
+    assert fake_tg.documents == []
+
+
+async def test_a_by_id_send_to_a_chat_that_blocked_the_bot_uploads_nothing(fake_tg, api, outbox_factory, tmp_path):
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"by_id": BY_ID})
+    fake_tg.fail("sendDocument", status=403, description="Forbidden: bot was blocked by the user")
+    await outbox.send_due()
+    assert fake_tg.documents == []
+    assert state(outbox, "original:r:1")["state"] == "FAILED"

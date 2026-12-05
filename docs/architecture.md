@@ -700,7 +700,7 @@ Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/
   - `none`: a file of this kind is not read;
   - `cancelled`: the person stopped its reading; the original is kept and can be sent;
   - `being_read`: a photo the model reads in the background; `picture`: one whose text could not be read (stage 2c-2); a PDF lists its scanned pages still being read in `being_read`.
-- `klepa__send_original` has Core send the person the original file with the name it came with.
+- `klepa__send_original` has Core send the person the original file with the name it came with (Delivery, below: by Telegram's id for it where it can, no upload).
 - `klepa__view_page` (stage 2c-2) shows the model one page of a record as a picture: a photo or an image (page 1) or a page of a PDF, `small` (800 px, 120 KB) to glance or `large` (1,568 px, 400 KB) to read. It is drawn in the readers' sandbox (a photo's kept picture, else the original; a PDF page by pdftoppm), upright, without metadata, smaller until it fits; Core refuses an answer the MCP shim would drop (over 900 KB with base64). The person's spaces are checked before and after the drawing; an album item that may still take a late private caption, and a document Core made from one, are shown to their sender alone. Two are drawn at once, each within 20 s from the call; a turn is shown at most 10 pictures and 3 MB, and when that is spent with a draft unordered, the model is told to order it now. Every picture shown, and which records and pages it showed, is recorded (`host_picture`, `host_picture_record`).
 - `klepa__view_draft` shows a draft's pages: `overview`, 16 numbered pages on one picture, to see whether they are a document; `strips`, the top and bottom of 6 pages at a readable size, to put them in order.
 - `klepa__save_text` is a background reading's alone (above, under Processing): the text of the page it names, after a large look, in parts for a long page.
@@ -940,6 +940,28 @@ Code: `klepa_core/gatekeeper/outbox.py`, `klepa_core/gatekeeper/receipts.py`.
 
 **The outbox.** Core's own messages, receipts and fixed replies, go through an outbox in `core.db` with idempotency keys. A message moves from PENDING to SENDING and ends as CONFIRMED, RETRY_WAIT, UNKNOWN or FAILED.
 
+**An original sent back** (the owner, 2026-12-05: «she would not have to send it again»). Telegram keeps every file the bot received, and the bot can send it again by Telegram's id for it: no upload, at any size, in any chat.
+- **In the chat the file came in,** Core sends it as a reply to the message it came in. A deleted message does not stop the send.
+- **In another chat,** for example a member asking for a shared file the other one sent, it goes without the reply. Who may see the record is checked as before, so a personal record never goes to the other member.
+- **By its own type:** a photo goes back as a photo, and a video, a voice note or an audio as such. A file goes as a document.
+- **Without an id,** for an imported file or a document Core made before it was ever sent, or when Telegram refuses the id (one it no longer holds, a video note to `sendVideo`), the same outbox row uploads the stored bytes, checked by sha256 as before (spec 6.5).
+- **The id is kept:** Telegram's id for an upload goes into `evidence.sent_file_id`, so the next send of that file needs none.
+
+```mermaid
+flowchart LR
+    ask[send_original] --> id{Telegram's id?<br/>file_id, else sent_file_id}
+    id -- yes --> here{the chat it came in?}
+    here -- yes --> reply[by id, as a reply<br/>to its message]
+    here -- no --> plain[by id]
+    reply --> ok{Telegram took it?}
+    plain --> ok
+    ok -- yes --> done[sent]
+    ok -- refused --> upload
+    id -- no --> upload[upload the stored bytes<br/>sha256 checked]
+    upload --> keep[(sent_file_id kept)]
+    keep --> done
+```
+
 **Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop the last sends get ten seconds, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
 
 **Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. Without a host, the batch gets one receipt ("📄 got 5 files"); a message repeated under a new update id is covered by the receipt of its original.
@@ -1128,7 +1150,8 @@ flowchart LR
   - S31 — a message sent while the model thinks gets its own turn, and each answer replies to its own message; S32 — a turn cut by a crash is answered once after the restart;
   - the model's error: a refused token stops the host at the gate with an alert; a provider busy for 100 seconds at the start lets the host run without waking the owner; in a person's turn the person reads Core's words and the owner gets one alert;
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
-  - `send_original` — Core sends the person their file, with its name and its exact bytes; when the stored file is gone, the person hears so;
+  - `send_original` — Core sends the person their file, by Telegram's id for it, or else with its name and its exact bytes; when neither can go, the person hears so;
+  - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.

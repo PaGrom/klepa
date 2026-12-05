@@ -164,3 +164,19 @@ def test_a_dry_run_needs_an_initialized_install_and_changes_nothing(make_config,
         importer.run(cfg, root, dry_run=True)
     assert not cfg.core_db_path.exists()
     assert not cfg.signing_key_path.exists()
+
+
+def test_a_changed_note_forgets_the_id_of_its_old_upload(setup):
+    """The final review of the send-by-id change: an id Telegram gave the old text would send the old text."""
+    import sqlite3
+
+    cfg, root = setup
+    permit = note(root, "wiki/documents/Permit.md")
+    importer.run(cfg, root)
+    conn = sqlite3.connect(cfg.data_dir / "core.db")
+    conn.execute("UPDATE evidence SET sent_file_id = 'old-upload' WHERE kind = 'text'")
+    conn.commit()
+    conn.close()
+    permit.write_text("# Permit\nValid until 07.11.2028.\n", encoding="utf-8")
+    importer.run(cfg, root)
+    assert [row["sent_file_id"] for row in rows(cfg, "SELECT sent_file_id FROM evidence WHERE kind = 'text'")] == [None]

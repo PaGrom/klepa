@@ -504,19 +504,24 @@ async def test_the_model_sends_a_person_their_original_through_core(stand_args, 
         live.telegram.add_document(MEMBER, "Διαβατήριο scan.pdf", b"%PDF-1.4 original bytes", caption="passport")
         await wait_until(lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 1, timeout=30)
         live.telegram.add_text(MEMBER, "send me my passport")
-        await wait_until(lambda: live.telegram.documents, timeout=60)
-        document = live.telegram.documents[0]
-        assert document["name"] == "Διαβατήριο scan.pdf"
-        assert document["data"] == b"%PDF-1.4 original bytes"
-        assert int(document["params"]["chat_id"]) == MEMBER
+        # by Telegram's id for it, as a reply to the message it came in: no upload (the owner, 2026-12-05)
+        await wait_until(lambda: live.telegram.by_id, timeout=60)
+        [sent] = live.telegram.by_id
+        [record] = query(live.cfg, "SELECT file_id, message_id FROM evidence")
+        assert (sent["method"], sent["params"]["document"]) == ("sendDocument", record["file_id"])
+        assert int(sent["params"]["chat_id"]) == MEMBER
+        assert sent["params"]["reply_parameters"]["message_id"] == record["message_id"]
+        assert live.telegram.documents == []
         await wait_until(lambda: any("SENT:" in text for text in live.sent()), timeout=30)
-        # The stored file is gone: the model is told "sent" when Core queues it, and the person then hears from Core
+        # Telegram refuses the id and the stored file is gone: the model is told "sent" when Core queues it, and the
+        # person then hears from Core
         stored = query(live.cfg, "SELECT incoming_path FROM evidence")[0]["incoming_path"]
         (live.cfg.incoming_dir / stored).unlink()
+        live.telegram.fail("sendDocument", status=400, description="Bad Request: wrong file identifier")
         live.telegram.add_text(MEMBER, "send it again please")
         notice = "I couldn't send the file <code>Διαβατήριο scan.pdf</code>"  # in a code span since #113
         await wait_until(lambda: any(notice in text for text in live.sent()), timeout=60)
-        assert len(live.telegram.documents) == 1
+        assert live.telegram.documents == []
 
 
 async def test_a_direct_call_of_cores_tools_through_the_gateway_is_refused(stand_args):

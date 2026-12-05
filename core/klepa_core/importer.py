@@ -190,7 +190,9 @@ class _Importer:
                 )
             else:  # a new text version of the same note: its new bytes in a file of their own
                 self.conn.execute(
-                    "UPDATE evidence SET disk_name = ?, incoming_path = ?, size = ?, sha256 = ? WHERE id = ?",
+                    # Telegram's id for the old text's upload would send the old text (sent_file_id, 2026-12-05)
+                    "UPDATE evidence SET disk_name = ?, incoming_path = ?, size = ?, sha256 = ?, sent_file_id = NULL "
+                    "WHERE id = ?",
                     (name, path, len(data), item.sha256, evidence_id),
                 )
                 self.conn.execute("DELETE FROM evidence_text WHERE evidence_id = ?", (evidence_id,))

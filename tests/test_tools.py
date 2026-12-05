@@ -608,3 +608,88 @@ def test_get_lists_no_arrivals_for_a_document_sent_once(box):
         "VALUES ('k1', 'ev-1', '2026-10-05T10:00:00Z', 'owner')"
     )
     assert "arrivals" not in box.call("get", signed("get", {"id": "ev-1"}, call_id="c1"))
+
+
+# ---- an original sent by its file id (the owner, 2026-12-05) ------------------------------------------------------
+def sent_payload(box):
+    [row] = box.conn.execute("SELECT payload FROM outbound").fetchall()
+    return json.loads(row["payload"])
+
+
+def came_in(box, record_id, chat_id, message_id=40, kind="file", file_id="BQAC-id"):
+    box.conn.execute(
+        "UPDATE evidence SET chat_id = ?, message_id = ?, kind = ?, file_id = ? WHERE id = ?",
+        (chat_id, message_id, kind, file_id, record_id),
+    )
+
+
+def test_an_original_in_its_own_chat_goes_by_id_as_a_reply(box):
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "archive.zip")
+    came_in(box, "ev-1", OWNER)
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    payload = sent_payload(box)
+    assert payload["by_id"] == {"method": "sendDocument", "field": "document", "file_id": "BQAC-id"}
+    assert payload["reply_to"] == 40
+
+
+def test_an_original_asked_in_another_chat_goes_by_id_without_a_reply(box):
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-1", "owner", "archive.zip")
+    came_in(box, "ev-1", OWNER)
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    payload = sent_payload(box)
+    assert payload["by_id"]["file_id"] == "BQAC-id"
+    assert payload["reply_to"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "method", "field"),
+    [("photo", "sendPhoto", "photo"), ("video", "sendVideo", "video"), ("voice", "sendVoice", "voice"),
+     ("audio", "sendAudio", "audio")],
+)  # fmt: skip
+def test_a_photo_goes_back_as_a_photo(box, kind, method, field):
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "x")
+    came_in(box, "ev-1", OWNER, kind=kind)
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    assert sent_payload(box)["by_id"] == {"method": method, "field": field, "file_id": "BQAC-id"}
+
+
+def test_a_record_without_an_id_is_uploaded(box):
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "old.pdf")
+    box.conn.execute("UPDATE evidence SET channel = 'import', file_id = NULL WHERE id = 'ev-1'")
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    payload = sent_payload(box)
+    assert "by_id" not in payload
+    assert (payload["reply_to"], payload["evidence_id"]) == (None, "ev-1")
+
+
+def test_a_remembered_id_is_used_next_time(box):
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "draft.pdf")
+    box.conn.execute(
+        "UPDATE evidence SET kind = 'photo', file_id = NULL, sent_file_id = 'uploaded-9' WHERE id = 'ev-1'"
+    )
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    assert sent_payload(box)["by_id"] == {"method": "sendDocument", "field": "document", "file_id": "uploaded-9"}
+
+
+def test_a_personal_original_is_not_sent_by_id_to_another(box):
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-1", "owner", "mine.zip", private=True)
+    came_in(box, "ev-1", OWNER)
+    with pytest.raises(ToolRefused, match="no such record"):
+        box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    assert box.conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+
+
+def test_a_kept_upload_id_goes_before_an_id_telegram_refused(box):
+    """The final review: a video note's id fails with sendVideo; once an upload gave the record an id, that one goes."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-1", "owner", "note.mp4")
+    came_in(box, "ev-1", OWNER, kind="video", file_id="DQAC-note")
+    box.conn.execute("UPDATE evidence SET sent_file_id = 'uploaded-3' WHERE id = 'ev-1'")
+    box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+    assert sent_payload(box)["by_id"] == {"method": "sendDocument", "field": "document", "file_id": "uploaded-3"}
