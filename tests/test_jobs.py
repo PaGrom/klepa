@@ -586,3 +586,44 @@ def test_requeue_leaves_a_live_or_done_job_alone(setup, state):
     conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'voice', ?, 1)", (state,))
     assert not jobs.requeue("ev1")
     assert conn.execute("SELECT state FROM job").fetchone()[0] == state
+
+
+def test_a_reading_that_breaks_as_core_stops_is_put_back_not_failed(setup):
+    """The flaky test's root cause (macOS CI, 2026-12-04): Core's stop cancels a reading just as its step's process
+    exits; killing the gone process group raises ProcessLookupError instead of the cancel. A reading cut by Core's
+    stop is never the original's failure, whatever it raises on the way out."""
+    cfg, conn, jobs, worker = setup
+    store(cfg, conn, "ev-slow", "voice", None, b"words", mime="audio/ogg")
+    jobs.add("ev-slow", "voice")
+    started = asyncio.Event()
+
+    class Breaking:
+        async def read(self, kind, source, folder):
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                raise ProcessLookupError(3, "No such process") from None
+
+    worker.readers = Breaking()
+
+    async def stop_while_reading():
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker.run(stop))
+        await asyncio.wait_for(started.wait(), 5)
+        stop.set()
+        await asyncio.wait_for(task, 10)
+
+    asyncio.run(stop_while_reading())
+    job = conn.execute("SELECT state, attempts FROM job WHERE evidence_id='ev-slow'").fetchone()
+    assert (job["state"], job["attempts"]) == ("queued", 0)
+    assert conn.execute("SELECT state FROM evidence WHERE id='ev-slow'").fetchone()[0] == "stored"
+
+
+def test_the_plain_runner_kills_a_gone_process_quietly():
+    """The test runner mirrors the sandbox's _kill: a process group that is already gone is not an error."""
+    import inspect
+
+    from fakereaders import PlainRunner
+
+    assert "ProcessLookupError" in inspect.getsource(PlainRunner.run)

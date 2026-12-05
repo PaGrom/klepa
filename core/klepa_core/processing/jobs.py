@@ -413,12 +413,19 @@ class Worker:
                 raise
             self._cancelled(job, started)  # only its reading was stopped: the person cancelled it
             return True
-        except ReaderMissing as e:
-            self._missing(job, str(e))
-        except (ReaderFailed, ProcessingStopped) as e:
-            self._failed(job, str(e), started)
-        except Exception as e:  # one original must not stop the queue; the error's type names it, never its text
-            self._failed(job, type(e).__name__, started)
+        except Exception as e:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                # Core is stopping, and the reading broke on its way out (a step's process had just exited, and
+                # killing its gone group raised): never the original's failure; read again at the next start
+                self.jobs.release(job)
+                raise asyncio.CancelledError from e
+            if isinstance(e, ReaderMissing):
+                self._missing(job, str(e))
+            elif isinstance(e, (ReaderFailed, ProcessingStopped)):
+                self._failed(job, str(e), started)
+            else:  # one original must not stop the queue; the error's type names it, never its text
+                self._failed(job, type(e).__name__, started)
         else:
             self.events.log(
                 "job_done",
