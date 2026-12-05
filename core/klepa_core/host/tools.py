@@ -55,7 +55,12 @@ _MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
 _READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what get reads and search lists
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
 EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
-DIGEST_TOOLS = ("offer_deadline",)  # what a deadline digest may call (stage 4b part 2)
+DIGEST_TOOLS = ("offer_deadline",)
+READ_LATER = (
+    "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
+    "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
+    "a deadline on it: remind without fact"
+)  # what a deadline digest may call (stage 4b part 2)
 EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
 SAVE_BYTES = 12 * 1024  # one part of a page's text, inside the 16 KiB a call may carry (review 1's I3)
@@ -661,6 +666,12 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "SELECT text FROM evidence_text WHERE evidence_id = ? AND page = ?", (row["id"], page)
         ).fetchone()
         if text is None:
+            reading = box.conn.execute(
+                "SELECT 1 FROM reading WHERE evidence_id = ? AND page = ? AND state IN ('queued', 'running')",
+                (row["id"], page),
+            ).fetchone()
+            if reading is not None:  # the owner's test of 2026-12-05: the model told the person it was not read
+                raise ToolRefused(READ_LATER)
             raise ToolRefused(f"page {page} of the record has no text")
         source, space, external = RecordSource(str(row["id"]), page, str(text[0])), str(row["space_id"]), True
     else:
