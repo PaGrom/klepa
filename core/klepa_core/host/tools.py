@@ -56,6 +56,14 @@ _READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
 EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
 DIGEST_TOOLS = ("offer_deadline",)
+# how a file Telegram holds goes back by its id, by what it came as (the owner, 2026-12-05)
+BY_ID = {
+    "file": ("sendDocument", "document"),
+    "photo": ("sendPhoto", "photo"),
+    "video": ("sendVideo", "video"),
+    "voice": ("sendVoice", "voice"),
+    "audio": ("sendAudio", "audio"),
+}
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
@@ -610,7 +618,23 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "mime": mime,
         "name": sanitize_original_name(row["original_name"] or row["disk_name"]),
     }
-    box.outbox.enqueue_document(f"original:{caller.run_id}:{row['id']}", caller.chat_id, document)
+    # By Telegram's id for the file, with no upload, as a reply where it came in (the owner, 2026-12-05); the outbox
+    # uploads the stored bytes when there is none or Telegram refuses it.
+    by_id: dict[str, str] | None = None
+    if row["file_id"] and row["kind"] in BY_ID:
+        method, field = BY_ID[row["kind"]]
+        by_id = {"method": method, "field": field, "file_id": str(row["file_id"])}
+    elif row["sent_file_id"]:
+        by_id = {"method": "sendDocument", "field": "document", "file_id": str(row["sent_file_id"])}
+    if by_id is not None:
+        document["by_id"] = by_id
+    here = row["channel"] == "telegram" and row["chat_id"] == caller.chat_id and row["message_id"]
+    box.outbox.enqueue_document(
+        f"original:{caller.run_id}:{row['id']}",
+        caller.chat_id,
+        document,
+        reply_to=int(row["message_id"]) if here else None,
+    )
     return {"sent": True, "name": clean(document["name"])}  # the file keeps its name; the model reads it clean
 
 
