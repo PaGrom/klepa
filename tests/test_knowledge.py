@@ -478,3 +478,36 @@ def test_a_fact_an_extraction_only_found_again_is_not_its_to_hide(memory):
     second = extraction_of(conn, "ev1", "v2")
     assert knowledge.retire_extracted("ev1", set(), second) == 0
     assert current(conn, done.key) == "extracted"
+
+
+def test_a_changed_date_is_reported_once_committed(memory):
+    """Stage 4b part 2: a reminder bound to a deadline asks its creator when the date moves (deadlines.py)."""
+    knowledge, conn, _ = memory
+    seen = []
+
+    def changed(*args):
+        assert not conn.in_transaction
+        seen.append(args)
+
+    knowledge.date_changed = changed
+    first = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
+    assert seen == []
+    newer = permit(memory, NEWER, "Valid until 07.11.2027", "2027-11-07")
+    assert newer.status == "updated"
+    assert seen == [(first.key, 1, first.key, 2, "2027-11-07")]
+    permit(memory, NEWER, "Valid until 07.11.2027", "2027-11-07")  # the same date again: nothing
+    said = permit(memory, SAID, "valid until 07.11.2028", "2028-11-07")
+    assert said.status == "updated"
+    assert seen[-1] == (first.key, 2, first.key, 3, "2028-11-07")
+    clash = permit(memory, RecordSource("ev3", 1, "Valid until 07.11.2029."), "Valid until 07.11.2029", "2029-11-07")
+    assert clash.status == "conflict"
+    assert seen[-1] == (first.key, 3, clash.key, 1, "2029-11-07")
+    knowledge.remember(
+        person="owner", space="shared", statement="the fee is 120", source=RecordSource("ev4", 1, "Fee: 120."),
+        quote="Fee: 120", entity="the fee", entity_type="other", field_kind="amount", field_value="120", external=True,
+    )  # fmt: skip
+    knowledge.remember(
+        person="owner", space="shared", statement="the fee is 150", source=RecordSource("ev5", 1, "Fee: 150."),
+        quote="Fee: 150", entity="the fee", entity_type="other", field_kind="amount", field_value="150", external=True,
+    )  # fmt: skip
+    assert len(seen) == 3

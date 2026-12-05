@@ -651,6 +651,8 @@ async def run_service(
                 if host is not None:
                     host.tools.reminders, host.tools.deadlines = reminders, deadlines
                     host.queue.digest_text = deadlines.digest_text
+                    if host.tools.knowledge is not None:  # a deadline that moved asks before its reminder moves
+                        host.tools.knowledge.date_changed = deadlines.fact_changed
                     if host.reader is not None:
                         host.reader.deadlines = deadlines
                     # quick answers: buttons under the model's question, a press its person's message (2026-12-04)

@@ -313,9 +313,106 @@ class Deadlines:
             f"marked:{key}", self.members[person].telegram_id, message, {"inline_keyboard": rows(buttons, labels)}
         )
 
+    # ---- the deadline's fact changes ---------------------------------------------------------------------------------
+    def fact_changed(self, old_key: str, old_version: int, new_key: str, new_version: int, new_date: str) -> None:
+        """A deadline's fact got another date: each active reminder bound to it asks its creator, once, whether to
+        move it. Core never moves it by itself."""
+        found = self.conn.execute(
+            "SELECT * FROM reminder WHERE fact_key = ? AND fact_version <= ? AND state = 'active'",
+            (old_key, old_version),
+        ).fetchall()
+        shown = date.fromisoformat(new_date).strftime("%d.%m.%Y")
+        for row in found:
+            creator = self.members.get(str(row["created_by"]))
+            if creator is None:
+                continue
+            key = f"reminder_fact:{row['id']}:{new_key}:{new_version}"
+            ident = f"{row['id']}:{new_key}:{new_version}"
+            kinds = ("move", "keep")
+            actions = [(secrets.token_hex(16), f"{FACT_ACTION}{kind}:{ident}") for kind in kinds]
+            labels = [self.locale.text(f"reminder_fact_{kind}_button") for kind in kinds]
+            buttons = [{"text": label, "callback_data": data} for label, (data, _) in zip(labels, actions, strict=True)]
+            text = self.locale.text("reminder_fact_changed").format(text=row["text"], date=shown)
+            with transaction(self.conn):
+                if not self.outbox.enqueue_text(
+                    key, creator.telegram_id, text, reply_markup={"inline_keyboard": rows(buttons, labels)}
+                ):
+                    continue
+                for data, action in actions:
+                    self.conn.execute(
+                        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (data, action, creator.telegram_id, key, self.clock() + OFFER_TTL_SECONDS),
+                    )
+            self.events.log("reminder_fact_changed", {"reminder": int(row["id"])})
+
     def changed_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """«Move it» or «Keep it» under a changed deadline's question (Task 5)."""
-        return False
+        """«Move it» or «Keep it» under a changed deadline's question, by the reminder's creator. Moving keeps the
+        reminder as far before the deadline as it was; a moment Core cannot keep is told, and nothing changes."""
+        parts = str(button["action"])[len(FACT_ACTION) :].split(":")
+        if len(parts) != 4 or parts[0] not in ("move", "keep") or not parts[1].isdigit() or not parts[3].isdigit():
+            return False
+        kind, reminder, new_key, new_version = parts[0], int(parts[1]), parts[2], int(parts[3])
+        row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
+        if row is None or person is None or row["created_by"] != person or row["state"] != "active":
+            return False
+        key = str(button["outbound_key"])
+        with transaction(self.conn):
+            claimed = self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
+                (str(self.clock()), key),
+            ).rowcount
+            if not claimed:
+                return False
+            self._mark_question(key, kind)
+        chat, message = self.members[person].telegram_id, self.outbox.message_id(key)
+        if kind == "move":
+            moved = self._move(row, new_key, new_version)
+            if moved is None:
+                self.outbox.enqueue_text(
+                    f"reminder_fact_not_moved:{key}", chat, self.locale.text("reminder_fact_not_moved"),
+                    reply_to=message,
+                )  # fmt: skip
+                return True
+            self.outbox.enqueue_text(
+                f"reminder_fact_moved:{key}", chat,
+                self.locale.text("reminder_fact_moved").format(when=self.reminders.when(moved)), reply_to=message,
+            )  # fmt: skip
+        self.conn.execute(
+            "UPDATE reminder SET fact_key = ?, fact_version = ? WHERE id = ?", (new_key, new_version, reminder)
+        )
+        self.events.log("reminder_fact_answered", {"reminder": reminder, "kind": kind})
+        return True
+
+    def _move(self, row: sqlite3.Row, new_key: str, new_version: int) -> datetime | None:
+        """The reminder as far before the new deadline as it was before the old one; None when Core cannot keep it."""
+        values = [
+            self.conn.execute("SELECT field_value FROM fact WHERE key = ? AND version = ?", pair).fetchone()
+            for pair in ((row["fact_key"], row["fact_version"]), (new_key, new_version))
+        ]
+        old, new = (None if value is None else _date(str(value[0])) for value in values)
+        if old is None or new is None:
+            return None
+        start = new - (old - date.fromisoformat(str(row["start_date"])))
+        try:
+            first, _ = self.reminders.move(str(row["created_by"]), int(row["id"]), start, None)
+        except ReminderRefused:  # QuietHours too: the person says when instead
+            return None
+        return first
+
+    def _mark_question(self, key: str, kind: str) -> None:
+        message = self.outbox.message_id(key)
+        if message is None:
+            return
+        chat = self.conn.execute("SELECT chat_id FROM outbound WHERE idempotency_key = ?", (key,)).fetchone()[0]
+        labels = [self.locale.text(f"reminder_fact_{each}_button") for each in ("move", "keep")]
+        buttons: list[dict[str, Any]] = [
+            {"text": f"✓ {label}", "disabled": {}, "style": "success"}
+            if each == kind
+            else {"text": label, "disabled": {}}
+            for each, label in zip(("move", "keep"), labels, strict=True)
+        ]
+        self.outbox.enqueue_unbutton(f"marked:{key}", int(chat), message, {"inline_keyboard": rows(buttons, labels)})
 
     def _people(self, space: str) -> list[str]:
         """Whom a space's offers go to: everyone for the shared space, its owner for a personal one."""

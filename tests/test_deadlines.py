@@ -521,3 +521,104 @@ def test_offer_buttons_live_a_week(dl):
     dl.send(offered(dl))
     expires = {row[0] for row in dl.conn.execute("SELECT expires_at FROM button_action")}
     assert expires == {NOW + 7 * 86400}
+
+
+# ---- the deadline's fact changes ----------------------------------------------------------------------------------
+def bound(dl, *, recipients=("owner",), start="2027-01-30", state="active"):
+    from datetime import date
+
+    from klepa_core.recurrence import Rule
+
+    created = dl.reminders.create(
+        creator="owner", recipients=list(recipients), text="renew the permit", rule=Rule("once"),
+        start=date.fromisoformat(start), at=time(10), exact=False, night_ok=False, private=False, run_id=None,
+        fact=("permit", 1),
+    )  # fmt: skip
+    if state != "active":
+        dl.conn.execute("UPDATE reminder SET state = ? WHERE id = ?", (state, created.id))
+    return created.id
+
+
+def moved_to(dl, value):
+    """The permit's fact gets a new version with another date, and Core hears of it."""
+    newer = fact(dl.conn, "permit", value, version=2)
+    dl.conn.execute("UPDATE fact SET superseded_by = ? WHERE key = 'permit' AND version = 1", (newer,))
+    dl.fact_changed("permit", 1, "permit", 2, value)
+
+
+def question(dl):
+    from helpers import OWNER
+
+    key = dl.conn.execute("SELECT idempotency_key FROM outbound WHERE idempotency_key LIKE 'reminder_fact:%'")
+    key = key.fetchone()[0]
+    delivered(dl.conn, key, 900)
+    return key, OWNER
+
+
+def answer(dl, kind, person="owner"):
+    row = dl.conn.execute("SELECT * FROM button_action WHERE action LIKE ?", (f"fact_change:{kind}:%",)).fetchone()
+    return dl.changed_pressed(row, person)
+
+
+def test_the_creator_is_asked_when_the_deadline_moves(dl):
+    from helpers import OWNER
+
+    fact(dl.conn, "permit", "2027-03-01")
+    reminder = bound(dl)
+    bound(dl, state="cancelled")
+    moved_to(dl, "2027-09-01")
+    dl.fact_changed("permit", 1, "permit", 2, "2027-09-01")  # heard twice: asked once
+    got = sends(dl.conn, "reminder_fact")
+    assert [(key, chat) for key, chat, _, _ in got] == [(f"reminder_fact:{reminder}:permit:2", OWNER)]
+    assert got[0][2] == dl.locale.text("reminder_fact_changed").format(text="renew the permit", date="01.09.2027")
+    assert got[0][3] == [dl.locale.text("reminder_fact_move_button"), dl.locale.text("reminder_fact_keep_button")]
+
+
+def test_move_keeps_the_offset(dl):
+    fact(dl.conn, "permit", "2027-03-01")
+    bound(dl)  # 30 days before
+    moved_to(dl, "2027-09-01")
+    question(dl)
+    assert answer(dl, "move")
+    row = dl.conn.execute("SELECT start_date, at_time, fact_key, fact_version FROM reminder").fetchone()
+    assert tuple(row) == ("2027-08-02", "10:00", "permit", 2)
+    [(_, _, text, _)] = sends(dl.conn, "reminder_fact_moved")
+    assert text == dl.locale.text("reminder_fact_moved").format(when="02.08 10:00")
+    assert not answer(dl, "keep")  # answered
+
+
+def test_keep_rebinds_without_moving(dl):
+    fact(dl.conn, "permit", "2027-03-01")
+    bound(dl)
+    moved_to(dl, "2027-09-01")
+    question(dl)
+    assert answer(dl, "keep")
+    row = dl.conn.execute("SELECT start_date, fact_version FROM reminder").fetchone()
+    assert tuple(row) == ("2027-01-30", 2)
+    marks = [b for _, keyboard in edits(dl.conn) for line in keyboard for b in line]
+    assert [b["text"] for b in marks] == [
+        dl.locale.text("reminder_fact_move_button"),
+        f"✓ {dl.locale.text('reminder_fact_keep_button')}",
+    ]
+
+
+def test_a_move_into_the_past_is_told_not_done(dl):
+    fact(dl.conn, "permit", "2027-03-01")
+    bound(dl)
+    moved_to(dl, "2027-02-01")  # 30 days before is 02.01, gone
+    question(dl)
+    assert answer(dl, "move")
+    row = dl.conn.execute("SELECT start_date, fact_version FROM reminder").fetchone()
+    assert tuple(row) == ("2027-01-30", 1)
+    [(_, _, text, _)] = sends(dl.conn, "reminder_fact_not_moved")
+    assert text == dl.locale.text("reminder_fact_not_moved")
+
+
+def test_only_the_creator_answers_the_question(dl):
+    fact(dl.conn, "permit", "2027-03-01")
+    bound(dl, recipients=("owner", "member"))
+    moved_to(dl, "2027-09-01")
+    question(dl)
+    assert not answer(dl, "move", person="member")
+    assert dl.conn.execute("SELECT start_date FROM reminder").fetchone()[0] == "2027-01-30"
+    assert dl.conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NULL").fetchone()[0] == 2
