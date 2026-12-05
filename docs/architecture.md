@@ -1088,7 +1088,7 @@ flowchart LR
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
   - `send_original` — Core sends the person their file, with its name and its exact bytes; when the stored file is gone, the person hears so;
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
-- **No real system changes.** Tests never run `launchctl` or `tmutil` (`tests/conftest.py`), except the real-gateway tests, which load and unload only agents of their own.
+- **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
 - **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
 

@@ -141,3 +141,13 @@ def test_the_gateway_is_unloaded_with_core(monkeypatch):
     assert cli.main(["service", "uninstall"]) == 0
     assert [call[:2] for call in calls] == [["launchctl", "bootout"], ["launchctl", "bootout"]]
     assert [call[2].rsplit("/", 1)[1] for call in calls] == ["klepa.core", "klepa.gateway"]
+
+
+def test_no_test_touches_the_real_launch_agents_folder(tmp_path):
+    """The CLI test of `service uninstall` once deleted the real ~/Library/LaunchAgents/klepa.core.plist on every full
+    run (the launchctl calls were faked, the unlink was not): Core kept running, and did not come back after a reboot
+    (2026-10-23 and 2026-12-05). Tests get a launch agents folder of their own."""
+    from pathlib import Path
+
+    assert macos._agents(None) != Path.home() / "Library" / "LaunchAgents"
+    assert Path.home() / "Library" not in macos._agents(None).parents
