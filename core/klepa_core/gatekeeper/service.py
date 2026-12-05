@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import time
+from pathlib import Path
 from typing import Any
 
 from ..aio import sleep_or_stop, until_stopped
 from ..alerts import Alerts
+from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
 from ..config import Config, Member
 from ..events import EventLog, utc_now_iso
 from ..evidence import EvidenceStore, IncomingFile, ingest_key
@@ -41,6 +44,9 @@ CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds th
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
 # request Telegram still holds (the owner's alert of 2026-12-02); conflicts that go on mean another program polls.
 CONFLICT_ALERT_AFTER = 4
+
+
+LOCAL_GET_FILE_SECONDS = 900.0  # a 2 GB file, fetched by an own Bot API server before its getFile answers
 
 
 class Gatekeeper:
@@ -244,13 +250,28 @@ class Gatekeeper:
         assert c.chat_id is not None
         assert c.message_id is not None
         space_id = self._space_for(c)  # before the download: a failed download must not reopen the album
-        if att.file_size is not None and att.file_size > self.cfg.max_file_bytes:
+        local = self.api.local_dir is not None  # an own Bot API server (#137): files up to 2 GB, from its disk
+        limit = LOCAL_MAX_BYTES if local else self.cfg.max_file_bytes
+        if att.file_size is not None and att.file_size > limit:
             self._too_large(update_id, c, space_id)
             return
         self.batcher.hold(c.chat_id)  # a slow download must not split an album into two receipts
+        source: Path | None = None
+        data = b""
         try:
-            info = await self.api.get_file(att.file_id)
-            data = await self.api.download(info["file_path"], self.cfg.max_file_bytes)
+            if local and att.file_size is not None and att.file_size > CLOUD_MAX_BYTES:
+                # the owner, 2026-12-05: intake waits for a big download, so the person hears why at once
+                self.outbox.enqueue_text(
+                    f"big:{c.chat_id}:{c.message_id}",
+                    c.chat_id,
+                    self.cfg.locale.text("big_file_downloading"),
+                    reply_to=c.message_id,
+                )
+            info = await self.api.get_file(att.file_id, timeout=LOCAL_GET_FILE_SECONDS if local else 30)
+            if local:
+                source = self.api.local_file(str(info["file_path"]))
+            else:
+                data = await self.api.download(info["file_path"], self.cfg.max_file_bytes)
         except BadRequest as exc:
             self.batcher.release(c.chat_id)
             if "too big" in exc.description.lower():
@@ -263,10 +284,16 @@ class Gatekeeper:
             return
         try:
             # a document the space holds and that is settled takes this sending as an arrival (#62)
-            row = await self.store.ingest(self._incoming(update_id, c, data, space_id), self._ready_to_copy)
+            incoming = self._incoming(update_id, c, data, space_id)
+            if source is not None:
+                incoming = dataclasses.replace(incoming, source=source)
+            row = await self.store.ingest(incoming, self._ready_to_copy)
         except OSError as exc:  # a full or failing data disk: keep the update and try again later
             self._retry_later(update_id, c, exc)
             return
+        if source is not None:
+            with contextlib.suppress(OSError):  # the server's copy: Core keeps its own now
+                source.unlink()
         self._settled(update_id)
         if self.jobs is not None:
             kind = job_kind(row["kind"], row["mime"], row["original_name"])
@@ -317,7 +344,10 @@ class Gatekeeper:
         self._settled(update_id)
         self.store.record_too_large(self._incoming(update_id, c, b"", space_id), c.attachment.file_size)
         self.outbox.enqueue_text(
-            f"too_large:{c.chat_id}:{c.message_id}", c.chat_id, self.cfg.locale.text("too_large"), reply_to=c.message_id
+            f"too_large:{c.chat_id}:{c.message_id}",
+            c.chat_id,
+            self.cfg.locale.text("too_large_local" if self.api.local_dir is not None else "too_large"),
+            reply_to=c.message_id,
         )
         self.journal.mark(update_id, "done", "too_large")
 

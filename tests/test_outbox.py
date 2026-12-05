@@ -419,3 +419,24 @@ async def test_a_file_never_downloaded_whose_id_is_refused_is_told_not_uploaded(
     assert state(outbox, "original:r:1")["state"] == "FAILED"
     assert fake_tg.documents == []
     assert told == ["original:r:1"]
+
+
+async def test_an_original_over_the_upload_limit_is_never_read_or_uploaded(
+    fake_tg, api, outbox_factory, tmp_path, monkeypatch
+):
+    """The final review: a 2 GB original goes by its id only; an upload would read it whole and Telegram refuse it."""
+    outbox = outbox_factory(api)
+    told = []
+    outbox.on_failed = lambda key, chat, payload: told.append(key)
+    payload = {"path": str(tmp_path / "big.zip"), "sha256": "a" * 64, "size": 60 * 1024 * 1024,
+               "mime": "application/zip", "name": "big.zip"}  # fmt: skip
+    from klepa_core.gatekeeper import outbox as outbox_module
+
+    read = []
+    monkeypatch.setattr(outbox_module, "_checked", lambda payload, method: read.append(payload) or b"")
+    outbox.enqueue_document("original:r:1", OWNER, payload)
+    await outbox.send_due()
+    assert state(outbox, "original:r:1")["state"] == "FAILED"
+    assert read == []
+    assert fake_tg.documents == []
+    assert told == ["original:r:1"]

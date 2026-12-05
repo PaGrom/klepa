@@ -7,6 +7,8 @@ start = "Zdravo! Za sada primam samo fajlove: dokumente, fotografije i glasovne 
 no_commands = "Nemam komande — piši mi rečima."
 unsupported = "Ovo za sada ne čuvam. Pošalji, molim te, fajl, fotografiju ili glasovnu poruku."
 too_large = "Ovaj fajl je veći od 20 MB, a takve fajlove Telegram ne daje botovima. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
+big_file_downloading = "Dobila sam veliki fajl, preuzimam ga: to će potrajati nekoliko minuta. Na ostalo odgovaram odmah posle."
+too_large_local = "Ovaj fajl je veći od 2 GB, a takve fajlove Telegram ne daje ni mom sopstvenom serveru. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
 failed = "Nisam uspela da preuzmem ovaj fajl iz Telegrama. Pošalji ga, molim te, ponovo."
 hold = "Trenutno sam na održavanju. Sačuvala sam tvoju poruku i odgovoriću kasnije."
 held_dropped = "Nisam stigla da odgovorim na vreme. Pošalji, molim te, poruku ponovo."
@@ -125,6 +127,9 @@ alert_egress_failed = "⚠️ Proksi za odlazni saobraćaj ne može da se pokren
 alert_processing_unavailable = "⚠️ Prilozi se čuvaju, ali se ne čitaju ({missing}). Čekaju: kada se instalira ono što nedostaje i jezgro ponovo pokrene, biće pročitani."
 alert_reading_stuck = "⚠️ Gateway pet puta nije preuzeo čitanje fotografije ili skenirane strane. Čitanje čeka ponovno pokretanje jezgra; do tada pretraga ne nalazi tu stranu."
 alert_reader_reset_failed = "⚠️ Jezgro ne može da poništi sesiju pozadinskog čitača u gateway-u, pa se fotografije i skenovi za sada ne čitaju. Proveri gateway (klepa-core host status)."
+alert_botapi_down = "⚠️ Klepin sopstveni Telegram server (za velike fajlove) ne odgovara. macOS ga ponovo pokreće; ako se ne podigne za 15 minuta, bot se sam vraća u Telegramov oblak."
+alert_botapi_fallback = "⚠️ Sopstveni Telegram server se nije podigao za 15 minuta: porodični bot je ponovo u Telegramovom oblaku. Fajlovi veći od 20 MB se zasad ne primaju; sama ću pokušati da vratim server za sat, pa ređe."
+alert_botapi_back = "✅ Sopstveni Telegram server ponovo radi i porodični bot se vratio na njega: veliki fajlovi se ponovo primaju."
 
 [cancel]
 words = ["otkaži", "otkazi", "откажи", "stop", "стоп", "cancel"]

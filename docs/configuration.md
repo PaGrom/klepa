@@ -53,7 +53,23 @@ flowchart LR
 | Key | Required | Meaning |
 |---|---|---|
 | `token_file` | yes | Absolute path to a file that holds only the bot token. The file must be mode 0600. |
-| `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. |
+| `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: the service bot always uses it. |
+| `bot_api` | no | `"cloud"` (the default) or `"local"`: allow an own Telegram Bot API server for files up to 2 GB (below). It only allows the server. Whether the family bot is on it now is Core's own state, set by `botapi use` and `leave`, and by Core's fallback. |
+| `bot_api_port` | no | The own server's port on 127.0.0.1. Default 8081. |
+
+**An own Bot API server** (optional). The cloud gives a bot files up to 20 MB. Telegram's open-source Bot API server, run by Klepa next to Core, gives it files up to 2 GB, and Core stores and backs them up like any other. To set it up:
+
+1. Get an `api_id` and `api_hash` at my.telegram.org.
+2. Run `botapi keys` and type them in. They are kept in `keys/botapi.toml` (0600), never printed, and never written into the agent.
+3. Run `botapi install`. It checks for cmake, gperf, openssl@3 and the Xcode command line tools. Then it builds the server at a pinned commit, which takes 10–20 minutes, and loads the launchd agent `klepa.botapi`.
+4. Set `bot_api = "local"` in this section.
+5. Run `botapi use`. It stops Core, takes the bot off the cloud (`logOut`), checks the own server, and starts Core again on it.
+
+While the bot is on the own server:
+- Core checks the server every 30 seconds and tells the owner through the service bot when it does not answer.
+- After 15 minutes without it, Core goes back to the cloud by itself. Files over 20 MB are refused again.
+- Core then tries its server again after one hour, then two, then four, and so on up to once a day. The bot moves back once the server has answered for two minutes.
+- `botapi leave` goes back to the cloud for good. Telegram lets a bot back into the cloud 10 minutes after it left.
 
 ## `[spaces]`
 
@@ -155,6 +171,11 @@ python -m klepa_core host login --config PATH                   # give the gatew
 python -m klepa_core host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
 python -m klepa_core host allowed --config PATH                 # the ids the gateway admits: the members' stand-ins and the live probe's
 python -m klepa_core host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again
+python -m klepa_core botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)
+python -m klepa_core botapi install --config PATH               # build Telegram's Bot API server and load its agent
+python -m klepa_core botapi use --config PATH                   # move the family bot onto it (Core is stopped meanwhile)
+python -m klepa_core botapi leave --config PATH                 # move it back to the cloud; no coming back by itself
+python -m klepa_core botapi status --config PATH                # which server the family bot is on
 ```
 
 Exit codes:
@@ -163,4 +184,5 @@ Exit codes:
 - `3` — another Core already runs on this data directory;
 - `4` — the service bot was not bound;
 - `5` — launchd refused the agent, or the interpreter cannot run Core;
-- `6` — the gateway's runtime could not be installed, or OpenClaw refused a step.
+- `6` — the gateway's runtime could not be installed, or OpenClaw refused a step;
+- `7` — the own Bot API server lacks something (a build tool, its keys, an answer), or a switch did not happen.

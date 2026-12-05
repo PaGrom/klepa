@@ -934,6 +934,45 @@ sequenceDiagram
     C-->>M: cancelled
 ```
 
+## An own Bot API server
+
+Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatekeeper/service.py`, `BotApi.local_file`; design `2026-12-05-klepa-own-bot-api-server-design.md`; part (b) of #137. It is optional: with `[telegram] bot_api` unset, nothing below happens.
+
+- **What it is.** Telegram's open-source Bot API server, built by `botapi install` at a pinned commit. It runs as the launchd agent `klepa.botapi` in `--local` mode on 127.0.0.1, with the owner's `api_id`/`api_hash` passed in its environment. The service bot stays on the cloud.
+- **Files up to 2 GB.** On the own server, `getFile` returns once the server has the whole file on disk, which can take minutes for 2 GB. Its path must be a regular file inside the server's folder. Core copies it into its incoming store in 1 MiB chunks, hashing on the way, then deletes the server's copy. Copying to the documents folder and checking hashes stream too, so no original is ever held whole in memory.
+- **Intake waits.** Intake takes one update at a time, so the wait holds back the rest of the family's incoming messages. The owner accepted that for big files, which are rare. The person hears at once that a big file is downloading (`big_file_downloading`). Sending is a separate loop and goes on meanwhile.
+- **Over 2 GB** is `too_large`, with its own text.
+- **Sending back.** An original over Telegram's 50 MB upload limit goes back by its id only. Uploading it would read it whole, and Telegram would refuse it anyway. If the id is refused, the person is told.
+- **Not in Time Machine.** The server keeps the bot's token and session under its folder, so `botapi install` keeps that folder and the server's logs out of Time Machine (spec 5.3). The owner's keys are typed with no echo.
+- **Which server.** The config only allows the own server. The server in use is Core's state (`host_setting` `botapi_mode`), set by the owner's `botapi use`/`leave` and by Core's own fallback and return. Core never writes the owner's config.
+- **Watched.** Core probes the server every 30 seconds with `getMe`.
+  - **Down:** nothing listens, it drops the request without an answer, or it refuses the bot (4xx).
+  - **Neither down nor up:** slow, or answering 5xx. That is Telegram out of its reach, the home internet, which the cloud would not help with. The clock neither starts nor stops.
+  - Down for two minutes: the owner is told (`botapi_down`).
+  - Down for 15 minutes (the owner's choice): Core disables the agent (from a thread, never on the event loop), so a login cannot start it again; sets the cloud; tells the owner (`botapi_fallback`); and restarts.
+  - A failing check is logged and the watch goes on: it never takes intake down.
+- **Coming back by itself** (the owner: «Клепа должна сама уметь это делать»). Core tries the server again after one hour, then two, four, up to once a day.
+  - It enables the agent and waits for two minutes of answers without the bot's token, which takes nothing from the cloud.
+  - Only then does it take the bot off the cloud. If the server then takes the bot (`getMe`), Core sets the own server, tells the owner (`botapi_back`) and restarts. If not, the bot stays on the cloud, which takes it back 10 minutes later.
+  - A fallback soon after such a return doubles the wait before the next try, so a server that keeps dying is tried less and less often.
+  - Core's stop ends a try at once and leaves the server off.
+  - All of this state is written to `host_setting` in one transaction per change.
+  - A try that fails disables the agent again.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Cloud
+    Cloud --> Own: botapi use (logOut on the cloud)
+    Own --> Cloud: botapi leave
+    Own --> Down: nothing answers
+    Down --> Own: it answers again
+    Down --> FallenBack: 15 minutes, agent disabled
+    FallenBack --> Trying: in 1 h, 2 h, … 24 h
+    Trying --> FallenBack: it does not answer for 2 minutes
+    Trying --> Own: it answered 2 minutes (logOut on the cloud)
+    FallenBack --> Cloud: botapi leave
+```
+
 ## Delivery
 
 Code: `klepa_core/gatekeeper/outbox.py`, `klepa_core/gatekeeper/receipts.py`.
@@ -1152,6 +1191,7 @@ flowchart LR
   - the model's error: a refused token stops the host at the gate with an alert; a provider busy for 100 seconds at the start lets the host run without waking the owner; in a person's turn the person reads Core's words and the owner gets one alert;
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
   - `send_original` — Core sends the person their file, by Telegram's id for it, or else with its name and its exact bytes; when neither can go, the person hears so;
+  - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text, the cloud unchanged), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told then fallen back from at 15 minutes, an unreachable Telegram not, the fallback kept over a restart, coming back after two minutes of answers, not when it does not stay up and backing off, none after the owner's leave, use only after the server answers, leave), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
   - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.

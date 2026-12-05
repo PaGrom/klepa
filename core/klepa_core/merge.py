@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .documents import DocumentsFolder, DocumentsTimeout
+from .durable import sha256_of
 from .events import EventLog
 from .search import index_names, index_pages
 
@@ -194,7 +194,7 @@ def _remove_copy(root: Path, documents_path: str, old_id: str, sha256: str) -> N
         raise FileNotFoundError(errno.ENOENT, "documents folder is missing")
     copy = root / documents_path
     try:
-        if hashlib.sha256(copy.read_bytes()).hexdigest() != sha256:
+        if sha256_of(copy) != sha256:
             raise _CopyChanged(old_id)
     except FileNotFoundError:
         pass
@@ -207,7 +207,7 @@ def _holds(incoming_dir: Path, path: str | None, sha256: str) -> bool:
     if not path:
         return False
     try:
-        return hashlib.sha256((incoming_dir / path).read_bytes()).hexdigest() == sha256
+        return sha256_of(incoming_dir / path) == sha256
     except OSError:
         return False
 

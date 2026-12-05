@@ -107,6 +107,14 @@ class Config:
     processing: ProcessingConfig | None = None  # absent: attachments are kept, not read
     quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
+    # an own Telegram Bot API server (part b of #137, 2026-12-05): "local" allows it; Core's state says if it is used
+    bot_api: str = "cloud"
+    bot_api_port: int = 8081
+
+    @property
+    def botapi_dir(self) -> Path:
+        """The own Bot API server's working folder: the files it fetched for Core, until Core takes them."""
+        return self.data_dir / "botapi"
 
     @property
     def keys_dir(self) -> Path:
@@ -384,7 +392,15 @@ def load_config(path: Path) -> Config:
     if not isinstance(for_others, bool):
         raise ConfigError("reminders.for_others must be true or false")
 
+    bot_api = str(telegram.get("bot_api", "cloud"))
+    if bot_api not in ("cloud", "local"):
+        raise ConfigError('telegram.bot_api must be "cloud" or "local"')
+    bot_api_port = telegram.get("bot_api_port", 8081)
+    if not isinstance(bot_api_port, int) or isinstance(bot_api_port, bool) or not 1024 <= bot_api_port <= 65535:
+        raise ConfigError("telegram.bot_api_port must be a port number from 1024 to 65535")
     return Config(
+        bot_api=bot_api,
+        bot_api_port=bot_api_port,
         data_dir=data_dir,
         documents_dir=_abs_path(paths.get("documents_dir"), "paths.documents_dir"),
         token_file=token_file,

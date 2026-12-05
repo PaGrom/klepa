@@ -100,3 +100,22 @@ def test_make_dirs_durably_flushes_each_parent_that_got_a_new_entry(tmp_path, mo
     flushed.clear()
     make_dirs_durably(tmp_path, "2026/11")
     assert flushed == [tmp_path / "2026"]
+
+
+def test_copy_new_atomically_streams_and_returns_the_digest(tmp_path, monkeypatch):
+    """Own Bot API server (2026-12-05): files up to 2 GB are copied in chunks, never read whole."""
+    import hashlib
+    from pathlib import Path
+
+    source = tmp_path / "source.bin"
+    data = os.urandom(3 * 1024 * 1024 + 17)
+    source.write_bytes(data)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError("read whole")))
+    target_dir = tmp_path / "out"
+    target_dir.mkdir()
+    digest = durable.copy_new_atomically(target_dir, "copy.bin", source)
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert durable.sha256_of(target_dir / "copy.bin") == digest
+    assert stat.S_IMODE(os.stat(target_dir / "copy.bin").st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        durable.copy_new_atomically(target_dir, "copy.bin", source)

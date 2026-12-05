@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fcntl
 import functools
 import logging
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import db
+from . import botapi, db
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .config import Config, ConfigError, bot_id, read_service_token, read_token
@@ -112,6 +113,11 @@ def acquire_lock(path: Path) -> int:
         os.close(fd)
         raise AlreadyRunning(str(path)) from None
     return fd
+
+
+async def _sleep_unless(stop: asyncio.Event, seconds: float) -> None:
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
 def _stopped_unexpectedly(conn: sqlite3.Connection) -> bool:
@@ -578,7 +584,8 @@ async def run_service(
             store.retry_failed_copies()
             stop = stop or asyncio.Event()
             async with aiohttp.ClientSession() as session:
-                api = BotApi(session, cfg.api_root, token)
+                root, local_dir = botapi.family_root(cfg, conn)  # an own Bot API server, when in use (#137)
+                api = BotApi(session, root, token, local_dir=local_dir)
                 outbox = Outbox(conn, api, events)
                 outbox.recover()
                 service_outbox: Outbox | None = None
@@ -686,12 +693,26 @@ async def run_service(
                 if crashed:
                     alerts.raise_("restarted")
                 zone_watch: asyncio.Task[bool] | None = None
+                botapi_watch: asyncio.Task[bool] | None = None
                 try:
                     async with asyncio.TaskGroup() as tasks:
                         if cfg.host is not None and cfg.host.gateway == "launchd" and host is not None:
                             zone = reference.placeless_zone(cfg.timezone)
                             now = functools.partial(reference.placeless_zone, cfg.timezone)
                             zone_watch = tasks.create_task(watch_zone(zone, now, stop))
+                        if cfg.bot_api == "local":  # an own Bot API server: watched, fallen back from, come back to
+                            watch = botapi.Watch(
+                                cfg,
+                                conn,
+                                alerts,
+                                events,
+                                probe=functools.partial(botapi.probe, session, cfg, token),
+                                listening=functools.partial(botapi.listening, session, cfg),
+                                log_out_cloud=functools.partial(botapi.log_out_cloud, session, cfg, token),
+                                set_agent=lambda enabled: botapi.set_agent(enabled),
+                                pause=functools.partial(_sleep_unless, stop),
+                            )
+                            botapi_watch = tasks.create_task(watch.run(stop))
                         # Family intake: when it fails, Core stops and launchd starts it again.
                         tasks.create_task(gatekeeper.poll_forever(stop))
                         tasks.create_task(gatekeeper.copy_forever(stop))
@@ -707,6 +728,9 @@ async def run_service(
                 restart = zone_watch is not None and zone_watch.result()
                 if restart:
                     events.log("core_restart_for_zone")
+                if botapi_watch is not None and botapi_watch.result():
+                    restart = True  # the family bot moved: Core starts again on the other server
+                    events.log("core_restart_for_botapi")
                 events.log("core_stopped")
                 return restart
         finally:

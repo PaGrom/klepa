@@ -43,6 +43,9 @@ DEFAULT_LIMITS: dict[str, float] = {
     "processing_unavailable": 6 * 3600,
     "reading_stuck": 6 * 3600,  # stage 2c-2: the background reader
     "reader_reset_failed": 3600,
+    "botapi_down": 3600,  # an own Bot API server (#137)
+    "botapi_fallback": 0,
+    "botapi_back": 0,
 }
 DOCUMENTS_GRACE_SECONDS = 300.0
 

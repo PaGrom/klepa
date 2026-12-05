@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from . import cards, merge
 from .db import transaction
 from .documents import DocumentsFolder
-from .durable import make_dirs_durably, write_new_atomically
+from .durable import copy_new_atomically, make_dirs_durably, sha256_of, write_new_atomically
 from .events import EventLog, utc_now_iso
 from .names import disk_name
 from .search import index_names, index_pages
@@ -53,6 +53,7 @@ class IncomingFile:
     media_group_id: str | None
     caption: str | None
     tags: tuple[str, ...] = ()
+    source: Path | None = None  # a big file on an own Bot API server's disk, copied in chunks; `data` is empty then
 
 
 class CopyConflict(Exception):
@@ -169,7 +170,11 @@ class EvidenceStore:
         existing = self.by_ingest_key(key)
         if existing is not None:
             return existing
-        digest = hashlib.sha256(f.data).hexdigest()
+        if f.source is not None:
+            digest = await asyncio.to_thread(sha256_of, f.source)
+            size = f.source.stat().st_size
+        else:
+            digest, size = hashlib.sha256(f.data).hexdigest(), len(f.data)
         known = self._known(f, digest, settled)  # a read: the file of a new record is durable before its row
         if known is not None:
             with transaction(self.conn):
@@ -187,7 +192,7 @@ class EvidenceStore:
         name = disk_name(evidence_id, f.original_name or fallback_name(f.kind, f.mime))
         month = self.month(f.message_date)
         directory = make_dirs_durably(self.incoming_dir, month)
-        await asyncio.to_thread(self._write_original, directory, name, f.data, digest)
+        await asyncio.to_thread(self._write_original, directory, name, f.data, digest, f.source)
         with transaction(self.conn):
             self.conn.execute(
                 """INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size,
@@ -203,7 +208,7 @@ class EvidenceStore:
                     name,
                     f"{month}/{name}",
                     f.mime,
-                    len(f.data),
+                    size,
                     digest,
                     utc_now_iso(),
                     f.message_date,
@@ -499,11 +504,11 @@ class EvidenceStore:
         relative = Path(folder) / month / row["disk_name"]
         card = cards.build_card(row)
         try:
-            data = await asyncio.to_thread((self.incoming_dir / row["incoming_path"]).read_bytes)
-            if hashlib.sha256(data).hexdigest() != row["sha256"]:
+            source = self.incoming_dir / row["incoming_path"]
+            if await asyncio.to_thread(sha256_of, source) != row["sha256"]:
                 raise CopyConflict("incoming checksum mismatch")
             try:
-                await self.documents.call(self._write_copy, relative.parent, row["disk_name"], data, card)
+                await self.documents.call(self._write_copy, relative.parent, row["disk_name"], source, card)
             except OSError as exc:
                 self.last_copy_error = (type(exc).__name__, exc.errno)
                 raise
@@ -528,16 +533,21 @@ class EvidenceStore:
         return count
 
     @staticmethod
-    def _write_original(directory: Path, name: str, data: bytes, digest: str) -> None:
-        """Write the original once. A complete file left by an interrupted attempt is adopted; other bytes
-        under our name are refused (FileExistsError) and never overwritten."""
+    def _write_original(directory: Path, name: str, data: bytes, digest: str, source: Path | None = None) -> None:
+        """Write the original once, from bytes or copied from a file in chunks. A complete file left by an
+        interrupted attempt is adopted; other bytes under our name are refused (FileExistsError) and never
+        overwritten."""
         try:
-            write_new_atomically(directory, name, data)
+            if source is None:
+                write_new_atomically(directory, name, data)
+            elif copy_new_atomically(directory, name, source) != digest:  # changed since it was hashed
+                (directory / name).unlink()
+                raise OSError(errno.EIO, "the file changed while it was copied")
         except FileExistsError:
-            if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
+            if sha256_of(directory / name) != digest:
                 raise
 
-    def _write_copy(self, relative_dir: Path, name: str, data: bytes, card: dict[str, Any]) -> None:
+    def _write_copy(self, relative_dir: Path, name: str, source: Path, card: dict[str, Any]) -> None:
         if not self.documents_dir.is_dir():
             # Never recreate a missing root: it may live on a volume that is not mounted yet.
             raise FileNotFoundError(errno.ENOENT, "documents folder is missing")
@@ -546,8 +556,8 @@ class EvidenceStore:
             directory = directory / part
             directory.mkdir(exist_ok=True)
         with contextlib.suppress(FileExistsError):  # an earlier attempt got this far; the check below decides
-            write_new_atomically(directory, name, data)
-        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != card["sha256"]:
+            copy_new_atomically(directory, name, source)
+        if sha256_of(directory / name) != card["sha256"]:
             raise CopyConflict("documents copy differs from the original")
         try:
             cards.write_card(directory, card, self.key)
