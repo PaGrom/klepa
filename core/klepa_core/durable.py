@@ -108,3 +108,53 @@ def write_new_atomically(directory: Path, name: str, data: bytes, mode: int = 0o
     os.rename(temp, target)
     fsync_dir(directory)
     return target
+
+
+CHUNK = 1024 * 1024  # files up to 2 GB (an own Bot API server, 2026-12-05) are read and written in chunks of this
+
+
+def sha256_of(path: Path) -> str:
+    """The file's sha256, read in chunks: a big original is never held in memory."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        while chunk := file.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_exclusive(directory: Path, name: str, source: Path, mode: int = 0o600) -> str:
+    """As `write_exclusive`, with the bytes copied from `source` in chunks; the sha256 of what was written."""
+    if not name or name in {".", ".."} or "/" in name or "\x00" in name:
+        raise ValueError(f"not a single file name: {name!r}")
+    directory = Path(directory)
+    digest = hashlib.sha256()
+    fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, mode)
+    try:
+        with open(source, "rb") as file:
+            while chunk := file.read(CHUNK):
+                digest.update(chunk)
+                view = memoryview(chunk)
+                while view:
+                    written = os.write(fd, view)
+                    view = view[written:]
+        full_fsync(fd)
+    finally:
+        os.close(fd)
+    fsync_dir(directory)
+    return digest.hexdigest()
+
+
+def copy_new_atomically(directory: Path, name: str, source: Path, mode: int = 0o600) -> str:
+    """As `write_new_atomically`, copying `source` in chunks; the sha256 of what was written."""
+    directory = Path(directory)
+    temp = directory / partial_name(name)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temp)
+    digest = copy_exclusive(directory, temp.name, source, mode)
+    target = directory / name
+    if target.exists() or target.is_symlink():
+        os.unlink(temp)
+        raise FileExistsError(str(target))
+    os.rename(temp, target)
+    fsync_dir(directory)
+    return digest

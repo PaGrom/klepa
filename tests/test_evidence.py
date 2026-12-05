@@ -425,3 +425,30 @@ async def test_a_migrated_original_sent_again_is_an_arrival(store):
     )
     again = await store.ingest(incoming(7), settled)
     assert again["id"] == "ev-old"
+
+
+async def test_an_original_from_a_path_is_stored_and_hashed(store, tmp_path):
+    """Own Bot API server (2026-12-05): a big file comes as a path on the server's disk, not as bytes."""
+    data = b"%PDF big" * 1000
+    source = tmp_path / "server" / "documents" / "file_1.pdf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(data)
+    row = await store.ingest(dataclasses.replace(incoming(), data=b"", source=source))
+    assert (store.incoming_dir / row["incoming_path"]).read_bytes() == data
+    assert (row["sha256"], row["size"]) == (hashlib.sha256(data).hexdigest(), len(data))
+
+
+async def test_copy_to_documents_never_reads_a_whole_file(store, monkeypatch):
+    from pathlib import Path
+
+    row = await store.ingest(incoming())
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError("read whole")))
+    assert await store.copy_pending() == 1
+    copied = store.conn.execute("SELECT documents_path FROM evidence WHERE id=?", (row["id"],)).fetchone()[0]
+    assert durable_digest(store.documents_dir / copied) == row["sha256"]
+
+
+def durable_digest(path):
+    from klepa_core.durable import sha256_of
+
+    return sha256_of(path)
