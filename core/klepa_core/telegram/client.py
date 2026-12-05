@@ -144,6 +144,15 @@ class BotApi:
             params["reply_markup"] = reply_markup
         return await self._call_for_object("sendMessage", params, timeout=30)
 
+    async def send_by_id(
+        self, method: str, field: str, chat_id: int, file_id: str, reply_to_message_id: int | None = None
+    ) -> dict[str, Any]:
+        """A file Telegram holds for this bot, sent again by its id: no upload, any size (the owner, 2026-12-05)."""
+        params: dict[str, Any] = {"chat_id": chat_id, field: file_id}
+        if reply_to_message_id is not None:  # the message it came in, if the person has not deleted it
+            params["reply_parameters"] = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
+        return await self._call_for_object(method, params, timeout=30)
+
     async def send_document(
         self,
         chat_id: int,

@@ -28,6 +28,7 @@ class FakeTelegram:
         self.sent: list[dict[str, Any]] = []
         self.edited: list[dict[str, Any]] = []
         self.documents: list[dict[str, Any]] = []
+        self.by_id: list[dict[str, Any]] = []  # files Core sent by Telegram's id for them, without an upload
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
         self.calls: list[str] = []
@@ -214,6 +215,9 @@ class FakeTelegram:
             "sendMessage": self._send_message,
             "sendDocument": self._send_document,
             "sendPhoto": self._send_photo,
+            "sendVideo": self._by_id("sendVideo", "video"),
+            "sendVoice": self._by_id("sendVoice", "voice"),
+            "sendAudio": self._by_id("sendAudio", "audio"),
             "editMessageReplyMarkup": self._edit_markup,
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
@@ -283,19 +287,41 @@ class FakeTelegram:
         message = {"message_id": params["message_id"], "date": int(time.time()), "text": params.get("text", "")}
         return message | {"chat": {"id": params["chat_id"], "type": "private"}}
 
+    def _by_id(self, method: str, field: str) -> Any:
+        async def send(params: dict[str, Any]) -> dict[str, Any]:
+            self._next_sent_id += 1
+            message = {
+                "message_id": self._next_sent_id,
+                "date": int(time.time()),
+                "chat": {"id": int(params["chat_id"]), "type": "private"},
+                field: {"file_id": params[field]},
+            }
+            self.by_id.append({"method": method, "params": params, "message": message})
+            return message
+
+        return send
+
     async def _send_document(self, params: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(params.get("document"), str):  # by Telegram's id for a file it holds
+            return await self._by_id("sendDocument", "document")(params)
         self._next_sent_id += 1
         name = params.get("_filenames", {}).get("document")
         message = {
             "message_id": self._next_sent_id,
             "date": int(time.time()),
             "chat": {"id": int(params["chat_id"]), "type": "private"},
-            "document": {"file_name": name, "file_size": len(params.get("document", b""))},
+            "document": {
+                "file_name": name,
+                "file_size": len(params.get("document", b"")),
+                "file_id": f"uploaded-{self._next_sent_id}",
+            },
         }
         self.documents.append({"params": params, "message": message, "name": name, "data": params.get("document")})
         return message
 
     async def _send_photo(self, params: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(params.get("photo"), str):  # by Telegram's id for a photo it holds
+            return await self._by_id("sendPhoto", "photo")(params)
         self._next_sent_id += 1
         markup = json.loads(params["reply_markup"]) if "reply_markup" in params else None
         message = {

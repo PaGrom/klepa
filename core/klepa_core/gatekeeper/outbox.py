@@ -280,12 +280,29 @@ class Outbox:
             self.on_failed(row["idempotency_key"], int(row["chat_id"]), payload)
 
     async def _send_document(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-        """Read the file once, check it is the stored original, and send exactly those bytes (spec 6.5)."""
+        """By Telegram's id for the file when it has one: no upload, at any size (the owner, 2026-12-05). Otherwise, or
+        when Telegram refuses the id, read the file once, check it is the stored original, and send exactly those bytes
+        (spec 6.5); the id Telegram gives the upload is kept for the next time."""
         assert self.api is not None
+        by_id = payload.get("by_id")
+        if isinstance(by_id, dict):
+            try:
+                return await self.api.send_by_id(
+                    str(by_id["method"]), str(by_id["field"]), chat_id, str(by_id["file_id"]), payload.get("reply_to")
+                )
+            except BadRequest as exc:  # an id Telegram no longer holds, or one this method does not take
+                self.events.log("sent_by_id_refused", {"code": exc.code})
         data = _checked(payload, "sendDocument")
-        return await self.api.send_document(
+        result = await self.api.send_document(
             chat_id, data, payload["name"], payload["mime"], payload.get("reply_to"), caption=payload.get("caption")
         )
+        file_id = (result.get("document") or {}).get("file_id")
+        if isinstance(file_id, str) and payload.get("evidence_id"):
+            self.conn.execute(
+                "UPDATE evidence SET sent_file_id = ? WHERE id = ? AND sent_file_id IS NULL",
+                (file_id, payload["evidence_id"]),
+            )
+        return result
 
     async def run(self, stop: asyncio.Event) -> None:
         # this loop is the only sender while it runs: what an earlier run left SENDING (keep_running restarts the

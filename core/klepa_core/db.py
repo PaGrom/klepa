@@ -617,6 +617,11 @@ SCHEMA_V17 = (
 )
 
 
+# An original Core uploaded once keeps the id Telegram gave the upload, so the next send of it needs none (the owner,
+# 2026-12-05: "she would not have to send it again"). A file that came in already has Telegram's id (`file_id`).
+SCHEMA_V18 = ("ALTER TABLE evidence ADD COLUMN sent_file_id TEXT",)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -726,6 +731,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (17)")
         current = 17
+    if current < 18:
+        with transaction(conn):
+            for statement in SCHEMA_V18:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (18)")
+        current = 18
     return current
 
 
