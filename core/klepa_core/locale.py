@@ -141,6 +141,9 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_processing_unavailable": ("missing",),
     "alert_reading_stuck": (),
     "alert_reader_reset_failed": (),
+    "alert_botapi_down": (),
+    "alert_botapi_fallback": (),
+    "alert_botapi_back": (),
 }
 # Background reading's progress (2026-12-01): each text and the fields it must name; units after a number ("21
 # pages") and after "of N" ("of 21 pages"), whose form some languages choose by N differently.

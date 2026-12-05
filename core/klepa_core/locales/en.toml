@@ -126,6 +126,9 @@ alert_egress_failed = "⚠️ The egress proxy does not start ({error}). The hos
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_reading_stuck = "⚠️ The gateway did not take up a photo's or a scanned page's reading, five times. It waits until Core restarts; meanwhile search does not find that page."
 alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's session in the gateway, so no photo or scan is read for now. Check the gateway (klepa-core host status)."
+alert_botapi_down = "⚠️ Klepa's own Telegram server (for big files) does not answer. macOS is restarting it; if it is not back in 15 minutes, the bot goes back to Telegram's cloud by itself."
+alert_botapi_fallback = "⚠️ The own Telegram server has not come back for 15 minutes: the family bot is back on Telegram's cloud. Files over 20 MB are refused until the server is back; I'll try it again by myself, in an hour and then less often."
+alert_botapi_back = "✅ The own Telegram server is up again, and the family bot is back on it: big files are taken again."
 
 [cancel]
 words = ["cancel", "stop"]

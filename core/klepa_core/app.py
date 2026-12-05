@@ -687,12 +687,25 @@ async def run_service(
                 if crashed:
                     alerts.raise_("restarted")
                 zone_watch: asyncio.Task[bool] | None = None
+                botapi_watch: asyncio.Task[bool] | None = None
                 try:
                     async with asyncio.TaskGroup() as tasks:
                         if cfg.host is not None and cfg.host.gateway == "launchd" and host is not None:
                             zone = reference.placeless_zone(cfg.timezone)
                             now = functools.partial(reference.placeless_zone, cfg.timezone)
                             zone_watch = tasks.create_task(watch_zone(zone, now, stop))
+                        if cfg.bot_api == "local":  # an own Bot API server: watched, fallen back from, come back to
+                            watch = botapi.Watch(
+                                cfg,
+                                conn,
+                                alerts,
+                                events,
+                                probe=functools.partial(botapi.probe, session, cfg, token),
+                                listening=functools.partial(botapi.listening, session, cfg),
+                                log_out_cloud=functools.partial(botapi.log_out_cloud, session, cfg, token),
+                                set_agent=lambda enabled: botapi.set_agent(enabled),
+                            )
+                            botapi_watch = tasks.create_task(watch.run(stop))
                         # Family intake: when it fails, Core stops and launchd starts it again.
                         tasks.create_task(gatekeeper.poll_forever(stop))
                         tasks.create_task(gatekeeper.copy_forever(stop))
@@ -708,6 +721,9 @@ async def run_service(
                 restart = zone_watch is not None and zone_watch.result()
                 if restart:
                     events.log("core_restart_for_zone")
+                if botapi_watch is not None and botapi_watch.result():
+                    restart = True  # the family bot moved: Core starts again on the other server
+                    events.log("core_restart_for_botapi")
                 events.log("core_stopped")
                 return restart
         finally:

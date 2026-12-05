@@ -133,6 +133,9 @@ alert_egress_failed = "egress {error}"
 alert_processing_unavailable = "unread {missing}"
 alert_reading_stuck = "stuck"
 alert_reader_reset_failed = "no reset"
+alert_botapi_down = "d"
+alert_botapi_fallback = "f"
+alert_botapi_back = "b"
 """
 
 

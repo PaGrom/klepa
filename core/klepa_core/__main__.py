@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import getpass
 import os
 import select
 import signal
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import db, macos
+from . import botapi, db, macos
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
 from .config import Config, ConfigError, load_config, read_service_token
 from .host import install as host
@@ -89,6 +90,9 @@ def _parser() -> argparse.ArgumentParser:
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
     for name in ("install", "login", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
+    own = commands.add_parser("botapi").add_subparsers(dest="action", required=True)  # an own Bot API server, #137
+    for name in ("install", "keys", "serve", "use", "leave", "status"):
+        own.add_parser(name).add_argument("--config", required=True, type=Path)
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -230,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
             return _keys(cfg, args.action)
         if args.command == "host":
             return _host(cfg, args.action)
+        if args.command == "botapi":
+            return _botapi(cfg, args.action, args.config)
         if args.command == "service":
             path = macos.install(cfg, args.config, args.python)
             _exclude_keys_from_backups(cfg)
@@ -251,6 +257,38 @@ def main(argv: list[str] | None = None) -> int:
     except HostRuntimeError as exc:
         print(f"klepa-core: {exc}", file=sys.stderr)
         return 6
+    except botapi.BotApiError as exc:
+        print(f"klepa-core: {exc}", file=sys.stderr)
+        return 7
+
+
+def _botapi(cfg: Config, action: str, config_path: Path) -> int:
+    """An own Telegram Bot API server (#137): the owner types the keys; nothing secret is printed."""
+    if action == "keys":
+        api_id = input("api_id from my.telegram.org: ")
+        api_hash = getpass.getpass("api_hash (it is not shown): ")
+        botapi.write_keys(cfg, api_id, api_hash)
+        print("klepa-core: the Bot API keys are stored")
+        return 0
+    if action == "serve":
+        botapi.serve(cfg)
+        return 0
+    if action == "install":
+        missing = botapi.prerequisites()
+        if missing:
+            print("klepa-core: the build needs: " + "; ".join(missing), file=sys.stderr)
+            return 7
+        botapi.read_keys(cfg)
+        print("klepa-core: building Telegram's Bot API server; this takes ten to twenty minutes")
+        program = botapi.build()
+        path = botapi.install_agent(cfg, config_path, Path(sys.executable))
+        print(f"klepa-core: built {program} and installed {path}")
+        print('Then: set bot_api = "local" under [telegram] in the config, and run klepa-core botapi use')
+        return 0
+    if action == "status":
+        print(f"klepa-core: the family bot is on the {botapi.status(cfg)}")
+        return 0
+    return botapi.switch(cfg, action, say=print)
 
 
 def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:

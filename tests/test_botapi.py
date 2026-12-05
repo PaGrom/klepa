@@ -1,0 +1,110 @@
+"""An own Telegram Bot API server (part b of #137, 2026-12-05): built from pinned sources, run as a launchd agent with
+the owner's keys, never printed or written into the agent."""
+
+import os
+import plistlib
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from klepa_core import botapi
+
+
+class Runner:
+    """Records each command and answers as told: the commands' exits by their first word."""
+
+    def __init__(self, fail=()):
+        self.calls = []
+        self.fail = set(fail)
+
+    def __call__(self, argv, **kw):
+        self.calls.append(list(argv))
+        code = 1 if argv[0] in self.fail or " ".join(argv[:2]) in self.fail else 0
+        out = "/opt/homebrew/opt/openssl@3\n" if argv[:2] == ["brew", "--prefix"] else ""
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+def test_missing_prerequisites_are_named():
+    missing = botapi.prerequisites(Runner(fail={"xcode-select", "brew --prefix"}), which=lambda tool: tool == "cmake")
+    assert missing == [
+        "gperf",
+        "openssl@3 (brew install openssl@3)",
+        "Xcode command line tools (xcode-select --install)",
+    ]
+
+
+def test_the_build_runs_pinned_cmake_steps(tmp_path):
+    run = Runner()
+    binary = botapi.build(tmp_path, run)
+    assert binary == tmp_path / botapi.COMMIT / "bin" / "telegram-bot-api"
+    words = [" ".join(call) for call in run.calls]
+    assert any(word.startswith(f"git clone --recursive {botapi.REPO}") for word in words)
+    assert any(f"checkout {botapi.COMMIT}" in word for word in words)
+    assert any("-DCMAKE_BUILD_TYPE=Release" in word and "-DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3" in word
+               for word in words)  # fmt: skip
+    assert any(word.startswith("cmake --build") and "--target install" in word for word in words)
+
+
+def test_a_built_binary_is_not_built_again(tmp_path):
+    binary = tmp_path / botapi.COMMIT / "bin" / "telegram-bot-api"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    run = Runner()
+    assert botapi.build(tmp_path, run) == binary
+    assert run.calls == []
+
+
+def test_keys_are_written_private_and_never_printed(make_config, capsys):
+    cfg = make_config()
+    botapi.write_keys(cfg, "1234567", "0123456789abcdef0123456789abcdef")
+    path = cfg.keys_dir / botapi.KEYS_FILE
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert botapi.read_keys(cfg) == ("1234567", "0123456789abcdef0123456789abcdef")
+    assert "0123456789abcdef" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("api_id", "api_hash"), [("12ab", "0" * 32), ("123", "short"), ("123", "g" * 32)])
+def test_keys_that_are_not_telegrams_are_refused(make_config, api_id, api_hash):
+    with pytest.raises(botapi.BotApiError):
+        botapi.write_keys(make_config(), api_id, api_hash)
+
+
+def test_the_agent_carries_no_secret(make_config, tmp_path):
+    cfg = make_config()
+    botapi.write_keys(cfg, "1234567", "0123456789abcdef0123456789abcdef")
+    run = Runner()
+    path = botapi.install_agent(
+        cfg, tmp_path / "config.toml", Path("/py/python"), agents_dir=tmp_path, run=run, uid=501
+    )
+    plist = plistlib.loads(path.read_bytes())
+    assert plist["Label"] == "klepa.botapi"
+    assert plist["ProgramArguments"] == ["/py/python", "-m", "klepa_core", "botapi", "serve", "--config",
+                                         str((tmp_path / "config.toml").resolve())]  # fmt: skip
+    assert "0123456789abcdef" not in path.read_text()
+    assert "1234567" not in path.read_text()
+    assert ["launchctl", "bootstrap", "gui/501", str(path)] in run.calls
+
+
+def test_serve_passes_the_keys_in_the_environment(make_config, tmp_path):
+    cfg = make_config()
+    botapi.write_keys(cfg, "1234567", "0123456789abcdef0123456789abcdef")
+    binary = tmp_path / botapi.COMMIT / "bin" / "telegram-bot-api"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    seen = {}
+
+    def execve(path, argv, env):
+        seen.update(path=path, argv=argv, env=env)
+
+    botapi.serve(cfg, build_root=tmp_path, execve=execve)
+    assert seen["path"] == str(binary)
+    assert "--local" in seen["argv"]
+    assert "--http-ip-address=127.0.0.1" in seen["argv"]
+    assert f"--http-port={cfg.bot_api_port}" in seen["argv"]
+    assert f"--dir={cfg.botapi_dir}" in seen["argv"]
+    assert (seen["env"]["TELEGRAM_API_ID"], seen["env"]["TELEGRAM_API_HASH"]) == (
+        "1234567", "0123456789abcdef0123456789abcdef")  # fmt: skip
+    assert not any("0123456789abcdef" in word for word in seen["argv"])
+    assert stat.S_IMODE(os.stat(cfg.botapi_dir).st_mode) == 0o700
