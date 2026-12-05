@@ -148,6 +148,7 @@ def stand_args(make_config, install, fake_tg, service_tg, short_dir, monkeypatch
     return make_config, install, fake_tg, service_tg, short_dir, monkeypatch
 
 
+@pytest.mark.smoke
 async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stand_args):
     async with live_stand(*stand_args) as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
@@ -198,6 +199,7 @@ async def test_without_conversation_access_the_gateway_never_gets_messages(stand
         assert not live.agent().loaded
 
 
+@pytest.mark.smoke
 async def test_the_model_has_only_cores_tools(stand_args):
     """Scenario 40: `sessions_history`, `session_status`, `x_search`, `view_image`, `browser`, `message` and `exec`
     are not there for the model, by the gateway's own account: it has Core's tools and nothing else."""
@@ -217,6 +219,7 @@ async def test_the_model_has_only_cores_tools(stand_args):
             assert f'"{forbidden}"' not in listed, forbidden
 
 
+@pytest.mark.smoke
 async def test_core_restarts_while_its_gateway_runs(stand_args):
     """Core goes away for a minute and comes back. Its gateway kept running, polling a gatekeeper that was gone; it
     passes the start gate again within the gate's budget, without a restart of its own, and answers."""
@@ -296,6 +299,7 @@ async def fake_model():
     await model.stop()
 
 
+@pytest.mark.smoke
 async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_args, fake_model):
     async with live_stand(*stand_args, model=fake_model) as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
@@ -393,6 +397,7 @@ async def test_a_provider_busy_at_the_start_lets_the_host_run_without_an_alert(s
         assert not [alert for alert in live.alerts.sent if "model" in alert["params"]["text"]]
 
 
+@pytest.mark.smoke
 async def test_the_model_finds_a_stored_file_through_cores_signed_tool(stand_args, fake_model):
     def script(request):
         if not request.tool_results:
