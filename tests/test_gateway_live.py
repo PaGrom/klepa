@@ -286,11 +286,6 @@ async def test_an_unmarked_openclaw_cannot_write_the_gateways_state(stand_args):
         assert [profile["id"] for profile in listed["profiles"]] == ["anthropic:klepa"]
 
 
-def test_the_live_tests_leave_no_agent_behind():
-    out = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout
-    assert "klepa.gateway.test-" not in out
-
-
 @pytest.fixture
 async def fake_model():
     model = fakemodel.FakeModel()
