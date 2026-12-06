@@ -113,7 +113,14 @@ button_expired = "expired"
 all_good = "good"
 attention = "attention"
 line = "{headline} {host} {last_intake} {snapshot} {documents}{pending_copies}{failed_copies}{unknown_sends}\
-{inbox}{stuck}{disk}{sleep}{privacy}{watchdog}"
+{inbox}{stuck}{disk}{sleep}{privacy}{watchdog}{full_path}"
+full_path_ok = "ok {at}"
+full_path_waited = "waited"
+full_path_failed = "failed {step}"
+full_path_step_save = "save"
+full_path_step_read = "read"
+full_path_step_find = "find"
+full_path_step_delete = "delete"
 snapshot = "{generation} {hash} {integrity}"
 privacy_head = "{seq} {hash}"
 never = "never"
@@ -146,6 +153,7 @@ alert_permission_denied = "denied {error} {interpreter}"
 alert_channel_dead = "dead {error}"
 alert_snapshot_failed = "snapshot {error}"
 alert_privacy_mirror_failed = "privacy {error}"
+alert_full_path_failed = "full path {step}"
 alert_restarted = "restarted"
 alert_album_private_after_copy = "album {count}"
 alert_host_failed = "host {reason}"
@@ -274,9 +282,10 @@ def test_english_service_texts():
         sleep=en.service_text("sleep_off"),
         privacy=en.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
         watchdog=en.service_text("watchdog_seen", minutes=4),
+        full_path=en.service_text("full_path_ok", at="2026-10-05 03:50"),
     )
     assert "privacy: #2 0f0f0f0f · watchdog" in line
-    assert line.endswith("watchdog: 4 min ago")
+    assert line.endswith("watchdog: 4 min ago · full path: ok 2026-10-05 03:50")
     assert line.startswith("✅ All good · host: running")
     assert "#3 a1b2c3d4" in line
     denied = en.service_text("alert_permission_denied", error="PermissionError", interpreter="/Applications/X")

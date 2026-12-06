@@ -60,6 +60,7 @@ from .processing.readers import PAGES, Readers
 from .processing.sandbox import sandbox_available, sandbox_for
 from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
+from .selfcheck import FullPath
 from .servicebot import ServiceBot
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
@@ -656,6 +657,8 @@ def _daily_jobs(
     service_bot: ServiceBot | None,
     host: HostParts | None = None,
     conn: sqlite3.Connection | None = None,
+    *,
+    full_path: FullPath | None = None,
 ) -> list[DailyJob]:
     jobs: list[DailyJob] = []
     if cfg.snapshot_at is not None:
@@ -669,6 +672,10 @@ def _daily_jobs(
             ready=host.supervisor.may_release,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
+    # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
+    # it, and it may wait on a busy queue (the final review's I1)
+    if full_path is not None and cfg.full_path_at is not None:
+        jobs.append(DailyJob("full_path", cfg.full_path_at, full_path.run))
     return jobs
 
 
@@ -766,7 +773,15 @@ async def run_service(
                     jobs=None if processing is None else processing.jobs,
                     attachments=attachments,
                 )
-                scheduler = Scheduler(conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn), events)
+                full_path = None
+                if processing is not None and cfg.full_path_at is not None:
+                    owner = next(member.person_id for member in cfg.members if member.role == "owner")
+                    full_path = FullPath(
+                        conn, processing.jobs, cfg.incoming_dir, events, alerts, owner, locale=cfg.locale
+                    )
+                scheduler = Scheduler(
+                    conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn, full_path=full_path), events
+                )
                 reminders = Reminders(  # stage 4a: sent by Core itself, also while the host is held
                     conn,
                     outbox,

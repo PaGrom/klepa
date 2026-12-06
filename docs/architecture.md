@@ -526,6 +526,7 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - the egress proxy does not start;
 - **silence:** a person's message was issued to the host and has had no answer for ten minutes (spec 9.3,
   acceptance 20; `klepa_core/silence.py`). Details below.
+- the daily full path failed, naming the step (below).
 
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
@@ -560,10 +561,42 @@ and sends left unconfirmed in the last 48 hours; inbound updates still unhandled
 readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
 needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
 unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); the privacy journal's head, `seq` and the first 8 hex of its hash, which the owner types at a restore; and when the watchdog last ran ("Needs attention" after 15 minutes
-without a round: then the watchdog itself is not running). It says "Needs attention" when any of these is wrong. A missing line
+without a round: then the watchdog itself is not running); and the daily full path's last result (below). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
+
+**The daily full path** (spec «Самопроверка»; `klepa_core/selfcheck.py`), at 03:50 local, after the snapshot and
+before the session forget. A test file goes the way a family's document goes, in the service space `test`:
+- **save:** a one-page PDF whose text holds a random token `klepacheck<12 hex>` goes to `incoming/_test/`, read back
+  against its sha256, and becomes a record of space `test`, tagged `test`, channel `core`, never copied to the
+  documents folder (`copy_state 'none'`). No card, so a restore never recreates it; no extraction (channel `core`).
+- **read:** its `pdf` job waits in the live queue (up to 30 minutes) and is read by the reader in the sandbox
+  (up to 5 minutes once claimed: queue time never counts against the reading). Its page has enough letters to be
+  read as text, not taken for a scan.
+- **find:** the live search, in space `test`, finds the record by the token, and its text holds it.
+- **delete:** every row (`job`, texts, index, scan pages, readings, the record) and the file go.
+
+The result is kept in `host_setting` `full_path` and shown in the daily line: `ok HH:MM`, "waited for the queue"
+(still queued after 30 minutes: no alert), or "failed at <step>", which needs attention and raises
+`full_path_failed` with the step in the family's language. The full path is the last daily job, so a catch-up run
+never holds back the snapshot or the line behind it. A check cut short leaves its record; the next check deletes it first, unless its reading still
+runs. `test` is in nobody's list of spaces: people's spaces come from the config. Schema 23 added the kind `test` to
+`space` by a rebuild, foreign keys off while it ran.
+
+```mermaid
+flowchart LR
+    S[sweep leftovers] --> W[save: PDF with token, record in space test]
+    W --> Q[job queued: pdf]
+    Q --> R{claimed within 30 min and done?}
+    R -- still queued --> X[waited]
+    R -- failed, or reading over 5 min --> F[failed: reading]
+    R -- done --> N{search finds the token?}
+    N -- no --> F2[failed: search]
+    N -- yes --> O[ok]
+    X & F & F2 & O --> D[delete record, rows and file]
+    D --> L[result in the daily line; alert on failure]
+```
 
 **The documents probe.** Core writes, reads back, lists and removes a small file with a unique name. Listing matters:
 macOS lets a background process without permission write a known path in a protected folder but refuses to list it.
@@ -1543,7 +1576,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery, the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |
