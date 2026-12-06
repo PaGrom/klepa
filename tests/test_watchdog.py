@@ -283,3 +283,29 @@ def test_the_watchdog_runs_isolated(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "s.json").exists()
+
+
+def test_a_short_sleep_is_not_a_hang():
+    """Final review I1: a lid closed for 10-15 minutes: launchd's missed round runs at wake, before Core beats again."""
+    rounds = Rounds()
+    rounds.at(T0, T0 - 10, HUNG)
+    decision = rounds.at(T0 + 850, T0 + 240, HUNG)
+    assert decision.sends == []
+    assert decision.restart is False
+
+
+def test_waking_during_an_outage_is_not_back():
+    """Final review I2: Core is still down after a night's sleep: no "back", and no second restart."""
+    rounds = Rounds()
+    rounds.at(T0, T0, HUNG)
+    rounds.at(T0 + 300, T0, HUNG)
+    assert rounds.at(T0 + 600, T0, HUNG).restart is True
+    rounds.at(T0 + 900, T0, HUNG)
+    assert rounds.at(T0 + 1200, T0, HUNG).sends == ["watchdog_down"]
+    for now in (T0 + 30000, T0 + 30300):
+        decision = rounds.at(now, T0, HUNG)
+        assert decision.sends == []
+        assert decision.restart is False
+    decision = rounds.at(T0 + 30600, T0, HUNG)
+    assert decision.restart is False
+    assert decision.sends == ["watchdog_down"]  # the six hours since the last "down" passed during the sleep

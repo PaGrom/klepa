@@ -33,7 +33,9 @@ DOWN_REPEAT = 6 * 3600.0
 LOOP_WINDOW = 1800.0
 LOOP_RUNS = 3  # launchd's `runs` growing this much within the window is a crash loop (acceptance 27)
 LOOP_REPEAT = 3600.0
-SLEEP_GAP = 900.0  # the watchdog's own previous round this long ago: the Mac slept
+# The watchdog's own previous round this long ago (launchd spaces them exactly 300 s apart): the Mac slept. Under
+# DOWN_AFTER minus Core's beat, so a round that launchd runs at wake never takes a short sleep for a hang.
+SLEEP_GAP = 450.0
 SEND_TIMEOUT = 20.0
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
@@ -91,9 +93,16 @@ def decide(brief: dict[str, Any], state: dict[str, Any], agent: Agent, now: floa
     restart = False
 
     beat = float(brief.get("beat_at") or 0.0)
-    since = max(beat, float(s["awake_since"]))
     restarted_at = s.get("restarted_at")
-    if now - since >= DOWN_AFTER:
+    if now - beat < DOWN_AFTER:  # the heartbeat is fresh: Core works
+        if s.get("alerted"):
+            sends.append("watchdog_back")
+            marks["watchdog_back"] = {"alerted": False}
+        s["restarted_at"] = None
+        s["down_at"] = None
+    elif now - float(s["awake_since"]) < DOWN_AFTER:
+        pass  # just woke up: give Core its ten minutes, and keep what this outage already did
+    else:
         down_at = s.get("down_at")
         if restarted_at is None and agent.loaded and agent.pid is not None:
             restart = True
@@ -105,12 +114,6 @@ def decide(brief: dict[str, Any], state: dict[str, Any], agent: Agent, now: floa
         elif down_at is None or now - float(down_at) >= DOWN_REPEAT:
             sends.append("watchdog_down")
             marks["watchdog_down"] = {"down_at": now, "alerted": True}
-    else:
-        if s.get("alerted"):
-            sends.append("watchdog_back")
-            marks["watchdog_back"] = {"alerted": False}
-        s["restarted_at"] = None
-        s["down_at"] = None
 
     window = [w for w in s.get("window") or [] if now - float(w[0]) <= LOOP_WINDOW]
     if agent.runs is None:

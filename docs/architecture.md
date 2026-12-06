@@ -464,8 +464,8 @@ cannot start.
   hours while it lasts. No more restarts happen until Core is back.
 - **launchd's `runs` grew by three or more within 30 minutes:** "Klepa keeps restarting", at most once an hour.
 - **The heartbeat comes back after an outage alert:** "Klepa is working again", once.
-- **The watchdog's own previous round was more than 15 minutes ago:** the Mac slept. The 10 minutes count from
-  waking up, not from the old heartbeat.
+- **The watchdog's own previous round was more than 450 seconds ago** (launchd spaces rounds 300 s apart): the Mac slept. The 10 minutes count from
+  waking up, not from the old heartbeat, and an outage already reported is neither "back" nor restarted again.
 - **A send that fails** is not recorded, so the next round tries again.
 - **Without a brief, a bound chat or a readable token,** the round only logs to `logs/watchdog.err.log`.
 
