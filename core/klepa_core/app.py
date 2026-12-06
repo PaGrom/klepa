@@ -47,7 +47,7 @@ from .host.queue import HostQueue
 from .host.reader import Reader, session_key
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
-from .host.supervisor import Expectations, GatewayControl, HostTiming, Supervisor
+from .host.supervisor import Expectations, GatewayControl, GatewayState, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .journal import InboundJournal
@@ -60,6 +60,7 @@ from .processing.sandbox import sandbox_available, sandbox_for
 from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
 from .servicebot import ServiceBot
+from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .week import WEEK_AT, Week
@@ -700,6 +701,10 @@ async def run_service(
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]
                 if host is not None:
                     side_loops += host.loops
+                if supervisor is not None:  # stage 4c: a person's message without an answer for ten minutes
+                    gateway = supervisor
+                    silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
+                    side_loops.append(("silence", silence.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

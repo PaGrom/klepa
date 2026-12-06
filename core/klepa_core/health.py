@@ -10,8 +10,10 @@ import errno
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import stat
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,6 +30,11 @@ from .watchdog import STATE_NAME
 PROBE_PREFIX = ".klepa-probe-"
 STALE_PROBE_SECONDS = 600.0
 SNAPSHOT_MAX_AGE_SECONDS = 48 * 3600
+INBOX_LATE_SECONDS = 3600.0  # an update not handled an hour after it arrived
+JOB_RUNNING_LATE_SECONDS = 6 * 3600.0
+JOB_QUEUED_LATE_SECONDS = 24 * 3600.0
+DISK_LOW_BYTES = 5 * 10**9
+PMSET_TIMEOUT_SECONDS = 5.0
 WATCHDOG_LATE_SECONDS = 900.0  # three missed rounds of five minutes: the watchdog itself is not running
 UNKNOWN_WINDOW_SECONDS = 48 * 3600  # an unconfirmed send is reported in the daily lines of two days
 
@@ -93,6 +100,33 @@ async def check_documents(documents: DocumentsFolder) -> Probe:
         return Probe(False, type(exc).__name__, exc.errno)
 
 
+def disk_free(path: Path) -> int | None:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def parse_sleep_disabled(text: str) -> bool | None:
+    """`pmset -g`'s SleepDisabled line: True for 1, False for 0, None when it has none."""
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "SleepDisabled":
+            return parts[1] == "1"
+    return None
+
+
+def sleep_disabled() -> bool | None:
+    """Whether the Mac never sleeps (spec 9.3: SleepDisabled 1); None where it cannot be read."""
+    try:
+        result = subprocess.run(
+            ["pmset", "-g"], capture_output=True, text=True, check=False, timeout=PMSET_TIMEOUT_SECONDS
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_sleep_disabled(result.stdout) if result.returncode == 0 else None
+
+
 def watchdog_seen(data_dir: Path, now: float) -> float | None:
     """Seconds since the watchdog's last round, or None when it has not left a readable state."""
     try:
@@ -100,6 +134,14 @@ def watchdog_seen(data_dir: Path, now: float) -> float | None:
     except (OSError, ValueError, AttributeError):
         return None
     return now - float(last) if isinstance(last, (int, float)) else None
+
+
+@dataclass(frozen=True)
+class Environment:
+    """What the line reports about the Mac: free bytes where Core keeps its data, and whether sleep is disabled."""
+
+    disk_free: int | None
+    sleep_disabled: bool | None
 
 
 class Health:
@@ -111,7 +153,11 @@ class Health:
         clock: Callable[[], float] = time.time,
         *,
         host_state: Callable[[], str] | None = None,
+        disk_free: Callable[[Path], int | None] = disk_free,
+        sleep_disabled: Callable[[], bool | None] = sleep_disabled,
     ) -> None:
+        self.disk_free = disk_free
+        self.sleep_disabled = sleep_disabled
         self.cfg = cfg
         self.conn = conn
         self.journal = journal
@@ -148,7 +194,11 @@ class Health:
         since = newest_good or first_start
         return text, since is None or now - datetime.fromisoformat(since).timestamp() <= SNAPSHOT_MAX_AGE_SECONDS
 
-    def line(self, probe: Probe) -> tuple[str, bool]:
+    def environment(self) -> Environment:
+        """Probe the Mac. It runs programs and touches the disk, so the service bot calls it in a thread."""
+        return Environment(self.disk_free(self.cfg.data_dir), self.sleep_disabled())
+
+    def line(self, probe: Probe, env: Environment | None = None) -> tuple[str, bool]:
         """The status line, and whether everything checked is fine."""
         loc = self.cfg.locale
         now = self.clock()
@@ -166,7 +216,22 @@ class Health:
             watchdog = loc.service_text("watchdog_never")
         else:
             watchdog = loc.service_text("watchdog_seen", minutes=max(0, round(seen / 60)))
-        fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok
+        inbox = self.journal.pending_older_than(
+            datetime.fromtimestamp(now - INBOX_LATE_SECONDS, UTC).isoformat(timespec="milliseconds")
+        )
+        stuck = self._count(
+            "SELECT COUNT(*) FROM job "
+            "WHERE (state='running' AND started_at < ?) OR (state='queued' AND created_at < ?)",
+            now - JOB_RUNNING_LATE_SECONDS,
+            now - JOB_QUEUED_LATE_SECONDS,
+        )
+        env = self.environment() if env is None else env
+        free = env.disk_free
+        disk = loc.service_text("disk_unknown") if free is None else loc.service_text("disk_free", gb=free // 10**9)
+        asleep = env.sleep_disabled
+        sleep = loc.service_text({True: "sleep_off", False: "sleep_on", None: "sleep_unknown"}[asleep])
+        checks_ok = inbox == 0 and stuck == 0 and (free is None or free >= DISK_LOW_BYTES) and asleep is not False
+        fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok and checks_ok
         documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.label)
         text = loc.service_text(
             "line",
@@ -178,6 +243,10 @@ class Health:
             pending_copies=pending,
             failed_copies=failed,
             unknown_sends=unknown,
+            inbox=inbox,
+            stuck=stuck,
+            disk=disk,
+            sleep=sleep,
             watchdog=watchdog,
         )
         return text, fine

@@ -60,3 +60,17 @@ def test_get_returns_an_update_in_any_state(tmp_path):
     journal.mark(5, "done")
     assert journal.get(5)["message"]["text"] == "hi"
     assert journal.get(6) is None
+
+
+def test_the_inbox_count_is_a_count(tmp_path, monkeypatch):
+    journal = InboundJournal(tmp_path / "inbound.db")
+    journal.append_batch([u(i) for i in range(1000)], "2026-12-06T08:00:00.000+00:00")
+    journal.append_batch([u(5000)], "2026-12-06T10:00:00.000+00:00")
+    journal.mark(3, "done")
+
+    def refuse():
+        raise AssertionError("pending() loads every raw update")
+
+    monkeypatch.setattr(journal, "pending", refuse)
+    assert journal.pending_older_than("2026-12-06T09:00:00.000+00:00") == 999
+    assert journal.pending_older_than("2026-12-06T11:00:00.000+00:00") == 1000

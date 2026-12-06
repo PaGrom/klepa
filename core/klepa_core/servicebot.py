@@ -141,7 +141,8 @@ class ServiceBot:
         chat_id = owner_service_chat(self.conn)
         if chat_id is None:
             return False
-        text, _ = self.health.line(await self.probe())
+        env = await asyncio.to_thread(self.health.environment)  # pmset may take its whole timeout
+        text, _ = self.health.line(await self.probe(), env)
         return self._send_with_buttons(key, chat_id, text)
 
     def _send_with_buttons(self, key: str, chat_id: int, text: str, reply_to: int | None = None) -> bool:

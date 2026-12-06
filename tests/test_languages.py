@@ -95,13 +95,26 @@ def test_service_texts_render(code):
         pending_copies=2,
         failed_copies=1,
         unknown_sends=0,
+        inbox=0,
+        stuck=0,
+        disk=loc.service_text("disk_free", gb=50),
+        sleep=loc.service_text("sleep_off"),
         watchdog=loc.service_text("watchdog_seen", minutes=4),
     )
     assert "PermissionError" in line
     assert "4" in line
     assert "{" not in line
     assert loc.service_text("status_button")
-    for key in ("watchdog_down", "watchdog_hung_restarted", "watchdog_looping", "watchdog_back", "watchdog_never"):
+    for key in (
+        "watchdog_down",
+        "watchdog_hung_restarted",
+        "watchdog_looping",
+        "watchdog_back",
+        "watchdog_never",
+        "disk_unknown",
+        "sleep_on",
+        "sleep_unknown",
+    ):
         assert loc.service_text(key)
 
 

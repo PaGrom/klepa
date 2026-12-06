@@ -4,7 +4,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -83,7 +83,17 @@ def health_check(make_config, tmp_path):
     db.seed(conn, cfg)
     journal = InboundJournal(tmp_path / "inbound.db")
     now = [datetime(2026, 10, 5, 9, 0, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()]  # 07:00 UTC
-    return Health(cfg, conn, journal, clock=lambda: now[0]), conn, journal, now
+    probes = {"disk": [50 * 10**9], "sleep": [True]}
+    checker = Health(
+        cfg,
+        conn,
+        journal,
+        clock=lambda: now[0],
+        disk_free=lambda path: probes["disk"][0],
+        sleep_disabled=lambda: probes["sleep"][0],
+    )
+    checker.probes = probes  # type: ignore[attr-defined]
+    return checker, conn, journal, now
 
 
 def add_snapshot(conn, generation, created_at, integrity="ok"):
@@ -222,3 +232,96 @@ def test_the_daily_line_shows_when_the_watchdog_last_ran(health_check):
     assert "watchdog: 20 min ago" in text
     state.write_text("{")
     assert "watchdog: not run yet" in checker.line(Probe(True))[0]
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="milliseconds")
+
+
+def test_the_line_counts_unprocessed_updates_and_stuck_jobs(health_check):
+    checker, conn, journal, now = health_check
+    journal.append_batch([{"update_id": 1, "message": {}}], _iso(now[0] - 7200))
+    journal.append_batch([{"update_id": 2, "message": {}}], _iso(now[0] - 600))
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "unprocessed: 1" in text
+    journal.mark(1, "done")
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "unprocessed: 0" in text
+
+    def job(evidence_id: str, state: str, created: float, started: float | None) -> None:
+        conn.execute(
+            "INSERT INTO evidence(id, space_id, kind, received_at, channel, chat_id, message_id, update_id, "
+            "authenticated_subject, ingest_key, state) VALUES (?, 'shared', 'file', 't', 'telegram', 1, ?, 1, "
+            "'owner', ?, 'processed')",
+            (evidence_id, abs(hash(evidence_id)) % 100000, evidence_id),
+        )
+        conn.execute(
+            "INSERT INTO job(evidence_id, kind, state, created_at, started_at) VALUES (?, 'pdf', ?, ?, ?)",
+            (evidence_id, state, created, started),
+        )
+
+    job("a", "running", now[0] - 3600, now[0] - 3600)
+    job("b", "queued", now[0] - 3600, None)
+    assert checker.line(Probe(True))[1]
+    job("c", "running", now[0] - 8 * 3600, now[0] - 7 * 3600)
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "stuck readings: 1" in text
+    job("d", "queued", now[0] - 25 * 3600, None)
+    assert "stuck readings: 2" in checker.line(Probe(True))[0]
+
+
+def test_low_disk_needs_attention(health_check):
+    checker, _, _, _ = health_check
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "disk: 50 GB free" in text
+    checker.probes["disk"][0] = 4 * 10**9 + 999
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "disk: 4 GB free" in text
+    checker.probes["disk"][0] = None
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "disk: unknown" in text
+
+
+def test_sleep_allowed_needs_attention(health_check):
+    checker, _, _, _ = health_check
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "Mac sleep: disabled" in text
+    checker.probes["sleep"][0] = False
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "Mac sleep: allowed" in text
+
+
+def test_an_unknown_sleep_setting_does_not_need_attention(health_check):
+    checker, _, _, _ = health_check
+    checker.probes["sleep"][0] = None
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "Mac sleep: unknown" in text
+
+
+def test_sleep_disabled_parses_pmset():
+    assert health.parse_sleep_disabled("System-wide power settings:\n SleepDisabled\t\t1\n") is True
+    assert health.parse_sleep_disabled(" SleepDisabled\t\t0\n") is False
+    assert health.parse_sleep_disabled("Currently in use:\n sleep 1\n") is None
+
+
+def test_sleep_probe_survives_a_missing_or_hanging_pmset(monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("pmset")
+
+    monkeypatch.setattr(health.subprocess, "run", missing)
+    assert health.sleep_disabled() is None
+
+    def hanging(*args, **kwargs):
+        raise health.subprocess.TimeoutExpired("pmset", 5)
+
+    monkeypatch.setattr(health.subprocess, "run", hanging)
+    assert health.sleep_disabled() is None

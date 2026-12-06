@@ -257,3 +257,31 @@ async def test_a_status_that_fails_still_answers_the_press(running, service_tg, 
     await deliver(service_api, bot)
     assert [answer.get("text") for answer in service_tg.answered] == [None]
     assert "status_failed" in events.kinds()
+
+
+async def test_the_status_line_probes_the_mac_off_the_event_loop(setup, service_api, tmp_path):
+    """Final review I2: pmset may hang for its timeout; the loop must not."""
+    import threading
+
+    cfg, conn = setup
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
+    events = EventLog(conn)
+    threads: list[int] = []
+
+    def sleep_disabled() -> bool:
+        threads.append(threading.get_ident())
+        return True
+
+    health = Health(
+        cfg, conn, InboundJournal(tmp_path / "inbound.db"), disk_free=lambda path: 10**12, sleep_disabled=sleep_disabled
+    )
+
+    async def healthy():
+        return Probe(True)
+
+    bot = ServiceBot(
+        cfg, service_api, conn, Outbox(conn, service_api, events, bot="service"), health, events, probe=healthy
+    )
+    assert await bot.send_status("status:probe")
+    assert threads
+    assert threading.get_ident() not in threads
