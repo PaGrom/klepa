@@ -651,7 +651,7 @@ def test_a_plain_gzip_or_an_office_file_is_not_an_archive():
 
 def test_kept_archives_get_one_job(setup):
     """Archives kept before Core could read them get a job at the next start, once."""
-    cfg, conn, jobs, worker = setup
+    cfg, conn, jobs, _worker = setup
     store(cfg, conn, "ev-zip", "file", "old.zip", b"PK\x05\x06" + b"\x00" * 18, mime="application/zip")
     assert jobs.backfill() == 1
     assert jobs.backfill() == 0

@@ -107,8 +107,12 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str]) -> str | Non
 
 def reindex(conn: sqlite3.Connection, record_id: str) -> None:
     """The record's index rows anew: its name, every arrival's caption, and its pages."""
-    row = conn.execute("SELECT original_name, caption FROM evidence WHERE id = ?", (record_id,)).fetchone()
-    captions = [str(row["caption"])] if row["caption"] else []
+    row = conn.execute("SELECT * FROM evidence WHERE id = ?", (record_id,)).fetchone()
+    # the name a person gave it (part c of #137); a migration before schema 19 has no such column yet
+    label = row["label"] if "label" in row.keys() else None  # noqa: SIM118 (a Row is no dict)
+    captions = [str(label)] if label else []
+    if row["caption"]:
+        captions.append(str(row["caption"]))
     for arrival in conn.execute(
         "SELECT caption FROM arrival WHERE evidence_id = ? AND caption IS NOT NULL ORDER BY received_at", (record_id,)
     ):
