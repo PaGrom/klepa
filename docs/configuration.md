@@ -166,6 +166,7 @@ python -m klepa_core service status
 python -m klepa_core service uninstall                          # stop Core for good and remove the agent
 python -m klepa_core keys paper-backup --config PATH            # print the signing key for a paper copy; run it yourself
 python -m klepa_core keys restore --config PATH                 # type the paper copy back in (stdin)
+python -m klepa_core restore --config PATH --snapshot DIR       # restore from a snapshot; Core stopped (service uninstall)
 python -m klepa_core host install --config PATH                 # put the gateway's Node, OpenClaw, adapter and config in place
 python -m klepa_core host login --config PATH                   # give the gateway the model's setup-token: pasted without echo, or piped in
 python -m klepa_core host status --config PATH                  # the runtime, the launchd agent, model access, Core's view

@@ -245,6 +245,75 @@ flowchart LR
     D -. restore applies entries after the snapshot's head .-> R[restore, stage 4c part 4B]
 ```
 
+**Restore from a snapshot (spec 9.1; stage 4c part 4B).** Code: `klepa_core/restore.py`. The owner runs
+`restore --config … --snapshot <documents>/_klepa/snapshots/<day>-g<generation>` in the Mac's terminal, with Core
+stopped (`service uninstall`).
+
+1. **Check.**
+   - The snapshot's signature, SHA-256 and integrity are verified.
+   - The owner types two numbers from the service bot's latest daily line: the snapshot number and the privacy
+     journal (`#12 3fa1b2c4`). Core never takes them from Telegram, whose history it cannot read and which a
+     captured account could change.
+   - Three things are a rollback, and the restore goes on only if the owner types `ROLLBACK`:
+     - a snapshot older than the typed number;
+     - a journal mirror that does not reach the typed entry;
+     - a journal mirror that breaks.
+2. **Load, new epoch.**
+   - The current `core.db` moves to `data/before-restore-<stamp>/` and is never deleted. The snapshot's copy comes in
+     and is migrated.
+   - Every button is spent and every model run ended. Every message waiting for an answer is cancelled.
+   - Snapshot numbers go on above the typed one, so no number is handed out twice.
+3. **Privacy.**
+   - The mirror's entries after the snapshot's head are applied in order, and the chain continues from them.
+   - When the chain breaks, only the hides after the break whose own signature holds are kept, as new entries; the
+     mirror files past the break move to `_klepa/quarantine/<stamp>/privacy/`.
+   - A hide of a fact the snapshot never had, read from a record, puts that record on `no_extract`: the record comes
+     back and is read, but its facts are not taken again.
+4. **Originals after the snapshot** come back from their signed cards and are read again. A card without a valid
+   signature, without its original, or whose original changed moves with the original to
+   `_klepa/quarantine/<stamp>/cards/`.
+5. **No repeats (D22).**
+   - Whatever was waiting to be sent, or whose sending is unknown, is marked failed and never sent.
+   - Reminders due by now move on to their next time unsent, and the repeats of "until done" stop.
+   - Today's daily jobs count as done.
+   - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
+     their text.
+6. **The report**, in the terminal and then in the service bot. It lists:
+   - members and roles to confirm;
+   - what was hidden, shown, recreated or set aside;
+   - what was not sent;
+   - the messages since the snapshot.
+7. **HOLD of restore.** At start, Core holds until the owner presses «Leave the restore» under the report:
+   - updates are only journalled;
+   - a member hears the fixed `hold` answer once an hour;
+   - nothing else runs: no host, reminders, readings or drafts;
+   - the beacon goes on, so the watchdog does not restart a holding Core.
+
+   The press ends the hold. Core starts again into its usual run and serves what was journalled meanwhile.
+
+A person's gateway session is not reset by the restore yet. The weekly night forget clears it.
+
+```mermaid
+flowchart TD
+    A[service uninstall] --> B[restore --snapshot]
+    B --> C{signature, sha256, integrity}
+    C -- bad --> X[refused, nothing changed]
+    C -- ok --> D[owner types snapshot number and journal from the daily line]
+    D --> E{older snapshot / journal short / broken?}
+    E -- yes --> F{owner types ROLLBACK?}
+    F -- no --> X
+    F -- yes --> G
+    E -- no --> G[old core.db kept aside; snapshot in; new epoch]
+    G --> H[privacy journal applied; chain continues]
+    H --> I[originals from signed cards; others to quarantine]
+    I --> J[pending sends failed, due reminders passed over]
+    J --> K[report]
+    K --> L[service install: Core starts in HOLD of restore]
+    L --> M[members get the fixed answer once an hour; updates journalled]
+    L --> N[owner: report with button]
+    N -- Leave the restore --> O[Core restarts and serves the journalled updates]
+```
+
 ## Processing
 
 Code: `klepa_core/processing/`, `klepa_core/search.py`, `klepa_core/host/reader.py`. Stage 2b; photos and scans read by
@@ -1461,7 +1530,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, the signed privacy journal (**done**), restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, the signed privacy journal and restore from a snapshot (**done**; resetting gateway sessions after a restore is still to do) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |
