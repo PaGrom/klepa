@@ -648,6 +648,9 @@ cannot start.
 - **Still no heartbeat 10 minutes after that, or no process at all:** "Klepa is not working". This repeats every six
   hours while it lasts. No more restarts happen until Core is back.
 - **launchd's `runs` grew by three or more within 30 minutes:** "Klepa keeps restarting", at most once an hour.
+  A run that ended in order does not count: Core notes each orderly end (a `service restart`, an upgrade, a stop
+  it asked for itself) in `watchdog_planned.json`, and the watchdog notes its own restart of a hung Core there too.
+  A crash, or a start that fails, leaves no note.
 - **The heartbeat comes back after an outage alert:** "Klepa is working again", once.
 - **The watchdog's own previous round was more than 450 seconds ago** (launchd spaces rounds 300 s apart): the Mac slept. The 10 minutes count from
   waking up, not from the old heartbeat, and an outage already reported is neither "back" nor restarted again.

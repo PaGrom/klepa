@@ -813,3 +813,17 @@ async def test_after_giving_up_a_recovery_arms_repair_again_without_a_false_repo
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
         # the attempt of the last six hours is spent, so the owner hears again at once, instead of nothing at all
         await wait_until(lambda: [name for name, _ in alerts.raised].count("repair_gave_up") == 2)
+
+
+async def test_a_give_up_names_the_latest_reason(make):
+    """#161: the attempts were spent on one failure, then another came; the owner hears the one that is there now."""
+    from collections import deque
+
+    supervisor, alerts, _ = make(control=FakeControl(managed=True), timing=repairing(repair_attempts=2))
+    now = supervisor.mono()
+    supervisor.state, supervisor.reason = GatewayState.STOPPED, "boot_refused"
+    supervisor._repairing = "no_heartbeat"  # what the first attempt repaired
+    supervisor._repairs = deque([now, now])
+    supervisor._held_since = now - 10
+    assert await supervisor._repair_if_due(now) is False
+    assert alerts.raised[-1] == ("repair_gave_up", {"reason": "boot_refused", "attempts": 2})

@@ -25,6 +25,7 @@ from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, pa
 from .logs import configure_logging
 from .servicebot import bind_owner_chat, new_bind_code
 from .telegram.client import BotApi
+from .watchdog import note_planned_restart
 
 PAPER_NOTE = (
     "The snapshot signing key of this installation. Write the lines below on paper and keep the paper safe:\n"
@@ -105,6 +106,14 @@ def _parser() -> argparse.ArgumentParser:
 
 
 EXIT_RESTART = 75  # EX_TEMPFAIL: launchd's KeepAlive starts Core again after an exit that is not clean
+
+
+def _serve(cfg: Config) -> int:
+    """Core's run; one that ended in order is noted for the watchdog, so restarts are no crash loop (#161)."""
+    code = asyncio.run(_run_with_signals(cfg))
+    with contextlib.suppress(OSError):  # unnoted, the watchdog may count it: a false loop alert, never a lost one
+        note_planned_restart(cfg.data_dir)
+    return code
 
 
 async def _run_with_signals(cfg: Config) -> int:
@@ -257,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             print("If macOS asks whether Python may open the documents folder, allow it, then run: service restart")
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
-        return asyncio.run(_run_with_signals(cfg))
+        return _serve(cfg)
     except (ConfigError, KeyFileError) as exc:
         print(f"klepa-core: {exc}", file=sys.stderr)
         return 2

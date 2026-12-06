@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from klepa_core import watchdog
 from klepa_core.watchdog import Agent, decide, parse_agent
 
@@ -309,3 +311,59 @@ def test_waking_during_an_outage_is_not_back():
     decision = rounds.at(T0 + 30600, T0, HUNG)
     assert decision.restart is False
     assert decision.sends == ["watchdog_down"]  # the six hours since the last "down" passed during the sleep
+
+
+# ---- planned restarts (#161) ----------------------------------------------------------------------------------------
+def test_planned_restarts_are_no_crash_loop():
+    """An upgrade day: three `service restart`s within half an hour grow launchd's runs, and each run ended in order."""
+    state: dict = {}
+    planned: list[float] = []
+    for i, runs in enumerate((5, 6, 7, 8)):
+        now = T0 + 300 * i
+        if i:
+            planned.append(now - 10)  # the run before ended in order just before this one began
+        decision = decide(brief(now), state, Agent(True, 1, runs), now, planned=planned)
+        assert decision.sends == []
+        state = decision.commit(set())
+
+
+def test_unplanned_runs_still_make_a_loop_next_to_planned_ones():
+    state: dict = {}
+    sends = []
+    for i, runs in enumerate((5, 6, 8, 9)):
+        now = T0 + 300 * i
+        decision = decide(brief(now), state, Agent(True, 1, runs), now, planned=[T0 + 290])
+        sends += decision.sends
+        state = decision.commit(set(decision.sends))
+    assert "watchdog_looping" in sends
+
+
+def test_an_orderly_end_is_noted_for_the_watchdog(tmp_path):
+    watchdog.note_planned_restart(tmp_path, now=T0 - 4000)  # outside the window: dropped
+    watchdog.note_planned_restart(tmp_path, now=T0)
+    assert watchdog.planned_restarts(tmp_path, now=T0 + 10) == [T0]
+    mode = stat.S_IMODE((tmp_path / watchdog.PLANNED_NAME).stat().st_mode)
+    assert mode == 0o600
+
+
+def test_core_notes_an_orderly_end(tmp_path, monkeypatch, make_config):
+    """Core's serve path leaves the note after its loop ended in order; a crash leaves none."""
+    from klepa_core import __main__
+
+    cfg = make_config()
+
+    async def ends_in_order(cfg):
+        return 0
+
+    monkeypatch.setattr(__main__, "_run_with_signals", ends_in_order)
+    assert __main__._serve(cfg) == 0
+    assert watchdog.planned_restarts(cfg.data_dir, now=__import__("time").time())
+
+    async def crashes(cfg):
+        raise RuntimeError("boom")
+
+    (cfg.data_dir / watchdog.PLANNED_NAME).unlink()
+    monkeypatch.setattr(__main__, "_run_with_signals", crashes)
+    with pytest.raises(RuntimeError):
+        __main__._serve(cfg)
+    assert not (cfg.data_dir / watchdog.PLANNED_NAME).exists()
