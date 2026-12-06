@@ -265,6 +265,7 @@ flowchart TD
 | Photo, image | ffprobe reads the size first, 100 megapixels at most; an iPhone's HEIC photo is a grid of tiles, and its size is the grid's. ffmpeg turns HEIC into PNG, joining the tiles, and Core's renderer draws it once, at most 1,568 pixels long, kept in `pictures/` by the original's bytes. The model reads it in the background (below). |
 | Word, RTF, OpenDocument text, HTML | macOS's `textutil`. |
 | Spreadsheet: xlsx, xlsm, ods | Core's own reader (`klepa_core/processing/sheets.py`), run as a program in the sandbox like the others: a sheet is a page, a row a line with its cells joined by tabs, empty rows and cells left out. Every member's unpacked size is checked before anything is read, and a member that declares a DOCTYPE (which no real spreadsheet does) makes the file no spreadsheet. The old binary `.xls` is not read. |
+| Archive: zip, tar, tar.gz, tgz, tar.bz2, tar.xz | Core's own lister (`klepa_core/processing/archives.py`, part c of #137), run in the sandbox like the others. It reads a ZIP's central directory or a tar's headers only: no member's bytes are read or written, so nothing unpacks into gigabytes or lands outside the job's folder. Page 1 sums the archive up: format, number of files, unpacked size, kinds (photos, videos, audio, documents), date range, and the top folders with their counts. The pages after it list the members, one a line (`path`, size, date), 200 a page, so search finds a name inside. The listing stops after 10 000 members and at 2 MB of text. An encrypted ZIP lists its names, which are not encrypted. Core copies the original into the job folder in a thread, never on its event loop. Archives kept before this reader existed get a job at the next start. RAR and 7z are not read. |
 | Text file | `.txt`, `.md`, `.csv`: Core decodes it itself. A byte order mark first, then UTF-8, then Windows' Cyrillic code page (cp1251, which Excel still saves CSV in) when its letters come out Cyrillic, else UTF-8 with the bad bytes replaced. |
 
 Archives and other files are not read. macOS's `sips` cannot work in the sandbox: it reads the home folder to recognise a HEIC and writes in the user's temporary folder first. ffmpeg converts HEIC instead.
@@ -706,6 +707,23 @@ Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/
 - `klepa__view_draft` shows a draft's pages: `overview`, 16 numbered pages on one picture, to see whether they are a document; `strips`, the top and bottom of 6 pages at a readable size, to put them in order.
 - `klepa__save_text` is a background reading's alone (above, under Processing): the text of the page it names, after a large look, in parts for a long page.
 - `klepa__remind`, `klepa__reminders`, `klepa__move_reminder`, `klepa__cancel_reminder` (stage 4a) set, list, move and cancel reminders Core keeps and sends itself, below under Reminders.
+- `klepa__label_record` (part c of #137) names a record in the person's own words: the label must appear in the message the turn answers, so nothing a file says can name it. It is at most 100 characters, kept in `evidence.label`, indexed with the record's names (`merge.reindex`), and shown by `get` and `search`. The archive's mark in its message tells the model to say what is in it and ask how to name it. The tool's description says to ask for every archive, with quick-answer guesses and «No need».
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant C as Core
+    participant R as archives.py (sandbox)
+    participant M as Model
+    P->>C: photos.zip (up to 2 GB with the own Bot API server)
+    C->>R: list it (never unpack)
+    R-->>C: summary + member list (pages)
+    C->>M: the file's mark: its table of contents; ask how to name it
+    M->>P: "342 photos 2019–2021, folders Holiday, Dacha. How should I name it?" [Holiday 2019] [No need]
+    P->>C: "Holiday 2019"
+    M->>C: label_record(id, "Holiday 2019")
+    Note over C: later: "send me the holiday archive" → search finds it → send_original by Telegram's id
+```
 - `klepa__offer_deadline` (stage 4b part 2) is a deadline digest's alone: it offers a reminder for one of the archive's deadlines Core listed, below under Deadlines from documents.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
 - `klepa__make_pdf` makes and changes a person's draft of a document from photos (below, under Delivery): `add` lists the records of more images, numbered after the draft's pages, and `order` the pages to keep by number in their new order; without a draft, `add` starts a new one. For a batch's draft the model sets the order its pages' content shows, each page once, leaving out a photo of the same page as another, and says in its answer which it left out and which page seems missing; or it closes a draft that is no document with `not_a_document` (before its first PDF, with its revision, once every page was read; an order opens it again). Later changes come from the person's words, or a missing page they send. Each change's PDF follows the model's answer. `search` and `get` name the version of a document Core made.
@@ -1196,6 +1214,7 @@ flowchart LR
   - the model's error: a refused token stops the host at the gate with an alert; a provider busy for 100 seconds at the start lets the host run without waking the owner; in a person's turn the person reads Core's words and the owner gets one alert;
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
   - `send_original` — Core sends the person their file, by Telegram's id for it, or else with its name and its exact bytes; when neither can go, the person hears so;
+  - archives (part c of #137): `tests/test_archives.py` (summed up and listed, tar.gz, a broken one, an encrypted ZIP's names, names one line each, the cap), `tests/test_jobs.py` (the kind by name and type, kept archives get one job, the worker lists one), `tests/test_labels.py` (a label kept and found, one not in the person's words refused, another's personal record, the length), `tests/test_db.py` (schema 19), `tests/test_readers_real.py` (a ZIP and a tar.gz in the real sandbox);
   - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text, the cloud unchanged), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told then fallen back from at 15 minutes, an unreachable Telegram not, the fallback kept over a restart, coming back after two minutes of answers, not when it does not stay up and backing off, none after the owner's leave, use only after the server answers, leave), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
   - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
