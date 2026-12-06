@@ -53,6 +53,7 @@ from .host.turns import TurnRegistry
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .privacy import PrivacyJournal
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
@@ -295,6 +296,7 @@ def _host(
     tools.model = cfg.host.model  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
+    knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
