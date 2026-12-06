@@ -757,3 +757,90 @@ def test_no_digest_for_a_space_whose_archive_was_never_read(dworker):
     fact(conn, "ours", "2027-02-01")
     asyncio.run(reader.step())
     assert digests(conn) == [("shared", "running")]
+
+
+# ---- #143: a reminder set from a document binds to its fact once found --------------------------------------------
+def unbound(dl, start="2027-01-24", person="owner", at_offset=0):
+    from datetime import date
+
+    from klepa_core.recurrence import Rule
+
+    created = dl.reminders.create(
+        creator=person, recipients=[person], text="pay the bill", rule=Rule("once"), start=date.fromisoformat(start),
+        at=time(9), exact=False, night_ok=False, private=False, run_id="run-x",
+    )  # fmt: skip
+    return created.id
+
+
+def shown(dl, record, person="owner", ago=60.0):
+    dl.conn.execute(
+        "INSERT INTO disclosure_log(at, person_id, run_id, tool, kind, item, space_id) "
+        "VALUES (?, ?, NULL, 'served', 'record', ?, 'shared')",
+        (NOW - ago, person, record),
+    )
+
+
+def bound_to(dl, reminder):
+    row = dl.conn.execute("SELECT fact_key, fact_version FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    return None if row["fact_key"] is None else (row["fact_key"], row["fact_version"])
+
+
+def test_a_reminder_set_from_a_document_binds_to_its_deadline_once_found(dl):
+    """The owner's check of 2026-12-05: an invoice due on the 10th, the reminder set for the 9th before its text was
+    saved; the extraction found the due date seconds later."""
+    shown(dl, "ev-bill")
+    reminder = unbound(dl, start="2027-01-24")
+    fact(dl.conn, "issued", "2027-01-02", source_evidence_id="ev-bill")
+    fact(dl.conn, "due", "2027-01-25", source_evidence_id="ev-bill")
+    dl.bind_found("ev-bill")
+    assert bound_to(dl, reminder) == ("due", 1)
+
+
+def test_two_deadlines_after_the_reminder_bind_nothing(dl):
+    shown(dl, "ev-bill")
+    reminder = unbound(dl, start="2027-01-24")
+    fact(dl.conn, "discount", "2027-01-26", source_evidence_id="ev-bill")
+    fact(dl.conn, "due", "2027-02-10", source_evidence_id="ev-bill")
+    dl.bind_found("ev-bill")
+    assert bound_to(dl, reminder) is None
+
+
+@pytest.mark.parametrize(("person", "ago"), [("member", 60.0), ("owner", 3600.0)])
+def test_a_document_not_shown_to_the_reminders_maker_just_before_binds_nothing(dl, person, ago):
+    shown(dl, "ev-bill", person=person, ago=ago)
+    reminder = unbound(dl, start="2027-01-24")
+    fact(dl.conn, "due", "2027-01-25", source_evidence_id="ev-bill")
+    dl.bind_found("ev-bill")
+    assert bound_to(dl, reminder) is None
+
+
+def test_a_reminder_bound_already_is_left_as_it_is(dl):
+    shown(dl, "ev-bill")
+    fact(dl.conn, "other", "2027-01-28")
+    reminder = unbound(dl)
+    dl.conn.execute("UPDATE reminder SET fact_key = 'other', fact_version = 1 WHERE id = ?", (reminder,))
+    fact(dl.conn, "due", "2027-01-25", source_evidence_id="ev-bill")
+    dl.bind_found("ev-bill")
+    assert bound_to(dl, reminder) == ("other", 1)
+
+
+def test_a_reminder_set_after_its_document_was_read_binds_at_once(dl):
+    shown(dl, "ev-bill")
+    fact(dl.conn, "due", "2027-01-25", source_evidence_id="ev-bill")
+    reminder = unbound(dl, start="2027-01-24")
+    dl.bind_new(reminder)
+    assert bound_to(dl, reminder) == ("due", 1)
+
+
+def test_an_extraction_that_ends_binds_its_records_reminders(dworker, monkeypatch):
+    from klepa_core.knowledge import Knowledge
+
+    reader, conn = dworker[0], dworker[1]
+    reader.knowledge = Knowledge(conn, EventLog(conn))
+    seen = []
+    monkeypatch.setattr(reader.deadlines, "bind_found", seen.append)
+    document(conn)
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert seen == ["d1"]

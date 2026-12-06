@@ -871,6 +871,8 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    if fact is None and box.deadlines is not None:  # #143: a record just shown with its deadline found already
+        box.deadlines.bind_new(created.id)
     when = reminders.moment(created.first)
     return {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients), "say": SAID_SET}
 

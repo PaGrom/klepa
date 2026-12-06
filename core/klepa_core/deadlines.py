@@ -35,6 +35,7 @@ MAX_CANDIDATES = 40
 MAX_OFFERS = 20
 LINE_CHARS = 200
 OFFER_TTL_SECONDS = 7 * 86400.0
+BIND_WINDOW_SECONDS = 1800.0  # #143: a record shown to the reminder's maker this soon before it, the one it was for
 DEFAULT_TIME = "09:00"
 ACTION = "deadline:"  # deadline:<me|both|no>:<offer>
 FACT_ACTION = "fact_change:"  # fact_change:<move|keep>:<reminder>:<key>:<version>
@@ -385,6 +386,57 @@ class Deadlines:
                         (data, action, creator.telegram_id, key, self.clock() + OFFER_TTL_SECONDS),
                     )
             self.events.log("reminder_fact_changed", {"reminder": int(row["id"])})
+
+    # ---- #143: a reminder set from a document, bound to its deadline once found -----------------------------------
+    def bind_found(self, evidence_id: str) -> None:
+        """A record's facts were just found: an unbound reminder set by someone shown the record shortly before binds to
+        its one deadline on or after the reminder, if there is exactly one. Nothing is asked or said."""
+        rows = self.conn.execute(
+            "SELECT r.* FROM reminder r WHERE r.state = 'active' AND r.fact_key IS NULL AND EXISTS (SELECT 1 FROM "
+            "disclosure_log d WHERE d.kind = 'record' AND d.item = ? AND d.person_id = r.created_by "
+            "AND d.at BETWEEN r.created_at - ? AND r.created_at)",
+            (evidence_id, BIND_WINDOW_SECONDS),
+        ).fetchall()
+        for row in rows:
+            self._bind(row, [evidence_id])
+
+    def bind_new(self, reminder: int) -> None:
+        """A reminder set without a fact: bound at once when a record its maker was just shown already has its one
+        deadline on or after it."""
+        row = self.conn.execute(
+            "SELECT * FROM reminder WHERE id = ? AND fact_key IS NULL AND state = 'active'", (reminder,)
+        ).fetchone()
+        if row is None:
+            return
+        records = [
+            str(item[0])
+            for item in self.conn.execute(
+                "SELECT DISTINCT item FROM disclosure_log WHERE kind = 'record' AND person_id = ? "
+                "AND at BETWEEN ? AND ?",
+                (row["created_by"], float(row["created_at"]) - BIND_WINDOW_SECONDS, float(row["created_at"])),
+            )
+        ]
+        self._bind(row, records)
+
+    def _bind(self, row: sqlite3.Row, records: Sequence[str]) -> None:
+        if not records:
+            return
+        start = date.fromisoformat(str(row["start_date"]))
+        marks = ",".join("?" * len(records))
+        found = self.conn.execute(
+            "SELECT key, version FROM fact WHERE superseded_by IS NULL AND status != 'hidden' "
+            "AND conflict_with IS NULL "
+            f"AND field_kind LIKE 'date%' AND field_value GLOB ? AND field_value >= ? AND field_value <= ? "
+            f"AND source_evidence_id IN ({marks})",
+            (_ISO, start.isoformat(), (start + timedelta(days=365)).isoformat(), *records),
+        ).fetchall()
+        if len({str(item["key"]) for item in found}) != 1:
+            return  # none, or more than one deadline it could be: left unbound, nobody asked
+        self.conn.execute(
+            "UPDATE reminder SET fact_key = ?, fact_version = ? WHERE id = ? AND fact_key IS NULL",
+            (found[0]["key"], int(found[0]["version"]), row["id"]),
+        )
+        self.events.log("reminder_bound_later", {"reminder": int(row["id"])})
 
     def changed_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """«Move it» or «Keep it» under a changed deadline's question, by the reminder's creator. Moving keeps the
