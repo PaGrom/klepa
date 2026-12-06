@@ -90,7 +90,7 @@ async def test_snapshot_and_daily_line_come_once_a_day_even_across_a_restart(fak
     service_tg.add_text(OWNER, "/status")
     await run_until(cfg, lambda: sum(t.startswith("✅ All good") for t in sent_texts(service_tg)) == 2)
     rows = query(cfg, "SELECT data FROM event_log WHERE kind='job_started'")
-    assert sorted(json.loads(row["data"])["job"] for row in rows) == ["daily_line", "snapshot"]
+    assert sorted(json.loads(row["data"])["job"] for row in rows) == ["daily_line", "snapshot", "week_summary"]
     assert len(list((cfg.data_dir / "snapshots").iterdir())) == 1
 
 

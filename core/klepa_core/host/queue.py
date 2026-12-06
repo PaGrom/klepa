@@ -109,6 +109,7 @@ class HostQueue:
         self.digests: dict[int, list[tuple[str, int]]] = {}
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.digest_text: Callable[[int], str] | None = None  # stage 4b part 2: a deadline digest's message
+        self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
 
     def wake(self) -> None:
@@ -235,6 +236,13 @@ class HostQueue:
         """A deadline digest's message (stage 4b part 2): a background turn of the reader peer, as an extraction's."""
         message = self._background(peer)
         self.conn.execute("UPDATE deadline_digest SET host_message_id=? WHERE id=?", (message, digest_id))
+        self.wake()
+        return message
+
+    def add_week(self, summary_id: int, peer: int) -> int:
+        """A Monday summary's message (stage 4b part 3): a background turn of the person's reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE week_summary SET host_message_id=? WHERE id=?", (message, summary_id))
         self.wake()
         return message
 
@@ -518,9 +526,15 @@ class HostQueue:
                     digest = self.conn.execute(
                         "SELECT id FROM deadline_digest WHERE host_message_id=?", (row["id"],)
                     ).fetchone()
-                    if digest is None or self.digest_text is None:  # superseded by a newer attempt
+                    week = self.conn.execute(  # stage 4b part 3: or a Monday summary
+                        "SELECT id FROM week_summary WHERE host_message_id=?", (row["id"],)
+                    ).fetchone()
+                    if week is not None and self.week_text is not None:
+                        name, text = READING_NAME, self.week_text(int(week["id"]))
+                    elif digest is None or self.digest_text is None:  # superseded by a newer attempt
                         return None
-                    name, text = READING_NAME, self.digest_text(int(digest["id"]))
+                    else:
+                        name, text = READING_NAME, self.digest_text(int(digest["id"]))
         elif row["kind"] == "attachment":
             member = self.members.get(sender_id)
             if member is None:

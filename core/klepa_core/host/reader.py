@@ -31,6 +31,7 @@ from ..db import transaction
 from ..deadlines import Deadlines
 from ..events import EventLog
 from ..knowledge import Knowledge
+from ..week import WEEK_TURN_SECONDS, Week
 from . import extraction
 from .queue import HostQueue
 
@@ -65,11 +66,13 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction" or "digest"
+    kind: str = "reading"  # "reading", "extraction", "digest" or "week"
 
     @property
     def table(self) -> str:
-        return {"extraction": "extraction", "digest": "deadline_digest"}.get(self.kind, "reading")
+        return {"extraction": "extraction", "digest": "deadline_digest", "week": "week_summary"}.get(
+            self.kind, "reading"
+        )
 
 
 class Reader:
@@ -101,6 +104,7 @@ class Reader:
         self.wake = asyncio.Event()
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once per space
+        self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -173,6 +177,14 @@ class Reader:
             "UPDATE deadline_digest SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
             "not_before = 0 WHERE state = 'running'"
         )
+        for row in self.conn.execute("SELECT host_message_id FROM week_summary WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(  # a week has one chance: Core's template goes instead
+            "UPDATE week_summary SET state = 'failed', host_message_id = NULL, ended_at = ?, error = 'restart' "
+            "WHERE state = 'running'",
+            (self.clock(),),
+        )
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
@@ -223,6 +235,10 @@ class Reader:
         reading = self.conn.execute(f"SELECT * FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
         if reading is None or reading["state"] != "running":
             self._close(current)
+            return
+        if current.kind == "week":  # one chance: written (closed above), or failed, and the template goes
+            if current.reply is not None or current.running_seconds >= WEEK_TURN_SECONDS:
+                self._end(current, "failed")
             return
         if current.kind in ("extraction", "digest"):  # both end with their turn's reply
             self._settle_extraction(current, reading)
@@ -404,6 +420,8 @@ class Reader:
         return last is not None and self.clock() - last < self.album_quiet
 
     def _issue(self) -> None:
+        if self._issue_week():
+            return
         row = self._next()
         if row is None:
             self._issue_extraction()  # stage 3b: the archive's facts only when no reading waits
@@ -526,6 +544,36 @@ class Reader:
         message = self.queue.add_digest(digest, peer)
         self.current = _Current(digest, message, peer, kind="digest")
         self.events.log("digest_issued", {})
+
+    def _issue_week(self) -> bool:
+        """A queued Monday summary, before anything else: on the person's own reader, who may see all its items.
+        True when one was issued."""
+        if self.week is None:
+            return False
+        rows = self.conn.execute("SELECT id, person_id FROM week_summary WHERE state = 'queued' ORDER BY id")
+        peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
+        for row in rows.fetchall():
+            summary, peer = int(row["id"]), peers.get(f"personal:{row['person_id']}")
+            if peer is None:  # no reader for the person: the template goes
+                self.conn.execute(
+                    "UPDATE week_summary SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                    (self.clock(), NO_READER, summary),
+                )
+                continue
+            with transaction(self.conn):
+                self.conn.execute(
+                    "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                    "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                    (peer,),
+                )
+                self.conn.execute(
+                    "UPDATE week_summary SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), summary)
+                )
+            message = self.queue.add_week(summary, peer)
+            self.current = _Current(summary, message, peer, kind="week")
+            self.events.log("week_issued", {})
+            return True
+        return False
 
     # ---- the loop ----------------------------------------------------------------------------------------------------
     async def run(self, stop: asyncio.Event) -> None:

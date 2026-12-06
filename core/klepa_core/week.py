@@ -9,6 +9,7 @@ Each person turns the summary on, off, or off for empty weeks by a message to Kl
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
@@ -18,15 +19,26 @@ from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
+from .aio import sleep_or_stop
 from .config import Member
+from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
-from .recurrence import Rule, occurrences, place
+from .recurrence import Rule, in_quiet_hours, occurrences, place
 
 MODES = ("on", "off", "skip_empty")
+WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
+WEEK_TURN_SECONDS = 600.0  # the model's one chance to write it; then Core's template goes
+TEXT_CHARS = 3500  # inside Telegram's 4096 for one message
+TEMPLATE_CHARS = 4000
+TICK_SECONDS = 30.0
 _ISO = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+
+
+class WeekRefused(Exception):
+    """A written week Core does not send, and why, for the turn's model."""
 
 
 @dataclass(frozen=True)
@@ -94,6 +106,7 @@ class Week:
         self.when_empty = when_empty
         self.events = events
         self.clock = clock
+        self.turns = False  # a reader runs background turns: else the template goes at once
 
     # ---- the items ---------------------------------------------------------------------------------------------------
     @staticmethod
@@ -229,3 +242,136 @@ class Week:
             (person, mode, mode),
         )
         self.events.log("week_mode_set", {"mode": mode})
+
+    # ---- the Monday summary ------------------------------------------------------------------------------------------
+    def queue_monday(self, day: str) -> int:
+        """The daily job at 09:00: on a Monday, a summary for each person who wants one. How many were queued."""
+        monday = date.fromisoformat(day)
+        if monday.weekday() != 0:
+            return 0
+        queued = 0
+        for person in self.members:
+            mode = self.mode(person)
+            if mode == "off":
+                continue
+            items = self.items(person, monday, monday + timedelta(days=6), left=True)
+            if not items and mode == "skip_empty":
+                continue
+            cursor = self.conn.execute(
+                "INSERT OR IGNORE INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+                "VALUES (?, ?, ?, ?, 'queued', ?)",
+                (
+                    person,
+                    monday.isoformat(),
+                    json.dumps([item.as_data() for item in items], ensure_ascii=False),
+                    self.template(person, items, monday),
+                    self.clock(),
+                ),
+            )
+            queued += cursor.rowcount
+        if queued:
+            self.events.log("week_queued", {"summaries": queued})
+        return queued
+
+    async def on_monday(self, day: str) -> None:
+        """The daily job's form of `queue_monday`."""
+        self.queue_monday(day)
+
+    def summary_items(self, summary: int) -> list[WeekItem]:
+        row = self.conn.execute("SELECT items FROM week_summary WHERE id = ?", (summary,)).fetchone()
+        return [] if row is None else [WeekItem.from_data(item) for item in json.loads(row["items"])]
+
+    def turn_text(self, summary: int) -> str:
+        """The week turn's message: the items by id, as data, cleaned of Core's and the gateway's marks."""
+        row = self.conn.execute("SELECT * FROM week_summary WHERE id = ?", (summary,)).fetchone()
+        if row is None:
+            return ""
+        start = date.fromisoformat(str(row["week_start"]))
+        member = self.members.get(str(row["person_id"]))
+        name = clean(member.name) if member is not None else "the person"
+        lines = []
+        for item in self.summary_items(summary):
+            parts = [item.id, item.kind, f"{item.day.isoformat()} {item.day.strftime('%A')}"]
+            if item.time:
+                parts.append(item.time)
+            parts.append(item.text)
+            if item.others:
+                parts.append("with: " + ", ".join(item.others))
+            if item.record:
+                parts.append("record: " + item.record)
+            lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
+        head = (
+            f"The week of {name}, {start.isoformat()} to {(start + timedelta(days=6)).isoformat()}. Items of kind left "
+            "fired last week and are still not marked done. Write the summary and call klepa__write_week with it and "
+            "every id, then answer with the one word: done."
+        )
+        return head + "\n\n" + ("\n".join(lines) if lines else "(nothing this week)")
+
+    def write(self, summary: int, text: str, ids: Sequence[str]) -> None:
+        """The turn's text, kept only when it holds exactly the listed items."""
+        row = self.conn.execute("SELECT state FROM week_summary WHERE id = ?", (summary,)).fetchone()
+        if row is None or row["state"] != "running":
+            raise WeekRefused("the summary is written" if row is not None and row["state"] == "written" else
+                              "the summary is over")  # fmt: skip
+        listed = {item.id for item in self.summary_items(summary)}
+        if set(ids) != listed or len(ids) != len(listed):
+            raise WeekRefused("ids: every listed id, each once, and no other")
+        text = text.strip()
+        if not text or len(text) > TEXT_CHARS:
+            raise WeekRefused(f"text: the summary, at most {TEXT_CHARS} characters")
+        self.conn.execute(
+            "UPDATE week_summary SET state = 'written', text = ?, ended_at = ? WHERE id = ? AND state = 'running'",
+            (text, self.clock(), summary),
+        )
+        self.events.log("week_written", {})
+
+    def send_pending(self) -> int:
+        """Summaries ready to go: written ones as written, the others as Core's template; never in quiet hours, and
+        never after their Monday. How many were queued."""
+        now = self.clock()
+        today = datetime.fromtimestamp(now, self.zone).date().isoformat()
+        dropped = self.conn.execute(
+            "UPDATE week_summary SET state = 'dropped', ended_at = ? WHERE week_start < ? AND sent_at IS NULL "
+            "AND state NOT IN ('sent', 'dropped')",
+            (now, today),
+        ).rowcount
+        if dropped:
+            self.events.log("week_dropped", {"summaries": dropped})
+        if self.turns:
+            self.conn.execute(
+                "UPDATE week_summary SET state = 'cancelled', error = 'no turn in time', ended_at = ? "
+                "WHERE state IN ('queued', 'running') AND queued_at + ? <= ?",
+                (now, WEEK_TURN_SECONDS, now),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE week_summary SET state = 'cancelled', error = 'no turns', ended_at = ? WHERE state = 'queued'",
+                (now,),
+            )
+        if in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone):
+            return 0
+        rows = self.conn.execute(
+            "SELECT * FROM week_summary WHERE state IN ('written', 'failed', 'cancelled') AND sent_at IS NULL "
+            "ORDER BY id"
+        ).fetchall()
+        count = 0
+        for row in rows:
+            member = self.members.get(str(row["person_id"]))
+            written = row["state"] == "written"
+            text = str(row["text"]) if written else _cut(str(row["template"]))
+            with transaction(self.conn):
+                if member is not None:
+                    count += self.outbox.enqueue_text(f"week_summary:{row['id']}", member.telegram_id, text)
+                self.conn.execute("UPDATE week_summary SET state = 'sent', sent_at = ? WHERE id = ?", (now, row["id"]))
+            self.events.log("week_sent", {"written": written})
+        return count
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Sends what is ready, also while no reader runs and after quiet hours."""
+        while not stop.is_set():
+            self.send_pending()
+            await sleep_or_stop(stop, TICK_SECONDS)
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= TEMPLATE_CHARS else text[: TEMPLATE_CHARS - 1] + "…"

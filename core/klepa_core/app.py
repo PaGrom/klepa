@@ -61,6 +61,7 @@ from .schedule import DailyJob, Scheduler
 from .servicebot import ServiceBot
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
+from .week import WEEK_AT, Week
 
 SNAPSHOT_COPY_RETRY_SECONDS = 300.0
 SNAPSHOT_TAKES = 3  # a day's snapshot that fails is taken at most this often
@@ -655,6 +656,21 @@ async def run_service(
                     reminders,
                     events,
                 )
+                week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00
+                    conn,
+                    outbox,
+                    cfg.locale,
+                    {member.person_id: member for member in cfg.members},
+                    ZoneInfo(cfg.timezone),
+                    cfg.quiet_hours,
+                    cfg.week_summary_when_empty,
+                    events,
+                )
+                scheduler.jobs.append(DailyJob("week_summary", WEEK_AT, week.on_monday))
+                if host is not None:
+                    host.queue.week_text = week.turn_text
+                    if host.reader is not None:  # a reader writes it; without one Core's template goes at once
+                        host.reader.week, week.turns = week, True
                 if host is not None:
                     host.tools.reminders, host.tools.deadlines = reminders, deadlines
                     host.queue.digest_text = deadlines.digest_text
@@ -676,6 +692,7 @@ async def run_service(
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
+                    ("week", week.run),
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]
