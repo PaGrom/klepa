@@ -305,3 +305,52 @@ def test_a_run_uses_the_version_active_at_the_press(scene):
     runner.run(wid, "owner", OWNER, "r1")
     assert conn.execute("SELECT label FROM evidence WHERE id = 'r1'").fetchone()[0] == "First"
     assert conn.execute("SELECT version FROM workflow_run").fetchone()[0] == 1
+
+
+# ---- the yearly summary (Task 4) -----------------------------------------------------------------------------------
+def tagged(conn, ident, wid, at, label):
+    conn.execute(
+        "UPDATE evidence SET tags = ?, received_at = ?, message_date = NULL, label = ? WHERE id = ?",
+        (json.dumps([f"wf:{wid}"]), at, label, ident),
+    )
+
+
+def test_a_january_summary_lists_last_years_tagged_records_once(scene):
+    conn, flows, runner, _, _ = scene
+    wid = approved(flows, [{"kind": "label", "text": "Receipt {date}"}, {"kind": "summary", "on": "01-15"}])
+    for ident, at in (("a", "2026-03-01T10:00:00Z"), ("b", "2026-11-20T10:00:00Z"), ("c", "2027-01-10T10:00:00Z")):
+        add(conn, ident)
+        tagged(conn, ident, wid, at, f"Receipt {ident}")
+    add(conn, "d")  # not collected by the workflow
+    tagged(conn, "d", wid + 1, "2026-05-05T10:00:00Z", "Other d")
+    assert runner.summaries("2027-01-15") == 1
+    sent = [(chat, payload["text"]) for chat, _, payload in outbound(conn)]
+    assert len(sent) == 1
+    chat, text = sent[0]
+    assert chat == OWNER
+    assert "Receipt a" in text
+    assert "Receipt b" in text
+    assert "Receipt c" not in text
+    assert "Other d" not in text
+    assert runner.summaries("2027-01-15") == 0  # once a year
+    assert runner.summaries("2027-01-16") == 0  # not its day
+
+
+def test_an_empty_summary_says_so(scene):
+    conn, flows, runner, _, _ = scene
+    approved(flows, [{"kind": "label", "text": "Receipt"}, {"kind": "summary", "on": "06-01"}])
+    assert runner.summaries("2027-06-01") == 1
+    text = outbound(conn)[0][2]["text"]
+    assert text == runner.locale.text("workflow_summary_empty").format(name="bills", year=2027)
+
+
+def test_the_workflows_job_runs_at_0905(core_db):
+    from klepa_core.restore import _settle_daily_jobs
+    from klepa_core.workflows import SUMMARY_AT
+
+    assert time(9, 5) == SUMMARY_AT
+    cfg, conn, _ = core_db
+    _settle_daily_jobs(conn, cfg, ZONE, 1_800_000_000.0)  # 09:00 in the family's zone: still to run today
+    assert conn.execute("SELECT 1 FROM job_run WHERE name = 'workflows'").fetchone() is None
+    _settle_daily_jobs(conn, cfg, ZONE, 1_800_000_000.0 + 600)  # 09:10: counts as run
+    assert conn.execute("SELECT last_day FROM job_run WHERE name = 'workflows'").fetchone()[0] == "2027-01-15"

@@ -215,3 +215,61 @@ def test_the_mark_of_an_attachment_lists_its_spaces_document_workflows(wf):
     from klepa_core.host.served import attachment_text
 
     assert mark in attachment_text([], [], workflows=mark)
+
+
+# ---- an offer after a background extraction (Task 4) --------------------------------------------------------------
+def extracting(wf, record, run_id):
+    from helpers import reader_of
+    from test_reader import extraction_run
+
+    box = wf[0]
+    box.readers = {reader_of("shared"): "shared"}
+    extraction_run(box.conn, record, "shared", run_id=run_id)
+
+
+def offered(wf, wid, run_id, call_id="c1"):
+    from test_tools import signed
+
+    return wf[0].call("offer_workflow", signed("offer_workflow", {"workflow": wid}, run_id, call_id))
+
+
+def test_an_extraction_may_offer_a_workflow_for_its_own_new_record_once(wf):
+    box = wf[0]
+    wid = approve(wf)
+    for ident in ("r1", "old", "core"):
+        add(box.conn, ident)
+    box.conn.execute("UPDATE evidence SET received_at = '2027-01-13T08:00:00Z', message_date = NULL WHERE id = 'old'")
+    box.conn.execute("UPDATE evidence SET channel = 'core' WHERE id = 'core'")
+    extracting(wf, "r1", "ext-1")
+    assert offered(wf, wid, "ext-1")["status"] == "offered"
+    with pytest.raises(ToolRefused):
+        offered(wf, wid, "ext-1", "c2")  # one offer per record
+    for ident in ("old", "core"):
+        extracting(wf, ident, f"ext-{ident}")
+        with pytest.raises(ToolRefused):
+            offered(wf, wid, f"ext-{ident}")
+
+
+def test_the_offer_after_extraction_comes_alone_to_the_sender(wf):
+    box = wf[0]
+    wid = approve(wf)
+    add(box.conn, "r1", sender="member")
+    extracting(wf, "r1", "ext-1")
+    offered(wf, wid, "ext-1")
+    data = buttons_of(box.conn, MEMBER)
+    assert list(data) == ["▶️ Do it"]
+    row = box.conn.execute("SELECT payload FROM outbound WHERE chat_id = ?", (MEMBER,)).fetchone()
+    assert "bills" in json.loads(row[0])["text"]
+    assert press(wf, data["▶️ Do it"], "owner") is False
+    assert press(wf, data["▶️ Do it"], "member") is True
+    assert box.conn.execute("SELECT COUNT(*) FROM workflow_run").fetchone()[0] == 1
+
+
+def test_an_extractions_text_lists_the_senders_document_workflows(wf):
+    from klepa_core.host.queue import extraction_text
+
+    approve(wf)
+    listing = wf[0].workflows.listing("member")
+    assert "workflow 1 «bills»" in listing
+    assert "offer_workflow" in extraction_text("r1", listing)
+    assert "offer_workflow" not in extraction_text("r1")

@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Any
 
 from .config import Member
@@ -25,6 +26,7 @@ from .workflows import Runner, WorkflowError, Workflows, approver, fill_ins
 
 ACTION = "wf:"  # wf:on|no:<workflow>:<version>, wf:back:<workflow>:<active version>, wf:run:<record>
 BUTTON_TTL_SECONDS = 7 * 86400.0  # a proposal waits a week for its approver
+OFFER_AFTER_SECONDS = 86400.0  # a record read later is offered only this soon after it came
 SAY_WAIT_SECONDS = 120.0  # a line no answer took goes alone
 TICK_SECONDS = 30.0
 
@@ -241,6 +243,22 @@ class WorkflowButtons:
         """Under the model's answer to the message that brought the record: «do as last time?» with its button."""
         text, buttons = self._offer(workflow_id, record_id, person, dict(fills or {}))
         self._tell(chat_id, reply_to, text, buttons)
+
+    def offer_alone(self, workflow_id: int, record_id: str, fills: Mapping[str, str] | None = None) -> None:
+        """After a background reading: the offer goes to the member who sent the record, as a message of its own, for a
+        record that came from them through Telegram within a day (design, builder check 3)."""
+        row = self.conn.execute(
+            "SELECT id, channel, authenticated_subject, received_at FROM evidence WHERE id = ?", (record_id,)
+        ).fetchone()
+        sender = None if row is None else str(row["authenticated_subject"])
+        chat = None if sender is None else self._chat(sender)
+        if row is None or sender is None or chat is None or row["channel"] != "telegram":
+            raise OfferRefused("only a record a member sent through Telegram is offered")
+        came = datetime.fromisoformat(str(row["received_at"]).replace("Z", "+00:00")).timestamp()
+        if self.clock() - came > OFFER_AFTER_SECONDS:
+            raise OfferRefused("the record came too long ago to offer")
+        text, buttons = self._offer(workflow_id, str(row["id"]), sender, dict(fills or {}))
+        self._alone(chat, text, buttons)
 
     # ---- presses ------------------------------------------------------------------------------------------------
     def _claim(self, button: sqlite3.Row, actions: tuple[str, ...]) -> bool:

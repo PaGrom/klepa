@@ -124,6 +124,8 @@ TEXT_KEYS = (
     "workflow_back_card",
     "workflow_back_button",
     "workflow_rolled_back",
+    "workflow_summary",
+    "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "cancelled_named": ("what",),
@@ -161,6 +163,8 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "workflow_changed": ("name",),
     "workflow_back_card": ("name", "version"),
     "workflow_rolled_back": ("name", "version"),
+    "workflow_summary": ("name", "year", "count", "items"),
+    "workflow_summary_empty": ("name", "year"),
 }
 SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "status_button": (),

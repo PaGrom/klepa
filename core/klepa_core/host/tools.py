@@ -56,7 +56,12 @@ _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SIG = re.compile(r"[0-9a-f]{64}")
 _READABLE = READABLE
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
-EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
+EXTRACTOR_TOOLS = (
+    "get",
+    "view_page",
+    "remember",
+    "offer_workflow",
+)  # what an extraction may call (stage 3b), on its own record
 DIGEST_TOOLS = ("offer_deadline",)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 READ_LATER = (
@@ -1075,6 +1080,20 @@ def _workflows(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "say": "Core told the person what was done; do not repeat it"}  # fmt: skip
 
 
+def _offer_workflow(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """Stage 5: an extraction recognised its record as one of the sender's workflows; Core asks the sender."""
+    from ..workflow_buttons import OfferRefused
+
+    if caller.extraction is None or box.workflow_buttons is None:
+        raise ToolRefused("only an extraction offers a workflow this way")
+    fills = {str(key): str(value) for key, value in (params.get("fills") or {}).items()}
+    try:
+        box.workflow_buttons.offer_alone(int(params["workflow"]), caller.extraction[1], fills)
+    except OfferRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "offered"}
+
+
 def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.answers is None or caller.message_id is None:
         raise ToolRefused("no buttons here")
@@ -1578,6 +1597,13 @@ TOOLS = (
         },
         ("action",),
         _workflows,
+    ),
+    Tool(
+        "offer_workflow",
+        "The record is one of the listed workflows: Core offers it to the person who sent it, with a button.",
+        {"workflow": {"type": "integer"}, "fills": {"type": "object", "description": "The fill-ins, from the record"}},
+        ("workflow",),
+        _offer_workflow,
     ),
     Tool(
         "offer_deadline",

@@ -256,16 +256,21 @@ class Workflows:
             )
         )
 
-    def mark(self, person: str) -> str | None:
-        """What the model reads under a person's attachment: the document workflows it may offer, by id, name and
-        «when» (at most 20); None when there are none."""
+    def listing(self, person: str) -> str | None:
+        """The document workflows the person may run, by id, name and «when» (at most 20); None when there are none."""
         rows = [row for row in self.visible(person) if row["trigger"] == "document" and row["version"] is not None]
         if not rows:
             return None
-        named = "; ".join(
+        return "; ".join(
             f"workflow {row['id']} «{row['name']}»" + (f": {row['describe']}" if row["describe"] else "")
             for row in rows[:MARK_WORKFLOWS]
         )
+
+    def mark(self, person: str) -> str | None:
+        """What the model reads under a person's attachment: the document workflows it may offer."""
+        named = self.listing(person)
+        if named is None:
+            return None
         return (
             f"workflows the person may run on a file like this: {named}. When a file above is one of these, offer it "
             "with workflows action offer (the workflow and the record); Core puts the button under your answer"
@@ -285,6 +290,8 @@ class Workflows:
 # ---- running -----------------------------------------------------------------------------------------------------
 WAIT_SECONDS = 86400.0  # a remind step waits this long for the record's date to be found
 REMIND_AT = time_of_day(9, 0)
+SUMMARY_AT = time_of_day(9, 5)  # the daily job of the yearly summaries
+SUMMARY_ITEMS = 50
 
 
 @dataclass(frozen=True)
@@ -609,3 +616,58 @@ class Runner:
             result["waiting"] = still
             self.conn.execute("UPDATE workflow_run SET result = ? WHERE id = ?", (json.dumps(result), run["id"]))
         return settled
+
+    def summaries(self, day: str) -> int:
+        """The daily job: each active workflow whose summary falls today sends its person the records it collected
+        that year (the previous one for a date in January to March), once a year."""
+        today = date.fromisoformat(day)
+        on = today.strftime("%m-%d")
+        year = today.year - 1 if today.month <= 3 else today.year
+        sent = 0
+        rows = self.conn.execute(
+            "SELECT w.id, w.name, w.space_id, v.version, v.steps, v.proposed_by FROM workflow w "
+            "JOIN workflow_version v ON v.workflow_id = w.id AND v.state = 'active' ORDER BY w.id"
+        ).fetchall()
+        for row in rows:
+            if not any(step["kind"] == "summary" and step["on"] == on for step in json.loads(row["steps"])):
+                continue
+            space = str(row["space_id"])
+            person = space.removeprefix("personal:") if space.startswith("personal:") else str(row["proposed_by"])
+            member = self.members.get(person)
+            done = self.conn.execute(
+                "SELECT 1 FROM workflow_run WHERE workflow_id = ? AND record_id IS NULL AND result = ?",
+                (row["id"], json.dumps({"summary": year})),
+            ).fetchone()
+            if member is None or done is not None:
+                continue
+            items = []
+            for record in self.conn.execute(
+                f"SELECT * FROM evidence WHERE tags LIKE ? AND space_id IN ('shared', ?) "
+                f"AND state IN ({','.join('?' * len(READABLE))}) ORDER BY received_at",
+                (f'%"wf:{row["id"]}"%', f"personal:{person}", *READABLE),
+            ):
+                arrived = _arrival(record, self.tz)
+                if arrived.year == year:
+                    what = record["label"] or sanitize_original_name(record["original_name"] or record["disk_name"])
+                    items.append(f"• {what} — {arrived.isoformat()}")
+            name = str(row["name"])
+            if items:
+                text = self.locale.text("workflow_summary").format(
+                    name=name, year=year, count=len(items), items="\n".join(items[:SUMMARY_ITEMS])
+                )
+            else:
+                text = self.locale.text("workflow_summary_empty").format(name=name, year=year)
+            now = self.clock()
+            with transaction(self.conn):
+                self.conn.execute(
+                    "INSERT INTO workflow_run(workflow_id, version, record_id, person_id, started_at, ended_at, "
+                    "result) VALUES (?, ?, NULL, ?, ?, ?, ?)",
+                    (row["id"], row["version"], person, now, now, json.dumps({"summary": year})),
+                )
+                self._say(f"workflow:summary:{row['id']}:{year}", member.telegram_id, text)
+            sent += 1
+        return sent
+
+    async def on_day(self, day: str) -> None:
+        """The daily job's form of `summaries`."""
+        self.summaries(day)

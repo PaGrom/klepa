@@ -67,7 +67,7 @@ from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
-from .workflows import Runner, Workflows
+from .workflows import SUMMARY_AT, Runner, Workflows
 
 SNAPSHOT_COPY_RETRY_SECONDS = 300.0
 SNAPSHOT_TAKES = 3  # a day's snapshot that fails is taken at most this often
@@ -845,7 +845,8 @@ async def run_service(
                     workflow_buttons = WorkflowButtons(conn, outbox, flows, runner, cfg.locale, members=people,
                                                        owner=head)  # fmt: skip
                     host.tools.workflows, host.tools.workflow_buttons = flows, workflow_buttons
-                    host.queue.workflows_mark = flows.mark
+                    host.queue.workflows_mark, host.queue.workflows_listing = flows.mark, flows.listing
+                    scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     if host.outbox is not None:
                         host.outbox.addenda = joined(reminders.addendum, workflow_buttons.addendum, answers.addendum)
