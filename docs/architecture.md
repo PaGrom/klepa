@@ -408,11 +408,40 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - two clients poll the gatekeeper at once;
 - the host has not polled for five minutes;
 - Telegram refused an answer of the host, or the gatekeeper did not take one: the person may be left without it;
-- the egress proxy does not start.
+- the egress proxy does not start;
+- **silence:** a person's message was issued to the host and has had no answer for ten minutes (spec 9.3,
+  acceptance 20; `klepa_core/silence.py`). Details below.
+
+**Silence.**
+- **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered
+  and is not cancelled. Any answer counts, the interim one included.
+- **When it is checked.** A loop runs once a minute, and only while the gateway is RUNNING (not in HOLD or STOPPED).
+- **How the ten minutes are measured.** They are measured twice:
+  - on the monotonic clock, from when the loop first saw the message unanswered. This clock stops while the Mac
+    sleeps, so a message issued just before sleep is not silent at wake;
+  - on the wall clock, from `issued_at`.
+- **Each message once.** A message is alerted at most once. A silence noticed within the class's hour waits for the
+  next allowed alert. The alert carries only the count.
+
+```mermaid
+flowchart TD
+    T[every 60 s] --> R{gateway RUNNING?}
+    R -- no --> F[forget first-seen times] --> T
+    R -- yes --> Q[issued text or attachment, not answered, not cancelled]
+    Q --> S[remember when each was first seen, on the monotonic clock]
+    S --> D{10 min on both clocks and not alerted yet?}
+    D -- none --> T
+    D -- some --> A{alert class silence allowed now?}
+    A -- no, within the hour --> T
+    A -- yes --> M[alert with the count; mark those messages alerted] --> T
+```
 
 **The daily line.** Once a day (09:00 by default) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
-and sends left unconfirmed in the last 48 hours; and when the watchdog last ran ("Needs attention" after 15 minutes
+and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
+readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
+needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
+unknown does not); and when the watchdog last ran ("Needs attention" after 15 minutes
 without a round: then the watchdog itself is not running). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
@@ -1358,7 +1387,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62), integrity and silence checks. |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |
