@@ -159,3 +159,11 @@ def test_the_instruction_no_longer_says_reminders_cannot_be_set_and_fits_4000():
         assert "klepa__remind" in text
         assert "set reminders" not in text
         assert len(text) <= MAX_CHARS
+
+
+def test_the_person_writing_is_you_even_where_data_names_them():
+    """The owner's check of 2026-12-06: Klepa spoke of the person she answered in the third person, by the name a
+    reminder's text, written from a document, gave them."""
+    for code in ("en", "ru", "sr", "uk"):
+        answers = instruction(code).split("## Answers", 1)[1].split("##", 1)[0]
+        assert "the person writing as you, even where data names them" in answers

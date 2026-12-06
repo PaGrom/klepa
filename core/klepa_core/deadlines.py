@@ -186,8 +186,13 @@ class Deadlines:
                 parts.append("record: " + clean(str(fact["original_name"])))
             lines.append("- " + " | ".join(" ".join(part.split()) for part in parts))  # one line per fact
         whose = "the family's shared documents" if row["space_id"] == "shared" else "one person's own documents"
+        names = [clean(self.members[person].name) for person in self._people(str(row["space_id"]))]
+        if len(names) > 1:  # who gets them: a reminder's text never names its own reader (the owner, 2026-12-06)
+            who = f"Its reminders go to one of {', '.join(names)}, or to both."
+        else:
+            who = f"Its reminders go to {', '.join(names) or 'its owner'}."
         head = (
-            f"Deadlines found in {whose}. Today is {self._today().isoformat()}. For each real deadline call "
+            f"Deadlines found in {whose}. {who} Today is {self._today().isoformat()}. For each real deadline call "
             "klepa__offer_deadline once, then answer with the one word: done."
         )
         return head + "\n\n" + "\n".join(lines)

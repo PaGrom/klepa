@@ -844,3 +844,17 @@ def test_an_extraction_that_ends_binds_its_records_reminders(dworker, monkeypatc
     reader.on_reply(extraction_message(conn), ok=True, kind=None)
     asyncio.run(reader.step())
     assert seen == ["d1"]
+
+
+def test_the_digest_says_who_gets_its_reminders(dl):
+    """The owner's check of 2026-12-06: a reminder's text named its own recipient in the third person."""
+    from klepa_core.host.instruction import digest_instruction
+
+    store(dl.conn, "ev-1", "owner", "permit.pdf")
+    fact(dl.conn, "soon", "2027-01-25")
+    shared = dl.digest_text(digest(dl.conn, candidates=["soon"]))
+    assert "Its reminders go to one of Owner, Member, or to both." in shared
+    fact(dl.conn, "mine", "2027-01-26", space="personal:owner")
+    personal = dl.digest_text(digest(dl.conn, "personal:owner", candidates=["mine"]))
+    assert "Its reminders go to Owner." in personal
+    assert "never naming who gets it" in digest_instruction("en")
