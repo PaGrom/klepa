@@ -124,3 +124,184 @@ def test_visible_workflows_are_the_shared_and_the_persons_own(store):
     store.decide(mine, v, "member", True)
     assert {row["name"] for row in store.visible("member")} == {"bills", "mine"}
     assert {row["name"] for row in store.visible("owner")} == {"bills"}
+
+
+# ---- Task 2: running a workflow ------------------------------------------------------------------------------------
+import json  # noqa: E402
+from datetime import time  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from helpers import MEMBER, OWNER, Clock  # noqa: E402
+from klepa_core.gatekeeper.outbox import Outbox  # noqa: E402
+from klepa_core.knowledge import Knowledge, RecordSource  # noqa: E402
+from klepa_core.reminders import Reminders  # noqa: E402
+from klepa_core.search import index_names  # noqa: E402
+from klepa_core.workflows import Runner  # noqa: E402
+
+ZONE = ZoneInfo("Europe/Berlin")
+
+
+@pytest.fixture
+def scene(core_db):
+    cfg, conn, _ = core_db
+    clock = Clock()  # 2027-01-15 09:00 in the family's zone
+    events = EventLog(conn)
+    outbox = Outbox(conn, None, events, clock=clock)
+    members = {member.person_id: member for member in cfg.members}
+    reminders = Reminders(conn, outbox, cfg.locale, members, ZONE, (time(23), time(8)), True, events, clock=clock)
+    knowledge = Knowledge(conn, events, clock=clock, zone=ZONE)
+    flows = Workflows(conn, events, owner="owner", members={m: v.name for m, v in members.items()}, clock=clock)
+    runner = Runner(conn, flows, outbox, reminders, knowledge, cfg.incoming_dir, members, cfg.locale, tz=ZONE,
+                    clock=clock)  # fmt: skip
+    return conn, flows, runner, clock, knowledge
+
+
+def add(conn, ident, space="shared", *, sender="owner", name="bill.pdf", label=None):
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, sha256, "
+        "received_at, message_date, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, "
+        "state, label, file_id) VALUES (?, ?, 'file', ?, ?, ?, 'application/pdf', 3, ?, '2027-01-15T08:00:00Z', "
+        "1800000000, 'telegram', ?, 7, 7, ?, ?, 'stored', ?, 'FILE1')",
+        (ident, space, name, name, f"2027/01/{ident}", "a" * 64, OWNER if sender == "owner" else MEMBER, sender,
+         f"k:{ident}", label),
+    )  # fmt: skip
+    index_names(conn, ident, name, None)
+
+
+def approved(flows, steps, *, space="shared", trigger="document", name="bills", by="owner"):
+    wid, version = flows.propose(by, space, name, trigger, None, steps)
+    assert flows.decide(wid, version, "owner" if space == "shared" else space.removeprefix("personal:"), True)
+    return wid
+
+
+def outbound(conn):
+    return [
+        (row["chat_id"], row["method"], json.loads(row["payload"]))
+        for row in conn.execute("SELECT chat_id, method, payload FROM outbound ORDER BY id")
+    ]
+
+
+def test_a_run_labels_tags_and_forwards_the_record(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    wid = approved(flows, [{"kind": "label", "text": "Bills {date}"}, {"kind": "send", "to": "member"}])
+    results = runner.run(wid, "owner", OWNER, "r1")
+    assert [(r.kind, r.ok) for r in results] == [("label", True), ("send", True)]
+    row = conn.execute("SELECT label, label_by, tags FROM evidence WHERE id = 'r1'").fetchone()
+    assert (row["label"], row["label_by"]) == ("Bills 2027-01-15", "workflow")
+    assert f"wf:{wid}" in json.loads(row["tags"])
+    to_member = [item for item in outbound(conn) if item[0] == MEMBER]
+    assert [method for _, method, _ in to_member] == ["sendMessage", "sendDocument"]
+    assert "Owner" in to_member[0][2]["text"]
+    assert conn.execute("SELECT COUNT(*) FROM disclosure_log WHERE person_id = 'member' AND item = 'r1'").fetchone()[0]
+    assert any(chat == OWNER and method == "sendMessage" for chat, method, _ in outbound(conn))  # the run's line
+
+
+def test_a_name_the_person_gave_is_never_overwritten(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1", label="Rent for May")
+    wid = approved(flows, [{"kind": "label", "text": "Bills"}])
+    (result,) = runner.run(wid, "owner", OWNER, "r1")
+    assert result.ok is False
+    assert conn.execute("SELECT label FROM evidence WHERE id = 'r1'").fetchone()[0] == "Rent for May"
+    conn.execute("UPDATE evidence SET label = 'Bills', label_by = 'workflow' WHERE id = 'r1'")
+    wid2 = approved(flows, [{"kind": "label", "text": "Utility {year}"}], name="utility")
+    (result,) = runner.run(wid2, "owner", OWNER, "r1")
+    assert result.ok
+    assert conn.execute("SELECT label FROM evidence WHERE id = 'r1'").fetchone()[0] == "Utility 2027"
+
+
+def test_a_record_the_presser_may_not_see_is_refused_and_nothing_is_done(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "secret", space="personal:member", sender="member")
+    wid = approved(flows, [{"kind": "label", "text": "Bills"}])
+    results = runner.run(wid, "owner", OWNER, "secret")
+    assert all(not r.ok for r in results)
+    assert conn.execute("SELECT label, tags FROM evidence WHERE id = 'secret'").fetchone()[:] == (None, "[]")
+    assert conn.execute("SELECT COUNT(*) FROM workflow_run").fetchone()[0] == 0
+
+
+def test_a_send_to_a_member_who_may_not_see_the_record_is_refused_and_the_rest_runs(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "mine", space="personal:owner")
+    wid = approved(flows, [{"kind": "send", "to": "member"}, {"kind": "label", "text": "Bills"}])
+    results = runner.run(wid, "owner", OWNER, "mine")
+    assert [(r.kind, r.ok) for r in results] == [("send", False), ("label", True)]
+    assert not [item for item in outbound(conn) if item[0] == MEMBER]
+
+
+def test_the_same_record_is_not_run_twice(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    wid = approved(flows, [{"kind": "send", "to": "member"}])
+    assert runner.run(wid, "owner", OWNER, "r1")
+    assert runner.run(wid, "owner", OWNER, "r1") == []
+    assert len([item for item in outbound(conn) if item[0] == MEMBER and item[1] == "sendDocument"]) == 1
+
+
+def test_a_remind_step_waits_for_a_date_and_sets_it_once_found(scene):
+    conn, flows, runner, _, knowledge = scene
+    add(conn, "r1")
+    conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
+        "VALUES ('r1', 'h', 'shared', 'queued', 0)"
+    )
+    wid = approved(flows, [{"kind": "remind", "to": "owner", "before_days": 2}])
+    (result,) = runner.run(wid, "owner", OWNER, "r1")
+    assert (result.ok, result.detail) == (True, "waiting")
+    assert runner.due() == 0
+    knowledge.remember(person="owner", space="shared", statement="The bill is due on 2027-02-10",
+                       source=RecordSource("r1", 1, "due 2027-02-10"), quote="due 2027-02-10",
+                       field_kind="date", field_value="2027-02-10", external=False)  # fmt: skip
+    assert runner.due() == 1
+    reminder = conn.execute("SELECT start_date, at_time, recipients, fact_key FROM reminder").fetchone()
+    assert (reminder["start_date"], reminder["at_time"]) == ("2027-02-08", "09:00")
+    assert json.loads(reminder["recipients"]) == ["owner"]
+    assert reminder["fact_key"]
+    assert runner.due() == 0
+
+
+def test_a_remind_step_with_no_date_after_extraction_says_so(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
+        "VALUES ('r1', 'h', 'shared', 'done', 0)"
+    )
+    wid = approved(flows, [{"kind": "remind", "to": "owner", "before_days": 0}])
+    (result,) = runner.run(wid, "owner", OWNER, "r1")
+    assert (result.ok, result.detail) == (False, "no_date")
+
+
+def test_a_pack_sends_what_it_finds_and_names_what_it_did_not(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "pass", name="passport.pdf")
+    add(conn, "ins", name="insurance.pdf")
+    wid = approved(flows, [{"kind": "pack", "queries": ["passport", "insurance", "tickets"]}], trigger="request",
+                   name="trip")  # fmt: skip
+    results = runner.run(wid, "member", MEMBER)
+    assert [(r.ok, r.detail) for r in results] == [(True, "passport.pdf"), (True, "insurance.pdf"),
+                                                   (False, "tickets")]  # fmt: skip
+    docs = [item for item in outbound(conn) if item[1] == "sendDocument"]
+    assert [chat for chat, _, _ in docs] == [MEMBER, MEMBER]
+    line = [payload["text"] for chat, method, payload in outbound(conn) if method == "sendMessage"][-1]
+    assert "tickets" in line
+
+
+def test_a_merged_record_runs_on_the_document_it_went_into(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "kept")
+    conn.execute("INSERT INTO merged_record(old_id, into_id, sha256) VALUES ('gone', 'kept', ?)", ("a" * 64,))
+    wid = approved(flows, [{"kind": "label", "text": "Bills"}])
+    assert runner.run(wid, "owner", OWNER, "gone")[0].ok
+    assert conn.execute("SELECT label FROM evidence WHERE id = 'kept'").fetchone()[0] == "Bills"
+
+
+def test_a_run_uses_the_version_active_at_the_press(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    wid = approved(flows, [{"kind": "label", "text": "First"}])
+    flows.propose("owner", "shared", "bills", "document", None, [{"kind": "label", "text": "Second"}])  # not approved
+    runner.run(wid, "owner", OWNER, "r1")
+    assert conn.execute("SELECT label FROM evidence WHERE id = 'r1'").fetchone()[0] == "First"
+    assert conn.execute("SELECT version FROM workflow_run").fetchone()[0] == 1

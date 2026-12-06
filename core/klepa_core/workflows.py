@@ -9,13 +9,28 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, tzinfo
+from datetime import time as time_of_day
+from pathlib import Path
 from typing import Any
 
+from .config import Member
 from .db import transaction
 from .events import EventLog
+from .gatekeeper.outbox import Outbox
+from .knowledge import Knowledge
+from .locale import Locale
+from .merge import reindex, resolve
+from .names import sanitize_original_name
+from .originals import READABLE, original_document, stems
+from .recurrence import Rule
+from .reminders import ReminderRefused, Reminders
+from .search import find
 
 STEP_KINDS = ("label", "send", "remind", "pack", "summary")
 TRIGGER_STEPS = {"document": ("label", "send", "remind", "summary"), "request": ("pack",)}
@@ -28,6 +43,7 @@ MAX_QUERIES = 8
 MAX_BEFORE_DAYS = 60
 PROPOSAL_SECONDS = 7 * 86400
 KNOWN_FILLS = ("date", "year", "sender")
+FILL_CHARS = 40  # a fill-in the model gives when it offers
 _FILL = re.compile(r"\{(\w+)\}")
 _ON = re.compile(r"(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])")
 
@@ -248,3 +264,329 @@ class Workflows:
         if dropped:
             self.events.log("workflow_proposals_dropped", {"count": dropped})
         return int(dropped)
+
+
+# ---- running -----------------------------------------------------------------------------------------------------
+WAIT_SECONDS = 86400.0  # a remind step waits this long for the record's date to be found
+REMIND_AT = time_of_day(9, 0)
+
+
+@dataclass(frozen=True)
+class StepResult:
+    kind: str
+    ok: bool
+    detail: str  # what the run line says of it: a label, a name, "waiting", "no_date", "refused", ...
+
+
+def _arrival(row: sqlite3.Row, tz: tzinfo) -> date:
+    """The day the record came, in the family's zone."""
+    if row["message_date"]:
+        return datetime.fromtimestamp(int(row["message_date"]), tz).date()
+    return datetime.fromisoformat(str(row["received_at"]).replace("Z", "+00:00")).astimezone(tz).date()
+
+
+class Runner:
+    """Core runs a workflow's active version itself, step by step, each checked again as of now: the rights of the
+    episode it was learnt in are never carried (#47139)."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        workflows: Workflows,
+        outbox: Outbox,
+        reminders: Reminders | None,
+        knowledge: Knowledge | None,
+        incoming_dir: Path,
+        members: Mapping[str, Member],
+        locale: Locale,
+        *,
+        tz: tzinfo,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.conn = conn
+        self.workflows = workflows
+        self.outbox = outbox
+        self.reminders = reminders
+        self.knowledge = knowledge
+        self.incoming_dir = incoming_dir
+        self.members = members
+        self.locale = locale
+        self.tz = tz
+        self.clock = clock
+
+    def _names(self) -> dict[str, str]:
+        return {person: member.name for person, member in self.members.items()}
+
+    def _record(self, person: str, record_id: str) -> sqlite3.Row | None:
+        """The record as the person may see it now: shared or their own, in a readable state."""
+        row: sqlite3.Row | None = self.conn.execute(
+            f"SELECT * FROM evidence WHERE id = ? AND space_id IN ('shared', ?) "
+            f"AND state IN ({','.join('?' * len(READABLE))})",
+            (resolve(self.conn, record_id), f"personal:{person}", *READABLE),
+        ).fetchone()
+        return row
+
+    def _say(self, key: str, chat_id: int, text: str) -> None:
+        self.outbox.enqueue_text(key, chat_id, text)
+
+    def run(
+        self,
+        workflow_id: int,
+        person: str,
+        chat_id: int,
+        record_id: str | None = None,
+        fills: Mapping[str, str] | None = None,
+    ) -> list[StepResult]:
+        """Runs the version active now on the record (a document workflow) or for the person (a request). The person
+        hears one line: what was done, and what was refused and why."""
+        flow = self.conn.execute("SELECT * FROM workflow WHERE id = ?", (workflow_id,)).fetchone()
+        pinned = self.workflows.active(workflow_id)
+        if flow is None or pinned is None or flow["space_id"] not in ("shared", f"personal:{person}"):
+            return []
+        version, steps = pinned
+        name = str(flow["name"])
+        row = None
+        if flow["trigger"] == "document":
+            row = None if record_id is None else self._record(person, record_id)
+            if row is None:
+                self._say(f"workflow:none:{secrets.token_hex(8)}", chat_id,
+                          self.locale.text("workflow_unavailable").format(name=name))  # fmt: skip
+                return [StepResult(step["kind"], False, "unavailable") for step in steps]
+            done = self.conn.execute(
+                "SELECT 1 FROM workflow_run WHERE workflow_id = ? AND version = ? AND record_id = ?",
+                (workflow_id, version, row["id"]),
+            ).fetchone()
+            if done is not None:
+                self._say(f"workflow:again:{secrets.token_hex(8)}", chat_id,
+                          self.locale.text("workflow_already_done").format(name=name))  # fmt: skip
+                return []
+        try:
+            steps = check_steps(str(flow["trigger"]), steps, space=str(flow["space_id"]), members=self._names())
+        except WorkflowError:
+            refused = [StepResult(step["kind"], False, "refused") for step in steps]
+            self._say(f"workflow:none:{secrets.token_hex(8)}", chat_id, self._line(name, refused))
+            return refused
+        now = self.clock()
+        with transaction(self.conn):
+            run_id = int(
+                self.conn.execute(
+                    "INSERT INTO workflow_run(workflow_id, version, record_id, person_id, started_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (workflow_id, version, None if row is None else row["id"], person, now),
+                ).lastrowid
+                or 0
+            )
+            if row is not None:  # what the workflow collects for its summary, whatever the record is named
+                tags = list(json.loads(row["tags"] or "[]"))
+                if f"wf:{workflow_id}" not in tags:
+                    tags.append(f"wf:{workflow_id}")
+                    self.conn.execute("UPDATE evidence SET tags = ? WHERE id = ?", (json.dumps(tags), row["id"]))
+        results: list[StepResult] = []
+        waiting: list[dict[str, Any]] = []
+        for n, step in enumerate(steps):
+            try:
+                outcome = self._step(step, n, run_id, name, person, chat_id, row, dict(fills or {}))
+            except Exception as exc:  # one step that breaks is that step's failure; the rest go on
+                self.workflows.events.log(
+                    "workflow_step_error", {"run": run_id, "step": n, "error": type(exc).__name__}
+                )
+                outcome = [StepResult(step["kind"], False, "refused")]
+            for result in outcome:
+                if result.detail == "waiting":
+                    waiting.append({"n": len(results), "to": step["to"], "before_days": step["before_days"],
+                                    "until": now + WAIT_SECONDS})  # fmt: skip
+                results.append(result)
+        self.conn.execute(
+            "UPDATE workflow_run SET ended_at = ?, result = ? WHERE id = ?",
+            (self.clock(), json.dumps({"steps": [r.__dict__ for r in results], "waiting": waiting}), run_id),
+        )
+        self.workflows.events.log("workflow_run", {"workflow": workflow_id, "version": version, "run": run_id})
+        self._say(f"workflow:run:{run_id}", chat_id, self._line(name, results))
+        return results
+
+    def _line(self, name: str, results: list[StepResult]) -> str:
+        parts = [self._word(result) for result in results]
+        return self.locale.text("workflow_done").format(name=name, steps="; ".join(part for part in parts if part))
+
+    def _word(self, result: StepResult) -> str:
+        text = self.locale.text
+        if result.detail in ("refused", "unavailable"):
+            return text("workflow_step_refused").format(step=text(f"workflow_kind_{result.kind}"))
+        if result.kind == "label":
+            key = "workflow_step_label" if result.ok else "workflow_step_label_kept"
+            return text(key).format(label=result.detail)
+        if result.kind == "send":
+            return text("workflow_step_send").format(who=result.detail)
+        if result.kind == "remind":
+            if result.detail == "waiting":
+                return text("workflow_step_waiting")
+            if result.detail == "no_date":
+                return text("workflow_step_no_date")
+            return text("workflow_step_remind").format(when=result.detail)
+        if result.kind == "pack":
+            key = "workflow_step_pack" if result.ok else "workflow_step_not_found"
+            return text(key).format(item=result.detail)
+        return text("workflow_step_summary").format(on=result.detail)
+
+    def _step(
+        self,
+        step: dict[str, Any],
+        n: int,
+        run_id: int,
+        name: str,
+        person: str,
+        chat_id: int,
+        row: sqlite3.Row | None,
+        fills: dict[str, str],
+    ) -> list[StepResult]:
+        kind = step["kind"]
+        if kind == "pack":
+            return self._pack(step, run_id, person, chat_id)
+        assert row is not None
+        if kind == "label":
+            return [self._label(step, row, fills)]
+        if kind == "send":
+            return [self._send(step, run_id, name, person, row)]
+        if kind == "remind":
+            return [self._remind(step["to"], int(step["before_days"]), person, row, waited=False)]
+        return [StepResult("summary", True, str(step["on"]))]
+
+    def _label(self, step: dict[str, Any], row: sqlite3.Row, fills: dict[str, str]) -> StepResult:
+        arrived = _arrival(row, self.tz)
+        sender = self.members.get(str(row["authenticated_subject"]))
+        values = {"date": arrived.isoformat(), "year": str(arrived.year), "sender": sender.name if sender else ""}
+        values |= {key: " ".join(str(value).split())[:FILL_CHARS] for key, value in fills.items()}
+        missing = [field for field in _FILL.findall(step["text"]) if not values.get(field)]
+        if missing:
+            return StepResult("label", False, "refused")
+        label = _FILL.sub(lambda match: values[match.group(1)], step["text"])
+        label = " ".join(label.split())
+        if not label or len(label) > LABEL_CHARS:
+            return StepResult("label", False, "refused")
+        if row["label"] and (row["label_by"] or "person") != "workflow":  # a name the person gave stays
+            return StepResult("label", False, str(row["label"]))
+        with transaction(self.conn):
+            self.conn.execute("UPDATE evidence SET label = ?, label_by = 'workflow' WHERE id = ?", (label, row["id"]))
+            reindex(self.conn, str(row["id"]))
+        return StepResult("label", True, label)
+
+    def _send(self, step: dict[str, Any], run_id: int, name: str, person: str, row: sqlite3.Row) -> StepResult:
+        to = str(step["to"])
+        member = self.members.get(to)
+        space = str(row["space_id"])
+        if member is None or space not in ("shared", f"personal:{to}"):
+            return StepResult("send", False, "refused")
+        document = original_document(row, self.incoming_dir)
+        if document is None:
+            return StepResult("send", False, "refused")
+        sender = self.members[person].name if person in self.members else person
+        line = self.locale.text("workflow_forwarded").format(sender=sender, name=name, file=document["name"])
+        key = f"workflow:{run_id}:{to}:{row['id']}"
+        with transaction(self.conn):
+            self.outbox.enqueue_text(key + ":line", member.telegram_id, line)
+            self.outbox.enqueue_document(key, member.telegram_id, document)
+            if self.knowledge is not None:  # the recipient was given the record, as by send_original
+                self.knowledge.disclose(person=to, run_id=f"workflow:{run_id}", tool="workflow", kind="record",
+                                        item=str(row["id"]), space=space)  # fmt: skip
+        return StepResult("send", True, member.name)
+
+    def _date(self, record_id: str) -> sqlite3.Row | None:
+        """The record's nearest date still ahead, as remembered from it (its current, shown version)."""
+        today = datetime.fromtimestamp(self.clock(), self.tz).date().isoformat()
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT key, version, field_value FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
+            "AND status != 'hidden' AND conflict_with IS NULL AND field_kind LIKE 'date%' "
+            "AND field_value GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND field_value > ? "
+            "ORDER BY field_value LIMIT 1",
+            (record_id, today),
+        ).fetchone()
+        return row
+
+    def _reading(self, record_id: str) -> bool:
+        """Its text or facts may still come: an extraction queued or running."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM extraction WHERE evidence_id = ? AND state IN ('queued', 'running')", (record_id,)
+            ).fetchone()
+            is not None
+        )
+
+    def _remind(self, to: str, before: int, person: str, row: sqlite3.Row, *, waited: bool) -> StepResult:
+        if self.reminders is None:
+            return StepResult("remind", False, "refused")
+        found = self._date(str(row["id"]))
+        if found is None:
+            if not waited and self._reading(str(row["id"])):
+                return StepResult("remind", True, "waiting")
+            return StepResult("remind", False, "no_date")
+        day = date.fromisoformat(str(found["field_value"])) - timedelta(days=before)
+        today = datetime.fromtimestamp(self.clock(), self.tz).date()
+        day = max(day, today + timedelta(days=1)) if day <= today else day
+        what = row["label"] or sanitize_original_name(row["original_name"] or row["disk_name"])
+        text = self.locale.text("workflow_remind_text").format(file=what, date=found["field_value"])
+        try:
+            created = self.reminders.create(
+                creator=person,
+                recipients=[to],
+                text=text,
+                rule=Rule("once"),
+                start=day,
+                at=REMIND_AT,
+                exact=False,
+                night_ok=False,
+                private=str(row["space_id"]) != "shared",
+                run_id=None,
+                fact=(str(found["key"]), int(found["version"])),
+            )
+        except ReminderRefused:
+            return StepResult("remind", False, "refused")
+        return StepResult("remind", True, self.reminders.when(created.first))
+
+    def _pack(self, step: dict[str, Any], run_id: int, person: str, chat_id: int) -> list[StepResult]:
+        """Each query's best record the person may see, sent to them; what is not found is named."""
+        results: list[StepResult] = []
+        spaces = ("shared", f"personal:{person}")
+        for n, query in enumerate(step["queries"]):
+            hits = find(self.conn, spaces, READABLE, stems(query), 1)
+            row = None if not hits else self._record(person, hits[0].evidence_id)
+            document = None if row is None else original_document(row, self.incoming_dir)
+            if row is None or document is None:
+                results.append(StepResult("pack", False, query))
+                continue
+            with transaction(self.conn):
+                self.outbox.enqueue_document(f"workflow:{run_id}:pack:{n}", chat_id, document)
+                if self.knowledge is not None:
+                    self.knowledge.disclose(person=person, run_id=f"workflow:{run_id}", tool="workflow",
+                                            kind="record", item=str(row["id"]), space=str(row["space_id"]))  # fmt: skip
+            results.append(StepResult("pack", True, str(document["name"])))
+        return results
+
+    def due(self) -> int:
+        """Remind steps that waited for their record's date: set once it is found; told when none comes."""
+        settled = 0
+        now = self.clock()
+        for run in self.conn.execute(
+            "SELECT * FROM workflow_run WHERE result LIKE '%\"waiting\": [{%' ORDER BY id"
+        ).fetchall():
+            result = json.loads(run["result"])
+            row = self._record(str(run["person_id"]), str(run["record_id"]))
+            still: list[dict[str, Any]] = []
+            for wait in result["waiting"]:
+                if row is None:
+                    continue
+                outcome = self._remind(str(wait["to"]), int(wait["before_days"]), str(run["person_id"]), row,
+                                       waited=True)  # fmt: skip
+                if outcome.detail == "no_date" and self._reading(str(row["id"])) and now < float(wait["until"]):
+                    still.append(wait)
+                    continue
+                result["steps"][int(wait["n"])] = outcome.__dict__
+                if outcome.ok:
+                    settled += 1
+                flow = self.conn.execute("SELECT name FROM workflow WHERE id = ?", (run["workflow_id"],)).fetchone()
+                member = self.members.get(str(run["person_id"]))
+                if member is not None and flow is not None:
+                    self._say(f"workflow:late:{run['id']}:{wait['n']}", member.telegram_id,
+                              self._line(str(flow["name"]), [outcome]))  # fmt: skip
+            result["waiting"] = still
+            self.conn.execute("UPDATE workflow_run SET result = ? WHERE id = ?", (json.dumps(result), run["id"]))
+        return settled

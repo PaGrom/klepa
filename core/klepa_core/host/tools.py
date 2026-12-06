@@ -28,7 +28,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..merge import reindex, resolve
-from ..names import sanitize_original_name
+from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
 from ..reminders import QuietHours, ReminderRefused, Reminders
@@ -52,20 +52,11 @@ SEARCH_FACTS = 5  # remembered facts search shows before the records (stage 3a)
 GET_CHARS = 10_000  # what get returns of one page: a dense page fits, a longer one is cut and says so
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SIG = re.compile(r"[0-9a-f]{64}")
-_MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
-_READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what get reads and search lists
+_READABLE = READABLE
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
 EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
 DIGEST_TOOLS = ("offer_deadline",)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
-# how a file Telegram holds goes back by its id, by what it came as (the owner, 2026-12-05)
-BY_ID = {
-    "file": ("sendDocument", "document"),
-    "photo": ("sendPhoto", "photo"),
-    "video": ("sendVideo", "video"),
-    "voice": ("sendVoice", "voice"),
-    "audio": ("sendAudio", "audio"),
-}
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
@@ -437,14 +428,7 @@ class ToolBox:
         return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, week=int(row["id"]))
 
 
-def _stems(query: str) -> list[str]:
-    """The query's words by their beginnings, so that another form of a word still matches ("insurances" finds
-    "insurance"; Russian or Serbian endings likewise): a word keeps all but its last two letters, three at least, so
-    that a short word loses its ending too ("cars" finds "car"; found in the live run of 2b-1). Words of one or two
-    letters count only when there are no others."""
-    words = re.findall(r"\w+", query.casefold())[:8]
-    words = [word for word in words if len(word) >= 3] or words
-    return sorted({word if len(word) <= 3 else word[: max(3, len(word) - 2)] for word in words})
+_stems = stems
 
 
 def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -518,7 +502,7 @@ def _clean(text: str | None) -> str | None:
     return None if text is None else clean(text)
 
 
-_SENDABLE = ("stored", "processing", "processed", "failed")  # failed: its text, never its file
+_SENDABLE = SENDABLE
 
 
 def _record(box: ToolBox, caller: Caller, record_id: str, tool: str | None = None) -> sqlite3.Row:
@@ -634,31 +618,12 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "send_original")
-    # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05)
-    held = row["state"] == "too_large" and bool(row["file_id"]) and row["kind"] in BY_ID
-    stored = row["state"] in _SENDABLE and bool(row["incoming_path"])
-    if not (held or stored) or box.outbox is None or box.incoming_dir is None:
+    # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05);
+    # by Telegram's id for the file, with no upload, as a reply where it came in; the outbox uploads the stored bytes
+    # when there is none or Telegram refuses it.
+    document = None if box.incoming_dir is None else original_document(row, box.incoming_dir)
+    if document is None or box.outbox is None:
         raise ToolRefused("this record has no file to send")
-    # The name and the type came from the sender's device: a control character in either would stop the upload.
-    mime = row["mime"] if row["mime"] and _MIME.fullmatch(row["mime"]) else "application/octet-stream"
-    document = {
-        "evidence_id": row["id"],
-        "path": str(box.incoming_dir / row["incoming_path"]) if stored else "",  # none: only Telegram's id
-        "sha256": row["sha256"],
-        "size": row["size"],
-        "mime": mime,
-        "name": sanitize_original_name(row["original_name"] or row["disk_name"]),
-    }
-    # By Telegram's id for the file, with no upload, as a reply where it came in (the owner, 2026-12-05); the outbox
-    # uploads the stored bytes when there is none or Telegram refuses it.
-    by_id: dict[str, str] | None = None
-    if row["sent_file_id"]:  # Core's own upload: kept only when an id it came with was missing or refused
-        by_id = {"method": "sendDocument", "field": "document", "file_id": str(row["sent_file_id"])}
-    elif row["file_id"] and row["kind"] in BY_ID:
-        method, field = BY_ID[row["kind"]]
-        by_id = {"method": method, "field": field, "file_id": str(row["file_id"])}
-    if by_id is not None:
-        document["by_id"] = by_id
     here = row["channel"] == "telegram" and row["chat_id"] == caller.chat_id and row["message_id"]
     box.outbox.enqueue_document(
         f"original:{caller.run_id}:{row['id']}",
