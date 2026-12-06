@@ -106,7 +106,7 @@ not_yet = "later"
 button_expired = "expired"
 all_good = "good"
 attention = "attention"
-line = "{headline} {host} {last_intake} {snapshot} {documents} {pending_copies} {failed_copies} {unknown_sends}"
+line = "{headline} {host} {last_intake} {snapshot} {documents} {pending_copies}{failed_copies}{unknown_sends}{watchdog}"
 snapshot = "{generation} {hash} {integrity}"
 never = "never"
 no_snapshot = "none"
@@ -119,6 +119,12 @@ host_hold = "hold"
 host_paused = "paused"
 host_stopped = "stopped"
 alert_documents_unavailable = "docs {error}"
+watchdog_down = "down"
+watchdog_hung_restarted = "hung"
+watchdog_looping = "looping"
+watchdog_back = "back"
+watchdog_seen = "{minutes}"
+watchdog_never = "never run"
 alert_documents_timeout = "timeout {error} {interpreter}"
 alert_permission_denied = "denied {error} {interpreter}"
 alert_channel_dead = "dead {error}"
@@ -245,7 +251,9 @@ def test_english_service_texts():
         pending_copies=0,
         failed_copies=0,
         unknown_sends=0,
+        watchdog=en.service_text("watchdog_seen", minutes=4),
     )
+    assert line.endswith("watchdog: 4 min ago")
     assert line.startswith("✅ All good · host: running")
     assert "#3 a1b2c3d4" in line
     denied = en.service_text("alert_permission_denied", error="PermissionError", interpreter="/Applications/X")
@@ -259,6 +267,8 @@ def test_english_service_texts():
         (lambda t: t.replace('pause_button = "Pause"\n', ""), "service.pause_button"),
         (lambda t: t.replace('host_paused = "paused"\n', ""), "service.host_paused"),
         (lambda t: t.replace("{headline} {host} ", "{headline} "), "needs {host}"),
+        (lambda t: t.replace("{watchdog}", ""), "needs {watchdog}"),
+        (lambda t: t.replace('watchdog_back = "back"\n', ""), "service.watchdog_back"),
         (lambda t: t.replace('alert_host_failed = "host {reason}"', 'alert_host_failed = "host"'), "needs {reason}"),
         (
             lambda t: t.replace(
