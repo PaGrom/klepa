@@ -627,6 +627,12 @@ def _attachments(
     return attachments
 
 
+def _member_blocked(cfg: Config, alerts: Alerts, person_id: str) -> None:
+    """A member blocked the family bot: the owner hears it from the service bot (fenced delivery closed)."""
+    names = {m.person_id: m.name for m in cfg.members}
+    alerts.raise_("member_blocked", person=names.get(person_id, person_id))
+
+
 def _member_sessions(cfg: Config, host: HostParts) -> dict[str, tuple[int, str]]:
     """Each member's Telegram id and the session key of their chat in Core's own gateway."""
     members = {}
@@ -722,6 +728,7 @@ async def run_service(
                     service_outbox = Outbox(conn, service_api, events, bot="service")
                     service_outbox.recover()
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
+                outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
                 held = restore.pending_report(conn)
                 if held is not None:  # stage 4c part 4B: after a restore Core holds until the owner leaves it
                     return await _restore_hold(

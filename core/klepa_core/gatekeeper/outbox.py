@@ -16,7 +16,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import blocked
 from ..aio import wake_or_stop
+from ..blocked import member_of_chat
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..telegram.client import Ambiguous, BadRequest, BotApi, Conflict, NotSent, TooManyRequests, Unauthorized
@@ -55,6 +57,7 @@ class Outbox:
         self.clock = clock
         self.bot = bot
         self.on_failed = on_failed  # an original that will not go out: the person who asked for it hears so
+        self.on_blocked: Callable[[str], object] | None = None  # a member newly blocked the family bot
         self._wake = asyncio.Event()
 
     def enqueue_text(
@@ -233,6 +236,10 @@ class Outbox:
                     last_error="TooManyRequests",
                 )
             except (BadRequest, Conflict) as exc:
+                if exc.code == 403 and self._blocked(int(row["chat_id"])):
+                    self._set(row["id"], "FAILED", last_error="blocked")
+                    self._told(row, payload)
+                    continue
                 self._set(row["id"], "FAILED", last_error=str(exc.code))
                 self.events.log("outbound_failed", {"outbound_id": row["id"], "code": exc.code})
                 self._told(row, payload)
@@ -245,6 +252,8 @@ class Outbox:
                 self._told(row, payload)
             else:
                 self._set(row["id"], "CONFIRMED", telegram_message_id=int(result["message_id"]))
+                if self.bot == "family":
+                    self._unblocked(int(row["chat_id"]))
                 if self.bot == "service":  # every send of the service bot is an event of its own (spec §8)
                     self.events.log("service_sent", {"outbound_id": row["id"], "key": row["idempotency_key"]})
                 confirmed += 1
@@ -277,6 +286,21 @@ class Outbox:
         return await self.api.send_photo(
             chat_id, data, payload["caption"], payload.get("reply_to"), payload.get("reply_markup")
         )
+
+    def _blocked(self, chat_id: int) -> bool:
+        """A 403 in a member's own chat: she blocked the family bot. False for any other chat or bot."""
+        person = member_of_chat(self.conn, chat_id) if self.bot == "family" else None
+        if person is None:
+            return False
+        if blocked.mark(self.conn, chat_id, person):
+            self.events.log("member_blocked_bot", {"person": person})
+            if self.on_blocked is not None:
+                self.on_blocked(person)
+        return True
+
+    def _unblocked(self, chat_id: int) -> None:
+        if blocked.clear(self.conn, chat_id):
+            self.events.log("member_unblocked_bot", {"person": member_of_chat(self.conn, chat_id), "by": "send"})
 
     def _told(self, row: sqlite3.Row, payload: dict[str, Any]) -> None:
         if row["method"] == "sendDocument" and self.on_failed is not None:

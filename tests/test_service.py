@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 
 import pytest
@@ -127,3 +128,34 @@ async def test_an_imported_original_is_copied_and_a_resend_is_an_arrival(fake_tg
     fake_tg.add_document(OWNER, "Invoice.pdf", b"%PDF-1.4 invoice")
     await run_until(cfg, lambda: copied_count(cfg) == 1 and len(query(cfg, "SELECT 1 FROM arrival")) == 2)
     assert len(evidence_rows(cfg)) == 1
+
+
+async def test_a_member_who_blocked_the_bot_raises_an_alert_for_the_owner(fake_tg, make_config):
+    """Fenced delivery closed (2026-12-06): the family outbox's blocked chat reaches the owner's alerts."""
+    from helpers import MEMBER
+
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.fail("sendMessage", status=403, description="Forbidden: bot was blocked by the user")
+    fake_tg.add_text(MEMBER, "hello")
+    await run_until(
+        cfg, lambda: query(cfg, "SELECT 1 FROM event_log WHERE kind='alert_unsent' AND data LIKE '%member_blocked%'")
+    )
+    assert [tuple(r) for r in query(cfg, "SELECT person_id FROM blocked_chat")] == [("member",)]
+
+
+async def test_a_message_from_a_member_who_had_blocked_the_bot_clears_it(fake_tg, make_config):
+    from helpers import MEMBER
+    from klepa_core import db
+    from klepa_core.blocked import mark
+
+    cfg = make_config(api_root=fake_tg.url)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    mark(conn, MEMBER, "member")
+    conn.close()
+    fake_tg.add_text(MEMBER, "hello again")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    events = [json.loads(r[0]) for r in query(cfg, "SELECT data FROM event_log WHERE kind='member_unblocked_bot'")]
+    assert events == [{"person": "member", "by": "message"}]
+    assert query(cfg, "SELECT COUNT(*) FROM blocked_chat")[0][0] == 0

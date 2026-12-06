@@ -440,3 +440,71 @@ async def test_an_original_over_the_upload_limit_is_never_read_or_uploaded(
     assert read == []
     assert fake_tg.documents == []
     assert told == ["original:r:1"]
+
+
+BLOCKED = "Forbidden: bot was blocked by the user"
+
+
+@pytest.fixture
+def seeded_outbox(make_config, tmp_path):
+    def make(api):
+        cfg = make_config()
+        conn = db.connect(cfg.core_db_path)
+        db.migrate(conn)
+        db.seed(conn, cfg)
+        outbox = Outbox(conn, api, EventLog(conn))
+        outbox.told_blocked = []
+        outbox.on_blocked = outbox.told_blocked.append
+        return outbox
+
+    return make
+
+
+def kinds(conn, kind):
+    return conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = ?", (kind,)).fetchone()[0]
+
+
+async def test_a_member_who_blocked_the_bot_is_recorded_and_told_once(fake_tg, api, seeded_outbox):
+    """Fenced delivery closed (2026-12-06): a 403 in a member's own chat is a blocked bot, not a silent failure."""
+    from helpers import MEMBER
+    from klepa_core.blocked import blocked_people
+
+    outbox = seeded_outbox(api)
+    outbox.enqueue_text("r1", MEMBER, "vitamins")
+    outbox.enqueue_text("r2", MEMBER, "bread")
+    fake_tg.fail("sendMessage", status=403, description=BLOCKED, times=2)
+    await outbox.send_due()
+    rows = outbox.conn.execute("SELECT state, last_error, attempts FROM outbound ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == [("FAILED", "blocked", 1), ("FAILED", "blocked", 1)]
+    assert blocked_people(outbox.conn) == ["member"]
+    assert outbox.told_blocked == ["member"]
+    assert kinds(outbox.conn, "member_blocked_bot") == 1
+
+
+async def test_a_send_that_goes_through_clears_the_block(fake_tg, api, seeded_outbox):
+    """An unblock in Telegram's settings sends no message: the next send that goes through notices it."""
+    from helpers import MEMBER
+    from klepa_core.blocked import blocked_people
+
+    outbox = seeded_outbox(api)
+    outbox.enqueue_text("r1", MEMBER, "vitamins")
+    fake_tg.fail("sendMessage", status=403, description=BLOCKED)
+    await outbox.send_due()
+    outbox.enqueue_text("r2", MEMBER, "bread")
+    await outbox.send_due()
+    assert state(outbox, "r2")["state"] == "CONFIRMED"
+    assert blocked_people(outbox.conn) == []
+    assert kinds(outbox.conn, "member_unblocked_bot") == 1
+    assert outbox.told_blocked == ["member"]
+
+
+async def test_a_403_in_a_chat_of_no_member_is_an_ordinary_failure(fake_tg, api, seeded_outbox):
+    from klepa_core.blocked import blocked_people
+
+    outbox = seeded_outbox(api)
+    outbox.enqueue_text("g1", -100123, "to a group")
+    fake_tg.fail("sendMessage", status=403, description="Forbidden: bot was kicked from the group chat")
+    await outbox.send_due()
+    assert state(outbox, "g1")["state"] == "FAILED"
+    assert blocked_people(outbox.conn) == []
+    assert outbox.told_blocked == []
