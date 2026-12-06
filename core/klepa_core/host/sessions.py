@@ -9,6 +9,7 @@ three: delete with the transcript, unlink the archive, reset.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import time
@@ -18,6 +19,7 @@ from datetime import time as time_of_day
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from ..aio import sleep_or_stop
 from ..events import EventLog
 from . import runtime as rt
 from .reference import HostLayout
@@ -26,6 +28,7 @@ from .runtime import Runner, Runtime
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
 KEEP_SECONDS = 7 * 86_400.0  # a person's session lives at most a week in the gateway (the owner, 2026-12-02)
+RESTORE_MARK = "restore_forget_sessions"  # set by a restore: people's sessions hold turns from after the snapshot
 SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 
 
@@ -126,3 +129,53 @@ class SessionPruner:
             ).fetchone()
             is not None
         )
+
+
+class RestoreForget:
+    """After a restore, people's sessions still hold the turns that came after the snapshot, facts hidden since
+    among them. Every one is forgotten once the gateway runs, before any person's message is served (the queue's
+    `held`), at any hour: nobody is mid-conversation, since nothing was served yet."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        members: Mapping[str, tuple[int, str]],
+        forget: Callable[[str], Awaitable[bool]],
+        events: EventLog,
+        *,
+        ready: Callable[[], bool] = lambda: True,
+        clock: Callable[[], float] = time.time,
+        retry: float = 30.0,
+    ) -> None:
+        self.conn = conn
+        self.members = members
+        self.forget = forget
+        self.events = events
+        self.ready = ready
+        self.clock = clock
+        self.retry = retry
+
+    def pending(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (RESTORE_MARK,)).fetchone() is not None
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set() and self.pending():
+            if not self.ready():
+                await sleep_or_stop(stop, min(self.retry, 1.0))
+                continue
+            failed = []
+            for person, (_, key) in self.members.items():
+                if await self.forget(key):
+                    self.conn.execute(
+                        "INSERT INTO host_setting(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (f"session_forgotten:{person}", repr(self.clock())),
+                    )
+                else:
+                    failed.append(person)
+                    self.events.log("session_forget_failed", {"person": person, "after": "restore"})
+            if not failed:
+                self.conn.execute("DELETE FROM host_setting WHERE key = ?", (RESTORE_MARK,))
+                self.events.log("restore_sessions_forgotten", {"people": len(self.members)})
+                return
+            await sleep_or_stop(stop, self.retry)

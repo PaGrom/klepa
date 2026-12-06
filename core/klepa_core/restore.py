@@ -30,6 +30,7 @@ from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
 from .gatekeeper.outbox import Outbox
+from .host.sessions import RESTORE_MARK
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
@@ -424,6 +425,13 @@ def _restore_db(
                 (utc_now_iso(),),
             ).rowcount
             conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
+            # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
+            conn.execute(
+                "INSERT INTO host_setting(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (RESTORE_MARK, str(epoch)),
+            )
+            conn.execute("UPDATE reader_peer SET needs_reset = 1")
             # a digest unsent in the snapshot may have gone out since; one queued or running would offer it again
             conn.execute(
                 "UPDATE deadline_digest SET sent_at = ? WHERE state IN ('done', 'failed') AND sent_at IS NULL", (now,)

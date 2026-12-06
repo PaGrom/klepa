@@ -626,6 +626,30 @@ def _attachments(
     return attachments
 
 
+def _member_sessions(cfg: Config, host: HostParts) -> dict[str, tuple[int, str]]:
+    """Each member's Telegram id and the session key of their chat in Core's own gateway."""
+    members = {}
+    for member in cfg.members:
+        peer = host.queue.peers.host_id(member.telegram_id)
+        if peer is not None:
+            members[member.person_id] = (member.telegram_id, session_key(peer))
+    return members
+
+
+def _restore_forget(
+    cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog
+) -> sessions.RestoreForget | None:
+    """After a restore, Core's own gateway forgets people's sessions before any of their messages is served; a
+    gateway somebody else runs keeps them (Core cannot reach its sessions)."""
+    if cfg.host is None or cfg.host.gateway != "launchd":
+        return None
+    forget = sessions.RestoreForget(
+        conn, _member_sessions(cfg, host), _forget(cfg), events, ready=host.supervisor.may_release
+    )
+    host.queue.held = forget.pending
+    return forget
+
+
 def _daily_jobs(
     cfg: Config,
     backups: Backups,
@@ -640,14 +664,10 @@ def _daily_jobs(
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
     own = cfg.host is not None and cfg.host.gateway == "launchd"  # Core's own gateway (#93), with or without a reader
     if own and host is not None and conn is not None:
-        members = {}
-        for member in cfg.members:
-            peer = host.queue.peers.host_id(member.telegram_id)
-            if peer is not None:
-                members[member.person_id] = (member.telegram_id, session_key(peer))
         pruner = sessions.SessionPruner(
-            conn, members, _forget(cfg), cfg.timezone, EventLog(conn), ready=host.supervisor.may_release
-        )
+            conn, _member_sessions(cfg, host), _forget(cfg), cfg.timezone, EventLog(conn),
+            ready=host.supervisor.may_release,
+        )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     return jobs
 
@@ -810,6 +830,9 @@ async def run_service(
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]
                 if host is not None:
                     side_loops += host.loops
+                    restore_forget = _restore_forget(cfg, host, conn, events)
+                    if restore_forget is not None and restore_forget.pending():
+                        side_loops.append(("restore_sessions", restore_forget.run))
                 if supervisor is not None:  # stage 4c: a person's message without an answer for ten minutes
                     gateway = supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)

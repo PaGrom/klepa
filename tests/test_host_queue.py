@@ -539,3 +539,19 @@ def test_a_batch_naming_a_record_the_sweep_merged_away_names_its_document(setup)
         conn.execute("SELECT evidence_id FROM host_message_item WHERE host_message_id = ?", (message,)).fetchone()[0]
         == "ev1"
     )
+
+
+def test_nothing_but_probes_is_served_while_sessions_wait_for_their_forget(setup):
+    """After a restore the gateway's sessions still hold turns from after the snapshot: until they are forgotten no
+    person's message goes to the host. The start gate's probe still does."""
+    queue, journal, _, _ = setup
+    enqueue(queue, journal, 1, OWNER, 10, text="a")
+    held = [True]
+    queue.held = lambda: held[0]
+    probe = queue.add_probe()
+    [update] = queue.serve(None, 100, everything)
+    assert update["message"]["text"] == PROBE_TEXT
+    queue.retire(probe)
+    assert queue.serve(update["update_id"] + 1, 100, everything) == []
+    held[0] = False
+    assert [u["message"]["text"] for u in queue.serve(update["update_id"] + 1, 100, everything)] == ["a"]

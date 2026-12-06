@@ -220,6 +220,17 @@ def test_a_new_epoch_ends_runs_buttons_and_open_messages(scene):
     assert conn.execute("SELECT cancelled_at IS NOT NULL FROM host_message").fetchone()[0] == 1
 
 
+def test_the_gateway_sessions_are_marked_for_a_forget(scene):
+    """Turns after the snapshot live on in the gateway's sessions: the restore marks people's and readers' sessions
+    to be forgotten before anything is served."""
+    from klepa_core.host.sessions import RESTORE_MARK
+
+    scene.conn.execute("INSERT INTO reader_peer(peer_id, needs_reset) VALUES (5, 0)")
+    conn, _ = restore(scene, snapshot(scene))
+    assert conn.execute("SELECT value FROM host_setting WHERE key = ?", (RESTORE_MARK,)).fetchone() is not None
+    assert conn.execute("SELECT needs_reset FROM reader_peer").fetchone()[0] == 1
+
+
 def test_generations_are_not_reused_after_restore(scene):
     folder = snapshot(scene)
     restore(scene, folder, typed=Typed(7, 0, "00000000"), rollback=False)

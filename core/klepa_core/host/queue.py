@@ -111,6 +111,7 @@ class HostQueue:
         self.digest_text: Callable[[int], str] | None = None  # stage 4b part 2: a deadline digest's message
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
+        self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: probes only
 
     def wake(self) -> None:
         """Something may have become servable: a waiting getUpdates looks again."""
@@ -273,6 +274,9 @@ class HostQueue:
         issue waiting messages, oldest first. Only what `may_serve` allows is served, repeats included."""
         now = self.clock()
         limit = max(1, min(limit, MAX_UPDATES))
+        if self.held():
+            allowed = may_serve
+            may_serve = lambda host_message_id, kind: kind in PROBE_KINDS and allowed(host_message_id, kind)  # noqa: E731
         updates: list[dict[str, Any]] = []
         with transaction(self.conn):
             if offset is not None and offset > 0:
