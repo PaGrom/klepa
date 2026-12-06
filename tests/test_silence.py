@@ -164,3 +164,30 @@ async def test_the_loop_checks_until_stopped(world):
     world.silence.tick_seconds = 0.0
     await asyncio.wait_for(world.silence.run(stop), 5)
     assert len(calls) == 2
+
+
+def test_a_message_whose_turn_ended_is_not_silent(world):
+    """Final review I1: a turn that ended normally decided the answer (a document sent, offered answers, no words)."""
+    ended = world.message()
+    failed = world.message()
+    for run_id, message, succeeded in (("run-ok", ended, 1), ("run-failed", failed, 0)):
+        world.conn.execute(
+            "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, ended_at, succeeded) "
+            "VALUES (?, 'b', 5, 5, ?, ?, ?)",
+            (run_id, message, world.wall[0], succeeded),
+        )
+    world.tick(0)
+    assert world.tick(600) == 1  # only the message whose turn failed
+
+
+def test_old_silences_are_not_alerted_again_after_a_restart(world):
+    """Final review I1: what is remembered as alerted lives in memory; a day bounds what a new Core counts."""
+    world.message()
+    world.tick(0)
+    assert world.tick(600) == 1
+    world.wall[0] += 24 * 3600
+    restarted = Silence(world.conn, world.alerts, lambda: True, clock=lambda: world.wall[0], mono=lambda: world.mono[0])
+    restarted.check()
+    world.mono[0] += 600
+    world.wall[0] += 600
+    assert restarted.check() == 0

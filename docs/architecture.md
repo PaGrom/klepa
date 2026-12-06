@@ -413,14 +413,17 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
   acceptance 20; `klepa_core/silence.py`). Details below.
 
 **Silence.**
-- **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered
-  and is not cancelled. Any answer counts, the interim one included.
+- **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
+  is not cancelled, and has no turn that ended normally. Any answer counts, the interim one included. A turn that
+  ended normally chose its answer, even when that answer went another way: a document sent, answers offered, or no
+  words at all. Only messages issued in the last day count.
 - **When it is checked.** A loop runs once a minute, and only while the gateway is RUNNING (not in HOLD or STOPPED).
 - **How the ten minutes are measured.** They are measured twice:
   - on the monotonic clock, from when the loop first saw the message unanswered. This clock stops while the Mac
     sleeps, so a message issued just before sleep is not silent at wake;
   - on the wall clock, from `issued_at`.
-- **Each message once.** A message is alerted at most once. A silence noticed within the class's hour waits for the
+- **Each message once.** A message is alerted at most once per run of Core. What was alerted is kept in memory, so a
+  restarted Core may alert a message less than a day old once more. A silence noticed within the class's hour waits for the
   next allowed alert. The alert carries only the count.
 
 ```mermaid
@@ -441,7 +444,7 @@ generation, hash and integrity; the state of the documents folder; the counts of
 and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
 readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
 needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
-unknown does not); and when the watchdog last ran ("Needs attention" after 15 minutes
+unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); and when the watchdog last ran ("Needs attention" after 15 minutes
 without a round: then the watchdog itself is not running). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is

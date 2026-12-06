@@ -3,7 +3,9 @@
 A person's message issued to the host and not answered for ten minutes is an alert to the owner. Any answer counts,
 the interim one included: that is what `answered_at` records. Not checked in HOLD and STOPPED. The ten minutes run
 on the monotonic clock, which stops while the Mac sleeps, so a message issued just before sleep is not silent at
-wake; the wall-clock age must be ten minutes too. Each message is alerted once.
+wake; the wall-clock age must be ten minutes too. Each message is alerted once (once more after a Core restart, if
+it is less than a day old). A message whose turn ended normally is not silent: the turn chose its answer, maybe a
+document or offered answers sent another way, maybe no words at all.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from .aio import sleep_or_stop
 from .alerts import Alerts
 
 SILENCE_SECONDS = 600.0
+LOOKBACK_SECONDS = 24 * 3600.0  # what is alerted lives in memory: a restarted Core counts only the last day again
 TICK_SECONDS = 60.0
 
 
@@ -46,7 +49,10 @@ class Silence:
             return 0
         rows = self.conn.execute(
             "SELECT m.id, u.issued_at FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.kind IN ('text', 'attachment') AND m.answered_at IS NULL AND m.cancelled_at IS NULL"
+            "WHERE m.kind IN ('text', 'attachment') AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
+            "AND u.issued_at > ? AND NOT EXISTS "
+            "(SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1)",
+            (self.clock() - LOOKBACK_SECONDS,),
         ).fetchall()
         mono, wall = self.mono(), self.clock()
         issued = {int(row["id"]): float(row["issued_at"]) for row in rows}

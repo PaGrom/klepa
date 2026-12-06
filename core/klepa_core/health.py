@@ -136,6 +136,14 @@ def watchdog_seen(data_dir: Path, now: float) -> float | None:
     return now - float(last) if isinstance(last, (int, float)) else None
 
 
+@dataclass(frozen=True)
+class Environment:
+    """What the line reports about the Mac: free bytes where Core keeps its data, and whether sleep is disabled."""
+
+    disk_free: int | None
+    sleep_disabled: bool | None
+
+
 class Health:
     def __init__(
         self,
@@ -186,7 +194,11 @@ class Health:
         since = newest_good or first_start
         return text, since is None or now - datetime.fromisoformat(since).timestamp() <= SNAPSHOT_MAX_AGE_SECONDS
 
-    def line(self, probe: Probe) -> tuple[str, bool]:
+    def environment(self) -> Environment:
+        """Probe the Mac. It runs programs and touches the disk, so the service bot calls it in a thread."""
+        return Environment(self.disk_free(self.cfg.data_dir), self.sleep_disabled())
+
+    def line(self, probe: Probe, env: Environment | None = None) -> tuple[str, bool]:
         """The status line, and whether everything checked is fine."""
         loc = self.cfg.locale
         now = self.clock()
@@ -213,9 +225,10 @@ class Health:
             now - JOB_RUNNING_LATE_SECONDS,
             now - JOB_QUEUED_LATE_SECONDS,
         )
-        free = self.disk_free(self.cfg.data_dir)
+        env = self.environment() if env is None else env
+        free = env.disk_free
         disk = loc.service_text("disk_unknown") if free is None else loc.service_text("disk_free", gb=free // 10**9)
-        asleep = self.sleep_disabled()
+        asleep = env.sleep_disabled
         sleep = loc.service_text({True: "sleep_off", False: "sleep_on", None: "sleep_unknown"}[asleep])
         checks_ok = inbox == 0 and stuck == 0 and (free is None or free >= DISK_LOW_BYTES) and asleep is not False
         fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok and checks_ok
