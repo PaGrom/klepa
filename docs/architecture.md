@@ -584,7 +584,10 @@ before the session forget. A test file goes the way a family's document goes, in
 
 The result is kept in `host_setting` `full_path` and shown in the daily line: `ok HH:MM`, "waited for the queue"
 (still queued after 30 minutes: no alert), or "failed at <step>", which needs attention and raises
-`full_path_failed` with the step in the family's language. The full path is the last daily job, so a catch-up run
+`full_path_failed` with the step in the family's language. Waits in a row are counted: the third one in a row needs
+attention, since the readers never get to the test file. A last result older than 48 hours shows as "not run since
+<time>" and needs attention too: the check stopped running. With `full_path_at = "off"` the field says "off". No
+person's folder and no shared folder may be `_test`: the config refuses it. The full path is the last daily job, so a catch-up run
 never holds back the snapshot or the line behind it. A check cut short leaves its record; the next check deletes it first, unless its reading still
 runs. `test` is in nobody's list of spaces: people's spaces come from the config. Schema 23 added the kind `test` to
 `space` by a rebuild, foreign keys off while it ran.
@@ -601,6 +604,8 @@ flowchart LR
     N -- yes --> O[ok]
     X & F & F2 & O --> D[delete record, rows and file]
     D --> L[result in the daily line; alert on failure]
+    L --> A{needs attention?}
+    A -- failed, 3rd wait in a row, or older than 48 h --> Y[line: Needs attention]
 ```
 
 **The documents probe.** Core writes, reads back, lists and removes a small file with a unique name. Listing matters:

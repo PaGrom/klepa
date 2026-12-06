@@ -225,3 +225,40 @@ def test_the_alert_names_the_step_in_the_family_language(scene):
                      poll=0.01, locale=cfg.locale)  # fmt: skip
     run_with(check, worker(conn, jobs, cfg.incoming_dir, fail=True))
     assert check.alerts.sent == [("full_path_failed", {"step": cfg.locale.service_text("full_path_step_read")})]
+
+
+def test_waits_in_a_row_are_counted_until_a_run_gets_through(scene):
+    """#163 minor: a queue that is busy every night must reach the daily line, so the waits are counted."""
+    cfg, conn, jobs, check = scene
+    for runs in (1, 2, 3):
+        run_with(check)  # no worker: the job stays queued
+        assert (last_result(conn)["result"], last_result(conn)["waited_runs"]) == ("waited", runs)
+    run_with(check, worker(conn, jobs, cfg.incoming_dir))
+    assert (last_result(conn)["result"], last_result(conn)["waited_runs"]) == ("ok", 0)
+
+
+def test_a_failed_reading_goes_through_the_real_jobs_and_alerts(scene):
+    """#163 minor: the real `Jobs.failed` and `Alerts`, not stand-ins: the alert is queued for the owner."""
+    from helpers import OWNER
+    from klepa_core.alerts import Alerts
+    from klepa_core.gatekeeper.outbox import Outbox
+
+    cfg, conn, jobs, _ = scene
+    events = EventLog(conn)
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
+    alerts = Alerts(conn, Outbox(conn, None, events, bot="service"), events, cfg.locale)
+    check = FullPath(conn, jobs, cfg.incoming_dir, events, alerts, "owner", timeout=1.0, poll=0.01,
+                     locale=cfg.locale)  # fmt: skip
+
+    async def fails():
+        while (job := jobs.claim()) is None:
+            await asyncio.sleep(0.01)
+        jobs.failed(job, "reader")
+
+    run_with(check, fails)
+    assert (last_result(conn)["result"], last_result(conn)["step"]) == ("failed", "read")
+    assert conn.execute("SELECT COUNT(*) FROM alert_state WHERE class = 'full_path_failed'").fetchone()[0] == 1
+    step = cfg.locale.service_text("full_path_step_read")
+    texts = [row[0] for row in conn.execute("SELECT payload FROM outbound WHERE bot = 'service'")]
+    assert any(step in text for text in texts)
+    assert left(conn) == 0

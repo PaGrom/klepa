@@ -26,7 +26,7 @@ from .documents import DocumentsFolder, DocumentsTimeout
 from .durable import write_exclusive
 from .journal import InboundJournal
 from .privacy import privacy_head
-from .selfcheck import last_result
+from .selfcheck import STALE_SECONDS, WAITED_RUNS_ATTENTION, last_result
 from .watchdog import STATE_NAME
 
 PROBE_PREFIX = ".klepa-probe-"
@@ -261,13 +261,20 @@ class Health:
     def _full_path(self) -> tuple[str, bool]:
         """The daily full path's last result (stage 4c), and whether it is not a failure."""
         loc = self.cfg.locale
+        if self.cfg.full_path_at is None:
+            return loc.service_text("full_path_off"), True
         result = last_result(self.conn)
         if result is None:
             return loc.service_text("never"), True
+        at = datetime.fromtimestamp(float(result["at"]), self.tz).strftime("%Y-%m-%d %H:%M")
+        if self.clock() - float(result["at"]) > STALE_SECONDS:
+            return loc.service_text("full_path_stale", at=at), False
         if result["result"] == "ok":
-            at = datetime.fromtimestamp(float(result["at"]), self.tz).strftime("%Y-%m-%d %H:%M")
             return loc.service_text("full_path_ok", at=at), True
         if result["result"] == "waited":
+            runs = int(result.get("waited_runs", 1))
+            if runs >= WAITED_RUNS_ATTENTION:
+                return loc.service_text("full_path_waited_runs", runs=runs), False
             return loc.service_text("full_path_waited"), True
         step = loc.service_text(f"full_path_step_{result['step']}")
         return loc.service_text("full_path_failed", step=step), False
