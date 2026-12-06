@@ -101,6 +101,12 @@ private_keywords = ["just for me"]
 [service]
 status_button = "Status"
 pause_button = "Pause"
+restore_done_button = "leave"
+restore_left = "left"
+restore_none = "none"
+restore_rollback = " rollback"
+restore_report = "{generation}{snapshot_at}{hours}{hidden}{shown}{unmatched}{not_read}{recreated}{set_aside}\
+{not_sent}{skipped}{messages}{members}{rollback}"
 resume_button = "Resume"
 not_yet = "later"
 button_expired = "expired"

@@ -17,14 +17,14 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db
+from . import botapi, db, restore
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
 from .config import Config, ConfigError, bot_id, read_service_token, read_token
 from .deadlines import Deadlines
 from .documents import DocumentsFolder
-from .events import EventLog
+from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
 from .gatekeeper.attachments import Attachments
 from .gatekeeper.drafts import Drafts
@@ -259,6 +259,79 @@ async def _check_documents_at_start(documents: DocumentsFolder, alerts: Alerts, 
         if alerts.documents_failed(probe.error or "OSError", probe.code):
             return
         await sleep_or_stop(stop, alerts.documents_grace)
+
+
+async def _restore_hold(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    journal: InboundJournal,
+    store: EvidenceStore,
+    api: BotApi,
+    outbox: Outbox,
+    service_api: BotApi | None,
+    service_outbox: Outbox | None,
+    documents: DocumentsFolder,
+    alerts: Alerts,
+    events: EventLog,
+    held: tuple[int, restore.Report],
+    stop: asyncio.Event,
+    *,
+    copy_interval: float,
+    retry_seconds: float,
+) -> bool:
+    """The HOLD of restore (spec 9.1 steps 1, 7, 8): updates are journalled and members hear a fixed answer; no host,
+    no reminders, no processing. The owner gets the report with a button; pressing it ends the hold, and True asks
+    for Core to start again into its usual run, which serves what was journalled meanwhile."""
+    epoch, report = held
+    events.log("restore_hold", {"epoch": epoch})
+    left = asyncio.Event()
+
+    def leave() -> None:
+        conn.execute("UPDATE restore SET state = 'done' WHERE epoch = ?", (epoch,))
+        events.log("restore_done", {"epoch": epoch})
+        left.set()
+
+    side_loops: list[tuple[str, Loop]] = [("beacon", Beacon(cfg, conn, events).run)]
+    sent = False
+    if service_api is not None and service_outbox is not None:
+        health = Health(cfg, conn, journal)
+        bot = ServiceBot(
+            cfg, service_api, conn, service_outbox, health, events, probe=functools.partial(check_documents, documents)
+        )
+        bot.on_restore_done = leave
+        names = {member.person_id: member.name for member in cfg.members}
+        sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
+        side_loops += [("service_bot", bot.poll_forever), ("service_outbox", service_outbox.run)]
+    if sent:
+        conn.execute(
+            "UPDATE restore SET reported_at = COALESCE(reported_at, ?) WHERE epoch = ?", (utc_now_iso(), epoch)
+        )
+    else:
+        events.log("restore_report_unsent", {"epoch": epoch})
+    batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
+    gatekeeper = Gatekeeper(
+        cfg, api, journal, store, outbox, batcher, events,
+        copy_interval=copy_interval, retry_seconds=retry_seconds, alerts=alerts,
+    )  # fmt: skip
+    gatekeeper.holding = restore.HoldReplies(cfg, outbox, events)
+    inner = asyncio.Event()
+
+    async def until_left() -> None:
+        stopped, waiting = asyncio.create_task(stop.wait()), asyncio.create_task(left.wait())
+        await asyncio.wait({stopped, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        stopped.cancel()
+        waiting.cancel()
+        inner.set()
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(until_left())
+        tasks.create_task(gatekeeper.poll_forever(inner))
+        tasks.create_task(outbox.run(inner))
+        for name, loop in side_loops:
+            tasks.create_task(keep_running(name, loop, inner, events))
+    await _final_flush(outbox, service_outbox, events)
+    events.log("core_stopped")
+    return left.is_set()
 
 
 @dataclass
@@ -622,6 +695,12 @@ async def run_service(
                     service_outbox = Outbox(conn, service_api, events, bot="service")
                     service_outbox.recover()
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
+                held = restore.pending_report(conn)
+                if held is not None:  # stage 4c part 4B: after a restore Core holds until the owner leaves it
+                    return await _restore_hold(
+                        cfg, conn, journal, store, api, outbox, service_api, service_outbox, documents, alerts, events,
+                        held, stop, copy_interval=copy_interval, retry_seconds=retry_seconds,
+                    )  # fmt: skip
                 processing = _processing(cfg, conn, alerts, events)  # first: the host's tools learn what is read
                 readable = frozenset if processing is None else processing.readable
                 try:

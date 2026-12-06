@@ -706,8 +706,7 @@ SCHEMA_V22 = (
         rollback INTEGER NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('hold', 'done')),
         report TEXT NOT NULL,
-        reported_at TEXT,
-        sessions_reset INTEGER NOT NULL DEFAULT 0)""",
+        reported_at TEXT)""",
     "CREATE TABLE no_extract (evidence_id TEXT PRIMARY KEY)",
 )
 

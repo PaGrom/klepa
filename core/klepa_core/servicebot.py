@@ -105,6 +105,7 @@ class ServiceBot:
         self.probe = probe
         self.clock = clock
         self.supervisor = supervisor  # the Pause and Resume buttons, when a host is set up
+        self.on_restore_done: Callable[[], None] | None = None  # set in the HOLD of restore (stage 4c part 4B)
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
 
@@ -131,6 +132,8 @@ class ServiceBot:
     def _actions(self) -> list[str]:
         """Status, and with a host set up Pause, or Resume while the host is paused or Core stopped it: a stopped
         host stays down until Resume."""
+        if self.on_restore_done is not None:
+            return ["status", "restore_done"]
         if self.supervisor is None:
             return ["status"]
         held = self.supervisor.paused or self.supervisor.state is GatewayState.STOPPED
@@ -160,6 +163,13 @@ class ServiceBot:
                     (action_id, action, chat_id, key, self.clock() + BUTTON_TTL_SECONDS),
                 )
         return True
+
+    def send_restore_report(self, key: str, text: str) -> bool:
+        """The report of a restore, with the button that leaves its HOLD. Idempotent by key."""
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None:
+            return False
+        return self._send_with_buttons(key, chat_id, text)
 
     async def send_daily_line(self, day: str) -> None:
         await self.send_status(f"daily:{day}")
@@ -211,7 +221,12 @@ class ServiceBot:
                 action = str(row["action"])
         else:
             self._rejected(sender)
-        if valid:
+        if valid and action == "restore_done" and self.on_restore_done is not None:
+            self.outbox.enqueue_text(
+                f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")
+            )
+            self.on_restore_done()
+        elif valid:
             if self.supervisor is not None and action == "pause":
                 self.supervisor.pause()
             elif self.supervisor is not None and action == "resume":

@@ -1,0 +1,138 @@
+"""Stage 4c part 4B: the HOLD of restore (spec 9.1 steps 1, 7 and 8; acceptance 22). After a restore Core only
+journals what people send and answers them once with a fixed text; the owner gets the report with a button, and only
+that button lets Core go on, serving what was journalled meanwhile."""
+
+import asyncio
+import sqlite3
+from contextlib import closing
+
+from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, query, run_until, sent_texts, with_service_bot
+from klepa_core import db
+from klepa_core.app import init_layout, run_service
+from klepa_core.restore import Report
+
+
+def journal_rows(cfg, sql):
+    with closing(sqlite3.connect(cfg.journal_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute(sql).fetchall()
+
+
+HOLD_TEXT = "I'm under maintenance right now. I saved your message and will answer later."
+
+
+def held_cfg(make_config, install, fake_tg, service_tg, *, bound=True):
+    cfg = make_config(api_root=fake_tg.url, text=with_service_bot(BASE_CONFIG, install["service_token_file"],
+                                                                  service_tg.url))  # fmt: skip
+    init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    if bound:
+        conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
+    report = Report(
+        epoch=1,
+        generation=3,
+        snapshot_at="2027-01-15T02:30:00.000+00:00",
+        window_hours=7,
+        hides_applied=1,
+        window_messages={"member": 2},
+        members=[{"name": "Owner", "role": "owner"}, {"name": "Member", "role": "member"}],
+    )
+    conn.execute(
+        "INSERT INTO restore(epoch, at, generation, typed_generation, typed_seq, rollback, state, report) "
+        "VALUES (1, 't', 3, 3, 0, 0, 'hold', ?)",
+        (report.to_json(),),
+    )
+    conn.close()
+    return cfg
+
+
+def report_message(service_tg):
+    for item in service_tg.sent:
+        markup = item["params"].get("reply_markup")
+        if markup and "Snapshot #3" in item["params"]["text"]:
+            return item
+    return None
+
+
+def leave_button(item):
+    row = item["params"]["reply_markup"]["inline_keyboard"][0]
+    return next(button["callback_data"] for button in row if button["text"] == "Leave the restore")
+
+
+def hold_replies(fake_tg, chat):
+    return [item for item in fake_tg.sent if item["params"]["chat_id"] == chat and item["params"]["text"] == HOLD_TEXT]
+
+
+async def until(condition, task, timeout=15.0):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not condition():
+        if task.done():
+            task.result()
+            raise AssertionError("Core stopped before the condition was reached")
+        if loop.time() > deadline:
+            raise AssertionError("condition not reached in time")
+        await asyncio.sleep(0.05)
+
+
+async def test_the_hold_answers_once_and_serves_after_the_button(fake_tg, service_tg, make_config, install):
+    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+    fake_tg.add_text(MEMBER, "hello")
+    fake_tg.add_text(MEMBER, "are you there?")
+    fake_tg.add_text(STRANGER, "hi")
+    stop = asyncio.Event()
+    task = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05, retry_seconds=0.2, documents_grace=0.0))
+    try:
+        await until(lambda: report_message(service_tg) is not None and len(hold_replies(fake_tg, MEMBER)) == 1, task)
+        await until(lambda: len(query(cfg, "SELECT 1 FROM event_log WHERE kind='restore_hold_answered'")) == 1, task)
+        await asyncio.sleep(0.3)  # the second message is journalled, not answered again
+        assert len(journal_rows(cfg, "SELECT update_id FROM inbound_update")) == 3
+        assert {row["state"] for row in journal_rows(cfg, "SELECT state FROM inbound_update")} == {"new"}
+        assert len(hold_replies(fake_tg, MEMBER)) == 1
+        assert hold_replies(fake_tg, STRANGER) == []
+        assert [item["params"]["text"] for item in fake_tg.sent] == [HOLD_TEXT]  # nothing else goes out
+        item = report_message(service_tg)
+        text = item["params"]["text"]
+        assert "member 2" in text.lower() or "Member: 2" in text
+        service_tg.press(OWNER, item["message"], leave_button(item))
+        assert await asyncio.wait_for(task, 15) is True  # Core starts again, into its usual run
+    finally:
+        stop.set()
+        if not task.done():
+            await asyncio.wait_for(task, 20)
+    assert query(cfg, "SELECT state FROM restore")[0]["state"] == "done"
+    assert any(text == "Restore is done; Klepa is working again." for text in sent_texts(service_tg))
+    # the usual run serves what was journalled during the hold
+    await run_until(cfg, lambda: not journal_rows(cfg, "SELECT 1 FROM inbound_update WHERE state='new'"))
+
+
+async def test_only_the_owner_leaves_the_hold(fake_tg, service_tg, make_config, install):
+    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+    state = {}
+
+    def pressed():
+        item = report_message(service_tg)
+        if item is not None and "pressed" not in state:
+            service_tg.press(MEMBER, item["message"], leave_button(item))
+            state["pressed"] = True
+        return "pressed" in state and len(query(cfg, "SELECT 1 FROM event_log WHERE kind='service_update_rejected'"))
+
+    await run_until(cfg, pressed)
+    assert query(cfg, "SELECT state FROM restore")[0]["state"] == "hold"
+
+
+async def test_the_report_is_sent_once(fake_tg, service_tg, make_config, install):
+    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+    await run_until(cfg, lambda: report_message(service_tg) is not None)
+    service_tg.add_text(OWNER, "/status")  # the second run is up once its status answer is out
+    await run_until(cfg, lambda: any(text.startswith(("✅", "⚠️")) for text in sent_texts(service_tg)))
+    assert sum("Snapshot #3" in text for text in sent_texts(service_tg)) == 1
+    assert query(cfg, "SELECT state FROM restore")[0]["state"] == "hold"
+
+
+async def test_without_a_service_bot_the_hold_still_holds(fake_tg, service_tg, make_config, install):
+    cfg = held_cfg(make_config, install, fake_tg, service_tg, bound=False)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(hold_replies(fake_tg, OWNER)) == 1)
+    assert query(cfg, "SELECT 1 FROM event_log WHERE kind='restore_report_unsent'")

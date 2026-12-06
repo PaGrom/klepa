@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import dataclasses
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,8 @@ class Gatekeeper:
         self.cfg = cfg
         self.api = api
         self.journal = journal
+        # the HOLD of restore (stage 4c part 4B): updates are only journalled, and this answers them
+        self.holding: Callable[[int, dict[str, Any]], Awaitable[None]] | None = None
         self.store = store
         self.outbox = outbox
         self.batcher = batcher
@@ -360,7 +363,8 @@ class Gatekeeper:
         backoff = 1.0
         conflicts = 0  # in a row
         while not stop.is_set():
-            await self.process_pending()
+            if self.holding is None:  # in the HOLD of restore what came in waits in the journal
+                await self.process_pending()
             try:
                 updates = await self._get_updates_or_stop(stop, offset)
                 backoff = 1.0
@@ -393,7 +397,10 @@ class Gatekeeper:
             offset = max(int(update["update_id"]) for update in updates) + 1
             by_id = {int(update["update_id"]): update for update in updates}
             for update_id in sorted(new_ids):
-                await self.process(update_id, by_id[update_id])
+                if self.holding is not None:
+                    await self.holding(update_id, by_id[update_id])
+                else:
+                    await self.process(update_id, by_id[update_id])
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

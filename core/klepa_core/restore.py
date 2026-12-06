@@ -16,7 +16,7 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,11 +29,14 @@ from .db import connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
+from .gatekeeper.outbox import Outbox
+from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
 from .signing import verify
 from .snapshot import SnapshotError, verify_snapshot
 
+HOLD_ANSWER_SECONDS = 3600.0  # a member hears the fixed answer once an hour at most
 _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
 
 
@@ -495,3 +498,60 @@ def describe(report: Report) -> str:
     if report.rollback:
         lines.append("This was a rollback by your decision.")
     return "\n".join(lines)
+
+
+def report_text(locale: Locale, report: Report, names: Mapping[str, str]) -> str:
+    """The report as the service bot sends it, in the family's language; people by their names, never their text."""
+    none = locale.service_text("restore_none")
+    messages = ", ".join(
+        f"{names.get(person, person)}: {count}" for person, count in sorted(report.window_messages.items())
+    )
+    members = ", ".join(f"{member['name']} ({member['role']})" for member in report.members)
+    return locale.service_text(
+        "restore_report",
+        generation=report.generation,
+        snapshot_at=report.snapshot_at[:16].replace("T", " "),
+        hours=report.window_hours,
+        hidden=report.hides_applied,
+        shown=report.unhides_applied,
+        unmatched=report.unmatched_hides,
+        not_read=report.records_not_extracted,
+        recreated=report.records_recreated,
+        set_aside=report.records_quarantined,
+        not_sent=report.sends_failed,
+        skipped=report.reminders_skipped,
+        messages=messages or none,
+        members=members or none,
+        rollback=locale.service_text("restore_rollback") if report.rollback else "",
+    )
+
+
+def pending_report(conn: sqlite3.Connection) -> tuple[int, Report] | None:
+    """The restore whose HOLD Core is in, if any: its epoch and report."""
+    row = conn.execute("SELECT epoch, report FROM restore WHERE state = 'hold' ORDER BY epoch DESC LIMIT 1").fetchone()
+    return None if row is None else (int(row["epoch"]), Report.from_json(str(row["report"])))
+
+
+class HoldReplies:
+    """In the HOLD of restore a member's private message gets the fixed answer, once an hour per chat; strangers and
+    groups get nothing. The update stays in the journal, to be served once the owner leaves the hold."""
+
+    def __init__(self, cfg: Config, outbox: Outbox, events: EventLog, *, clock: Callable[[], float] = time.monotonic):
+        self.members = {member.telegram_id for member in cfg.members}
+        self.text = cfg.locale.text("hold")
+        self.outbox = outbox
+        self.events = events
+        self.clock = clock
+        self._answered: dict[int, float] = {}
+
+    async def __call__(self, update_id: int, update: dict[str, Any]) -> None:
+        msg = update.get("message") or {}
+        chat, sender = msg.get("chat") or {}, msg.get("from") or {}
+        if chat.get("type") != "private" or sender.get("id") not in self.members or chat.get("id") != sender.get("id"):
+            return
+        chat_id, now = int(chat["id"]), self.clock()
+        if now - self._answered.get(chat_id, float("-inf")) < HOLD_ANSWER_SECONDS:
+            return
+        self._answered[chat_id] = now
+        self.outbox.enqueue_text(f"restore_hold:{update_id}", chat_id, self.text)
+        self.events.log("restore_hold_answered", {"update_id": update_id})
