@@ -73,5 +73,12 @@ class InboundJournal:
         row = self.conn.execute("SELECT MAX(received_at) AS last FROM inbound_update").fetchone()
         return None if row["last"] is None else str(row["last"])
 
+    def pending_older_than(self, cutoff: str) -> int:
+        """How many updates still wait to be handled that arrived before `cutoff` (an ISO time like received_at)."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM inbound_update WHERE state='new' AND received_at < ?", (cutoff,)
+        ).fetchone()
+        return int(row[0])
+
     def close(self) -> None:
         self.conn.close()
