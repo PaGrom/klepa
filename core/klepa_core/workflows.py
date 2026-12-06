@@ -42,6 +42,7 @@ QUERY_CHARS = 60
 MAX_QUERIES = 8
 MAX_BEFORE_DAYS = 60
 PROPOSAL_SECONDS = 7 * 86400
+MARK_WORKFLOWS = 20  # the most document workflows an attachment's mark names
 KNOWN_FILLS = ("date", "year", "sender")
 FILL_CHARS = 40  # a fill-in the model gives when it offers
 _FILL = re.compile(r"\{(\w+)\}")
@@ -255,6 +256,21 @@ class Workflows:
             )
         )
 
+    def mark(self, person: str) -> str | None:
+        """What the model reads under a person's attachment: the document workflows it may offer, by id, name and
+        «when» (at most 20); None when there are none."""
+        rows = [row for row in self.visible(person) if row["trigger"] == "document" and row["version"] is not None]
+        if not rows:
+            return None
+        named = "; ".join(
+            f"workflow {row['id']} «{row['name']}»" + (f": {row['describe']}" if row["describe"] else "")
+            for row in rows[:MARK_WORKFLOWS]
+        )
+        return (
+            f"workflows the person may run on a file like this: {named}. When a file above is one of these, offer it "
+            "with workflows action offer (the workflow and the record); Core puts the button under your answer"
+        )
+
     def drop_stale(self) -> int:
         """Proposals nobody decided within a week are dropped."""
         dropped = self.conn.execute(
@@ -317,7 +333,7 @@ class Runner:
     def _names(self) -> dict[str, str]:
         return {person: member.name for person, member in self.members.items()}
 
-    def _record(self, person: str, record_id: str) -> sqlite3.Row | None:
+    def record(self, person: str, record_id: str) -> sqlite3.Row | None:
         """The record as the person may see it now: shared or their own, in a readable state."""
         row: sqlite3.Row | None = self.conn.execute(
             f"SELECT * FROM evidence WHERE id = ? AND space_id IN ('shared', ?) "
@@ -347,7 +363,7 @@ class Runner:
         name = str(flow["name"])
         row = None
         if flow["trigger"] == "document":
-            row = None if record_id is None else self._record(person, record_id)
+            row = None if record_id is None else self.record(person, record_id)
             if row is None:
                 self._say(f"workflow:none:{secrets.token_hex(8)}", chat_id,
                           self.locale.text("workflow_unavailable").format(name=name))  # fmt: skip
@@ -451,17 +467,20 @@ class Runner:
             return [self._remind(step["to"], int(step["before_days"]), person, row, waited=False)]
         return [StepResult("summary", True, str(step["on"]))]
 
-    def _label(self, step: dict[str, Any], row: sqlite3.Row, fills: dict[str, str]) -> StepResult:
+    def filled(self, text: str, row: sqlite3.Row, fills: Mapping[str, str]) -> str | None:
+        """A label's text with its placeholders filled for this record; None when one is missing or it is too long."""
         arrived = _arrival(row, self.tz)
         sender = self.members.get(str(row["authenticated_subject"]))
         values = {"date": arrived.isoformat(), "year": str(arrived.year), "sender": sender.name if sender else ""}
         values |= {key: " ".join(str(value).split())[:FILL_CHARS] for key, value in fills.items()}
-        missing = [field for field in _FILL.findall(step["text"]) if not values.get(field)]
-        if missing:
-            return StepResult("label", False, "refused")
-        label = _FILL.sub(lambda match: values[match.group(1)], step["text"])
-        label = " ".join(label.split())
-        if not label or len(label) > LABEL_CHARS:
+        if any(not values.get(field) for field in _FILL.findall(text)):
+            return None
+        label = " ".join(_FILL.sub(lambda match: values[match.group(1)], text).split())
+        return label if label and len(label) <= LABEL_CHARS else None
+
+    def _label(self, step: dict[str, Any], row: sqlite3.Row, fills: dict[str, str]) -> StepResult:
+        label = self.filled(step["text"], row, fills)
+        if label is None:
             return StepResult("label", False, "refused")
         if row["label"] and (row["label_by"] or "person") != "workflow":  # a name the person gave stays
             return StepResult("label", False, str(row["label"]))
@@ -548,7 +567,7 @@ class Runner:
         spaces = ("shared", f"personal:{person}")
         for n, query in enumerate(step["queries"]):
             hits = find(self.conn, spaces, READABLE, stems(query), 1)
-            row = None if not hits else self._record(person, hits[0].evidence_id)
+            row = None if not hits else self.record(person, hits[0].evidence_id)
             document = None if row is None else original_document(row, self.incoming_dir)
             if row is None or document is None:
                 results.append(StepResult("pack", False, query))
@@ -569,7 +588,7 @@ class Runner:
             "SELECT * FROM workflow_run WHERE result LIKE '%\"waiting\": [{%' ORDER BY id"
         ).fetchall():
             result = json.loads(run["result"])
-            row = self._record(str(run["person_id"]), str(run["record_id"]))
+            row = self.record(str(run["person_id"]), str(run["record_id"]))
             still: list[dict[str, Any]] = []
             for wait in result["waiting"]:
                 if row is None:

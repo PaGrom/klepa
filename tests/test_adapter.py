@@ -386,6 +386,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "view_page",
         "week",
         "week_summary",
+        "workflows",
         "write_week",
     ]
     assert ran == {"isError": False, "content": [{"type": "text", "text": '{"facts": [], "results": []}'}]}

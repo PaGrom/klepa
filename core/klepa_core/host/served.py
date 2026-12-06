@@ -166,6 +166,7 @@ def attachment_text(
     forwarded_mark: str | None = None,
     draft: Draft | None = None,
     loose: Sequence[str] = (),
+    workflows: str | None = None,
 ) -> str:
     """The served text of a batch: the caption, then each file between its marks, then the draft its images make, then
     the person's loose photos its one photo may join (the owner's choice of 2026-12-01)."""
@@ -199,6 +200,8 @@ def attachment_text(
     images = [item.record_id for item in items if item.reader == "image"]
     if loose and len(images) == 1:
         lines.append(f"{OPEN}loose photos · {_loose(loose, images[0])}{CLOSE}")
+    if workflows:  # stage 5: the person's taught workflows the model may offer for these files
+        lines.append(f"{OPEN}{workflows}{CLOSE}")
     return "\n".join(lines)
 
 

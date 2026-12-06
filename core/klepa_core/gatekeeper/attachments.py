@@ -39,6 +39,8 @@ from ..reminders import DONE as REMINDER_DONE
 from ..reminders import LATER as REMINDER_LATER
 from ..reminders import Reminders
 from ..telegram.client import Ambiguous, BotApi, NotSent, TelegramError
+from ..workflow_buttons import ACTION as WORKFLOW_ACTION
+from ..workflow_buttons import WorkflowButtons
 from .intake import Classified
 from .outbox import Outbox
 
@@ -111,6 +113,7 @@ class Attachments:
         self.wake = asyncio.Event()
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
         self.deadlines: Deadlines | None = None  # stage 4b part 2: offers of the archive's deadlines, and questions
+        self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
     # ---- what is being read -----------------------------------------------------------------------------------------
@@ -353,6 +356,12 @@ class Attachments:
                 and self.deadlines.changed_pressed(row, c.person_id)
             ):
                 answer = None  # stage 4b part 2: move or keep a reminder whose deadline changed
+            elif (
+                action.startswith(WORKFLOW_ACTION)
+                and self.workflow_buttons is not None
+                and self.workflow_buttons.pressed(row, c.person_id)
+            ):
+                answer = None  # stage 5: a workflow switched on, rejected, rolled back or run
             elif (
                 action.startswith(ANSWER)
                 and self.answers is not None

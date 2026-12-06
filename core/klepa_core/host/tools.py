@@ -42,6 +42,8 @@ from .served import clean
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
     from ..knowledge import Knowledge
+    from ..workflow_buttons import WorkflowButtons
+    from ..workflows import Workflows
     from .pictures import Pictures
 
 TOOL_DOMAIN = b"klepa-tool-call-v1"
@@ -232,6 +234,8 @@ class ToolBox:
         self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
+        self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
+        self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -977,6 +981,14 @@ def _week_summary(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 LABEL_CHARS = 100
 
 
+def _in_own_words(box: ToolBox, caller: Caller, words: str) -> bool:
+    """The words are whole words of the person's own message the turn answers (not forwarded, not a file's)."""
+    said = _own_message(box, caller, {})
+    wanted = normalize(words)
+    whole = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", normalize(said.text))
+    return bool(re.search(r"\w", wanted)) and whole is not None  # whole words, not a fragment of one
+
+
 def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The person's name for a record (part c of #137): their own words in the message the turn answers, kept on the
     record and found by search. A record's own text never names it."""
@@ -984,16 +996,83 @@ def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     label = " ".join(str(params["label"]).split())
     if not label or len(label) > LABEL_CHARS:
         raise ToolRefused(f"a label is one line of at most {LABEL_CHARS} characters")
-    said = _own_message(box, caller, {})
-    wanted = normalize(label)
-    whole = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", normalize(said.text))
-    if not re.search(r"\w", wanted) or whole is None:  # whole words of the message, not a fragment of one
+    if not _in_own_words(box, caller, label):
         raise ToolRefused("a label is the person's own words: ask them how to name it, and use their answer")
     with transaction(box.conn):
         box.conn.execute("UPDATE evidence SET label = ?, label_by = 'person' WHERE id = ?", (label, row["id"]))
         reindex(box.conn, str(row["id"]))
     EventLog(box.conn).log("record_labelled", {"evidence_id": str(row["id"])})
     return {"status": "labelled", "label": clean(label)}
+
+
+def _workflows(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """Stage 5: the person teaches a procedure in their own words, and the model offers or starts it; Core runs it."""
+    from ..workflow_buttons import OfferRefused
+    from ..workflows import WorkflowError
+
+    if box.workflows is None or box.workflow_buttons is None:
+        raise ToolRefused("Klepa keeps no workflows here")
+    flows, buttons, action = box.workflows, box.workflow_buttons, params["action"]
+    if action == "list":
+        items = [
+            {"workflow": row["id"], "name": row["name"], "trigger": row["trigger"], "active": row["version"],
+             "when": row["describe"], "space": row["space_id"]}
+            for row in flows.visible(caller.person_id)
+        ]  # fmt: skip
+        return {"items": items}
+    if action == "propose":
+        missing = [name for name in ("name", "trigger", "steps") if name not in params]
+        if missing:
+            raise ToolRefused(f"propose needs {', '.join(missing)}")
+        try:
+            own = _in_own_words(box, caller, str(params["name"]))
+        except ToolRefused:
+            own = False
+        if not own:
+            raise ToolRefused("a workflow is named in the person's own words: ask them what to call it")
+        space = f"personal:{caller.person_id}" if params.get("private") else "shared"
+        try:
+            workflow_id, version = flows.propose(caller.person_id, space, str(params["name"]), str(params["trigger"]),
+                                                 params.get("describe"), params["steps"])  # fmt: skip
+        except WorkflowError as exc:
+            raise ToolRefused(str(exc)) from None
+        buttons.card(workflow_id, version, caller.person_id, caller.chat_id, caller.message_id)
+        return {"status": "proposed", "workflow": workflow_id, "version": version,
+                "say": "Core shows its steps with the buttons to turn it on; do not repeat them"}  # fmt: skip
+    if "workflow" not in params:
+        raise ToolRefused(f"{action} needs the workflow")
+    workflow_id = int(params["workflow"])
+    row = next((row for row in flows.visible(caller.person_id) if row["id"] == workflow_id), None)
+    if row is None:
+        raise ToolRefused("no such workflow")
+    if action == "offer":
+        if "record" not in params:
+            raise ToolRefused("offer needs the record")
+        fills = {str(key): str(value) for key, value in (params.get("fills") or {}).items()}
+        try:
+            buttons.offer(workflow_id, str(params["record"]), caller.person_id, caller.chat_id, caller.message_id,
+                          fills)  # fmt: skip
+        except OfferRefused as exc:
+            raise ToolRefused(str(exc)) from None
+        return {"status": "offered", "say": "Core puts its button under your answer; do not repeat its steps"}
+    if action == "rollback":
+        try:
+            buttons.back(workflow_id, caller.person_id, caller.chat_id, caller.message_id)
+        except WorkflowError as exc:
+            raise ToolRefused(str(exc)) from None
+        return {"status": "asked", "say": "Core asks the approver with a button"}
+    # run: a request workflow the person named in their own message; their words are the press
+    if row["trigger"] != "request" or row["version"] is None:
+        raise ToolRefused("only a request workflow that is on is run this way")
+    try:
+        own = _in_own_words(box, caller, str(row["name"]))
+    except ToolRefused:
+        own = False
+    if not own:
+        raise ToolRefused("run it only when the person's own message names it; else offer it in words")
+    results = buttons.runner.run(workflow_id, caller.person_id, caller.chat_id)
+    return {"status": "done", "steps": [{"kind": r.kind, "ok": r.ok} for r in results],
+            "say": "Core told the person what was done; do not repeat it"}  # fmt: skip
 
 
 def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1477,6 +1556,28 @@ TOOLS = (
         {"id": {"type": "string"}, "label": {"type": "string", "description": "Their words, one line"}},
         ("id", "label"),
         _label_record,
+    ),
+    Tool(
+        "workflows",
+        "Procedures the family taught you. propose: only when the person's own message asks you to remember how to "
+        "do something, named in their words; steps are {kind: label, text (may hold {date} {year} {sender} or a "
+        "fill-in like {child})}, {kind: send, to: person id}, {kind: remind, to, before_days}, {kind: summary, "
+        "on: MM-DD} for a document; {kind: pack, queries} for a request. offer: a file is one of the workflows its "
+        "mark names (fills: the fill-ins, from the file). run: a request workflow the person's own message names. "
+        "list. rollback: back to the version before.",
+        {
+            "action": {"type": "string", "enum": ["propose", "offer", "run", "list", "rollback"]},
+            "workflow": {"type": "integer"},
+            "name": {"type": "string", "description": "Their words"},
+            "trigger": {"type": "string", "enum": ["document", "request"]},
+            "describe": {"type": "string", "description": "When it applies, one line: 'a utility bill'"},
+            "steps": {"type": "array", "items": {"type": "object"}},
+            "private": {"type": "boolean", "description": "Only for the person, approved by them"},
+            "record": {"type": "string"},
+            "fills": {"type": "object"},
+        },
+        ("action",),
+        _workflows,
     ),
     Tool(
         "offer_deadline",

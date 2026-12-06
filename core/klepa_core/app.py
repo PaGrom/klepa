@@ -66,6 +66,8 @@ from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .week import WEEK_AT, Week
+from .workflow_buttons import WorkflowButtons
+from .workflows import Runner, Workflows
 
 SNAPSHOT_COPY_RETRY_SECONDS = 300.0
 SNAPSHOT_TAKES = 3  # a day's snapshot that fails is taken at most this often
@@ -834,10 +836,22 @@ async def run_service(
                     # quick answers: buttons under the model's question, a press its person's message (2026-12-04)
                     answers = QuickAnswers(conn, outbox, host.queue)
                     host.tools.answers, host.queue.answered = answers, answers.withdraw
+                    # stage 5: workflows the family taught; Core runs them on a person's press
+                    head = next(member.person_id for member in cfg.members if member.role == "owner")
+                    flows = Workflows(conn, events, owner=head, members={m.person_id: m.name for m in cfg.members})
+                    people = {m.person_id: m for m in cfg.members}
+                    runner = Runner(conn, flows, outbox, reminders, host.tools.knowledge, cfg.incoming_dir, people,
+                                    cfg.locale, tz=ZoneInfo(cfg.timezone))  # fmt: skip
+                    workflow_buttons = WorkflowButtons(conn, outbox, flows, runner, cfg.locale, members=people,
+                                                       owner=head)  # fmt: skip
+                    host.tools.workflows, host.tools.workflow_buttons = flows, workflow_buttons
+                    host.queue.workflows_mark = flows.mark
+                    loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     if host.outbox is not None:
-                        host.outbox.addenda = joined(reminders.addendum, answers.addendum)
+                        host.outbox.addenda = joined(reminders.addendum, workflow_buttons.addendum, answers.addendum)
                     if attachments is not None:
                         attachments.answers = answers
+                        attachments.workflow_buttons = workflow_buttons
                 if attachments is not None:
                     attachments.reminders, attachments.deadlines = reminders, deadlines
                 side_loops: list[tuple[str, Loop]] = [
@@ -851,7 +865,7 @@ async def run_service(
                 if service_bot is not None and service_outbox is not None:
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]
                 if host is not None:
-                    side_loops += host.loops
+                    side_loops += host.loops + loops_of_workflows
                     restore_forget = _restore_forget(cfg, host, conn, events)
                     if restore_forget is not None and restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))

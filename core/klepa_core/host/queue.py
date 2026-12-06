@@ -110,6 +110,7 @@ class HostQueue:
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.digest_text: Callable[[int], str] | None = None  # stage 4b part 2: a deadline digest's message
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
+        self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
         self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: probes only
 
@@ -410,8 +411,17 @@ class HostQueue:
         ]
         mark = FORWARDED_MARK if row["forwarded"] else None
         items = self._items(int(row["id"]))
+        member = self.members.get(int(row["sender_id"]))
+        workflows = None
+        if self.workflows_mark is not None and member is not None:
+            workflows = self.workflows_mark(member.person_id)
         return attachment_text(
-            captions, items, forwarded_mark=mark, draft=self._draft(row), loose=self._loose(row, items)
+            captions,
+            items,
+            forwarded_mark=mark,
+            draft=self._draft(row),
+            loose=self._loose(row, items),
+            workflows=workflows,
         )
 
     def _loose(self, row: sqlite3.Row, items: Sequence[Item]) -> tuple[str, ...]:

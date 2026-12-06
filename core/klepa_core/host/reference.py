@@ -74,6 +74,7 @@ FIXED: dict[str, Any] = {
         "klepa__view_page",
         "klepa__week",
         "klepa__week_summary",
+        "klepa__workflows",
         "klepa__write_week",
     ],
     # never through /tools/invoke
@@ -98,6 +99,7 @@ FIXED: dict[str, Any] = {
         "klepa__view_page",
         "klepa__week",
         "klepa__week_summary",
+        "klepa__workflows",
         "klepa__write_week",
     ],
     "tools.deny": ["session_status"],
