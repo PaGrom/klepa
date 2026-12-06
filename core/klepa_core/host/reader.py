@@ -326,6 +326,8 @@ class Reader:
                 }
                 if row is not None:
                     self.knowledge.retire_extracted(str(row["evidence_id"]), keep, current.reading_id)
+                    if self.deadlines is not None:  # #143: a reminder set from this record binds to its deadline
+                        self.deadlines.bind_found(str(row["evidence_id"]))
             self.conn.execute(
                 f"UPDATE {current.table} SET state = ?, attempts = COALESCE(?, attempts), "
                 "uncounted = COALESCE(?, uncounted), not_before = ?, ended_at = ?, "
