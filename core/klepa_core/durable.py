@@ -6,10 +6,12 @@ Plain fsync on macOS does not flush the disk cache, so every durable write uses 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import errno
 import fcntl
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -110,6 +112,7 @@ def write_new_atomically(directory: Path, name: str, data: bytes, mode: int = 0o
     return target
 
 
+CLONE_NOFOLLOW = 0x0001  # clonefile(2): never through a link
 CHUNK = 1024 * 1024  # files up to 2 GB (an own Bot API server, 2026-12-05) are read and written in chunks of this
 
 
@@ -144,13 +147,31 @@ def copy_exclusive(directory: Path, name: str, source: Path, mode: int = 0o600) 
     return digest.hexdigest()
 
 
+def _clone(source: Path, target: Path) -> None:
+    """macOS's clonefile(2): a copy-on-write copy that takes no room; OSError where it cannot be made."""
+    if sys.platform != "darwin":
+        raise OSError(errno.ENOTSUP, "no clonefile here")
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.clonefile(os.fsencode(source), os.fsencode(target), CLONE_NOFOLLOW) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
 def copy_new_atomically(directory: Path, name: str, source: Path, mode: int = 0o600) -> str:
     """As `write_new_atomically`, copying `source` in chunks; the sha256 of what was written."""
     directory = Path(directory)
     temp = directory / partial_name(name)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(temp)
-    digest = copy_exclusive(directory, temp.name, source, mode)
+    try:  # on one APFS volume a clone: the same blocks until one side changes (the owner, 2026-12-06)
+        _clone(source, temp)
+        os.chmod(temp, mode)
+        digest = sha256_of(temp)
+        fsync_dir(directory)
+    except OSError:  # another volume, another file system, no clonefile: the bytes are copied
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        digest = copy_exclusive(directory, temp.name, source, mode)
     target = directory / name
     if target.exists() or target.is_symlink():
         os.unlink(temp)

@@ -2,6 +2,7 @@ import errno
 import fcntl
 import os
 import stat
+import sys
 
 import pytest
 
@@ -119,3 +120,43 @@ def test_copy_new_atomically_streams_and_returns_the_digest(tmp_path, monkeypatc
     assert stat.S_IMODE(os.stat(target_dir / "copy.bin").st_mode) == 0o600
     with pytest.raises(FileExistsError):
         durable.copy_new_atomically(target_dir, "copy.bin", source)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="clonefile(2) is macOS's")
+def test_a_copy_on_the_same_disk_is_a_clone_and_takes_no_room(tmp_path, monkeypatch):
+    """The owner, 2026-12-06: two full copies of a 1.7 GB archive were too much. On one APFS volume the copy is a
+    clone: the same blocks until one side changes."""
+    import hashlib
+
+    source = tmp_path / "source.bin"
+    data = os.urandom(1 << 20)
+    source.write_bytes(data)
+    cloned = []
+    real = durable._clone
+    monkeypatch.setattr(durable, "_clone", lambda src, dst: cloned.append(dst) or real(src, dst))
+    monkeypatch.setattr(durable, "copy_exclusive", lambda *a, **k: pytest.fail("copied, not cloned"))
+    (tmp_path / "out").mkdir()
+    digest = durable.copy_new_atomically(tmp_path / "out", "copy.bin", source)
+    assert digest == hashlib.sha256(data).hexdigest()
+    assert (tmp_path / "out" / "copy.bin").read_bytes() == data
+    assert len(cloned) == 1
+    assert stat.S_IMODE(os.stat(tmp_path / "out" / "copy.bin").st_mode) == 0o600
+    (tmp_path / "out" / "copy.bin").write_bytes(b"changed")  # one side changes: the other keeps its bytes
+    assert source.read_bytes() == data
+
+
+def test_where_a_clone_cannot_be_made_the_bytes_are_copied(tmp_path, monkeypatch):
+    import errno as errnos
+    import hashlib
+
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"abc" * 1000)
+
+    def refuse(src, dst):
+        raise OSError(errnos.EXDEV, "another volume")
+
+    monkeypatch.setattr(durable, "_clone", refuse)
+    (tmp_path / "out").mkdir()
+    digest = durable.copy_new_atomically(tmp_path / "out", "copy.bin", source)
+    assert digest == hashlib.sha256(b"abc" * 1000).hexdigest()
+    assert (tmp_path / "out" / "copy.bin").read_bytes() == b"abc" * 1000
