@@ -46,7 +46,9 @@ DEFAULT_LIMITS: dict[str, float] = {
     "botapi_down": 3600,  # an own Bot API server (#137)
     "botapi_fallback": 0,
     "botapi_back": 0,
-    "silence": 3600,  # stage 4c: a person's message without an answer for ten minutes
+    "silence": 3600,
+    "repair_done": 0,  # stage 4c: repair step 1 (spec 9.4)
+    "repair_gave_up": 0,  # stage 4c: a person's message without an answer for ten minutes
 }
 DOCUMENTS_GRACE_SECONDS = 300.0
 

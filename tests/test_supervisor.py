@@ -644,3 +644,94 @@ def test_a_rejected_version_names_what_was_found_and_what_was_wanted(make, core_
     row = conn.execute("SELECT data FROM event_log WHERE kind='heartbeat_rejected'").fetchone()
     data = json.loads(row[0])
     assert (data["version"], data["wanted_version"]) == ("2026.9.4", "2026.10.33")
+
+
+# ---- repair step 1 (spec 9.4, acceptance 24) ------------------------------------------------------------------------
+
+
+def repairing(**changes):
+    return managed(**({"first_heartbeat": 0.2, "repair_delay": 0.05} | changes))
+
+
+async def test_a_stopped_gateway_is_repaired_and_the_owner_hears_it_worked(make):
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(control=control, timing=repairing())
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 2)
+        assert supervisor.reason == "repair"
+        await gate(supervisor)
+    assert alerts.raised == [("host_failed", {"reason": "no_heartbeat"}), ("repair_done", {"reason": "no_heartbeat"})]
+
+
+async def test_repair_gives_up_after_its_attempts(make):
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(control=control, timing=repairing(repair_attempts=2))
+    async with running(supervisor):
+        await wait_until(lambda: alerts.raised and alerts.raised[-1][0] == "repair_gave_up")
+        assert control.starts == 3
+        await asyncio.sleep(0.3)
+        assert control.starts == 3
+        assert supervisor.state is GatewayState.STOPPED
+        supervisor.resume()
+        await wait_until(lambda: control.starts == 4)
+    assert alerts.raised[-1] == ("repair_gave_up", {"reason": "no_heartbeat", "attempts": 2})
+
+
+async def test_a_silent_adapter_is_repaired(make):
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(control=control, timing=repairing(hold_after=1.0, hold_repair_after=0.1))
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.HOLD)
+        await wait_until(lambda: control.starts == 2)
+        assert control.stops >= 1
+        await gate(supervisor, boot="boot-bbbbbbbb")
+    assert ("repair_done", {"reason": "silent"}) in alerts.raised
+
+
+async def test_a_refused_model_token_is_not_repaired(make):
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=repairing())
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        await hook_probe_passes(supervisor)
+        await model_answers(supervisor, ok=False, kind="auth")
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        await asyncio.sleep(0.3)
+        assert control.starts == 1
+        assert supervisor.reason == "model_auth"
+
+
+async def test_a_paused_gateway_is_not_repaired(make):
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=repairing(repair_delay=0.2))
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        supervisor.pause()
+        await asyncio.sleep(0.4)
+        assert control.starts == 1
+
+
+async def test_an_external_gateway_is_not_repaired(make):
+    control = FakeControl()
+    supervisor, _, _ = make(control=control, timing=repairing())
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        await asyncio.sleep(0.3)
+        assert control.starts == 0
+        assert supervisor.state is GatewayState.STOPPED
+
+
+async def test_a_gateway_that_keeps_exiting_is_repaired_once_the_delay_passed(make):
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(control=control, timing=repairing(first_heartbeat=1.0, repair_delay=0.2))
+    async with running(supervisor):
+        for boot in ("boot-aaaaaaaa", "boot-bbbbbbbb", "boot-cccccccc"):
+            await gate(supervisor, boot=boot)
+            control.running = None
+            await wait_until(lambda: control.running is not None or supervisor.state is GatewayState.STOPPED)
+        assert supervisor.reason == "exited_repeatedly"
+        await wait_until(lambda: control.starts == 4)
+        assert supervisor.reason == "repair"
+        await gate(supervisor, boot="boot-dddddddd")
+    assert alerts.raised[-1] == ("repair_done", {"reason": "exited_repeatedly"})

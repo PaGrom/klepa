@@ -89,10 +89,17 @@ class HostTiming:
     not_polling: float = 300.0  # RUNNING, but the host has not polled for this long: an alert
     process_check: float = 2.0  # how often Core asks launchd about its own gateway's process
     tick: float = 1.0
+    # Repair step 1 (spec 9.4): Core restarts its own gateway when it is STOPPED, or held because its adapter fell
+    # silent, at most this many times within the window; then it is the owner's.
+    repair_delay: float = 120.0
+    hold_repair_after: float = 300.0
+    repair_attempts: int = 3
+    repair_window: float = 6 * 3600.0
 
     def probe_budget(self, reason: str | None) -> float:
         """How long the live probe may take, by why the gateway is starting."""
-        return self.probe_after_exit if reason in ("exited", "new_process", "new_boot", "login") else self.probe
+        replaced = ("exited", "new_process", "new_boot", "login", "repair")
+        return self.probe_after_exit if reason in replaced else self.probe
 
 
 class GatewayUnknown(Exception):
@@ -230,6 +237,11 @@ class Supervisor:
         self._probe_blocked: int | None = None  # the probe whose block the host then wrote to its chat
         self._problems: dict[str, list[str]] = {}
         self._stop_reason: str | None = None
+        self._repairs: deque[float] = deque()  # when repair step 1 restarted the gateway (monotonic)
+        self._repair_due: float | None = None
+        self._repairing: str | None = None  # why the gateway failed, while a repair of it is under way
+        self._gave_up = False  # the attempts are spent: the owner's Resume decides
+        self._held_since: float | None = None
 
     # ---- inputs --------------------------------------------------------------------------------------------------
     def on_heartbeat(self, boot_id: str, payload: Mapping[str, Any]) -> list[str]:
@@ -298,6 +310,10 @@ class Supervisor:
         self.paused = False
         self.failed_boot = None
         self.gated_boot = None
+        self._repairs.clear()  # the owner looked: repair gets its attempts back
+        self._gave_up = False
+        self._repairing = None
+        self._repair_due = None
         if self._stopped:
             self._start_wanted = True  # a gateway Core stopped is started again
         self._set(GatewayState.STARTING, "resumed")
@@ -413,8 +429,59 @@ class Supervisor:
                 and self.alerts is not None
             ):
                 self.alerts.raise_("host_not_polling")
+        if await self._repair_if_due(now):
+            return
         if self.state in (GatewayState.HOLD, GatewayState.STOPPED) and self.on_hold is not None:
             self.on_hold()
+
+    # ---- repair step 1 (spec 9.4) --------------------------------------------------------------------------------
+    def _repairable(self) -> float | None:
+        """When a broken gateway may be repaired, measured from the monotonic time it broke; None when repair is
+        not Core's to do: somebody else's gateway, the owner's Pause, an expired token, or the attempts spent."""
+        if not self.control.managed or self.paused or self._gave_up:
+            return None
+        if self.state is GatewayState.STOPPED and self.reason != "model_auth":
+            return self.timing.repair_delay
+        if self.state is GatewayState.HOLD and self.reason == "silent":
+            return self.timing.hold_repair_after
+        return None
+
+    async def _repair_if_due(self, now: float) -> bool:
+        delay = self._repairable()
+        if delay is None:
+            self._repair_due = None
+            return False
+        if self._repair_due is None:
+            self._repair_due = (self._held_since if self._held_since is not None else now) + delay
+            return False
+        if now < self._repair_due:
+            return False
+        self._repair_due = None
+        while self._repairs and now - self._repairs[0] > self.timing.repair_window:
+            self._repairs.popleft()
+        if len(self._repairs) >= self.timing.repair_attempts:
+            self._gave_up = True
+            reason = self._repairing or self.reason or "unknown"
+            self.events.log("repair_gave_up", {"reason": reason, "attempts": len(self._repairs)})
+            if self.alerts is not None:
+                self.alerts.raise_("repair_gave_up", reason=reason, attempts=len(self._repairs))
+            return False
+        await self._repair(now)
+        return True
+
+    async def _repair(self, now: float) -> None:
+        """Stop the gateway and start it again: the start writes Core's files for it again, the plugin among them,
+        and the gateway passes the whole start gate."""
+        self._repairs.append(now)
+        if self._repairing is None:
+            self._repairing = self.reason or "unknown"
+        self.events.log("repair_attempt", {"reason": self.reason, "attempt": len(self._repairs)})
+        self.failed_boot = None
+        self.gated_boot = None
+        await self.control.stop()
+        self._stopped = False
+        self._start_wanted = True
+        self._set(GatewayState.STARTING, "repair")
 
     def _candidate(self) -> bool:
         return (
@@ -543,6 +610,13 @@ class Supervisor:
     def _set(self, state: GatewayState, reason: str | None) -> None:
         if state is GatewayState.RUNNING and self.state is not GatewayState.RUNNING:
             self.running_since = self.mono()
+            if self._repairing is not None:
+                self.events.log("repair_done", {"reason": self._repairing})
+                if self.alerts is not None:
+                    self.alerts.raise_("repair_done", reason=self._repairing)
+                self._repairing = None
+        if (state, reason) != (self.state, self.reason):  # a new failure starts its own repair clock
+            self._held_since = self.mono() if state in (GatewayState.HOLD, GatewayState.STOPPED) else None
         if (state, reason) != (self.state, self.reason):
             self.events.log("host_state", {"state": state.value, "reason": reason})
         self.state = state
