@@ -26,6 +26,7 @@ from .documents import DocumentsFolder, DocumentsTimeout
 from .durable import write_exclusive
 from .journal import InboundJournal
 from .privacy import privacy_head
+from .selfcheck import last_result
 from .watchdog import STATE_NAME
 
 PROBE_PREFIX = ".klepa-probe-"
@@ -233,6 +234,8 @@ class Health:
         asleep = env.sleep_disabled
         sleep = loc.service_text({True: "sleep_off", False: "sleep_on", None: "sleep_unknown"}[asleep])
         checks_ok = inbox == 0 and stuck == 0 and (free is None or free >= DISK_LOW_BYTES) and asleep is not False
+        full_path, full_path_ok = self._full_path()
+        checks_ok = checks_ok and full_path_ok
         fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok and checks_ok
         documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.label)
         text = loc.service_text(
@@ -251,5 +254,20 @@ class Health:
             sleep=sleep,
             privacy=loc.service_text("privacy_head", seq=privacy["seq"], hash=str(privacy["hash"])[:8]),
             watchdog=watchdog,
+            full_path=full_path,
         )
         return text, fine
+
+    def _full_path(self) -> tuple[str, bool]:
+        """The daily full path's last result (stage 4c), and whether it is not a failure."""
+        loc = self.cfg.locale
+        result = last_result(self.conn)
+        if result is None:
+            return loc.service_text("never"), True
+        if result["result"] == "ok":
+            at = datetime.fromtimestamp(float(result["at"]), self.tz).strftime("%Y-%m-%d %H:%M")
+            return loc.service_text("full_path_ok", at=at), True
+        if result["result"] == "waited":
+            return loc.service_text("full_path_waited"), True
+        step = loc.service_text(f"full_path_step_{result['step']}")
+        return loc.service_text("full_path_failed", step=step), False

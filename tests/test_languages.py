@@ -101,6 +101,7 @@ def test_service_texts_render(code):
         sleep=loc.service_text("sleep_off"),
         privacy=loc.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
         watchdog=loc.service_text("watchdog_seen", minutes=4),
+        full_path=loc.service_text("full_path_failed", step=loc.service_text("full_path_step_find")),
     )
     assert "PermissionError" in line
     assert "4" in line

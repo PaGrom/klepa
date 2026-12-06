@@ -70,6 +70,7 @@ album_quiet_seconds = 0.3
 [schedule]
 snapshot_at = "off"
 daily_line_at = "off"
+full_path_at = "off"
 
 [[members]]
 person_id = "owner"

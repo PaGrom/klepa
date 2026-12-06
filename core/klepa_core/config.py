@@ -100,6 +100,7 @@ class Config:
     batch_window_seconds: float
     album_quiet_seconds: float
     snapshot_at: time_of_day | None
+    full_path_at: time_of_day | None  # stage 4c: the daily full path in the `test` space; None: off
     daily_line_at: time_of_day | None
     poll_timeout_seconds: int
     private_keywords: tuple[str, ...]
@@ -379,6 +380,10 @@ def load_config(path: Path) -> Config:
     except ValueError as exc:
         raise ConfigError(f"schedule.snapshot_at: {exc}") from None
     try:
+        full_path_at = parse_time_of_day(str(schedule.get("full_path_at", "03:50")))
+    except ValueError as exc:
+        raise ConfigError(f"schedule.full_path_at: {exc}") from None
+    try:
         daily_line_at = parse_time_of_day(str(schedule.get("daily_line_at", "09:00")))
     except ValueError as exc:
         raise ConfigError(f"schedule.daily_line_at: {exc}") from None
@@ -422,6 +427,7 @@ def load_config(path: Path) -> Config:
         batch_window_seconds=float(intake.get("batch_window_seconds", 2.0)),
         album_quiet_seconds=album_quiet_seconds,
         snapshot_at=snapshot_at,
+        full_path_at=full_path_at,
         daily_line_at=daily_line_at,
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", locale.private_keywords)),

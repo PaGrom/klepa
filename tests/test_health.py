@@ -339,3 +339,19 @@ def test_the_line_shows_the_privacy_head(health_check):
         journal.record("hide", "fact:a", "shared", "owner")
     text, _ = checker.line(Probe(True))
     assert f"privacy: #1 {journal.head()['hash'][:8]}" in text
+
+
+def test_the_line_shows_the_daily_full_path(health_check):
+    """Stage 4c: the full path's last result; a failure needs attention."""
+    from klepa_core.selfcheck import record_result
+
+    checker, conn, _, now = health_check
+    assert "full path: none yet" in checker.line(Probe(True))[0]
+    record_result(conn, now[0] - 3600, "ok", None, 4.2)
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "full path: ok 2026-10-05 08:00" in text
+    record_result(conn, now[0], "failed", "find", 3.0)
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "full path: failed at search" in text

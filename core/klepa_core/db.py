@@ -710,6 +710,20 @@ SCHEMA_V22 = (
     "CREATE TABLE no_extract (evidence_id TEXT PRIMARY KEY)",
 )
 
+# stage 4c: the daily full path's own space (the spec's self-checks): `space` gains the kind 'test'. SQLite changes a
+# CHECK only by a rebuild; `evidence.space_id` is the one reference, so foreign keys are off while it runs
+SCHEMA_V23 = (
+    """CREATE TABLE space_v23 (
+        space_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('shared','personal','test')),
+        owner_person_id TEXT REFERENCES member(person_id),
+        folder TEXT NOT NULL UNIQUE)""",
+    "INSERT INTO space_v23(space_id, kind, owner_person_id, folder) SELECT space_id, kind, owner_person_id, folder "
+    "FROM space",
+    "DROP TABLE space",
+    "ALTER TABLE space_v23 RENAME TO space",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -850,6 +864,18 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (22)")
         current = 22
+    if current < 23:
+        conn.execute("PRAGMA foreign_keys=OFF")  # outside a transaction, or it does nothing
+        try:
+            with transaction(conn):
+                for statement in SCHEMA_V23:
+                    conn.execute(statement)
+                if conn.execute("PRAGMA foreign_key_check").fetchall():
+                    raise sqlite3.IntegrityError("a reference broke while space was rebuilt")
+                conn.execute("INSERT INTO schema_version(version) VALUES (23)")
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+        current = 23
     return current
 
 
@@ -874,6 +900,10 @@ def seed(conn: sqlite3.Connection, cfg: Config) -> None:
                 "ON CONFLICT(space_id) DO NOTHING",
                 (f"personal:{m.person_id}", m.person_id, sanitize_original_name(m.name)),
             )
+        conn.execute(  # the daily full path's (stage 4c): in nobody's list of spaces, never copied
+            "INSERT INTO space(space_id, kind, owner_person_id, folder) VALUES ('test', 'test', NULL, '_test') "
+            "ON CONFLICT(space_id) DO NOTHING"
+        )
         now = time.time()
         for m in cfg.members:  # each member is an entity of the shared space (stage 3a)
             conn.execute(
