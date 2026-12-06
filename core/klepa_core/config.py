@@ -107,6 +107,9 @@ class Config:
     processing: ProcessingConfig | None = None  # absent: attachments are kept, not read
     quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
+    # stage 4b part 3: an empty week's summary is sent too (the owner, 2026-12-06: "send it, but I may change my
+    # mind"); a person's own choice, by a message to Klepa, wins over it
+    week_summary_when_empty: bool = True
     # an own Telegram Bot API server (part b of #137, 2026-12-05): "local" allows it; Core's state says if it is used
     bot_api: str = "cloud"
     bot_api_port: int = 8081
@@ -391,6 +394,9 @@ def load_config(path: Path) -> Config:
     for_others = reminders.get("for_others", True)
     if not isinstance(for_others, bool):
         raise ConfigError("reminders.for_others must be true or false")
+    week_when_empty = reminders.get("week_summary_when_empty", True)
+    if not isinstance(week_when_empty, bool):
+        raise ConfigError("reminders.week_summary_when_empty must be true or false")
 
     bot_api = str(telegram.get("bot_api", "cloud"))
     if bot_api not in ("cloud", "local"):
@@ -423,6 +429,7 @@ def load_config(path: Path) -> Config:
         processing=_processing(raw.get("processing"), code),
         quiet_hours=(quiet[0], quiet[1]),
         reminders_for_others=for_others,
+        week_summary_when_empty=week_when_empty,
     )
 
 

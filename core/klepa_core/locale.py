@@ -48,6 +48,12 @@ TEXT_KEYS = (
     "reminder_later_button",
     "deadline_digest_shared",
     "deadline_digest_personal",
+    "week_head",  # stage 4b part 3: the Monday summary's template
+    "week_empty",
+    "week_left_head",
+    "week_weekdays",
+    "week_deadline",
+    "week_with",
     "deadline_me_button",
     "deadline_both_button",
     "deadline_no_button",

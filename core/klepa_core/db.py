@@ -647,6 +647,35 @@ SCHEMA_V19 = (
 )
 
 
+# Stage 4b part 3: what's on this week. A person's choice of the Monday summary (the owner, 2026-12-06: switched by a
+# message to Klepa), and each summary, written by a background turn of the person's reader or sent as Core's template.
+# attempts, uncounted and not_before are there for the Reader, which ends every background turn the same way.
+SCHEMA_V20 = (
+    """CREATE TABLE week_pref (
+        person_id TEXT PRIMARY KEY REFERENCES member(person_id),
+        mode TEXT NOT NULL CHECK (mode IN ('on', 'off', 'skip_empty')))""",
+    """CREATE TABLE week_summary (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        week_start TEXT NOT NULL,
+        items TEXT NOT NULL,
+        template TEXT NOT NULL,
+        text TEXT,
+        state TEXT NOT NULL
+            CHECK (state IN ('queued', 'running', 'written', 'failed', 'cancelled', 'sent', 'dropped')),
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        sent_at REAL,
+        error TEXT,
+        UNIQUE (person_id, week_start))""",
+)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -768,6 +797,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (19)")
         current = 19
+    if current < 20:
+        with transaction(conn):
+            for statement in SCHEMA_V20:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (20)")
+        current = 20
     return current
 
 
