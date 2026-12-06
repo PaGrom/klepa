@@ -789,6 +789,40 @@ sequenceDiagram
 - **HOLD.** Three minutes without a heartbeat, or the owner's Pause. The host gets no new messages, its sends are held, turns are blocked, and people get a fixed reply at most once per ten minutes per chat. Core keeps receiving files. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. For people it looks like HOLD.
 
+**Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
+- the gateway has been STOPPED for two minutes, for any reason but a token the model refuses: that needs the owner's
+  `host login`;
+- the gateway has been in HOLD for five minutes because its adapter fell silent, which is how a vanished plugin
+  shows.
+
+How it works:
+- **The restart.** Core stops the gateway and starts it again. The start writes Core's files for the gateway again,
+  the plugin among them. The gateway then passes the whole start gate (reason `repair`), with the longer probe
+  budget of a gateway that replaces a dead one.
+- **Limits.** At most three attempts within six hours. After that Core sends the owner `repair_gave_up` with the
+  reason and the count, and stops trying until he presses Resume. Resume gives repair its attempts back. The
+  mechanic of stage 7 (step 2) will sit between these two steps.
+- **When it works,** the owner gets `repair_done` with the reason the gateway had failed.
+- **Not repaired:**
+  - a gateway somebody else runs (`external`);
+  - a paused gateway;
+  - a login.
+
+```mermaid
+stateDiagram-v2
+    [*] --> STARTING
+    STARTING --> RUNNING: start gate passed
+    STARTING --> STOPPED: gate failed
+    RUNNING --> HOLD: adapter silent 3 min, or Pause
+    HOLD --> RUNNING: same boot beats again
+    RUNNING --> STOPPED: heartbeat stops matching
+    RUNNING --> STARTING: gateway exited, or a new process
+    STOPPED --> STARTING: repair after 2 min (not model_auth), at most 3 in 6 h
+    HOLD --> STARTING: repair after 5 min of silence
+    STOPPED --> Owner: attempts spent, repair_gave_up
+    Owner --> STARTING: Resume
+```
+
 The service bot's line names the state. Resume passes the start gate again.
 
 ## Core's tools
@@ -1390,7 +1424,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |
