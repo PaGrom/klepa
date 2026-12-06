@@ -295,3 +295,17 @@ def test_the_own_bot_api_settings_are_checked(make_config, line, error):
 def test_the_own_bot_api_is_off_by_default(make_config):
     cfg = make_config()
     assert (cfg.bot_api, cfg.bot_api_port) == ("cloud", 8081)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda t: t.replace('name = "Member"', 'name = "_test"'),
+        lambda t: t.replace('name = "Member"', 'name = "_TEST"'),
+        lambda t: t + '\n[spaces]\nshared_folder = "_test"\n',
+    ],
+)
+def test_no_folder_may_be_the_test_spaces(make_config, mutation):
+    """#163 minor: the daily full path's space has the folder `_test`; a person's or the shared folder may not."""
+    with pytest.raises(ConfigError, match="_test"):
+        make_config(text=mutation(BASE_CONFIG))

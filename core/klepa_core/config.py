@@ -213,7 +213,19 @@ def _members(items: object) -> tuple[Member, ...]:
         raise ConfigError("members must have unique telegram_id and person_id")
     if sum(m.role == "owner" for m in members) != 1:
         raise ConfigError("exactly one member must have role 'owner'")
+    for i, m in enumerate(members):
+        if _is_test_folder(m.name):
+            raise ConfigError(f"members[{i}].name would make the folder {TEST_FOLDER}, the self-check's own")
     return tuple(members)
+
+
+TEST_FOLDER = "_test"  # the daily full path's space (stage 4c); no person's or shared folder may take it
+
+
+def _is_test_folder(name: str) -> bool:
+    from .names import sanitize_original_name
+
+    return sanitize_original_name(name).casefold() == TEST_FOLDER
 
 
 def _safe_api_root(url: str) -> bool:
@@ -409,6 +421,9 @@ def load_config(path: Path) -> Config:
     bot_api_port = telegram.get("bot_api_port", 8081)
     if not isinstance(bot_api_port, int) or isinstance(bot_api_port, bool) or not 1024 <= bot_api_port <= 65535:
         raise ConfigError("telegram.bot_api_port must be a port number from 1024 to 65535")
+    shared_folder = str(spaces.get("shared_folder", locale.shared_folder))
+    if _is_test_folder(shared_folder):
+        raise ConfigError(f"spaces.shared_folder must not be {TEST_FOLDER}, the self-check's own")
     return Config(
         bot_api=bot_api,
         bot_api_port=bot_api_port,
@@ -421,7 +436,7 @@ def load_config(path: Path) -> Config:
         timezone=timezone,
         locale=locale,
         default_space=default_space,
-        shared_folder=str(spaces.get("shared_folder", locale.shared_folder)),
+        shared_folder=shared_folder,
         members=_members(raw.get("members")),
         max_file_bytes=int(intake.get("max_file_bytes", 20 * 1024 * 1024)),
         batch_window_seconds=float(intake.get("batch_window_seconds", 2.0)),

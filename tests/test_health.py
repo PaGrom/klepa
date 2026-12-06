@@ -77,7 +77,8 @@ def utc(day: int, hour: int) -> str:
 
 @pytest.fixture
 def health_check(make_config, tmp_path):
-    cfg = make_config(text=BASE_CONFIG.replace('snapshot_at = "off"', 'snapshot_at = "03:30"'))
+    text = BASE_CONFIG.replace('snapshot_at = "off"', 'snapshot_at = "03:30"')
+    cfg = make_config(text=text.replace('full_path_at = "off"', 'full_path_at = "03:50"'))
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
     db.seed(conn, cfg)
@@ -355,3 +356,45 @@ def test_the_line_shows_the_daily_full_path(health_check):
     text, ok = checker.line(Probe(True))
     assert not ok
     assert "full path: failed at search" in text
+
+
+def test_a_full_path_that_waited_three_nights_in_a_row_needs_attention(health_check):
+    """#163 minor: one or two busy nights are fine; three in a row mean the readers never get to it."""
+    from klepa_core.selfcheck import record_result
+
+    checker, conn, _, now = health_check
+    record_result(conn, now[0] - 3600, "waited", None, 1800.0, waited_runs=2)
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "full path: waited for the queue ·" in text + " ·"
+    record_result(conn, now[0] - 3600, "waited", None, 1800.0, waited_runs=3)
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "full path: waited for the queue 3 nights in a row" in text
+
+
+def test_a_full_path_result_older_than_two_days_needs_attention(health_check):
+    """#163 minor: a last `ok` from days ago means the check stopped running; it must not look fine."""
+    from klepa_core.selfcheck import record_result
+
+    checker, conn, _, now = health_check
+    record_result(conn, now[0] - 47 * 3600, "ok", None, 4.2)
+    assert checker.line(Probe(True))[1]
+    record_result(conn, now[0] - 49 * 3600, "ok", None, 4.2)
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "full path: not run since 2026-10-03 08:00" in text
+
+
+def test_a_full_path_turned_off_is_shown_as_off(health_check):
+    """#163 minor: with `full_path_at = "off"` an old result is neither shown as current nor an alarm."""
+    import dataclasses
+
+    from klepa_core.selfcheck import record_result
+
+    checker, conn, _, now = health_check
+    record_result(conn, now[0] - 49 * 3600, "ok", None, 4.2)
+    checker.cfg = dataclasses.replace(checker.cfg, full_path_at=None)
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "full path: off" in text

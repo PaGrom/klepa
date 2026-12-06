@@ -28,6 +28,8 @@ from .search import find
 SPACE = "test"
 FOLDER = "_test"  # under the incoming folder
 RUN_AT = time_of_day(3, 50)  # local: after the snapshot (03:30), before the session forget (04:15)
+WAITED_RUNS_ATTENTION = 3  # a queue busy this many nights in a row: the readers never get to it
+STALE_SECONDS = 48 * 3600.0  # a last result older than this: the check stopped running
 TIMEOUT_SECONDS = 1800.0  # a reading still queued after this: the queue was busy, the check waited
 READ_SECONDS = 300.0  # once claimed, the reading's own time (pdftotext's step limit is 120 s): the final review's I2
 # A page under the reader's MIN_PAGE_LETTERS would be taken for a scan: the text is long enough to be a text page
@@ -79,8 +81,13 @@ def _wrap(text: str, width: int) -> list[str]:
     return lines
 
 
-def record_result(conn: sqlite3.Connection, at: float, result: str, step: str | None, seconds: float) -> None:
-    value = json.dumps({"at": at, "result": result, "step": step, "seconds": round(seconds, 1)})
+def record_result(
+    conn: sqlite3.Connection, at: float, result: str, step: str | None, seconds: float, *, waited_runs: int = 0
+) -> None:
+    """`waited_runs`: the waits in a row up to this run, 0 when it got through or failed."""
+    value = json.dumps(
+        {"at": at, "result": result, "step": step, "seconds": round(seconds, 1), "waited_runs": waited_runs}
+    )
     conn.execute(
         "INSERT INTO host_setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (RESULT_KEY, value),
@@ -152,7 +159,9 @@ class FullPath:
             result, step = "failed", "delete"
         if result != "failed":
             step = None
-        record_result(self.conn, self.clock(), result, step, self.clock() - started)
+        previous = last_result(self.conn) or {}
+        waited_runs = int(previous.get("waited_runs", 0)) + 1 if result == "waited" else 0
+        record_result(self.conn, self.clock(), result, step, self.clock() - started, waited_runs=waited_runs)
         self.events.log("full_path", {"result": result, "step": step})
         if result == "failed" and self.alerts is not None:
             word = step if self.locale is None else self.locale.service_text(f"full_path_step_{step}")
