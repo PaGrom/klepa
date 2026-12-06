@@ -297,3 +297,107 @@ def test_the_nightly_forget_runs_only_with_cores_own_gateway(core_db, monkeypatc
     keys = [key for _, key in jobs["forget_sessions"].run.__self__.members.values()]
     assert keys == [f"agent:main:telegram:direct:{peers.host_id(m.telegram_id)}" for m in cfg.members]
     assert "forget_sessions" not in {job.name for job in _daily_jobs(cfg, backups, None, None, conn)}
+
+
+# ---- after a restore (stage 4c part 4B follow-up) -------------------------------------------------------------------
+def after_restore(conn, forgets, clock, *, ready=lambda: True):
+    from klepa_core.events import EventLog
+    from klepa_core.host.sessions import RestoreForget
+
+    members = {"owner": (1001, "session-owner"), "member": (1002, "session-member")}
+    return RestoreForget(conn, members, forgets, EventLog(conn), ready=ready, clock=clock, retry=0.01)
+
+
+def mark(conn):
+    from klepa_core.host.sessions import RESTORE_MARK
+
+    conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (RESTORE_MARK,))
+
+
+def test_after_a_restore_every_session_is_forgotten_once_the_gateway_runs(core_db):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    mark(conn)
+    clock, forgets, ready = Clock(AFTERNOON), Forgets(), [False]
+    forget = after_restore(conn, forgets, clock, ready=lambda: ready[0])
+    assert forget.pending()
+
+    async def scene():
+        stop = asyncio.Event()
+        task = asyncio.create_task(forget.run(stop))
+        await asyncio.sleep(0.05)
+        assert forgets.keys == []  # the gateway is not up yet
+        ready[0] = True
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(scene())
+    assert forgets.keys == ["session-owner", "session-member"]  # in the daytime too: nobody is talking yet
+    assert not forget.pending()
+    assert forgotten(conn, "owner") == clock()
+    assert conn.execute("SELECT 1 FROM event_log WHERE kind = 'restore_sessions_forgotten'").fetchone()
+
+
+def test_a_failed_forget_after_a_restore_is_tried_again(core_db):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    mark(conn)
+    forgets = Forgets(ok=False)
+    forget = after_restore(conn, forgets, Clock(AFTERNOON))
+
+    async def scene():
+        stop = asyncio.Event()
+        task = asyncio.create_task(forget.run(stop))
+        while len(forgets.keys) < 4:
+            await asyncio.sleep(0.01)
+        assert forget.pending()
+        forgets.ok = True
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(scene())
+    assert not forget.pending()
+    assert conn.execute("SELECT 1 FROM event_log WHERE kind = 'session_forget_failed'").fetchone()
+
+
+def test_without_a_restore_nothing_is_forgotten(core_db):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    forgets = Forgets()
+    forget = after_restore(conn, forgets, Clock(AFTERNOON))
+    asyncio.run(asyncio.wait_for(forget.run(asyncio.Event()), 2))
+    assert forgets.keys == []
+
+
+def test_the_restore_forget_runs_only_with_cores_own_gateway(core_db, monkeypatch):
+    """With Core's own gateway, Core forgets the members' sessions after a restore and holds the queue meanwhile;
+    with a gateway somebody else runs, Core cannot forget them and holds nothing."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from helpers import host_peers
+    from klepa_core import app
+    from klepa_core.events import EventLog
+
+    monkeypatch.setattr(app, "_forget", lambda cfg: Forgets())
+    cfg, conn, _ = core_db
+    mark(conn)
+    peers = host_peers(cfg, 2**51 + 7)
+    queue = SimpleNamespace(peers=peers, held=lambda: False)
+    host = SimpleNamespace(queue=queue, supervisor=SimpleNamespace(may_release=bool))
+    own = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd"))
+    forget = app._restore_forget(own, host, conn, EventLog(conn))
+    keys = [key for _, key in forget.members.values()]
+    assert keys == [f"agent:main:telegram:direct:{peers.host_id(m.telegram_id)}" for m in cfg.members]
+    assert queue.held() is True
+    other = dataclasses.replace(cfg, host=SimpleNamespace(gateway="external"))
+    queue.held = lambda: False
+    assert app._restore_forget(other, host, conn, EventLog(conn)) is None
+    assert queue.held() is False

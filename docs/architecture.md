@@ -295,7 +295,12 @@ stopped (`service uninstall`).
    The press ends the hold. Core starts again into its usual run and serves what was journalled meanwhile.
    Without a bound service bot, the owner stops Core and runs `restore --config … --done` instead.
 
-A person's gateway session is not reset by the restore yet. The weekly night forget clears it.
+**Sessions after a restore.** The gateway's sessions still hold the turns that came after the snapshot, facts
+hidden since among them. The restore marks them (`host_setting` `restore_forget_sessions`, and every reader peer's
+`needs_reset`). With Core's own gateway, once it runs, Core forgets every member's session: delete with the
+transcript, archive removed, reset, as the weekly forget does. Until all are forgotten the queue serves only the
+start gate's probes, so no person's message reaches an old session. A forget that fails is tried again every
+30 seconds. A gateway somebody else runs keeps its sessions: Core cannot reach them.
 
 ```mermaid
 flowchart TD
@@ -316,8 +321,9 @@ flowchart TD
     K --> L[service install: Core starts in HOLD of restore]
     L --> M[members get the fixed answer once an hour; updates journalled]
     L --> N[owner: report with button]
-    N -- Leave the restore --> O[Core restarts and serves the journalled updates]
-    L -. no service bot: uninstall, restore --done, install .-> O
+    N -- Leave the restore --> P[Core restarts; people's gateway sessions forgotten first]
+    P --> O[Core serves the journalled updates]
+    L -. no service bot: uninstall, restore --done, install .-> P
 ```
 
 ## Processing
@@ -1536,7 +1542,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, the signed privacy journal and restore from a snapshot (**done**; resetting gateway sessions after a restore is still to do) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |
