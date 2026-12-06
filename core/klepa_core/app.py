@@ -217,10 +217,21 @@ class Backups:
     async def copy(self) -> None:
         try:
             copied = await self.documents.call(self.snapshots.copy_pending, timeout=SNAPSHOT_FOLDER_TIMEOUT_SECONDS)
-            if self.privacy is not None:
-                copied += await self.documents.call(self.privacy)
-        except (SnapshotError, PrivacyJournalError) as exc:
+        except SnapshotError as exc:
             self.alerts.raise_("snapshot_failed", error=type(exc).__name__)
+        except OSError as exc:
+            self.alerts.documents_failed(type(exc).__name__, exc.errno)
+        else:
+            if copied:
+                self.alerts.documents_ok()
+        if self.privacy is not None:  # the final review's I1: on its own, so a failing snapshot copy never stops it
+            await self._mirror(self.privacy)
+
+    async def _mirror(self, mirror: Callable[[], int]) -> None:
+        try:
+            copied = await self.documents.call(mirror)
+        except PrivacyJournalError as exc:  # the final review's I2: named as the privacy journal's own trouble
+            self.alerts.raise_("privacy_mirror_failed", error=type(exc).__name__)
         except OSError as exc:
             self.alerts.documents_failed(type(exc).__name__, exc.errno)
         else:

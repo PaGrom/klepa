@@ -215,3 +215,26 @@ def test_the_manifest_carries_the_head(setup):
     manifest = verify_snapshot(snapshotter.root / info.name, KEY)
     assert manifest["privacy_journal_head"] == journal.head()
     assert manifest["privacy_journal_head"]["seq"] == 1
+
+
+def test_a_hide_during_the_snapshot_is_not_claimed_by_its_manifest(setup, monkeypatch):
+    """The final review's C1: the head comes from the snapshot's own copy. A hide committed while the copy is being
+    checked is not in the copy, so the manifest must not claim it, or a restore would skip it."""
+    from klepa_core import snapshot as module
+    from klepa_core.db import transaction
+    from klepa_core.privacy import ZERO, PrivacyJournal
+
+    _, conn, snapshotter, _ = setup
+    journal = PrivacyJournal(conn, KEY)
+    drop = module._drop_host_text
+
+    def hide_meanwhile(path):
+        drop(path)
+        with transaction(conn):
+            journal.record("hide", "fact:a", "shared", "owner")
+
+    monkeypatch.setattr(module, "_drop_host_text", hide_meanwhile)
+    info = snapshotter.take()
+    manifest = verify_snapshot(snapshotter.root / info.name, KEY)
+    assert journal.head()["seq"] == 1
+    assert manifest["privacy_journal_head"] == {"seq": 0, "hash": ZERO}

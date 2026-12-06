@@ -228,7 +228,7 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - **Where it lives:**
   - the table `privacy_journal`, whose rows are only ever inserted;
   - a mirror in the documents folder, `_klepa/privacy/<seq>.json`, one file per entry. Each copy pass of the snapshots
-    writes the missing files, and a file already there with other bytes raises the snapshot alert.
+    writes the missing files, and a file already there with other bytes raises its own alert (`privacy_mirror_failed`). The mirror runs on its own, so a snapshot copy that keeps failing never stops it. The manifest's head is read from the snapshot's own copy, never from the live database.
 
   The mirror outlives `core.db`, so a restore from an older snapshot can apply what was hidden after it.
 - **The head** (`seq` and `hash`) goes into every snapshot manifest and the daily line (`privacy: #12 3fa1b2c4`). At
@@ -432,6 +432,7 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status line name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
 - Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
 - the daily snapshot failed (one that failed with an error Core caught is taken again from the copier's loop, every five minutes, three times in all);
+- the privacy journal cannot be mirrored into the documents folder, because another file is there under an entry's name (`privacy_mirror_failed`; mirroring goes on independently of snapshot copies);
 - Core restarted after an unexpected stop (Core says this itself once it is up again; the cases it cannot report go
   to the watchdog, below);
 - an album became private after part of it was copied;

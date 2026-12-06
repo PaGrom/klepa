@@ -118,6 +118,7 @@ alert_documents_timeout = "⚠️ Fascikla dokumenata ne odgovara ({error}). Mo�
 alert_permission_denied = "⚠️ macOS ne pušta jezgro u fasciklu dokumenata ({error}). Dozvoli {interpreter} u „Podešavanja sistema → Privatnost i bezbednost → Pun pristup disku“ ili potvrdi zahtev macOS-a. Zatim ponovo pokreni jezgro."
 alert_channel_dead = "⚠️ Telegram ne daje ažuriranja porodičnog bota ({error}). Telegram čuva poruke 24 sata."
 alert_snapshot_failed = "⚠️ Dnevni snimak nije uspeo ({error})."
+alert_privacy_mirror_failed = "⚠️ Dnevnik privatnosti se ne kopira u fasciklu dokumenata: pod njegovim imenom je drugi fajl ({error}). Pogledaj _klepa/privacy."
 alert_restarted = "⚠️ Jezgro se ponovo pokrenulo posle neočekivanog zaustavljanja."
 alert_silence = "⚠️ Klepa duže od 10 minuta ne odgovara na poruke: {count}. Proveri šta je sa hostom."
 alert_repair_done = "🔧 Popravka: gateway se zaustavio ({reason}), ponovo sam ga pokrenula — opet radi."

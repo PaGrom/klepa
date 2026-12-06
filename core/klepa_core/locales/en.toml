@@ -117,6 +117,7 @@ alert_documents_timeout = "⚠️ The documents folder does not answer ({error})
 alert_permission_denied = "⚠️ macOS denies Core access to the documents folder ({error}). Allow {interpreter} in System Settings → Privacy & Security → Full Disk Access, or accept the macOS prompt. Then restart Core."
 alert_channel_dead = "⚠️ Telegram refuses the family bot's polling ({error}). Telegram keeps messages for 24 hours."
 alert_snapshot_failed = "⚠️ The daily snapshot failed ({error})."
+alert_privacy_mirror_failed = "⚠️ The privacy journal cannot be copied into the documents folder: another file is there under its name ({error}). Look into _klepa/privacy."
 alert_restarted = "⚠️ Core restarted after an unexpected stop."
 alert_silence = "⚠️ Klepa has not answered messages for more than 10 minutes: {count}. Check the host."
 alert_repair_done = "🔧 Repair: the gateway had stopped ({reason}); I restarted it and it works again."
