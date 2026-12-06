@@ -237,6 +237,38 @@ def test_generations_are_not_reused_after_restore(scene):
     assert scene.snapshots.take().generation == 8
 
 
+def test_a_generation_on_disk_is_never_handed_out_again(scene):
+    """A snapshot folder newer than both the typed number and the restored one (the owner typed an older line) keeps
+    its number: the next snapshot goes above it."""
+    folder = snapshot(scene)
+    (scene.snapshots.root / "2027-01-15-g000009").mkdir()
+    restore(scene, folder, typed=Typed(1, 0, "00000000"))
+    assert scene.snapshots.take().generation == 10
+
+
+def test_an_epoch_goes_on_from_the_replaced_db(scene):
+    """A restore after an earlier one: the snapshot never saw the first restore, its epoch comes from the db it
+    replaces."""
+    folder = snapshot(scene)
+    scene.conn.execute(
+        "INSERT INTO restore(epoch, at, generation, typed_generation, typed_seq, rollback, state, report) "
+        "VALUES (1, 't', 1, 1, 0, 0, 'done', '{}')"
+    )
+    conn, report = restore(scene, folder)
+    assert report.epoch == 2
+    assert conn.execute("SELECT epoch FROM restore").fetchone()[0] == 2
+
+
+def test_the_report_names_the_members_of_the_config(scene):
+    """A member the snapshot knew but the config no longer has is not in the report's list to confirm."""
+    scene.conn.execute(
+        "INSERT INTO member(person_id, telegram_id, name, role) VALUES ('ghost', 777, 'Ghost', 'member')"
+    )
+    _, report = restore(scene, snapshot(scene))
+    assert "Ghost" not in [item["name"] for item in report.members]
+    assert report.members
+
+
 def test_a_hide_after_the_snapshot_stays_hidden(scene):
     kept, shown = fact(scene, "ev1", "07.11.2026"), fact(scene, "ev2", "08.11.2026")
     scene.knowledge.forget(["shared"], "owner", f"fact:{shown}")
@@ -468,6 +500,7 @@ def test_the_command_refuses_while_core_runs(scene):
     try:
         ask, said = dialogue([])
         assert run_cli(scene.cfg, KEY, folder, ask=ask, say=said.append, agent_loaded=lambda: False) == 2
+        assert any("still stopping" in line for line in said)  # launchd has let go, the process not yet
     finally:
         os.close(lock)
 
