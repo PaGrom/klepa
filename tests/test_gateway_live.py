@@ -1173,6 +1173,37 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing
 
 
+async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model):
+    """Stage 5: the owner asks Klepa to remember how to handle bills; the model proposes it with Core's signed tool,
+    and the card with its buttons comes under the answer, since the owner approves the shared space's workflows."""
+    asked = "remember how to do bills: name them Bills with the date and forward them to the member"
+
+    def script(request):
+        if "remember how" in request.human and not request.tool_results:
+            steps = [{"kind": "label", "text": "Bills {date}"}, {"kind": "send", "to": "member"}]
+            return fakemodel.Call(
+                "klepa__workflows",
+                {"action": "propose", "name": "bills", "trigger": "document", "describe": "a utility bill",
+                 "steps": steps},
+            )  # fmt: skip
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with live_stand(*stand_args, model=fake_model) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        live.telegram.add_text(OWNER, asked)
+
+        def card():
+            return next(
+                (item["params"] for item in live.telegram.sent if "bills" in item["params"].get("text", "")), None
+            )
+
+        await wait_until(lambda: card() is not None, timeout=90)
+        params = card()
+        assert params["text"].startswith("OK")  # one message: the model's answer, then Core's card
+        assert "Turn on" in json.dumps(params.get("reply_markup"))
+
+
 async def test_a_digest_turn_offers_through_the_real_gateway(stand_args, fake_model, tmp_path):
     """Stage 4b part 2: once the archive's facts are extracted, the space's reader peer looks over its deadlines through
     the real gateway with the digest's instruction and its one tool, and Core sends the offer with its buttons."""

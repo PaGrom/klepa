@@ -83,6 +83,24 @@ def test_other_private_keywords(code, caption, private):
 
 
 @pytest.mark.parametrize("code", ["ru", "uk", "sr"])
+def test_workflow_texts_render_in_the_familys_language(code):
+    """Stage 5: every text of workflows is the language's own, with its fields filled."""
+    from klepa_core.locale import TEXT_FIELDS, TEXT_KEYS
+
+    loc, en = load_locale(code), load_locale("en")
+    keys = [key for key in TEXT_KEYS if key.startswith("workflow_")]
+    assert len(keys) == 41
+    for key in keys:
+        values = dict.fromkeys(TEXT_FIELDS.get(key, ()), "7")
+        text = loc.text(key).format(**values)
+        assert text.strip()
+        if key != "workflow_done":  # "⚙️ {name}: {steps}." is the same in every language
+            assert text != en.text(key).format(**values), key
+    card = loc.text("workflow_card").format(name="ЖКХ", version=2, when="7", steps="7")
+    assert {"ru": "Включить?", "uk": "Увімкнути?", "sr": "Uključiti?"}[code] in card
+
+
+@pytest.mark.parametrize("code", ["ru", "uk", "sr"])
 def test_service_texts_render(code):
     loc = load_locale(code)
     line = loc.service_text(
