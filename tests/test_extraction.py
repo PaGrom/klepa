@@ -117,3 +117,12 @@ def test_imported_originals_and_notes_are_extracted(conn):
     conn.execute("UPDATE evidence SET channel = 'core', tags = '[]' WHERE id = 'ev-pdf'")
     extraction.backfill(conn, lambda: NOW)
     assert sorted(row[0] for row in queued(conn)) == ["ev-note", "ev-vault"]
+
+
+def test_a_record_a_restore_set_aside_is_not_extracted(conn):
+    """Stage 4c part 4B (builder ruling 1): a fact hidden after the snapshot was read from a record the snapshot never
+    had; the recreated record is read, but its facts are not remembered again."""
+    read_record(conn, "ev1", 10, "policy 4512")
+    conn.execute("INSERT INTO no_extract(evidence_id) VALUES ('ev1')")
+    assert extraction.backfill(conn, lambda: NOW) == 0
+    assert queued(conn) == []

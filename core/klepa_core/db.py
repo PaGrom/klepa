@@ -694,6 +694,24 @@ SCHEMA_V21 = (
 )
 
 
+# Stage 4c part 4B: restore from a snapshot (restore.py). One row per restore, its epoch; and the records a restore
+# recreated whose facts are not extracted again (a fact of theirs was hidden after the snapshot).
+SCHEMA_V22 = (
+    """CREATE TABLE restore (
+        epoch INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        typed_generation INTEGER NOT NULL,
+        typed_seq INTEGER NOT NULL,
+        rollback INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('hold', 'done')),
+        report TEXT NOT NULL,
+        reported_at TEXT,
+        sessions_reset INTEGER NOT NULL DEFAULT 0)""",
+    "CREATE TABLE no_extract (evidence_id TEXT PRIMARY KEY)",
+)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -827,6 +845,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (21)")
         current = 21
+    if current < 22:
+        with transaction(conn):
+            for statement in SCHEMA_V22:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (22)")
+        current = 22
     return current
 
 

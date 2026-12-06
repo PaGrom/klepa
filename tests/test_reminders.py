@@ -288,3 +288,21 @@ def test_every_is_refused_where_it_means_nothing(kind):
     spec = {"kind": kind, "every": 2, "day": 15, "month": 5}
     with pytest.raises(ValueError, match="every"):
         Rule.parse(spec)
+
+
+def test_skip_through_advances_without_sending(setup):
+    """Stage 4c part 4B: after a restore, what fell due between the snapshot and now is passed over, never sent: it
+    may have gone out before the restore."""
+    from klepa_core.reminders import skip_through
+
+    reminders, conn, clock, _ = setup
+    make(reminders, rule=Rule("daily"), until_done=False)
+    make(reminders, "later today", when=time(18), until_done=False)
+    at(clock, 2027, 1, 15, 13, 0)
+    assert skip_through(conn, ZONE, clock.now, EventLog(conn)) == 1  # only the one due by now
+    assert reminders.fire_due() == 0
+    assert sent(conn) == []
+    next_due = conn.execute("SELECT next_due FROM reminder WHERE text = 'pay the bill'").fetchone()[0]
+    assert next_due == datetime(2027, 1, 16, 10, tzinfo=ZONE).timestamp()
+    at(clock, 2027, 1, 15, 18, 0, 1)
+    assert reminders.fire_due() == 1  # one not due at the restore comes as usual

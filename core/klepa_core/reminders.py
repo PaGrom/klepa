@@ -808,3 +808,24 @@ class Reminders:
 
     def _local(self, stamp: float) -> datetime:
         return datetime.fromtimestamp(stamp, UTC).astimezone(self.zone)
+
+
+def skip_through(conn: sqlite3.Connection, zone: ZoneInfo, now: float, events: EventLog) -> int:
+    """After a restore (stage 4c part 4B): every active reminder due by `now` moves on to its next occurrence without
+    being sent, since it may have gone out before the restore. How many were passed over."""
+    moment = datetime.fromtimestamp(now, UTC).astimezone(zone)
+    rows = conn.execute(
+        "SELECT * FROM reminder WHERE state = 'active' AND next_due IS NOT NULL AND next_due <= ?", (now,)
+    ).fetchall()
+    for row in rows:
+        rule = Rule.from_json(row["rule"])
+        start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+        following = next_occurrence(rule, start, at, zone, moment)
+        stamp = None if following is None else following.timestamp()
+        conn.execute(
+            "UPDATE reminder SET fired_until = ?, next_due = ?, state = CASE WHEN ? IS NULL THEN 'done' ELSE state END "
+            "WHERE id = ?",
+            (now, stamp, stamp, row["id"]),
+        )
+        events.log("reminder_skipped_by_restore", {"reminder": int(row["id"])})
+    return len(rows)
