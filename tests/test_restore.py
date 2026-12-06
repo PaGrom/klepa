@@ -40,7 +40,7 @@ def test_parse_typed_accepts_the_daily_line_forms():
     for line in ("#5 3FA1B2C4", "№5 3fa1b2c4", "br. 5 3fa1b2c4", "5 3fa1b2c4", " 5   3fa1b2c4 "):
         assert parse_typed("12", line) == Typed(12, 5, "3fa1b2c4")
     for generation, line in (("12", "5"), ("12", "x 3fa1b2c4"), ("12", "5 3fa1"), ("0", "5 3fa1b2c4"), ("a", "5 0")):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="number"):
             parse_typed(generation, line)
 
 
