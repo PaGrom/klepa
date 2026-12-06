@@ -724,6 +724,12 @@ SCHEMA_V23 = (
     "ALTER TABLE space_v23 RENAME TO space",
 )
 
+# #161: the privacy journal's entry format; entries from before it keep NULL in both
+SCHEMA_V24 = (
+    "ALTER TABLE privacy_journal ADD COLUMN v INTEGER",
+    "ALTER TABLE privacy_journal ADD COLUMN detail TEXT",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -876,6 +882,12 @@ def migrate(conn: sqlite3.Connection) -> int:
         finally:
             conn.execute("PRAGMA foreign_keys=ON")
         current = 23
+    if current < 24:
+        with transaction(conn):
+            for statement in SCHEMA_V24:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (24)")
+        current = 24
     return current
 
 

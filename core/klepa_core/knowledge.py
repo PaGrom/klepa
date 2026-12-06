@@ -494,6 +494,7 @@ class Knowledge:
 
     def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
         kind, _, ident = item.partition(":")
+        detail: str | None = None
         if kind == "fact":
             row = self._fact_row(spaces, ident)
             if row is None:
@@ -511,6 +512,7 @@ class Knowledge:
             space = str(row["space_id"])
             source = row["source_evidence_id"] if row["source_kind"] == "record" else None
         elif kind == "habit" and ident.isdigit():
+            found = self.conn.execute("SELECT kind FROM habit WHERE id = ?", (int(ident),)).fetchone()
             changed = self.conn.execute(
                 "UPDATE habit SET status = ? WHERE id = ? AND person_id = ? AND superseded_by IS NULL",
                 ("hidden" if hidden else "active", int(ident), person),
@@ -518,10 +520,11 @@ class Knowledge:
             if changed != 1:
                 raise Refused("no such habit of this person")
             space, source = f"personal:{person}", None
+            detail = str(found["kind"])  # a newer version of the habit keeps its kind (#161)
         else:
             raise Refused("name a fact or a habit by its id")
         if self.journal is not None:  # the signed privacy journal (stage 4c part 4A): a restore re-applies it
-            self.journal.record("hide" if hidden else "unhide", item, space, person, source)
+            self.journal.record("hide" if hidden else "unhide", item, space, person, source, detail=detail)
         self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
 
     # ---- habits -----------------------------------------------------------------------------------------------------

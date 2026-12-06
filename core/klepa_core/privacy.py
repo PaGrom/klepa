@@ -27,19 +27,30 @@ ZERO = "0" * 64
 MIRROR_SUBDIR = Path("_klepa/privacy")
 ACTIONS = ("hide", "unhide")
 _ENTRY = ("seq", "at", "action", "item", "space_id", "person_id", "source", "prev")
+# The entry's format (#161): `v` names it, and `detail` says what the item alone does not (a habit's kind, which a
+# newer version of the habit keeps). Entries from before it have neither and still verify. A format this Klepa does
+# not know never verifies: a newer journal is not applied as if it were understood.
+FORMAT = 1
+_FORMAT_FIELDS = ("v", "detail")
 
 
 class PrivacyJournalError(Exception):
     """The documents folder holds something else under an entry's name."""
 
 
+def _fields(entry: dict[str, Any]) -> tuple[str, ...]:
+    return (*_ENTRY, *_FORMAT_FIELDS) if "v" in entry else _ENTRY
+
+
 def entry_hash(entry: dict[str, Any]) -> str:
-    return hashlib.sha256(canonical_json({key: entry[key] for key in _ENTRY})).hexdigest()
+    return hashlib.sha256(canonical_json({key: entry[key] for key in _fields(entry)})).hexdigest()
 
 
 def verify_entry(key: bytes, obj: dict[str, Any], prev: str) -> bool:
     """The entry is whole, follows `prev`, and carries its own hash under a valid signature."""
-    if not isinstance(obj, dict) or set(obj) != {*_ENTRY, "hash", "signature"}:
+    if not isinstance(obj, dict) or set(obj) != {*_fields(obj), "hash", "signature"}:
+        return False
+    if "v" in obj and obj["v"] != FORMAT:
         return False
     if obj["prev"] != prev or obj["hash"] != entry_hash(obj):
         return False
@@ -82,7 +93,8 @@ def read_mirror(documents_dir: Path) -> list[dict[str, Any]]:
 
 
 def _row_entry(row: sqlite3.Row) -> dict[str, Any]:
-    return {key: row[key] for key in (*_ENTRY, "hash", "signature")}
+    fields = _ENTRY if row["v"] is None else (*_ENTRY, *_FORMAT_FIELDS)
+    return {key: row[key] for key in (*fields, "hash", "signature")}
 
 
 class PrivacyJournal:
@@ -91,7 +103,16 @@ class PrivacyJournal:
         self.key = key
         self.clock = clock
 
-    def record(self, action: str, item: str, space_id: str, person_id: str, source: str | None = None) -> int:
+    def record(
+        self,
+        action: str,
+        item: str,
+        space_id: str,
+        person_id: str,
+        source: str | None = None,
+        *,
+        detail: str | None = None,
+    ) -> int:
         """Append an entry; called inside the caller's transaction, so it stands or falls with the change."""
         if action not in ACTIONS:
             raise ValueError(f"unknown privacy action {action!r}")
@@ -106,13 +127,28 @@ class PrivacyJournal:
             "person_id": person_id,
             "source": source,
             "prev": prev,
+            "v": FORMAT,
+            "detail": detail,
         }
         entry["hash"] = entry_hash(entry)
         signature = sign(self.key, entry)
         self.conn.execute(
-            "INSERT INTO privacy_journal(seq, at, action, item, space_id, person_id, source, prev, hash, signature) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (seq, entry["at"], action, item, space_id, person_id, source, prev, entry["hash"], signature),
+            "INSERT INTO privacy_journal(seq, at, action, item, space_id, person_id, source, prev, v, detail, hash, "
+            "signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                seq,
+                entry["at"],
+                action,
+                item,
+                space_id,
+                person_id,
+                source,
+                prev,
+                FORMAT,
+                detail,
+                entry["hash"],
+                signature,
+            ),
         )
         return seq
 
