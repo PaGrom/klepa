@@ -1025,7 +1025,7 @@ def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not re.search(r"\w", wanted) or whole is None:  # whole words of the message, not a fragment of one
         raise ToolRefused("a label is the person's own words: ask them how to name it, and use their answer")
     with transaction(box.conn):
-        box.conn.execute("UPDATE evidence SET label = ? WHERE id = ?", (label, row["id"]))
+        box.conn.execute("UPDATE evidence SET label = ?, label_by = 'person' WHERE id = ?", (label, row["id"]))
         reindex(box.conn, str(row["id"]))
     EventLog(box.conn).log("record_labelled", {"evidence_id": str(row["id"])})
     return {"status": "labelled", "label": clean(label)}
