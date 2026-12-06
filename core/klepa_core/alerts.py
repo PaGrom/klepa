@@ -29,6 +29,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "snapshot_failed": 12 * 3600,
     "privacy_mirror_failed": 12 * 3600,
     "full_path_failed": 12 * 3600,
+    "member_blocked": 24 * 3600,
     "restarted": 600,
     "album_private_after_copy": 0,
     "host_failed": 3600,

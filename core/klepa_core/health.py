@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .blocked import blocked_people
 from .config import Config
 from .documents import DocumentsFolder, DocumentsTimeout
 from .durable import write_exclusive
@@ -235,7 +236,9 @@ class Health:
         sleep = loc.service_text({True: "sleep_off", False: "sleep_on", None: "sleep_unknown"}[asleep])
         checks_ok = inbox == 0 and stuck == 0 and (free is None or free >= DISK_LOW_BYTES) and asleep is not False
         full_path, full_path_ok = self._full_path()
-        checks_ok = checks_ok and full_path_ok
+        names = {m.person_id: m.name for m in self.cfg.members}
+        blocked = [names.get(person, person) for person in blocked_people(self.conn)]
+        checks_ok = checks_ok and full_path_ok and not blocked
         fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok and checks_ok
         documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.label)
         text = loc.service_text(
@@ -255,6 +258,7 @@ class Health:
             privacy=loc.service_text("privacy_head", seq=privacy["seq"], hash=str(privacy["hash"])[:8]),
             watchdog=watchdog,
             full_path=full_path,
+            blocked=", ".join(blocked) if blocked else loc.service_text("blocked_none"),
         )
         return text, fine
 

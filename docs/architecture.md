@@ -531,7 +531,8 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - the egress proxy does not start;
 - **silence:** a person's message was issued to the host and has had no answer for ten minutes (spec 9.3,
   acceptance 20; `klepa_core/silence.py`). Details below.
-- the daily full path failed, naming the step (below).
+- the daily full path failed, naming the step (below);
+- a member blocked the family bot (Delivery), once a day at most.
 
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
@@ -566,7 +567,8 @@ and sends left unconfirmed in the last 48 hours; inbound updates still unhandled
 readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
 needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
 unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); the privacy journal's head, `seq` and the first 8 hex of its hash, which the owner types at a restore; and when the watchdog last ran ("Needs attention" after 15 minutes
-without a round: then the watchdog itself is not running); and the daily full path's last result (below). It says "Needs attention" when any of these is wrong. A missing line
+without a round: then the watchdog itself is not running); the daily full path's last result (below); and the members
+who blocked the family bot (Delivery). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
@@ -1362,6 +1364,42 @@ flowchart LR
     keep --> done
 ```
 
+**A member who blocked the bot** (fenced delivery closed, 2026-12-06; `klepa_core/blocked.py`). Telegram refuses
+a send to a member's own chat with 403 once she blocked the family bot. The send fails at once with `last_error
+'blocked'`, never retried, and the chat goes into `blocked_chat` (schema 25). The first time, event
+`member_blocked_bot` and alert `member_blocked` to the owner, naming her: what was not delivered is not sent again.
+Later sends to her are still tried, one quick refused call each, so an unblock made in Telegram's settings without a
+message is noticed by the next send that goes through. That send, or any message or press from her in her own chat,
+clears it (`member_unblocked_bot`). The daily line names who blocked the bot. A 403 in any other chat is an ordinary
+failure.
+
+```mermaid
+flowchart LR
+    S[send to a member's own chat] --> R{Telegram}
+    R -- 403 --> B[FAILED 'blocked'<br/>no retry]
+    B --> N{already blocked?}
+    N -- no --> A[blocked_chat row<br/>alert to the owner]
+    N -- yes --> L
+    A --> L[daily line names her:<br/>Needs attention]
+    R -- confirmed --> C[block cleared]
+    M[her message or press] --> C
+```
+
+**Spec 6.3's rules, and what keeps each.** No second sender is planned (the owner, 2026-12-06), so the lease tokens
+and payload generations wait for one; each rule holds today as follows.
+
+| Spec 6.3 rule | Kept by |
+|---|---|
+| 1. A lease token, so two workers never both send | One Core process under `core.lock`, one send loop per bot: there is no second worker. Tokens come with a second sender. |
+| 2. Rights, cancel, recipient checked before sending; an edit sends it back | A reminder moved or cancelled withdraws its rows still PENDING or RETRY_WAIT; recipients are checked when the firing is made. |
+| 3. SENDING written before Telegram is called | The outbox commits SENDING before the call. |
+| 4. Telegram's answer confirms, with the message id | CONFIRMED with `telegram_message_id`. |
+| 5. After a crash, SENDING becomes UNKNOWN; never "not sent" by silence | `recover()` at start and after a send loop's error. |
+| 6. A send that never left waits and retries | RETRY_WAIT with backoff up to 5 minutes, 20 attempts. |
+| 7. UNKNOWN is left only by proof | Never resent by itself; a reminder whose answer never came gets one more, marked as a possible repeat (Reminders). |
+| 8. A generation per start, so old leases can be taken | Not needed: no leases. |
+| 9. Recipients are independent | One outbox row per recipient; a blocked member fails alone. |
+
 **Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop the last sends get ten seconds, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
 
 **Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. Without a host, the batch gets one receipt ("📄 got 5 files"); a message repeated under a new update id is covered by the receipt of its original.
@@ -1393,7 +1431,7 @@ A progress edit still waiting to go is withdrawn once a newer edit of the mark i
 
 **Format.** Messages are plain text, with link previews turned off.
 
-**Later.** Stage 4 brings the fenced delivery state machine with leases and generations, together with reminders.
+**Later.** Lease tokens and payload generations (spec 6.3) come with a second sender, if one ever appears.
 
 ## Locales
 
@@ -1589,7 +1627,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery, the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |

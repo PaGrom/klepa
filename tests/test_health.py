@@ -398,3 +398,17 @@ def test_a_full_path_turned_off_is_shown_as_off(health_check):
     text, ok = checker.line(Probe(True))
     assert ok
     assert "full path: off" in text
+
+
+def test_the_line_names_who_blocked_the_bot(health_check):
+    """Fenced delivery closed (2026-12-06): a member whose reminders no longer reach her needs attention."""
+    from klepa_core.blocked import clear, mark
+
+    checker, conn, _, _ = health_check
+    assert "bot blocked by: nobody" in checker.line(Probe(True))[0]
+    mark(conn, 222222, "member")
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "bot blocked by: Member" in text
+    clear(conn, 222222)
+    assert checker.line(Probe(True))[1]

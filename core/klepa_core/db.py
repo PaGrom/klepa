@@ -730,6 +730,14 @@ SCHEMA_V24 = (
     "ALTER TABLE privacy_journal ADD COLUMN detail TEXT",
 )
 
+# fenced delivery closed (2026-12-06): members who blocked the family bot
+SCHEMA_V25 = (
+    """CREATE TABLE blocked_chat (
+        chat_id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL,
+        since TEXT NOT NULL)""",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -888,6 +896,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (24)")
         current = 24
+    if current < 25:
+        with transaction(conn):
+            for statement in SCHEMA_V25:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (25)")
+        current = 25
     return current
 
 
