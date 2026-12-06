@@ -156,18 +156,24 @@ class Week:
             "AND f.field_value >= ? AND f.field_value <= ? ORDER BY f.field_value, f.id",
             (f"personal:{person}", _ISO, start.isoformat(), end.isoformat()),
         ).fetchall()
-        return [
-            WeekItem(
-                f"d{row['key']}",
-                "deadline",
-                date.fromisoformat(str(row["field_value"])),
-                None,
-                clean(str(row["statement"])),
-                (),
-                _named(row["label"] or row["original_name"]),
+        found = []
+        for row in rows:
+            try:
+                day = date.fromisoformat(str(row["field_value"]))
+            except ValueError:  # a date no calendar has (an OCR slip): no deadline (the final review's I1)
+                continue
+            found.append(
+                WeekItem(
+                    f"d{row['key']}",
+                    "deadline",
+                    day,
+                    None,
+                    clean(str(row["statement"])),
+                    (),
+                    _named(row["label"] or row["original_name"]),
+                )
             )
-            for row in rows
-        ]
+        return found
 
     def _left(self, person: str, start: date) -> list[WeekItem]:
         """Firings of the week before `start` that wait to be marked done."""
@@ -254,7 +260,11 @@ class Week:
             mode = self.mode(person)
             if mode == "off":
                 continue
-            items = self.items(person, monday, monday + timedelta(days=6), left=True)
+            try:  # one person's broken week leaves the others theirs (the final review's I1)
+                items = self.items(person, monday, monday + timedelta(days=6), left=True)
+            except Exception as exc:
+                self.events.log("week_failed", {"error": type(exc).__name__})
+                continue
             if not items and mode == "skip_empty":
                 continue
             cursor = self.conn.execute(
@@ -345,7 +355,8 @@ class Week:
             )
         else:
             self.conn.execute(
-                "UPDATE week_summary SET state = 'cancelled', error = 'no turns', ended_at = ? WHERE state = 'queued'",
+                "UPDATE week_summary SET state = 'cancelled', error = 'no turns', ended_at = ? "
+                "WHERE state IN ('queued', 'running')",  # a turn a restart cut, with no reader now (the review's I2)
                 (now,),
             )
         if in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone):

@@ -552,3 +552,33 @@ def test_the_week_instruction():
     assert "klepa__write_week" in text
     assert text.isascii()
     assert len(text) <= MAX_CHARS
+
+
+# ---- the final review's fixes ----------------------------------------------------------------------------------------
+def test_a_date_that_does_not_exist_is_skipped(wk):
+    record(wk.conn, "ev-1", "bill.pdf")
+    fact(wk.conn, "bad", "2027-03-32")  # an OCR slip: inside the week as text, no day of the calendar
+    fact(wk.conn, "good", "2027-04-01")
+    assert [item.id for item in wk.items("owner", date(2027, 3, 29), date(2027, 4, 4), left=False)] == ["dgood"]
+
+
+def test_one_persons_broken_week_leaves_the_others_theirs(core_db, monkeypatch):
+    week = make_week(core_db)
+    real = week.items
+
+    def items(person, start, end, *, left):
+        if person == "owner":
+            raise ValueError("broken")
+        return real(person, start, end, left=left)
+
+    monkeypatch.setattr(week, "items", items)
+    assert week.queue_monday("2027-01-11") == 1
+    assert summaries(week.conn) == [("member", "2027-01-11", "queued")]
+
+
+def test_without_turns_a_running_summary_goes_as_the_template(wk):
+    wk.turns = False  # Core came back without a reader while a week turn ran
+    summary = queued(wk)
+    running(wk, summary)
+    assert wk.send_pending() == 1
+    assert summaries(wk.conn)[0][2] == "sent"
