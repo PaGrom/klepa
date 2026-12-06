@@ -95,10 +95,14 @@ def test_service_texts_render(code):
         pending_copies=2,
         failed_copies=1,
         unknown_sends=0,
+        watchdog=loc.service_text("watchdog_seen", minutes=4),
     )
     assert "PermissionError" in line
+    assert "4" in line
     assert "{" not in line
     assert loc.service_text("status_button")
+    for key in ("watchdog_down", "watchdog_hung_restarted", "watchdog_looping", "watchdog_back", "watchdog_never"):
+        assert loc.service_text(key)
 
 
 def _record(conn, record_id, *, name=None, caption=None, pages=()):

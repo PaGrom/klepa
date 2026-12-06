@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import os
 import secrets
 import sqlite3
@@ -22,10 +23,12 @@ from .config import Config
 from .documents import DocumentsFolder, DocumentsTimeout
 from .durable import write_exclusive
 from .journal import InboundJournal
+from .watchdog import STATE_NAME
 
 PROBE_PREFIX = ".klepa-probe-"
 STALE_PROBE_SECONDS = 600.0
 SNAPSHOT_MAX_AGE_SECONDS = 48 * 3600
+WATCHDOG_LATE_SECONDS = 900.0  # three missed rounds of five minutes: the watchdog itself is not running
 UNKNOWN_WINDOW_SECONDS = 48 * 3600  # an unconfirmed send is reported in the daily lines of two days
 
 
@@ -90,6 +93,15 @@ async def check_documents(documents: DocumentsFolder) -> Probe:
         return Probe(False, type(exc).__name__, exc.errno)
 
 
+def watchdog_seen(data_dir: Path, now: float) -> float | None:
+    """Seconds since the watchdog's last round, or None when it has not left a readable state."""
+    try:
+        last = json.loads((data_dir / STATE_NAME).read_text()).get("last_run")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return now - float(last) if isinstance(last, (int, float)) else None
+
+
 class Health:
     def __init__(
         self,
@@ -148,7 +160,13 @@ class Health:
         snapshot, snapshot_ok = self._snapshot(now)
         host = "host_off" if self.host_state is None else self.host_state()
         host_ok = host in ("host_off", "host_running")
-        fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok
+        seen = watchdog_seen(self.cfg.data_dir, now)
+        watchdog_ok = seen is None or seen <= WATCHDOG_LATE_SECONDS
+        if seen is None:
+            watchdog = loc.service_text("watchdog_never")
+        else:
+            watchdog = loc.service_text("watchdog_seen", minutes=max(0, round(seen / 60)))
+        fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok
         documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.label)
         text = loc.service_text(
             "line",
@@ -160,5 +178,6 @@ class Health:
             pending_copies=pending,
             failed_copies=failed,
             unknown_sends=unknown,
+            watchdog=watchdog,
         )
         return text, fine

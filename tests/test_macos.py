@@ -2,11 +2,12 @@ import os
 import plistlib
 import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from klepa_core import __main__ as cli
-from klepa_core import macos
+from klepa_core import macos, watchdog
 from klepa_core.config import ConfigError
 
 
@@ -52,14 +53,42 @@ def test_install_checks_first_then_writes_the_agent_and_bootstraps_it(make_confi
         [str(python), "-I", "-c", "import klepa_core"],
         ["launchctl", "bootout", "gui/501/klepa.core"],
         ["launchctl", "bootstrap", "gui/501", str(plist_path)],
+        ["launchctl", "bootout", "gui/501/klepa.watchdog"],
+        ["launchctl", "bootstrap", "gui/501", str(tmp_path / "agents" / "klepa.watchdog.plist")],
     ]
+
+
+def test_install_writes_the_watchdog_agent(make_config, tmp_path):
+    cfg = make_config()
+    python = tmp_path / "venv" / "bin" / "python"
+    macos.install(cfg, tmp_path / "config.toml", python, agents_dir=tmp_path / "agents", run=FakeRun(), uid=501)
+    plist = plistlib.loads((tmp_path / "agents" / "klepa.watchdog.plist").read_bytes())
+    script = Path(watchdog.__file__).resolve()
+    assert plist["Label"] == "klepa.watchdog"
+    assert plist["ProgramArguments"] == [
+        str(python),
+        "-I",
+        str(script),
+        "--brief",
+        str(cfg.data_dir / watchdog.BRIEF_NAME),
+        "--state",
+        str(cfg.data_dir / watchdog.STATE_NAME),
+    ]
+    assert plist["StartInterval"] == 300
+    assert plist["RunAtLoad"] is True
+    assert "KeepAlive" not in plist
+    logs = cfg.data_dir / "logs"
+    assert plist["StandardOutPath"] == str(logs / "watchdog.out.log")
+    assert plist["StandardErrorPath"] == str(logs / "watchdog.err.log")
+    for name in ("watchdog.out.log", "watchdog.err.log"):
+        assert stat.S_IMODE((logs / name).stat().st_mode) == 0o600
 
 
 def test_install_retries_bootstrap_while_launchd_tears_the_old_agent_down(make_config, tmp_path):
     run = FakeRun({"bootstrap"}, failures=2)
     config, python = tmp_path / "c.toml", tmp_path / "python"
     macos.install(make_config(), config, python, agents_dir=tmp_path, run=run, uid=501, sleep=no_sleep)
-    assert [call[1] for call in run.calls].count("bootstrap") == 3
+    assert [call[1] for call in run.calls].count("bootstrap") == 4  # Core three times, then the watchdog once
 
 
 def test_install_reports_a_failed_bootstrap(make_config, tmp_path):
@@ -85,14 +114,17 @@ def test_install_refuses_a_token_file_core_could_not_read(make_config, install, 
 
 def test_uninstall_restart_and_status(tmp_path):
     (tmp_path / "klepa.core.plist").write_text("x")
+    (tmp_path / "klepa.watchdog.plist").write_text("x")
     run = FakeRun()
     macos.uninstall(agents_dir=tmp_path, run=run, uid=501)
     macos.restart(run=run, uid=501)
     assert run.calls == [
+        ["launchctl", "bootout", "gui/501/klepa.watchdog"],
         ["launchctl", "bootout", "gui/501/klepa.core"],
         ["launchctl", "kickstart", "-k", "gui/501/klepa.core"],
     ]
     assert not (tmp_path / "klepa.core.plist").exists()
+    assert not (tmp_path / "klepa.watchdog.plist").exists()
     printed = "gui/501/klepa.core = {\n\tstate = running\n\tpid = 4242\n\tendpoints = {\n\t\tstate = active\n\t}\n}"
     assert macos.status(run=FakeRun(stdout=printed), uid=501) == "running, pid 4242"
     assert macos.status(run=FakeRun({"print"}), uid=501) == "not installed"
@@ -139,8 +171,8 @@ def test_the_gateway_is_unloaded_with_core(monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(macos, "_run", lambda argv: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0))
     assert cli.main(["service", "uninstall"]) == 0
-    assert [call[:2] for call in calls] == [["launchctl", "bootout"], ["launchctl", "bootout"]]
-    assert [call[2].rsplit("/", 1)[1] for call in calls] == ["klepa.core", "klepa.gateway"]
+    assert [call[:2] for call in calls] == [["launchctl", "bootout"]] * 3
+    assert [call[2].rsplit("/", 1)[1] for call in calls] == ["klepa.watchdog", "klepa.core", "klepa.gateway"]
 
 
 def test_no_test_touches_the_real_launch_agents_folder(tmp_path):

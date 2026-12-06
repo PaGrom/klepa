@@ -1,0 +1,66 @@
+"""Core's brief for the watchdog (docs/architecture.md: Watchdog).
+
+Every 30 s Core writes the heartbeat together with what the watchdog needs to tell the owner: the service chat, the
+path of the service bot's token file (never the token), the Bot API root and the alert texts in the family's
+language. It runs as a side loop, so a stalled event loop stops the heartbeat too. The last brief stays valid while
+Core cannot start.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import time
+from collections.abc import Callable
+
+from .aio import sleep_or_stop
+from .config import Config
+from .db import owner_service_chat
+from .events import EventLog
+from .watchdog import ALERT_KEYS, BRIEF_NAME, BRIEF_VERSION, write_private_json
+
+BEAT_SECONDS = 30.0
+
+
+class Beacon:
+    def __init__(
+        self,
+        cfg: Config,
+        conn: sqlite3.Connection,
+        events: EventLog,
+        *,
+        clock: Callable[[], float] = time.time,
+        beat_seconds: float = BEAT_SECONDS,
+    ) -> None:
+        self.cfg = cfg
+        self.conn = conn
+        self.events = events
+        self.clock = clock
+        self.beat_seconds = beat_seconds
+        self._failing = False
+
+    def write(self) -> None:
+        cfg = self.cfg
+        token_file = cfg.service_token_file
+        write_private_json(
+            cfg.data_dir / BRIEF_NAME,
+            {
+                "version": BRIEF_VERSION,
+                "beat_at": self.clock(),
+                "chat_id": owner_service_chat(self.conn) if token_file is not None else None,
+                "token_file": None if token_file is None else str(token_file),
+                "api_root": cfg.service_api_root,
+                "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
+            },
+        )
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                self.write()
+                self._failing = False
+            except (OSError, sqlite3.Error) as exc:
+                if not self._failing:  # once per failing spell, not every 30 s
+                    self.events.log("beacon_failed", {"error": type(exc).__name__})
+                self._failing = True
+            await sleep_or_stop(stop, self.beat_seconds)

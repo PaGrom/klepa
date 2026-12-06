@@ -1,4 +1,4 @@
-"""Core on macOS: a launchd agent in the owner's session, and keys kept out of Time Machine.
+"""Core on macOS: a launchd agent in the owner's session, its watchdog's agent, and keys kept out of Time Machine.
 
 KeepAlive restarts Core after a crash but not after a clean exit, so `service uninstall` stops it for good.
 The interpreter given at install time is the one macOS asks about when Core first opens a protected
@@ -16,8 +16,12 @@ from pathlib import Path
 
 from .config import Config, read_service_token, read_token
 from .keys import ensure_private_dir
+from .watchdog import BRIEF_NAME, STATE_NAME
 
 LABEL = "klepa.core"
+WATCHDOG_LABEL = "klepa.watchdog"
+WATCHDOG_INTERVAL = 300  # seconds between the watchdog's rounds
+WATCHDOG_SCRIPT = Path(__file__).resolve().parent / "watchdog.py"
 BOOTSTRAP_ATTEMPTS = 5
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
@@ -55,6 +59,26 @@ def plist_for(config_path: Path, python: Path, logs_dir: Path) -> dict[str, obje
     }
 
 
+def watchdog_plist_for(cfg: Config, python: Path, logs_dir: Path) -> dict[str, object]:
+    """The watchdog runs by path in isolated mode, so a Core that cannot import still has one (spec 9)."""
+    return {
+        "Label": WATCHDOG_LABEL,
+        "ProgramArguments": [
+            str(python),
+            "-I",
+            str(WATCHDOG_SCRIPT),
+            "--brief",
+            str(cfg.data_dir / BRIEF_NAME),
+            "--state",
+            str(cfg.data_dir / STATE_NAME),
+        ],
+        "StartInterval": WATCHDOG_INTERVAL,
+        "RunAtLoad": True,
+        "StandardOutPath": str(logs_dir / "watchdog.out.log"),
+        "StandardErrorPath": str(logs_dir / "watchdog.err.log"),
+    }
+
+
 def install(
     cfg: Config,
     config_path: Path,
@@ -75,17 +99,26 @@ def install(
         raise ServiceError(f"{python} cannot import klepa_core; install the engine into it first")
     logs_dir = cfg.data_dir / "logs"
     ensure_private_dir(logs_dir)
-    for name in ("core.out.log", "core.err.log"):
+    for name in ("core.out.log", "core.err.log", "watchdog.out.log", "watchdog.err.log"):
         log = logs_dir / name
         log.touch(mode=0o600, exist_ok=True)
         log.chmod(0o600)
     agents = _agents(agents_dir)
     agents.mkdir(parents=True, exist_ok=True)
-    plist_path = agents / f"{LABEL}.plist"
-    plist_path.write_bytes(plistlib.dumps(plist_for(config_path.resolve(), python, logs_dir)))
+    plist_path = _load(runner, agents, LABEL, plist_for(config_path.resolve(), python, logs_dir), uid, sleep)
+    _load(runner, agents, WATCHDOG_LABEL, watchdog_plist_for(cfg, python, logs_dir), uid, sleep)
+    return plist_path
+
+
+def _load(
+    runner: Runner, agents: Path, label: str, plist: dict[str, object], uid: int | None, sleep: Callable[[float], None]
+) -> Path:
+    """Write an agent and load it, replacing an older version."""
+    plist_path = agents / f"{label}.plist"
+    plist_path.write_bytes(plistlib.dumps(plist))
     plist_path.chmod(0o644)
     target = _target(uid)
-    runner(["launchctl", "bootout", f"{target}/{LABEL}"])  # replace an older version; harmless when absent
+    runner(["launchctl", "bootout", f"{target}/{label}"])  # harmless when absent
     error = ""
     for _ in range(BOOTSTRAP_ATTEMPTS):
         result = runner(["launchctl", "bootstrap", target, str(plist_path)])
@@ -97,8 +130,9 @@ def install(
 
 
 def uninstall(*, agents_dir: Path | None = None, run: Runner | None = None, uid: int | None = None) -> None:
-    _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{LABEL}"])
-    (_agents(agents_dir) / f"{LABEL}.plist").unlink(missing_ok=True)
+    for label in (WATCHDOG_LABEL, LABEL):  # the watchdog first, so it never reports Core's removal as an outage
+        _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{label}"])
+        (_agents(agents_dir) / f"{label}.plist").unlink(missing_ok=True)
 
 
 def unload_gateway(*, run: Runner | None = None, uid: int | None = None) -> None:

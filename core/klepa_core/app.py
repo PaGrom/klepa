@@ -20,6 +20,7 @@ import aiohttp
 from . import botapi, db
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
+from .beacon import Beacon
 from .config import Config, ConfigError, bot_id, read_service_token, read_token
 from .deadlines import Deadlines
 from .documents import DocumentsFolder
@@ -693,6 +694,7 @@ async def run_service(
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
                     ("week", week.run),
+                    ("beacon", Beacon(cfg, conn, events).run),  # the watchdog's heartbeat and brief
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]

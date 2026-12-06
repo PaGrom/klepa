@@ -400,7 +400,8 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status line name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
 - Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
 - the daily snapshot failed (one that failed with an error Core caught is taken again from the copier's loop, every five minutes, three times in all);
-- Core restarted after an unexpected stop;
+- Core restarted after an unexpected stop (Core says this itself once it is up again; the cases it cannot report go
+  to the watchdog, below);
 - an album became private after part of it was copied;
 - the host failed its start gate or a check while running;
 - the host's adapter has been silent for three minutes;
@@ -410,8 +411,9 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - the egress proxy does not start.
 
 **The daily line.** Once a day (09:00 by default) the bot sends one line: the host's state; the last intake; the newest snapshot's
-generation, hash and integrity; the state of the documents folder; and the counts of waiting copies, copy conflicts
-and sends left unconfirmed in the last 48 hours. It says "Needs attention" when any of these is wrong. A missing line
+generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
+and sends left unconfirmed in the last 48 hours; and when the watchdog last ran ("Needs attention" after 15 minutes
+without a round: then the watchdog itself is not running). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
@@ -425,6 +427,77 @@ before it starts, so a job that brings Core down is not repeated in a loop.
 **Fault isolation.** Only family intake can stop Core; launchd then starts it again. The service bot, the scheduler,
 the snapshot copier and the start-up probe restart themselves after a failure, and a broken service bot token turns
 only the service bot off.
+
+## Watchdog
+
+Code: `klepa_core/watchdog.py` (stdlib only), `klepa_core/beacon.py`, `klepa_core/macos.py`.
+
+Core cannot report its own failures in three cases:
+- it dies while starting, again and again;
+- it hangs, with the process alive but doing nothing;
+- its agent is not loaded.
+
+The watchdog covers them (spec 9, acceptance 12 and 27).
+
+**Its own agent.** `klepa.watchdog` runs every five minutes, and once at load. `service install` loads it next to
+Core, and `service uninstall` removes it first.
+- It is one stdlib-only file, run by path in isolated mode (`python -I .../watchdog.py`). A Core that cannot even
+  import still has a watchdog.
+- It never opens Core's database and never reads updates: Core polls them.
+- It only sends, with the service bot's `sendMessage`.
+
+**The brief.** Every 30 seconds a side loop in Core writes `watchdog_brief.json` (0600, atomically). It holds:
+- the heartbeat;
+- the owner's service chat;
+- the path of the service bot's token file (never the token);
+- the Bot API root;
+- the four alert texts in the family's language.
+
+Because it is a side loop, a stalled event loop stops the heartbeat too. The last brief stays valid while Core
+cannot start.
+
+**A round.** The watchdog reads the brief, its own `watchdog_state.json` and `launchctl print gui/<uid>/klepa.core`
+(the pid and launchd's `runs` counter). Then:
+- **No heartbeat for 10 minutes, and Core's process is alive:** Core hung. The watchdog restarts it once
+  (`launchctl kickstart -k`) and says so.
+- **Still no heartbeat 10 minutes after that, or no process at all:** "Klepa is not working". This repeats every six
+  hours while it lasts. No more restarts happen until Core is back.
+- **launchd's `runs` grew by three or more within 30 minutes:** "Klepa keeps restarting", at most once an hour.
+- **The heartbeat comes back after an outage alert:** "Klepa is working again", once.
+- **The watchdog's own previous round was more than 450 seconds ago** (launchd spaces rounds 300 s apart): the Mac slept. The 10 minutes count from
+  waking up, not from the old heartbeat, and an outage already reported is neither "back" nor restarted again.
+- **A send that fails** is not recorded, so the next round tries again.
+- **Without a brief, a bound chat or a readable token,** the round only logs to `logs/watchdog.err.log`.
+
+```mermaid
+sequenceDiagram
+    participant C as Core (beacon loop)
+    participant B as watchdog_brief.json
+    participant L as launchd
+    participant W as watchdog.py
+    participant S as watchdog_state.json
+    participant T as Telegram (service bot)
+    loop every 30 s
+        C->>B: heartbeat, chat, token file path, texts
+    end
+    loop every 5 min
+        L->>W: run (StartInterval 300)
+        W->>B: read
+        W->>S: read the last round, alerts, restart
+        W->>L: launchctl print klepa.core (pid, runs)
+        alt no heartbeat for 10 min and Core's process alive, first time this outage
+            W->>L: launchctl kickstart -k klepa.core
+            W->>T: sendMessage "hung, restarted"
+        else still down 10 min later, or no process
+            W->>T: sendMessage "not working" (again after 6 h)
+        else runs +3 within 30 min
+            W->>T: sendMessage "keeps restarting" (once an hour)
+        else heartbeat back after an alert
+            W->>T: sendMessage "working again"
+        end
+        W->>S: write (a failed send stays unrecorded)
+    end
+```
 
 ## Host interface
 
@@ -1285,7 +1358,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62), integrity and silence checks, watchdog. |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62), integrity and silence checks. |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |

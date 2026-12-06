@@ -1,4 +1,5 @@
 import errno
+import json
 import os
 import threading
 import time
@@ -13,6 +14,7 @@ from klepa_core import db, health
 from klepa_core.documents import DocumentsFolder
 from klepa_core.health import Health, Probe, check_documents, probe_documents
 from klepa_core.journal import InboundJournal
+from klepa_core.watchdog import STATE_NAME
 
 
 def test_probe_writes_reads_lists_and_cleans_up(tmp_path):
@@ -201,3 +203,22 @@ def test_the_line_names_the_hosts_state_and_only_running_is_good(health_check):
         text, ok = checker.line(Probe(True))
         assert not ok
         assert f"host: {words}" in text
+
+
+def test_the_daily_line_shows_when_the_watchdog_last_ran(health_check):
+    checker, _, _, now = health_check
+    state = checker.cfg.data_dir / STATE_NAME
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "watchdog: not run yet" in text
+    state.write_text(json.dumps({"last_run": now[0] - 240}))
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert "watchdog: 4 min ago" in text
+    state.write_text(json.dumps({"last_run": now[0] - 1200}))
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert text.startswith("⚠️")
+    assert "watchdog: 20 min ago" in text
+    state.write_text("{")
+    assert "watchdog: not run yet" in checker.line(Probe(True))[0]
