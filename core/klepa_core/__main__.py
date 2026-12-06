@@ -156,7 +156,7 @@ def _service(action: str) -> int:
     if action == "uninstall":
         macos.uninstall()
         macos.unload_gateway()  # without Core nobody gives the gateway messages; it goes too
-        print("klepa-core: the launchd agent is removed")
+        print("klepa-core: the launchd agents of Core and its watchdog are removed")
     elif action == "restart":
         macos.restart()
         print("klepa-core: Core is restarting")
@@ -239,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "service":
             path = macos.install(cfg, args.config, args.python)
             _exclude_keys_from_backups(cfg)
-            print(f"klepa-core: installed {path}; Core now runs under launchd")
+            print(f"klepa-core: installed {path}; Core and its watchdog now run under launchd")
             print("If macOS asks whether Python may open the documents folder, allow it, then run: service restart")
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
