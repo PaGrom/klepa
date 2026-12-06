@@ -292,6 +292,21 @@ WAIT_SECONDS = 86400.0  # a remind step waits this long for the record's date to
 REMIND_AT = time_of_day(9, 0)
 SUMMARY_AT = time_of_day(9, 5)  # the daily job of the yearly summaries
 SUMMARY_ITEMS = 50
+SUMMARY_CHARS = 3500  # one Telegram message, with room for the line around the items
+SUMMARY_LATE_DAYS = 7  # a summary Core was down for comes this many days late at most
+
+
+def _summary_day(on: str, today: date) -> date | None:
+    """The latest day `on` (MM-DD) fell on, today or before; 29 February in other years is the 28th."""
+    month, day = (int(part) for part in on.split("-"))
+    for year in (today.year, today.year - 1):
+        try:
+            when = date(year, month, day)
+        except ValueError:
+            when = date(year, month, 28)
+        if when <= today:
+            return when
+    return None
 
 
 @dataclass(frozen=True)
@@ -383,9 +398,14 @@ class Runner:
                 self._say(f"workflow:again:{secrets.token_hex(8)}", chat_id,
                           self.locale.text("workflow_already_done").format(name=name))  # fmt: skip
                 return []
-        try:
-            steps = check_steps(str(flow["trigger"]), steps, space=str(flow["space_id"]), members=self._names())
-        except WorkflowError:
+        checked: list[dict[str, Any] | None] = []
+        for step in steps:  # each step against today's members: one that names someone gone is refused alone
+            try:
+                checked.append(check_steps(str(flow["trigger"]), [step], space=str(flow["space_id"]),
+                                           members=self._names())[0])  # fmt: skip
+            except WorkflowError:
+                checked.append(None)
+        if all(step is None for step in checked):
             refused = [StepResult(step["kind"], False, "refused") for step in steps]
             self._say(f"workflow:none:{secrets.token_hex(8)}", chat_id, self._line(name, refused))
             return refused
@@ -406,7 +426,11 @@ class Runner:
                     self.conn.execute("UPDATE evidence SET tags = ? WHERE id = ?", (json.dumps(tags), row["id"]))
         results: list[StepResult] = []
         waiting: list[dict[str, Any]] = []
-        for n, step in enumerate(steps):
+        for n, (step, kept) in enumerate(zip(steps, checked, strict=True)):
+            if kept is None:
+                results.append(StepResult(step["kind"], False, "refused"))
+                continue
+            step = kept
             try:
                 outcome = self._step(step, n, run_id, name, person, chat_id, row, dict(fills or {}))
             except Exception as exc:  # one step that breaks is that step's failure; the rest go on
@@ -529,16 +553,21 @@ class Runner:
         return row
 
     def _reading(self, record_id: str) -> bool:
-        """Its text or facts may still come: an extraction queued or running."""
-        return (
-            self.conn.execute(
-                "SELECT 1 FROM extraction WHERE evidence_id = ? AND state IN ('queued', 'running')", (record_id,)
-            ).fetchone()
-            is not None
-        )
+        """Its text or facts may still come: the record is read, or its facts not yet taken from its text (the final
+        review's I2: a photo pressed at once has no extraction yet)."""
+        busy = self.conn.execute(
+            "SELECT 1 FROM job WHERE evidence_id = ? AND state IN ('queued', 'running') "
+            "UNION ALL SELECT 1 FROM reading WHERE evidence_id = ? AND state IN ('queued', 'running') "
+            "UNION ALL SELECT 1 FROM extraction WHERE evidence_id = ? AND state IN ('queued', 'running') "
+            "UNION ALL SELECT 1 FROM evidence_text t WHERE t.evidence_id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM extraction x WHERE x.evidence_id = t.evidence_id) LIMIT 1",
+            (record_id, record_id, record_id, record_id),
+        ).fetchone()
+        return busy is not None
 
     def _remind(self, to: str, before: int, person: str, row: sqlite3.Row, *, waited: bool) -> StepResult:
-        if self.reminders is None:
+        # the same rule as send: a reminder names the record and its date (the final review's I1)
+        if self.reminders is None or to not in self.members or str(row["space_id"]) not in ("shared", f"personal:{to}"):
             return StepResult("remind", False, "refused")
         found = self._date(str(row["id"]))
         if found is None:
@@ -621,16 +650,17 @@ class Runner:
         """The daily job: each active workflow whose summary falls today sends its person the records it collected
         that year (the previous one for a date in January to March), once a year."""
         today = date.fromisoformat(day)
-        on = today.strftime("%m-%d")
-        year = today.year - 1 if today.month <= 3 else today.year
         sent = 0
         rows = self.conn.execute(
             "SELECT w.id, w.name, w.space_id, v.version, v.steps, v.proposed_by FROM workflow w "
             "JOIN workflow_version v ON v.workflow_id = w.id AND v.state = 'active' ORDER BY w.id"
         ).fetchall()
         for row in rows:
-            if not any(step["kind"] == "summary" and step["on"] == on for step in json.loads(row["steps"])):
+            on = next((step["on"] for step in json.loads(row["steps"]) if step["kind"] == "summary"), None)
+            due = None if on is None else _summary_day(str(on), today)
+            if due is None or not 0 <= (today - due).days <= SUMMARY_LATE_DAYS:
                 continue
+            year = due.year - 1 if due.month <= 3 else due.year
             space = str(row["space_id"])
             person = space.removeprefix("personal:") if space.startswith("personal:") else str(row["proposed_by"])
             member = self.members.get(person)
@@ -652,8 +682,15 @@ class Runner:
                     items.append(f"• {what} — {arrived.isoformat()}")
             name = str(row["name"])
             if items:
+                shown: list[str] = []
+                for item in items[:SUMMARY_ITEMS]:
+                    if sum(len(line) + 1 for line in shown) + len(item) > SUMMARY_CHARS:
+                        break
+                    shown.append(item)
+                if len(shown) < len(items):
+                    shown.append("…")
                 text = self.locale.text("workflow_summary").format(
-                    name=name, year=year, count=len(items), items="\n".join(items[:SUMMARY_ITEMS])
+                    name=name, year=year, count=len(items), items="\n".join(shown)
                 )
             else:
                 text = self.locale.text("workflow_summary_empty").format(name=name, year=year)

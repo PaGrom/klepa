@@ -273,3 +273,39 @@ def test_an_extractions_text_lists_the_senders_document_workflows(wf):
     assert "workflow 1 «bills»" in listing
     assert "offer_workflow" in extraction_text("r1", listing)
     assert "offer_workflow" not in extraction_text("r1")
+
+
+def test_the_offer_shows_what_the_run_applies(wf):
+    """The final review's M1: a fill-in the model gives never replaces Core's own date in the shown text."""
+    box = wf[0]
+    wid = approve(wf, steps=[{"kind": "label", "text": "Note {child} {date}"}], name="school")
+    add(box.conn, "r1")
+    turn(wf, OWNER, "run-1", "a note from school", 40)
+    call(wf, "workflows", {"action": "offer", "workflow": wid, "record": "r1",
+                           "fills": {"child": "Kim", "date": "1999-01-01"}})  # fmt: skip
+    extra = placed(wf, OWNER, 40)
+    assert "Note Kim 2027-01-15" in extra.text
+    assert "1999" not in extra.text
+
+
+def test_a_quick_answer_keeps_the_workflow_button_on_its_message(wf):
+    """The final review's I3: answering the question on the same message leaves «Do it» in sight and working."""
+    from klepa_core.host.answers import QuickAnswers
+    from klepa_core.host.outbox import joined
+
+    box, queue, _ = wf
+    wid = approve(wf)
+    add(box.conn, "r1")
+    turn(wf, OWNER, "run-1", "here is the bill", 40)
+    answers = QuickAnswers(box.conn, box.outbox, queue, clock=lambda: NOW)
+    answers.offer(OWNER, 40, ["Yes", "No"])
+    call(wf, "workflows", {"action": "offer", "workflow": wid, "record": "r1"})
+    extra = joined(box.workflow_buttons.addendum, answers.addendum)(OWNER, 40)
+    box.outbox.enqueue_text("host:a", OWNER, "answer\n\n" + extra.text, reply_markup=extra.markup)
+    extra.placed("host:a")
+    box.conn.execute(
+        "UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 99 WHERE idempotency_key = 'host:a'"
+    )
+    answers.withdraw(OWNER)
+    edit = box.conn.execute("SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()
+    assert "Do it" in json.dumps(json.loads(edit[0])["reply_markup"], ensure_ascii=False)

@@ -354,3 +354,83 @@ def test_the_workflows_job_runs_at_0905(core_db):
     assert conn.execute("SELECT 1 FROM job_run WHERE name = 'workflows'").fetchone() is None
     _settle_daily_jobs(conn, cfg, ZONE, 1_800_000_000.0 + 600)  # 09:10: counts as run
     assert conn.execute("SELECT last_day FROM job_run WHERE name = 'workflows'").fetchone()[0] == "2027-01-15"
+
+
+# ---- the final review's fixes --------------------------------------------------------------------------------------
+def dated(knowledge, record, space="shared", person="owner"):
+    knowledge.remember(person=person, space=space, statement="The bill is due on 2027-02-10",
+                       source=RecordSource(record, 1, "due 2027-02-10"), quote="due 2027-02-10",
+                       field_kind="date", field_value="2027-02-10", external=False)  # fmt: skip
+
+
+def test_a_remind_for_a_member_who_may_not_see_the_record_is_refused_and_the_rest_runs(scene):
+    """The final review's I1: a personal record's name and date never reach another member through a reminder."""
+    conn, flows, runner, _, knowledge = scene
+    add(conn, "mine", space="personal:owner")
+    dated(knowledge, "mine", space="personal:owner")
+    wid = approved(flows, [{"kind": "remind", "to": "member", "before_days": 3}, {"kind": "label", "text": "Bills"}])
+    results = runner.run(wid, "owner", OWNER, "mine")
+    assert [(r.kind, r.ok) for r in results] == [("remind", False), ("label", True)]
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("table", ["job", "reading"])
+def test_a_remind_step_waits_while_the_record_is_still_read(scene, table):
+    """The final review's I2: a photo pressed at once has no extraction yet; the step waits for its date."""
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    if table == "job":
+        conn.execute(
+            "INSERT INTO job(evidence_id, kind, state, pages, created_at) VALUES ('r1', 'pdf', 'queued', 1, 1)"
+        )
+    else:
+        conn.execute(
+            "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) "
+            "VALUES ('r1', 1, 'shared', 'running', 1)"
+        )
+    wid = approved(flows, [{"kind": "remind", "to": "owner", "before_days": 2}])
+    (result,) = runner.run(wid, "owner", OWNER, "r1")
+    assert (result.ok, result.detail) == (True, "waiting")
+
+
+def test_a_record_with_text_not_yet_extracted_waits(scene):
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES ('r1', 1, 'due', 'pdf', 1)"
+    )
+    wid = approved(flows, [{"kind": "remind", "to": "owner", "before_days": 2}])
+    (result,) = runner.run(wid, "owner", OWNER, "r1")
+    assert result.detail == "waiting"
+
+
+def test_a_member_gone_from_the_config_refuses_only_that_step(scene, core_db):
+    """The final review's I4: the spec's edge call, that step refused and the rest run."""
+    conn, flows, runner, _, _ = scene
+    add(conn, "r1")
+    wid = approved(flows, [{"kind": "send", "to": "member"}, {"kind": "label", "text": "Bills"}])
+    gone = {person: member for person, member in runner.members.items() if person != "member"}
+    later = Runner(conn, flows, runner.outbox, runner.reminders, runner.knowledge, runner.incoming_dir, gone,
+                   runner.locale, tz=ZONE, clock=runner.clock)  # fmt: skip
+    results = later.run(wid, "owner", OWNER, "r1")
+    assert [(r.kind, r.ok) for r in results] == [("send", False), ("label", True)]
+
+
+def test_a_long_summary_fits_one_message(scene):
+    conn, flows, runner, _, _ = scene
+    wid = approved(flows, [{"kind": "label", "text": "Receipt"}, {"kind": "summary", "on": "06-01"}])
+    for n in range(60):
+        add(conn, f"x{n}")
+        tagged(conn, f"x{n}", wid, "2027-03-01T10:00:00Z", f"Pharmacy receipt number {n} " + "x" * 70)
+    assert runner.summaries("2027-06-01") == 1
+    assert len(outbound(conn)[0][2]["text"]) <= 4096
+
+
+def test_a_summary_missed_by_a_downtime_comes_within_a_week(scene):
+    _, flows, runner, _, _ = scene
+    approved(flows, [{"kind": "label", "text": "Receipt"}, {"kind": "summary", "on": "06-01"}])
+    assert runner.summaries("2027-05-31") == 0
+    assert runner.summaries("2027-06-04") == 1  # Core was down on its day
+    assert runner.summaries("2027-06-05") == 0
+    approved(flows, [{"kind": "label", "text": "Other"}, {"kind": "summary", "on": "05-01"}], name="other")
+    assert runner.summaries("2027-06-06") == 0  # a month late is no catch-up: it would come out of the blue

@@ -215,14 +215,14 @@ class WorkflowButtons:
         wanted = [name for name in fill_ins(steps) if not str(fills.get(name) or "").strip()]
         if wanted:
             raise OfferRefused(f"fill in from the file: {', '.join(wanted)}")
+        kept = {name: str(fills[name]) for name in fill_ins(steps)}  # what the run applies, and nothing else
         labels: dict[int, str] = {}
         for n, step in enumerate(steps):
             if step["kind"] == "label":
-                label = self.runner.filled(step["text"], row, fills)
+                label = self.runner.filled(step["text"], row, kept)
                 if label is None:
                     raise OfferRefused("the name does not fit: keep the fill-ins short")
                 labels[n] = label
-        kept = {name: str(fills[name]) for name in fill_ins(steps)}
         try:
             with transaction(self.conn):
                 self.conn.execute(
