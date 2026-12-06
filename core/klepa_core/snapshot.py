@@ -35,6 +35,7 @@ from .db import connect, transaction
 from .durable import fsync_dir, full_fsync, write_exclusive
 from .events import EventLog, utc_now_iso
 from .keys import ensure_private_dir
+from .privacy import privacy_head
 from .signing import canonical_json, sign, verify
 
 MANIFEST_FORMAT = 1
@@ -92,6 +93,12 @@ def _drop_host_text(path: Path) -> None:
             "WHERE origin='host' AND state IN ('PENDING','SENDING','RETRY_WAIT')"
         )
         copy.execute("UPDATE outbound SET payload='{}' WHERE origin='host' AND payload != '{}'")
+
+
+def _copy_head(path: Path) -> dict[str, Any]:
+    with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as copy:
+        copy.row_factory = sqlite3.Row
+        return privacy_head(copy)
 
 
 def _flush(path: Path) -> None:
@@ -177,6 +184,10 @@ class Snapshotter:
                 _drop_host_text(db_path)
                 _flush(db_path)
                 integrity = check_integrity(db_path)
+                # the final review's C1: the head of the copy itself, never of the live db, which a hide may have
+                # moved on since VACUUM INTO; a manifest that claimed it would make a restore skip that hide.
+                # Read-only, before the hash: the copy's bytes must stay as they are.
+                head = _copy_head(db_path)
                 digest, size = _sha256(db_path)
                 manifest = {
                     "format": MANIFEST_FORMAT,
@@ -188,7 +199,7 @@ class Snapshotter:
                     "integrity": integrity,
                     "schema_version": int(conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]),
                     "engine_version": __version__,
-                    "privacy_journal_head": None,  # the privacy journal arrives in stage 3
+                    "privacy_journal_head": head,  # stage 4c part 4A, D24
                 }
                 write_exclusive(partial, "manifest.json", canonical_json(manifest))
                 write_exclusive(partial, "manifest.sig", sign(self.key, manifest).encode("ascii"))

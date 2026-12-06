@@ -27,6 +27,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "permission_denied": 6 * 3600,
     "channel_dead": 3600,
     "snapshot_failed": 12 * 3600,
+    "privacy_mirror_failed": 12 * 3600,
     "restarted": 600,
     "album_private_after_copy": 0,
     "host_failed": 3600,

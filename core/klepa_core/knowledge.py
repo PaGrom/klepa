@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from .db import transaction
 from .events import EventLog
+from .privacy import PrivacyJournal
 from .search import fold, plain
 
 QUOTE_MAX = 300
@@ -124,6 +125,7 @@ class Knowledge:
         zone: tzinfo = UTC,
     ) -> None:
         self.conn = conn
+        self.journal: PrivacyJournal | None = None  # set by the app: a person's hides go into the privacy journal
         self.events = events
         self.clock = clock
         self.zone = zone  # the family's: `since` is a date there (the final review's M8)
@@ -506,6 +508,8 @@ class Knowledge:
                     raise Refused("another value is current now")
             restored = "confirmed" if row["source_kind"] == "message" else "extracted"
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
+            space = str(row["space_id"])
+            source = row["source_evidence_id"] if row["source_kind"] == "record" else None
         elif kind == "habit" and ident.isdigit():
             changed = self.conn.execute(
                 "UPDATE habit SET status = ? WHERE id = ? AND person_id = ? AND superseded_by IS NULL",
@@ -513,8 +517,11 @@ class Knowledge:
             ).rowcount
             if changed != 1:
                 raise Refused("no such habit of this person")
+            space, source = f"personal:{person}", None
         else:
             raise Refused("name a fact or a habit by its id")
+        if self.journal is not None:  # the signed privacy journal (stage 4c part 4A): a restore re-applies it
+            self.journal.record("hide" if hidden else "unhide", item, space, person, source)
         self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
 
     # ---- habits -----------------------------------------------------------------------------------------------------

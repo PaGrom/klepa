@@ -511,3 +511,56 @@ def test_a_changed_date_is_reported_once_committed(memory):
         quote="Fee: 150", entity="the fee", entity_type="other", field_kind="amount", field_value="150", external=True,
     )  # fmt: skip
     assert len(seen) == 3
+
+
+# ---- stage 4c part 4A: the privacy journal -------------------------------------------------------------------------
+def journalled(conn):
+    return [
+        tuple(row)
+        for row in conn.execute("SELECT action, item, space_id, person_id, source FROM privacy_journal ORDER BY seq")
+    ]
+
+
+@pytest.fixture
+def kept(memory):
+    from klepa_core.privacy import PrivacyJournal
+
+    memory[0].journal = PrivacyJournal(memory[1], b"k" * 32)
+    return memory
+
+
+def test_forget_and_undo_are_journalled(kept):
+    knowledge, conn, _ = kept
+    done = permit(kept, DOC, "Valid until 07.11.2026", "2026-11-07")
+    knowledge.forget(["shared"], "owner", f"fact:{done.key}")
+    knowledge.restore(["shared"], "owner", f"fact:{done.key}")
+    habit = knowledge.learn_habit(
+        person="owner", kind="tone", value="formal", quote="formal", source=MessageSource(42, 3, "formal please")
+    )
+    knowledge.forget(["shared", "personal:owner"], "owner", f"habit:{habit}")
+    assert journalled(conn) == [
+        ("hide", f"fact:{done.key}", "shared", "owner", "ev1"),  # read from a record: its source
+        ("unhide", f"fact:{done.key}", "shared", "owner", "ev1"),
+        ("hide", f"habit:{habit}", "personal:owner", "owner", None),
+    ]
+
+
+def test_a_refused_hide_is_not_journalled(kept):
+    knowledge, conn, _ = kept
+    old = permit(kept, DOC, "Valid until 07.11.2026", "2026-11-07")
+    knowledge.forget(["shared"], "owner", f"fact:{old.key}")
+    permit(kept, NEWER, "Valid until 07.11.2027", "2027-11-07")
+    with pytest.raises(Refused):
+        knowledge.restore(["shared"], "owner", f"fact:{old.key}")
+    with pytest.raises(Refused):
+        knowledge.forget(["shared"], "owner", "fact:nothing")
+    assert journalled(conn) == [("hide", f"fact:{old.key}", "shared", "owner", "ev1")]
+
+
+def test_retired_facts_are_not_journalled(kept):
+    _, conn, _ = kept
+    first = extraction_of(conn, "ev1", "v1")
+    extracted(kept, "ev1", "Insured until 07.05.2027.", "2027-05-07", first, entity="the insurance")
+    second = extraction_of(conn, "ev1", "v2")
+    assert kept[0].retire_extracted("ev1", set(), second) == 1
+    assert journalled(conn) == []

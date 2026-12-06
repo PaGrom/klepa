@@ -209,9 +209,41 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - SQLite's integrity check and the SHA-256 go into a manifest with a monotonic generation number, signed with the snapshot key. Generation numbers are never reused.
 - A snapshot is built under a `.partial-` name and renamed when complete, locally and then in `documents/_klepa/snapshots/<day>-g<generation>/`. A crash leaves nothing under a final name, and the start-up sweep removes the rest.
 - Retention counts good snapshots only: the latest of each of the last 14 days and the first of each of the last 12 months. A snapshot that failed its integrity check stays two weeks for diagnosis and is never copied.
-- `privacy_journal_head` is reserved for stage 3.
+- `privacy_journal_head` is the privacy journal's head when the snapshot was taken (below).
 - The host's messages that wait to be sent are blanked in the copy: a snapshot never holds a family conversation.
 - The signing key lives in `keys/` and on paper: `keys paper-backup` prints it for the owner.
+
+**The privacy journal (D24; stage 4c part 4A).** Code: `klepa_core/privacy.py`.
+- **What goes in:** a person's hide of a fact or a habit (`forget`), and its undo. Each is one entry, written in the
+  same transaction as the change, so a refused or rolled-back change leaves none.
+  - Facts a newer extraction no longer finds are hidden too, but that is not a person's choice and is not journalled.
+  - `make_private` and deleting a record will add their own actions.
+- **What an entry holds:** `seq` (1, 2, …), the time, the action (`hide` or `unhide`), the item (`fact:<key>` or
+  `habit:<id>`), its space, the person, and `source`. `source` is the record a fact was read from, so a restore can
+  keep that record from being read again.
+  - An entry holds no family text.
+  - Its `hash` covers the entry and the previous entry's hash (`prev`; 64 zeros for the first), so the entries form
+    a chain.
+  - The entry with its hash is signed with the snapshot key.
+- **Where it lives:**
+  - the table `privacy_journal`, whose rows are only ever inserted;
+  - a mirror in the documents folder, `_klepa/privacy/<seq>.json`, one file per entry. Each copy pass of the snapshots
+    writes the missing files, and a file already there with other bytes raises its own alert (`privacy_mirror_failed`). The mirror runs on its own, so a snapshot copy that keeps failing never stops it. The manifest's head is read from the snapshot's own copy, never from the live database.
+
+  The mirror outlives `core.db`, so a restore from an older snapshot can apply what was hidden after it.
+- **The head** (`seq` and `hash`) goes into every snapshot manifest and the daily line (`privacy: #12 3fa1b2c4`). At
+  a restore the owner types it from there, so a journal cut short or swapped for an older one is caught.
+
+```mermaid
+flowchart LR
+    F[person: forget / undo] --> T{one transaction}
+    T --> M[(fact or habit hidden / shown)]
+    T --> J[(privacy_journal: seq, prev, hash, signature)]
+    J -- each copy pass --> D[documents/_klepa/privacy/seq.json]
+    J -- head --> S[snapshot manifest]
+    J -- head --> L[daily line]
+    D -. restore applies entries after the snapshot's head .-> R[restore, stage 4c part 4B]
+```
 
 ## Processing
 
@@ -382,7 +414,7 @@ Every record belongs to a space: `shared`, or `personal:<member>`.
 
 **Albums move together.** Telegram puts an album's caption on one of its items, so a private caption on any item makes the whole album personal. Copies of album items wait until no new item of the album has arrived for a while (`intake.album_quiet_seconds`, a minute by default), so a private caption that arrives late still keeps the whole album out of the shared folder.
 
-**Moving later.** Making a file private after the fact is a separate tool, `make_private` (stage 3). It will record the move in the signed privacy journal.
+**Moving later.** Making a file private after the fact is a separate tool, `make_private` (stage 3). It will record the move in the signed privacy journal (Storage) as an action of its own, `private`.
 
 **Folders.** The documents folder holds one shared folder, named by the locale (for example `Shared`), and one folder per member, named after the member.
 
@@ -400,6 +432,7 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
 - the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status line name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
 - Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
 - the daily snapshot failed (one that failed with an error Core caught is taken again from the copier's loop, every five minutes, three times in all);
+- the privacy journal cannot be mirrored into the documents folder, because another file is there under an entry's name (`privacy_mirror_failed`; mirroring goes on independently of snapshot copies);
 - Core restarted after an unexpected stop (Core says this itself once it is up again; the cases it cannot report go
   to the watchdog, below);
 - an album became private after part of it was copied;
@@ -444,7 +477,7 @@ generation, hash and integrity; the state of the documents folder; the counts of
 and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
 readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
 needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
-unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); and when the watchdog last ran ("Needs attention" after 15 minutes
+unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); the privacy journal's head, `seq` and the first 8 hex of its hash, which the owner types at a restore; and when the watchdog last ran ("Needs attention" after 15 minutes
 without a round: then the watchdog itself is not running). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
@@ -1428,7 +1461,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence and the daily line's journal, readings, disk and sleep (**done**; the daily full path in the `test` space is still to do), repair step 1 (**done**), fenced delivery, the signed privacy journal (**done**), restore with a generation check (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback. |
 | 6 | Migration of existing data. |
 | 7 | Maintenance agent. |

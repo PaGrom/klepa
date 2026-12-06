@@ -676,6 +676,24 @@ SCHEMA_V20 = (
 )
 
 
+# Stage 4c part 4A: the signed privacy journal (privacy.py, D24). Rows are only ever inserted; copied_at marks the
+# mirror in the documents folder.
+SCHEMA_V21 = (
+    """CREATE TABLE privacy_journal (
+        seq INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('hide', 'unhide')),
+        item TEXT NOT NULL,
+        space_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        source TEXT,
+        prev TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        copied_at TEXT)""",
+)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -803,6 +821,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (20)")
         current = 20
+    if current < 21:
+        with transaction(conn):
+            for statement in SCHEMA_V21:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (21)")
+        current = 21
     return current
 
 

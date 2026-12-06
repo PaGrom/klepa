@@ -99,6 +99,7 @@ def test_service_texts_render(code):
         stuck=0,
         disk=loc.service_text("disk_free", gb=50),
         sleep=loc.service_text("sleep_off"),
+        privacy=loc.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
         watchdog=loc.service_text("watchdog_seen", minutes=4),
     )
     assert "PermissionError" in line

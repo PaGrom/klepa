@@ -32,7 +32,7 @@ def test_take_writes_a_signed_verifiable_snapshot_with_monotonic_generations(set
     assert (first.generation, second.generation) == (1, 2)
     manifest = verify_snapshot(snapshotter.root / second.name, KEY)
     assert (manifest["generation"], manifest["day"], manifest["integrity"]) == (2, "2026-10-05", "ok")
-    assert manifest["privacy_journal_head"] is None
+    assert manifest["privacy_journal_head"] == {"seq": 0, "hash": "0" * 64}  # before the first hide: the zero head
     assert sorted(path.name for path in snapshotter.root.iterdir()) == [first.name, second.name]  # no partials
     copy = sqlite3.connect(snapshotter.root / second.name / "core.db")
     assert copy.execute("SELECT MAX(generation) FROM snapshot").fetchone()[0] == 2  # it records itself
@@ -200,3 +200,41 @@ def test_a_held_answer_of_the_host_stays_out_of_the_snapshot(setup):
     copy.close()
     assert row == ("FAILED", "snapshot")
     assert conn.execute("SELECT payload FROM outbound WHERE idempotency_key='host:1'").fetchone()[0] != "{}"
+
+
+def test_the_manifest_carries_the_head(setup):
+    """Stage 4c part 4A: the privacy journal's head is in every manifest, under the snapshot's signature."""
+    from klepa_core.db import transaction
+    from klepa_core.privacy import PrivacyJournal
+
+    _, conn, snapshotter, _ = setup
+    journal = PrivacyJournal(conn, KEY)
+    with transaction(conn):
+        journal.record("hide", "fact:a", "shared", "owner")
+    info = snapshotter.take()
+    manifest = verify_snapshot(snapshotter.root / info.name, KEY)
+    assert manifest["privacy_journal_head"] == journal.head()
+    assert manifest["privacy_journal_head"]["seq"] == 1
+
+
+def test_a_hide_during_the_snapshot_is_not_claimed_by_its_manifest(setup, monkeypatch):
+    """The final review's C1: the head comes from the snapshot's own copy. A hide committed while the copy is being
+    checked is not in the copy, so the manifest must not claim it, or a restore would skip it."""
+    from klepa_core import snapshot as module
+    from klepa_core.db import transaction
+    from klepa_core.privacy import ZERO, PrivacyJournal
+
+    _, conn, snapshotter, _ = setup
+    journal = PrivacyJournal(conn, KEY)
+    drop = module._drop_host_text
+
+    def hide_meanwhile(path):
+        drop(path)
+        with transaction(conn):
+            journal.record("hide", "fact:a", "shared", "owner")
+
+    monkeypatch.setattr(module, "_drop_host_text", hide_meanwhile)
+    info = snapshotter.take()
+    manifest = verify_snapshot(snapshotter.root / info.name, KEY)
+    assert journal.head()["seq"] == 1
+    assert manifest["privacy_journal_head"] == {"seq": 0, "hash": ZERO}

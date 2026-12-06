@@ -300,3 +300,82 @@ async def test_a_daily_snapshot_that_failed_is_taken_again_a_few_times(tmp_path)
         await backups.retry()
     assert len(takes) == app.SNAPSHOT_TAKES
     assert alerts.raised == ["snapshot_failed"] * app.SNAPSHOT_TAKES
+
+
+async def test_backups_copy_mirrors_the_journal(tmp_path):
+    """Stage 4c part 4A: each copy pass also mirrors the privacy journal into the documents folder; a conflict there
+    alerts like a snapshot conflict."""
+    from klepa_core import db
+    from klepa_core.events import EventLog
+    from klepa_core.privacy import PrivacyJournalError
+
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    events = EventLog(conn)
+    mirrored = []
+
+    class Snapshots:
+        def copy_pending(self):
+            return 0
+
+    class Documents:
+        async def call(self, function, *args, timeout=None):
+            return function(*args)
+
+    class Alerts:
+        def __init__(self):
+            self.raised = []
+
+        def raise_(self, name, **fields):
+            self.raised.append(name)
+
+        def documents_ok(self):
+            self.raised.append("ok")
+
+    def mirror():
+        mirrored.append(1)
+        if len(mirrored) == 2:
+            raise PrivacyJournalError("another file")
+        return 1
+
+    alerts = Alerts()
+    backups = app.Backups(Snapshots(), Documents(), alerts, events, privacy=mirror)
+    await backups.copy()
+    assert (mirrored, alerts.raised) == ([1], ["ok"])
+    await backups.copy()  # the final review's I2: a conflict in the mirror is named as such
+    assert alerts.raised == ["ok", "privacy_mirror_failed"]
+
+
+async def test_the_journal_is_mirrored_while_snapshot_copies_fail(tmp_path):
+    """The final review's I1: a snapshot copy that keeps failing must not stop the privacy journal's mirror."""
+    from klepa_core import db
+    from klepa_core.events import EventLog
+    from klepa_core.snapshot import SnapshotError
+
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    mirrored = []
+
+    class Snapshots:
+        def copy_pending(self):
+            raise SnapshotError("another snapshot under our name")
+
+    class Documents:
+        async def call(self, function, *args, timeout=None):
+            return function(*args)
+
+    class Alerts:
+        def __init__(self):
+            self.raised = []
+
+        def raise_(self, name, **fields):
+            self.raised.append(name)
+
+        def documents_ok(self):
+            self.raised.append("ok")
+
+    alerts = Alerts()
+    backups = app.Backups(Snapshots(), Documents(), alerts, EventLog(conn), privacy=lambda: mirrored.append(1) or 1)
+    await backups.copy()
+    assert mirrored == [1]
+    assert alerts.raised == ["snapshot_failed", "ok"]
