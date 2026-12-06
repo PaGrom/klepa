@@ -24,6 +24,7 @@ from typing import Any
 
 BRIEF_NAME = "watchdog_brief.json"
 STATE_NAME = "watchdog_state.json"
+PLANNED_NAME = "watchdog_planned.json"  # when Core's runs ended in order (#161): a restart, never a crash
 BRIEF_VERSION = 1
 ALERT_KEYS = ("watchdog_down", "watchdog_hung_restarted", "watchdog_looping", "watchdog_back")
 CORE_LABEL = "klepa.core"
@@ -82,7 +83,10 @@ class Decision:
         return state
 
 
-def decide(brief: dict[str, Any], state: dict[str, Any], agent: Agent, now: float) -> Decision:
+def decide(
+    brief: dict[str, Any], state: dict[str, Any], agent: Agent, now: float, *, planned: Sequence[float] = ()
+) -> Decision:
+    """`planned`: when Core's runs ended in order (a restart asked for, an upgrade): no part of a crash loop."""
     s = dict(state)
     last = s.get("last_run")
     if not isinstance(last, (int, float)) or now - last > SLEEP_GAP or "awake_since" not in s:
@@ -123,7 +127,9 @@ def decide(brief: dict[str, Any], state: dict[str, Any], agent: Agent, now: floa
             window = []  # the agent was loaded again: its counter started over
         window.append([now, agent.runs])
         looping_at = s.get("looping_at")
-        if agent.runs - int(window[0][1]) >= LOOP_RUNS and (
+        since = float(window[0][0])
+        orderly = sum(1 for at in planned if since < at <= now)
+        if agent.runs - int(window[0][1]) - orderly >= LOOP_RUNS and (
             looping_at is None or now - float(looping_at) >= LOOP_REPEAT
         ):
             sends.append("watchdog_looping")
@@ -180,6 +186,20 @@ def _brief(path: Path) -> dict[str, Any] | None:
     return brief
 
 
+def planned_restarts(data_dir: Path, now: float) -> list[float]:
+    """The orderly ends Core noted within the loop window."""
+    loaded = _read_json(data_dir / PLANNED_NAME) if (data_dir / PLANNED_NAME).exists() else None
+    if not isinstance(loaded, list):
+        return []
+    return [float(at) for at in loaded if isinstance(at, (int, float)) and now - float(at) <= LOOP_WINDOW]
+
+
+def note_planned_restart(data_dir: Path, now: float | None = None) -> None:
+    """Core's run ended in order, or the watchdog restarted it: the run launchd starts next is no crash."""
+    moment = time.time() if now is None else now
+    write_private_json(data_dir / PLANNED_NAME, [*planned_restarts(data_dir, moment), moment])
+
+
 def write_private_json(path: Path, data: object) -> None:
     """Write JSON atomically, readable by the owner only."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
@@ -206,8 +226,10 @@ def _round(brief_path: Path, state_path: Path, run: Runner, send: Sender, now: f
         return
     target = f"gui/{os.getuid()}/{CORE_LABEL}"
     printed = run(["launchctl", "print", target])
-    decision = decide(brief, state, parse_agent(printed.returncode, printed.stdout), now)
+    planned = planned_restarts(brief_path.parent, now)
+    decision = decide(brief, state, parse_agent(printed.returncode, printed.stdout), now, planned=planned)
     if decision.restart:
+        note_planned_restart(brief_path.parent, now)
         result = run(["launchctl", "kickstart", "-k", target])
         _log(f"Core hung: restarted it (launchctl exit {result.returncode})")
     sent: set[str] = set()

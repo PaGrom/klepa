@@ -459,7 +459,7 @@ class Supervisor:
             self._repairs.popleft()
         if len(self._repairs) >= self.timing.repair_attempts:
             self._gave_up = True
-            reason = self._repairing or self.reason or "unknown"
+            reason = self.reason or self._repairing or "unknown"  # the failure there now (#161)
             self._repairing = None  # a later recovery is no repair of Core's
             self.events.log("repair_gave_up", {"reason": reason, "attempts": len(self._repairs)})
             if self.alerts is not None:
