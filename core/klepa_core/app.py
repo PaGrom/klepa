@@ -668,7 +668,7 @@ async def run_service(
                 )
                 scheduler.jobs.append(DailyJob("week_summary", WEEK_AT, week.on_monday))
                 if host is not None:
-                    host.queue.week_text = week.turn_text
+                    host.queue.week_text, host.tools.week = week.turn_text, week
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
                         host.reader.week, week.turns = week, True
                 if host is not None:

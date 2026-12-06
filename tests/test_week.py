@@ -13,7 +13,7 @@ from klepa_core.config import ConfigError
 from klepa_core.events import EventLog
 from klepa_core.recurrence import Rule
 from klepa_core.week import Week, WeekItem
-from test_reader import worker  # noqa: F401  (fixture)
+from test_reader import box, worker  # noqa: F401  (fixtures)
 
 ZONE = ZoneInfo("Europe/Berlin")
 QUIET = (time(23), time(8))
@@ -445,3 +445,110 @@ def test_a_week_turn_cut_by_a_restart_fails(wworker):
     reader.current = None
     reader.recover()
     assert week_states(conn) == ["failed"]
+
+
+# ---- the tools -------------------------------------------------------------------------------------------------------
+@pytest.fixture
+def tbox(box, core_db):  # noqa: F811
+    from test_tools import NOW
+
+    box.week = make_week(core_db, clock=lambda: NOW)  # Friday 2027-01-15 09:00 in Berlin
+    return box
+
+
+def week_run(conn, person="owner", items=("r1@2027-01-11",), run_id="week-1"):
+    from helpers import reader_of
+    from test_tools import NOW
+
+    peer = reader_of(f"personal:{person}")
+    summary = week_row(conn, person, items)
+    message = conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (NULL, 'reading', ?, (SELECT COALESCE(MAX(message_id), 0) + 1 FROM host_message), ?, 1, ?)",
+        (peer, peer, NOW),
+    ).lastrowid
+    conn.execute("UPDATE week_summary SET host_message_id = ?, state = 'running' WHERE id = ?", (message, summary))
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES (?, 'boot', ?, ?, ?, ?, ?, ?)",
+        (run_id, peer, peer, NOW, message, NOW, NOW + 600),
+    )
+    return summary
+
+
+def test_a_week_turn_writes_through_the_tool(tbox):
+    from test_tools import signed
+
+    week_run(tbox.conn)
+    params = {"text": "Monday: water the flowers", "ids": ["r1@2027-01-11"]}
+    assert tbox.call("write_week", signed("write_week", params, "week-1", "w1")) == {"status": "written"}
+    with pytest.raises(Exception, match="the summary is over"):
+        tbox.call("write_week", signed("write_week", params, "week-1", "w2"))
+
+
+def test_a_refused_write_says_why(tbox):
+    from klepa_core.host.tools import ToolRefused
+    from test_tools import signed
+
+    week_run(tbox.conn)
+    params = {"text": "Your week", "ids": []}
+    with pytest.raises(ToolRefused, match="every listed id"):
+        tbox.call("write_week", signed("write_week", params, "week-1", "w1"))
+
+
+@pytest.mark.parametrize(("tool", "params"), [("get", {"id": "ev-1"}), ("week", {}), ("week_summary", {"mode": "off"})])
+def test_a_week_turn_may_only_write(tbox, tool, params):
+    from klepa_core.host.tools import ToolRefused
+    from test_tools import signed
+
+    week_run(tbox.conn)
+    with pytest.raises(ToolRefused, match="a week summary may only write the week"):
+        tbox.call(tool, signed(tool, params, "week-1", "c1"))
+
+
+def test_write_week_only_in_a_week_turn(tbox):
+    from helpers import OWNER
+    from klepa_core.host.tools import ToolRefused
+    from test_tools import issue, signed
+
+    week_run(tbox.conn)
+    issue(tbox.conn, OWNER, "talk-1")
+    params = {"text": "x", "ids": ["r1@2027-01-11"]}
+    with pytest.raises(ToolRefused, match="only a week summary writes it"):
+        tbox.call("write_week", signed("write_week", params, "talk-1", "c1"))
+
+
+def test_week_tool_lists_today_to_sunday(tbox):
+    from helpers import OWNER
+    from test_tools import issue, signed
+
+    reminder(tbox.conn, rule={"kind": "daily"}, start="2027-01-10")
+    old = reminder(tbox.conn, "pay rent", start="2027-01-05")
+    firing(tbox.conn, old, datetime(2027, 1, 13, 9, tzinfo=ZONE))  # this week, not done: not a "left" item
+    issue(tbox.conn, OWNER, "talk-1")
+    answer = tbox.call("week", signed("week", {}, "talk-1", "c1"))
+    assert answer["today"] == "2027-01-15"
+    assert [item["id"] for item in answer["items"]] == ["r1@2027-01-15", "r1@2027-01-16", "r1@2027-01-17"]
+    assert answer["summary"] == "on"
+
+
+def test_week_summary_sets_only_the_callers_mode(tbox):
+    from helpers import MEMBER
+    from test_tools import issue, signed
+
+    issue(tbox.conn, MEMBER, "talk-1")
+    answer = tbox.call("week_summary", signed("week_summary", {"mode": "skip_empty"}, "talk-1", "c1"))
+    assert answer["status"] == "set"
+    assert tbox.week.mode("member") == "skip_empty"
+    assert tbox.week.mode("owner") == "on"
+
+
+def test_the_week_instruction():
+    from klepa_core.host.instruction import MAX_CHARS, WEEK_TOOLS, week_instruction
+
+    assert WEEK_TOOLS == ("klepa__write_week",)
+    text = week_instruction("ru")
+    assert "Russian" in text
+    assert "klepa__write_week" in text
+    assert text.isascii()
+    assert len(text) <= MAX_CHARS
