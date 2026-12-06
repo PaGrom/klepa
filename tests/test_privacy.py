@@ -55,7 +55,9 @@ def test_a_tampered_entry_does_not_verify(journal):
 def test_an_entry_holds_no_text(journal):
     record(journal)
     [entry] = journal[0].entries_after(0)
-    assert set(entry) == {"seq", "at", "action", "item", "space_id", "person_id", "source", "prev", "hash", "signature"}
+    assert set(entry) == {
+        "seq", "at", "action", "item", "space_id", "person_id", "source", "prev", "v", "detail", "hash", "signature"
+    }  # fmt: skip
 
 
 def test_mirror_writes_signed_files(journal, tmp_path):
@@ -111,3 +113,38 @@ def test_read_mirror_skips_partial_files(journal, tmp_path):
     (documents / MIRROR_SUBDIR / ".partial-00000002.json").write_bytes(b"{")
     assert [entry["seq"] for entry in read_mirror(documents)] == [1]
     assert read_mirror(tmp_path / "nowhere") == []
+
+
+# ---- the entry format (#161) ----------------------------------------------------------------------------------------
+def test_an_entry_carries_its_format(journal):
+    """New entries say their format, so a later action (private, delete) can never be read as an older one."""
+    j, conn = journal
+    with transaction(conn):
+        j.record("hide", "habit:7", "personal:owner", "owner", detail="language")
+    [entry] = j.entries_after(0)
+    assert (entry["v"], entry["detail"]) == (1, "language")
+    assert verify_entry(KEY, entry, ZERO)
+
+
+def test_an_entry_from_before_the_format_still_verifies(journal):
+    """Entries written before the format (no `v`) keep verifying: their hash and signature never had it."""
+    from klepa_core.privacy import entry_hash
+    from klepa_core.signing import sign
+
+    old = {"seq": 1, "at": "t", "action": "hide", "item": "fact:a", "space_id": "shared", "person_id": "owner",
+           "source": None, "prev": ZERO}  # fmt: skip
+    old["hash"] = entry_hash(old)
+    old["signature"] = sign(KEY, old)
+    assert verify_entry(KEY, old, ZERO)
+
+
+def test_an_entry_of_an_unknown_format_does_not_verify(journal):
+    """A journal a newer Klepa wrote is not applied by an older one as if it understood it."""
+    from klepa_core.privacy import entry_hash
+    from klepa_core.signing import sign
+
+    new = {"seq": 1, "at": "t", "action": "hide", "item": "fact:a", "space_id": "shared", "person_id": "owner",
+           "source": None, "prev": ZERO, "v": 2, "detail": None}  # fmt: skip
+    new["hash"] = entry_hash(new)
+    new["signature"] = sign(KEY, new)
+    assert not verify_entry(KEY, new, ZERO)

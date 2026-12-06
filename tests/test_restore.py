@@ -282,6 +282,50 @@ def test_a_hide_after_the_snapshot_stays_hidden(scene):
     assert PrivacyJournal(conn, KEY).head()["seq"] == 3
 
 
+def habit(conn, kind, value):
+    return conn.execute(
+        "INSERT INTO habit(person_id, kind, value, quote, source_chat_id, source_message_id, created_at) "
+        "VALUES ('owner', ?, ?, ?, 1, 1, 1)",
+        (kind, value, value),
+    ).lastrowid
+
+
+def test_a_hidden_habit_newer_than_the_snapshot_hides_its_older_version(scene):
+    """#161: the person hid a habit that replaced the snapshot's; the snapshot's version of it must not come back."""
+    old = habit(scene.conn, "language", "answer in English")
+    folder = snapshot(scene)
+    new = habit(scene.conn, "language", "answer in Serbian")
+    scene.conn.execute("UPDATE habit SET superseded_by = ? WHERE id = ?", (new, old))
+    scene.knowledge.forget(["personal:owner"], "owner", f"habit:{new}")
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT status FROM habit WHERE id = ?", (old,)).fetchone()[0] == "hidden"
+    assert report.hides_applied == 1
+
+
+def test_only_daily_jobs_already_due_today_count_as_done(scene):
+    """#161: after a restore at 02:00 the snapshot (03:30) and the line (09:00) still run today; a job due before now
+    counts as done, so it does not run twice."""
+    import dataclasses
+    from datetime import UTC, datetime
+    from datetime import time as time_of_day
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo(scene.cfg.timezone)
+    scene.cfg = dataclasses.replace(
+        scene.cfg, snapshot_at=time_of_day(3, 30), daily_line_at=time_of_day(9, 0), full_path_at=time_of_day(1, 0)
+    )
+    scene.conn.execute("INSERT INTO job_run(name, last_day) VALUES ('snapshot', '2020-01-01')")
+    scene.conn.execute("INSERT INTO job_run(name, last_day) VALUES ('daily_line', '2020-01-01')")
+    folder = snapshot(scene)
+    day = datetime.fromtimestamp(T0, UTC).astimezone(zone).date()
+    two_am = datetime(day.year, day.month, day.day, 2, 0, tzinfo=zone).timestamp()
+    conn, _ = restore(scene, folder, now=two_am)
+    runs = dict(conn.execute("SELECT name, last_day FROM job_run").fetchall())
+    assert runs["snapshot"] == "2020-01-01"
+    assert runs["daily_line"] == "2020-01-01"
+    assert runs["full_path"] == day.isoformat()  # due at 01:00: may have run since the snapshot
+
+
 def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
     folder = cfg.documents_dir / "Shared" / "2026" / "11"
     folder.mkdir(parents=True, exist_ok=True)

@@ -258,8 +258,35 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         changed = conn.execute(
             "UPDATE habit SET status = ? WHERE id = ?", ("hidden" if hide else "active", int(ident))
         ).rowcount
+        if not changed and hide and entry.get("detail"):  # #161: a newer version was hidden; so is the snapshot's
+            changed = conn.execute(
+                "UPDATE habit SET status = 'hidden' WHERE person_id = ? AND kind = ? AND superseded_by IS NULL",
+                (entry["person_id"], entry["detail"]),
+            ).rowcount
         return "applied" if changed else "unmatched"
     return "unmatched"
+
+
+def _settle_daily_jobs(conn: sqlite3.Connection, cfg: Config, zone: ZoneInfo, now: float) -> None:
+    """A daily job due by now today may have run since the snapshot: it counts as done today, never run twice. One
+    due later today runs at its time (#161). A job this list does not know counts as done."""
+    from .host.sessions import PRUNE_AT
+    from .week import WEEK_AT
+
+    local = datetime.fromtimestamp(now, UTC).astimezone(zone)
+    today = local.date().isoformat()
+    times = {"snapshot": cfg.snapshot_at, "daily_line": cfg.daily_line_at, "forget_sessions": PRUNE_AT,
+             "full_path": cfg.full_path_at, "week_summary": WEEK_AT}  # fmt: skip
+    known = {str(row[0]) for row in conn.execute("SELECT name FROM job_run")}
+    for name in known | {name for name, at in times.items() if at is not None}:
+        at = times.get(name)
+        if at is None and name in times:
+            continue  # off
+        if at is None or at <= local.time():
+            conn.execute(
+                "INSERT INTO job_run(name, last_day) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET last_day = ?",
+                (name, today, today),
+            )
 
 
 def _apply_journal(
@@ -273,15 +300,22 @@ def _apply_journal(
     for entry in chain.apply:
         _count(conn, report, entry, _apply(conn, entry))
         conn.execute(
-            "INSERT INTO privacy_journal(seq, at, action, item, space_id, person_id, source, prev, hash, signature, "
-            "copied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO privacy_journal(seq, at, action, item, space_id, person_id, source, prev, v, detail, hash, "
+            "signature, copied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (*(entry[k] for k in ("seq", "at", "action", "item", "space_id", "person_id", "source", "prev")),
-             entry["hash"], entry["signature"], copied),
+             entry.get("v"), entry.get("detail"), entry["hash"], entry["signature"], copied),
         )  # fmt: skip
     journal = PrivacyJournal(conn, key)
     for entry in chain.extra_hides:  # the chain broke: the hide is kept, as a new entry of the chain
         _count(conn, report, entry, _apply(conn, entry))
-        journal.record("hide", entry["item"], entry["space_id"], entry["person_id"], entry.get("source"))
+        journal.record(
+            "hide",
+            entry["item"],
+            entry["space_id"],
+            entry["person_id"],
+            entry.get("source"),
+            detail=entry.get("detail"),
+        )
 
 
 def _count(conn: sqlite3.Connection, report: Report, entry: dict[str, Any], outcome: str) -> None:
@@ -480,8 +514,7 @@ def _restore_db(
                 (now,),
             )
             report.reminders_skipped = skip_through(conn, zone, now, events)
-            today = datetime.fromtimestamp(now, UTC).astimezone(zone).date().isoformat()
-            conn.execute("UPDATE job_run SET last_day = ?", (today,))
+            _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
             _recreate(conn, cfg, key, report, quarantine, moves)
             # C1: an extraction the snapshot queued would remember again a fact hidden since

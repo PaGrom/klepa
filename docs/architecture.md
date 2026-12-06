@@ -221,6 +221,10 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - **What an entry holds:** `seq` (1, 2, …), the time, the action (`hide` or `unhide`), the item (`fact:<key>` or
   `habit:<id>`), its space, the person, and `source`. `source` is the record a fact was read from, so a restore can
   keep that record from being read again.
+  - Its format, `v` (1 now), and `detail`: a habit's kind, which a newer version of the habit keeps. A restore that
+    finds no habit by the id hides the person's current habit of that kind, so the snapshot's older version of a
+    hidden habit does not come back. Entries from before the format have neither field and still verify; an entry of
+    a format this Klepa does not know never verifies, so a newer journal is not applied as if it were understood.
   - An entry holds no family text.
   - Its `hash` covers the entry and the previous entry's hash (`prev`; 64 zeros for the first), so the entries form
     a chain.
@@ -278,7 +282,8 @@ stopped (`service uninstall`).
 5. **No repeats (D22).**
    - Whatever was waiting to be sent, or whose sending is unknown, is marked failed and never sent.
    - Reminders due by now move on to their next time unsent, and the repeats of "until done" stop.
-   - Today's daily jobs count as done.
+   - A daily job whose time today has passed counts as done today, as it may have run since the snapshot. One due
+     later today runs at its time.
    - A deadline digest the snapshot had not sent counts as sent, and one queued or running is cancelled.
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
      their text.
