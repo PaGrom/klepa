@@ -16,7 +16,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import botapi, db, macos
+from . import botapi, db, macos, restore
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
 from .config import Config, ConfigError, load_config, read_service_token
 from .host import install as host
@@ -93,6 +93,11 @@ def _parser() -> argparse.ArgumentParser:
     own = commands.add_parser("botapi").add_subparsers(dest="action", required=True)  # an own Bot API server, #137
     for name in ("install", "keys", "serve", "use", "leave", "status"):
         own.add_parser(name).add_argument("--config", required=True, type=Path)
+    restore = commands.add_parser("restore")  # stage 4c part 4B: from a snapshot, by the owner at the Mac
+    restore.add_argument("--config", required=True, type=Path)
+    leave = restore.add_mutually_exclusive_group(required=True)
+    leave.add_argument("--snapshot", type=Path)
+    leave.add_argument("--done", action="store_true", help="leave the hold after a restore, Core stopped")
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -232,6 +237,15 @@ def main(argv: list[str] | None = None) -> int:
             return _bind_service_bot(cfg)
         if args.command == "keys":
             return _keys(cfg, args.action)
+        if args.command == "restore" and args.done:
+            return restore.leave_hold(cfg, agent_loaded=lambda: macos.status() != "not installed")
+        if args.command == "restore":
+            return restore.run_cli(
+                cfg,
+                load_key(cfg.signing_key_path),
+                args.snapshot,
+                agent_loaded=lambda: macos.status() != "not installed",
+            )
         if args.command == "host":
             return _host(cfg, args.action)
         if args.command == "botapi":

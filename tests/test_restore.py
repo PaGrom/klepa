@@ -1,0 +1,555 @@
+"""Stage 4c part 4B: restore from a snapshot (restore.py, spec 9.1, acceptance 22)."""
+
+import json
+import os
+
+import pytest
+
+from klepa_core.db import transaction
+from klepa_core.privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal
+from klepa_core.restore import Typed, check_chain, parse_typed, problems
+
+KEY = b"k" * 32
+
+
+# ---- Task 1: the checks --------------------------------------------------------------------------------------------
+@pytest.fixture
+def mirrored(core_db, tmp_path):
+    """A journal of five entries (hide, hide, hide, hide, unhide), mirrored into a documents root."""
+    _, conn, _ = core_db
+    journal = PrivacyJournal(conn, KEY)
+    for n, action in enumerate(("hide", "hide", "hide", "hide", "unhide"), start=1):
+        with transaction(conn):
+            journal.record(action, f"fact:k{n}", "shared", "owner")
+    root = tmp_path / "docs-root"
+    root.mkdir()
+    journal.copy_pending(root)
+    return journal, root
+
+
+def head(journal, seq):
+    if seq == 0:
+        return {"seq": 0, "hash": ZERO}
+    return {"seq": seq, "hash": journal.entries_after(seq - 1)[0]["hash"]}
+
+
+def typed(journal, seq, generation=1):
+    return Typed(generation, seq, head(journal, seq)["hash"][:8])
+
+
+def test_parse_typed_accepts_the_daily_line_forms():
+    for line in ("#5 3FA1B2C4", "№5 3fa1b2c4", "br. 5 3fa1b2c4", "5 3fa1b2c4", " 5   3fa1b2c4 "):
+        assert parse_typed("12", line) == Typed(12, 5, "3fa1b2c4")
+    for generation, line in (("12", "5"), ("12", "x 3fa1b2c4"), ("12", "5 3fa1"), ("0", "5 3fa1b2c4"), ("a", "5 0")):
+        with pytest.raises(ValueError, match="number"):
+            parse_typed(generation, line)
+
+
+def test_a_whole_chain_applies_past_the_typed_head(mirrored):
+    journal, root = mirrored
+    chain = check_chain(KEY, root, head(journal, 1))
+    assert [entry["seq"] for entry in chain.apply] == [2, 3, 4, 5]
+    assert chain.verified_to == head(journal, 5)
+    assert (chain.broken_at, chain.extra_hides, chain.beyond) == (None, [], [])
+    assert problems({"generation": 1}, typed(journal, 3), chain, head(journal, 1)) == []
+
+
+def test_a_null_head_is_the_zero_head(mirrored):
+    journal, root = mirrored
+    chain = check_chain(KEY, root, None)
+    assert [entry["seq"] for entry in chain.apply] == [1, 2, 3, 4, 5]
+    assert problems({"generation": 1}, typed(journal, 0), chain, None) == []
+
+
+def test_a_short_journal_is_a_problem(mirrored):
+    journal, root = mirrored
+    chain = check_chain(KEY, root, head(journal, 1))
+    assert problems({"generation": 1}, Typed(1, 7, "00000000"), chain, head(journal, 1)) == ["journal_short"]
+
+
+def test_a_swapped_journal_is_a_problem(mirrored):
+    journal, root = mirrored
+    chain = check_chain(KEY, root, head(journal, 1))
+    assert problems({"generation": 1}, Typed(1, 3, "ffffffff"), chain, head(journal, 1)) == ["journal_short"]
+    # the typed head is the snapshot's own: its hash must match too
+    assert problems({"generation": 1}, Typed(1, 1, "ffffffff"), chain, head(journal, 1)) == ["journal_short"]
+
+
+def test_a_broken_chain_keeps_the_prefix_and_later_hides(mirrored):
+    journal, root = mirrored
+    third = root / MIRROR_SUBDIR / "00000003.json"
+    obj = json.loads(third.read_text())
+    obj["item"] = "fact:swapped"
+    third.write_text(json.dumps(obj))
+    chain = check_chain(KEY, root, head(journal, 1))
+    assert [entry["seq"] for entry in chain.apply] == [2]
+    assert chain.verified_to == head(journal, 2)
+    assert chain.broken_at == 3
+    assert [entry["seq"] for entry in chain.extra_hides] == [4]  # a hide can only add privacy; never the unhide
+    assert sorted(path.name for path in chain.beyond) == ["00000003.json", "00000004.json", "00000005.json"]
+    assert "journal_broken" in problems({"generation": 1}, typed(journal, 2), chain, head(journal, 1))
+
+
+def test_a_lower_generation_is_a_problem(mirrored):
+    journal, root = mirrored
+    chain = check_chain(KEY, root, head(journal, 1))
+    assert problems({"generation": 3}, typed(journal, 2, generation=4), chain, head(journal, 1)) == ["generation_lower"]
+
+
+def test_a_typed_head_older_than_the_snapshot_is_fine(mirrored):
+    """The daily line may be older than the snapshot (taken at 03:30, the line comes at 09:00 the day before)."""
+    journal, root = mirrored
+    chain = check_chain(KEY, root, head(journal, 3))
+    assert problems({"generation": 5}, typed(journal, 1, generation=4), chain, head(journal, 3)) == []
+
+
+# ---- Task 2: prepare ------------------------------------------------------------------------------------------------
+import hashlib  # noqa: E402
+import sqlite3  # noqa: E402
+import time  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+
+from helpers import MEMBER, OWNER  # noqa: E402
+from klepa_core import cards, db  # noqa: E402
+from klepa_core.events import EventLog  # noqa: E402
+from klepa_core.journal import InboundJournal  # noqa: E402
+from klepa_core.knowledge import Knowledge, RecordSource  # noqa: E402
+from klepa_core.restore import prepare  # noqa: E402
+from klepa_core.snapshot import Snapshotter, verify_snapshot  # noqa: E402
+
+T0 = 1_800_000_000.0  # the snapshot's moment
+
+
+@dataclass
+class Scene:
+    cfg: object
+    conn: sqlite3.Connection
+    knowledge: Knowledge
+    snapshots: Snapshotter
+    clock: list
+
+
+@pytest.fixture
+def scene(make_config):
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    knowledge = Knowledge(conn, EventLog(conn))
+    knowledge.journal = PrivacyJournal(conn, KEY)
+    clock = [T0]
+    return Scene(cfg, conn, knowledge, Snapshotter(cfg, KEY, clock=lambda: clock[0]), clock)
+
+
+def fact(scene, record_id, value):
+    text = f"Valid until {value}."
+    return scene.knowledge.remember(
+        person="owner",
+        space="shared",
+        statement="valid until " + value,
+        source=RecordSource(record_id, 1, text),
+        quote=text,
+        entity=f"document {record_id}",
+        entity_type="document",
+        field_kind="date",
+        field_value=value,
+        external=True,
+    ).key
+
+
+def status(conn, key):
+    return conn.execute("SELECT status FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()[0]
+
+
+def snapshot(scene):
+    info = scene.snapshots.take()
+    return scene.snapshots.root / info.name
+
+
+def restore(scene, folder, *, typed=None, rollback=False, now=None):
+    """Mirror the journal, stop 'Core', restore; the restored db's connection."""
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    scene.conn.close()
+    manifest = verify_snapshot(folder, KEY)
+    chain = check_chain(KEY, scene.cfg.documents_dir, manifest["privacy_journal_head"])
+    typed = typed or Typed(manifest["generation"], chain.verified_to["seq"], chain.verified_to["hash"][:8])
+    report = prepare(scene.cfg, KEY, folder, typed, chain, rollback=rollback, now=now or T0 + 3600)
+    return db.connect(scene.cfg.core_db_path), report
+
+
+def test_the_old_db_is_kept_and_the_snapshot_loaded(scene):
+    folder = snapshot(scene)
+    EventLog(scene.conn).log("after_snapshot")
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'after_snapshot'").fetchone()[0] == 0
+    [kept] = list(scene.cfg.core_db_path.parent.glob("before-restore-*/core.db"))
+    old = sqlite3.connect(kept)
+    assert old.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'after_snapshot'").fetchone()[0] == 1
+    old.close()
+    row = conn.execute("SELECT epoch, generation, state FROM restore").fetchone()
+    assert tuple(row) == (1, 1, "hold")
+    assert report.epoch == 1
+
+
+def test_a_new_epoch_ends_runs_buttons_and_open_messages(scene):
+    conn = scene.conn
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at) "
+        "VALUES ('k1', 'core', 'sendMessage', 1, '{}', 'CONFIRMED', 't', 't')"
+    )
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES ('b1', 'x', 1, 'k1', ?)",
+        (T0 + 10**6,),
+    )
+    conn.execute(
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES ('text', ?, 5, ?, 1, ?)",
+        (OWNER, OWNER, T0),
+    )
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, host_message_id, registered_at, expires_at) "
+        "VALUES ('r1', 'b', ?, 1, ?, ?)",
+        (OWNER, T0, T0 + 10**6),
+    )
+    conn, _ = restore(scene, snapshot(scene))
+    assert conn.execute("SELECT used_at IS NOT NULL FROM button_action").fetchone()[0] == 1
+    run = conn.execute("SELECT ended_at, succeeded, expires_at FROM host_run").fetchone()
+    assert run["ended_at"] is not None
+    assert run["succeeded"] == 0
+    assert run["expires_at"] <= T0 + 3600
+    assert conn.execute("SELECT cancelled_at IS NOT NULL FROM host_message").fetchone()[0] == 1
+
+
+def test_generations_are_not_reused_after_restore(scene):
+    folder = snapshot(scene)
+    restore(scene, folder, typed=Typed(7, 0, "00000000"), rollback=False)
+    assert scene.snapshots.take().generation == 8
+
+
+def test_a_hide_after_the_snapshot_stays_hidden(scene):
+    kept, shown = fact(scene, "ev1", "07.11.2026"), fact(scene, "ev2", "08.11.2026")
+    scene.knowledge.forget(["shared"], "owner", f"fact:{shown}")
+    folder = snapshot(scene)
+    scene.knowledge.forget(["shared"], "owner", f"fact:{kept}")
+    scene.knowledge.restore(["shared"], "owner", f"fact:{shown}")
+    conn, report = restore(scene, folder)
+    assert (status(conn, kept), status(conn, shown)) == ("hidden", "extracted")
+    assert (report.hides_applied, report.unhides_applied) == (1, 1)
+    # the chain goes on from the applied entries
+    assert PrivacyJournal(conn, KEY).head()["seq"] == 3
+
+
+def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
+    folder = cfg.documents_dir / "Shared" / "2026" / "11"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{record_id}.pdf").write_bytes(data)
+    card = {
+        "card_version": 1,
+        "evidence_id": record_id,
+        "space_id": "shared",
+        "kind": "file",
+        "original_name": "a.pdf",
+        "disk_name": f"{record_id}.pdf",
+        "mime": "application/pdf",
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "received_at": "2027-01-15T10:00:00.000+00:00",
+        "channel": "telegram",
+        "chat_id": OWNER,
+        "message_id": 77,
+        "authenticated_subject": "owner",
+        "caption": None,
+        "tags": [],
+    }
+    if signed:
+        cards.write_card(folder, card, KEY)
+    else:
+        (folder / cards.card_file_name(record_id)).write_text(json.dumps(card))
+    return folder
+
+
+def test_a_record_with_a_hidden_fact_is_not_extracted_again(scene):
+    folder = snapshot(scene)
+    place_card(scene.cfg, "ev9")
+    key = fact(scene, "ev9", "09.11.2026")
+    scene.knowledge.forget(["shared"], "owner", f"fact:{key}")
+    conn, report = restore(scene, folder)
+    row = conn.execute("SELECT state, ingest_key, sha256, incoming_path FROM evidence WHERE id = 'ev9'").fetchone()
+    assert (row["state"], row["ingest_key"]) == ("stored", f"telegram:{OWNER}:77")
+    assert (scene.cfg.incoming_dir / row["incoming_path"]).read_bytes() == b"%PDF-1"  # to be read again
+    assert conn.execute("SELECT evidence_id FROM no_extract").fetchall()[0][0] == "ev9"
+    assert conn.execute("SELECT COUNT(*) FROM arrival WHERE evidence_id = 'ev9'").fetchone()[0] == 1
+    assert (report.records_recreated, report.unmatched_hides, report.records_not_extracted) == (1, 1, 1)
+
+
+def test_an_extraction_the_snapshot_queued_is_cancelled_for_a_hidden_fact(scene):
+    """The final review's C1: the snapshot queued the record's extraction; after it, the extraction ran and its fact
+    was hidden. The restored db must not run the extraction again and bring the fact back."""
+    from helpers import job_of, record
+    from klepa_core.host import extraction
+
+    record(scene.conn, "ev5", chat_id=OWNER, message_id=5)
+    job_of(scene.conn, "ev5", "text", "done", "Valid until 10.11.2026.")
+    assert extraction.backfill(scene.conn, lambda: T0) == 1
+    folder = snapshot(scene)
+    key = fact(scene, "ev5", "10.11.2026")
+    scene.knowledge.forget(["shared"], "owner", f"fact:{key}")
+    conn, _ = restore(scene, folder)
+    row = conn.execute("SELECT state, error FROM extraction WHERE evidence_id = 'ev5'").fetchone()
+    assert (row["state"], row["error"]) == ("cancelled", "restore")
+    assert extraction.next_ready(conn, T0 + 10**7) is None
+
+
+def test_a_digest_unsent_in_the_snapshot_is_never_sent(scene):
+    """The final review's I2: a digest that ended unsent in the snapshot may have gone out since; one queued or
+    running would offer again what went out since. Neither goes (D22, no repeats)."""
+    conn = scene.conn
+    conn.execute(
+        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at, ended_at) VALUES ('shared', 'done', "
+        "'[]', 1, 2)"
+    )
+    conn.execute(
+        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('personal:owner', 'queued', "
+        "'[]', 1)"
+    )
+    conn, _ = restore(scene, snapshot(scene))
+    rows = conn.execute("SELECT space_id, state, sent_at IS NOT NULL AS sent FROM deadline_digest ORDER BY id")
+    assert [tuple(row) for row in rows] == [("shared", "done", 1), ("personal:owner", "cancelled", 0)]
+
+
+def test_a_failed_restore_puts_the_old_db_back(scene, monkeypatch):
+    """The final review's I1: a restore that breaks after the swap leaves the db as it was, and nothing set aside."""
+    from klepa_core import restore as module
+
+    folder = snapshot(scene)
+    EventLog(scene.conn).log("after_snapshot")
+    place = place_card(scene.cfg, "ev8", signed=False)
+
+    def broken(conn, cfg, key, report, quarantine, moves):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(module, "_recreate", broken)
+    with pytest.raises(RuntimeError, match="boom"):
+        restore(scene, folder)
+    conn = db.connect(scene.cfg.core_db_path)
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'after_snapshot'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM restore").fetchone()[0] == 0
+    conn.close()
+    assert (place / "ev8.pdf").exists()
+    assert not list(scene.cfg.data_dir.glob("before-restore-*/*"))
+
+
+def test_quarantine_moves_wait_for_the_commit(scene, monkeypatch):
+    """The final review's I1: files are set aside only once the restored db is committed."""
+    from klepa_core import restore as module
+
+    folder = snapshot(scene)
+    place = place_card(scene.cfg, "ev8", signed=False)
+
+    def broken(cfg):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(module, "_window_messages", lambda cfg, since: broken(cfg))
+    with pytest.raises(RuntimeError, match="boom"):
+        restore(scene, folder)
+    assert (place / "ev8.pdf").exists()
+    assert (place / cards.card_file_name("ev8")).exists()
+
+
+def test_unsigned_cards_go_to_quarantine(scene):
+    folder = snapshot(scene)
+    place = place_card(scene.cfg, "ev8", signed=False)
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT COUNT(*) FROM evidence WHERE id = 'ev8'").fetchone()[0] == 0
+    assert not (place / "ev8.pdf").exists()
+    moved = list((scene.cfg.documents_dir / "_klepa" / "quarantine").rglob("ev8*"))
+    assert sorted(path.name for path in moved) == ["ev8.card.json", "ev8.pdf"]
+    assert report.records_quarantined == 1
+
+
+def test_a_broken_chain_quarantines_the_tail_and_keeps_hides(scene):
+    one, two = fact(scene, "ev1", "07.11.2026"), fact(scene, "ev2", "08.11.2026")
+    folder = snapshot(scene)
+    scene.knowledge.forget(["shared"], "owner", f"fact:{one}")
+    scene.knowledge.forget(["shared"], "owner", f"fact:{two}")
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    first = scene.cfg.documents_dir / MIRROR_SUBDIR / "00000001.json"
+    obj = json.loads(first.read_text())
+    obj["at"] = "forged"
+    first.write_text(json.dumps(obj))
+    conn, _ = restore(scene, folder, typed=Typed(1, 0, "00000000"), rollback=True)
+    assert status(conn, two) == "hidden"  # a signed hide after the break still counts
+    assert status(conn, one) == "extracted"  # the forged one is not trusted
+    moved = list((scene.cfg.documents_dir / "_klepa" / "quarantine").rglob("0000000*.json"))
+    assert sorted(path.name for path in moved) == ["00000001.json", "00000002.json"]
+    assert PrivacyJournal(conn, KEY).head()["seq"] == 1  # the kept hide, journalled anew
+
+
+def test_nothing_due_in_the_window_is_sent(scene):
+    conn = scene.conn
+    for n, state in enumerate(("PENDING", "SENDING", "RETRY_WAIT", "UNKNOWN", "CONFIRMED")):
+        conn.execute(
+            "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at) "
+            "VALUES (?, 'core', 'sendMessage', 1, '{}', ?, 't', 't')",
+            (f"k{n}", state),
+        )
+    conn.execute("INSERT INTO job_run(name, last_day) VALUES ('week_summary', '2027-01-01')")
+    conn, report = restore(scene, snapshot(scene))
+    states = [row[0] for row in conn.execute("SELECT state FROM outbound ORDER BY id")]
+    assert states == ["FAILED", "FAILED", "FAILED", "FAILED", "CONFIRMED"]
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE last_error = 'restore'").fetchone()[0] == 4
+    today = time.strftime("%Y-%m-%d", time.gmtime(T0 + 3600))
+    assert conn.execute("SELECT last_day FROM job_run").fetchone()[0] == today
+    assert report.sends_failed == 4
+
+
+def test_window_messages_are_counted_per_member(scene):
+    folder = snapshot(scene)
+    journal = InboundJournal(scene.cfg.journal_path)
+
+    def update(n, who):
+        return {"update_id": n, "message": {"message_id": n, "from": {"id": who}, "chat": {"id": who}, "text": "x"}}
+
+    journal.append_batch([update(1, OWNER)], "2020-01-01T00:00:00.000+00:00")  # before the snapshot
+    journal.append_batch([update(2, OWNER), update(3, MEMBER), update(4, MEMBER), update(5, 999)], "2099-01-01")
+    journal.close()
+    _, report = restore(scene, folder)
+    assert report.window_messages == {"owner": 1, "member": 2}
+
+
+# ---- Task 3: the command ---------------------------------------------------------------------------------------------
+from klepa_core.app import acquire_lock  # noqa: E402
+from klepa_core.restore import run_cli  # noqa: E402
+
+
+def dialogue(answers):
+    said, queue = [], list(answers)
+
+    def ask(prompt):
+        said.append(prompt)
+        return queue.pop(0)
+
+    return ask, said
+
+
+def cli(scene, folder, answers, *, loaded=False):
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    scene.conn.close()
+    ask, said = dialogue(answers)
+    code = run_cli(scene.cfg, KEY, folder, ask=ask, say=said.append, agent_loaded=lambda: loaded, now=T0 + 3600)
+    return code, said
+
+
+def generation_of(cfg):
+    conn = db.connect(cfg.core_db_path)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM restore").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_the_command_refuses_while_core_runs(scene):
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, [], loaded=True)
+    assert code == 2
+    assert any("service uninstall" in line for line in said)
+    lock = acquire_lock(scene.cfg.data_dir / "core.lock")
+    try:
+        ask, said = dialogue([])
+        assert run_cli(scene.cfg, KEY, folder, ask=ask, say=said.append, agent_loaded=lambda: False) == 2
+    finally:
+        os.close(lock)
+
+
+def test_the_command_restores_with_the_right_numbers(scene):
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, ["x", "#0 00000000", "1", "#0 00000000", "yes"])  # a bad number is asked again
+    assert code == 0
+    assert generation_of(scene.cfg) == 1
+    assert any("service install" in line for line in said)
+
+
+def test_a_rollback_needs_the_word(scene):
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, ["5", "#0 00000000", "rollback"])
+    assert code == 1
+    assert any("older" in line for line in said)
+    assert generation_of(scene.cfg) == 0  # the db is untouched
+    assert not list(scene.cfg.data_dir.glob("before-restore-*"))
+
+
+def test_a_rollback_goes_on_with_the_word(scene):
+    folder = snapshot(scene)
+    code, _ = cli(scene, folder, ["5", "#0 00000000", "ROLLBACK"])
+    assert code == 0
+    assert generation_of(scene.cfg) == 1
+
+
+def test_a_tampered_snapshot_is_refused(scene):
+    folder = snapshot(scene)
+    with open(folder / "core.db", "ab") as file:
+        file.write(b"x")
+    code, said = cli(scene, folder, [])
+    assert code == 3
+    assert any("does not verify" in line or "does not match" in line for line in said)
+
+
+def test_without_a_service_bot_the_command_says_how_to_leave(scene):
+    """The final review's I3: with no service bot bound the report's button never comes; the command says so."""
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, ["1", "#0 00000000", "yes"])
+    assert code == 0
+    assert any("--done" in line for line in said)
+
+
+def test_the_hold_is_left_from_the_terminal(scene):
+    """The final review's I3: `restore --done` ends the hold while Core is stopped."""
+    from klepa_core.restore import leave_hold
+
+    folder = snapshot(scene)
+    cli(scene, folder, ["1", "#0 00000000", "yes"])
+    said = []
+    assert leave_hold(scene.cfg, say=said.append, agent_loaded=lambda: True) == 2
+    assert leave_hold(scene.cfg, say=said.append, agent_loaded=lambda: False) == 0
+    conn = db.connect(scene.cfg.core_db_path)
+    assert conn.execute("SELECT state FROM restore").fetchone()[0] == "done"
+    conn.close()
+    assert leave_hold(scene.cfg, say=said.append, agent_loaded=lambda: False) == 1  # nothing holds now
+
+
+def test_the_cli_runs_the_restore_command(make_config, install, monkeypatch):
+    """`klepa_core restore --config … --snapshot …` reaches the dialogue, with Core's agent checked through launchd."""
+    from klepa_core import __main__, keys
+    from klepa_core import restore as module
+
+    cfg = make_config()
+    keys.load_or_create_key(cfg.signing_key_path)
+    seen = {}
+
+    def fake(cfg, key, folder, *, agent_loaded):
+        seen.update(folder=folder, loaded=agent_loaded())
+        return 0
+
+    monkeypatch.setattr(module, "run_cli", fake)
+    monkeypatch.setattr(__main__.macos, "status", lambda: "not installed")
+    config = str(install["tmp"] / "config.toml")
+    assert __main__.main(["restore", "--config", config, "--snapshot", "/x/2027-01-15-g000003"]) == 0
+    assert seen == {"folder": __main__.Path("/x/2027-01-15-g000003"), "loaded": False}
+
+
+def test_the_cli_leaves_the_hold_with_done(make_config, install, monkeypatch):
+    from klepa_core import __main__
+    from klepa_core import restore as module
+
+    make_config()
+    seen = {}
+
+    def fake(cfg, *, agent_loaded):
+        seen["loaded"] = agent_loaded()
+        return 0
+
+    monkeypatch.setattr(module, "leave_hold", fake)
+    monkeypatch.setattr(__main__.macos, "status", lambda: "not installed")
+    config = str(install["tmp"] / "config.toml")
+    assert __main__.main(["restore", "--config", config, "--done"]) == 0
+    assert seen == {"loaded": False}

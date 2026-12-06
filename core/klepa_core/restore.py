@@ -1,0 +1,656 @@
+"""Restore from a snapshot (docs/architecture.md: Storage, Restore; spec 9.1, D22, D24, acceptance 22).
+
+The owner runs it in the Mac's terminal while Core is stopped. It checks the snapshot's signature and the privacy
+journal's mirror against the numbers the owner types from the daily line; loads the snapshot under a new epoch; applies
+what the journal hid or showed after the snapshot; recreates the originals that came after it from their signed cards;
+and never sends again what may already have gone out. Core then holds until the owner leaves the hold by a button.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from . import cards
+from .config import Config
+from .db import connect, migrate, seed, transaction
+from .durable import fsync_dir, sha256_of
+from .events import EventLog, utc_now_iso
+from .evidence import ingest_key
+from .gatekeeper.outbox import Outbox
+from .locale import Locale
+from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
+from .reminders import skip_through
+from .signing import verify
+from .snapshot import SnapshotError, verify_snapshot
+
+HOLD_ANSWER_SECONDS = 3600.0  # a member hears the fixed answer once an hour at most
+_HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
+
+
+@dataclass(frozen=True)
+class Typed:
+    """What the owner typed from the latest daily line."""
+
+    generation: int
+    seq: int
+    hash8: str
+
+
+@dataclass
+class Chain:
+    apply: list[dict[str, Any]]  # entries after the snapshot's head, verified as an unbroken chain
+    verified_to: dict[str, Any]  # the head of that chain
+    broken_at: int | None = None  # the first seq that does not verify
+    extra_hides: list[dict[str, Any]] = field(default_factory=list)  # signed hides after the break
+    beyond: list[Path] = field(default_factory=list)  # mirror files past the verified chain
+
+
+def parse_typed(generation: str, head: str) -> Typed:
+    """The owner's numbers: a generation, and the journal's head as `<seq> <8 hex>` with the line's prefix or not."""
+    if not generation.strip().isdigit() or int(generation) < 1:
+        raise ValueError("the snapshot number is a positive whole number")
+    match = _HEAD.match(head)
+    if match is None:
+        raise ValueError("the journal is a number and 8 characters, as in the daily line")
+    return Typed(int(generation), int(match.group(1)), match.group(2).lower())
+
+
+def zero_head(start: dict[str, Any] | None) -> dict[str, Any]:
+    """A manifest from before the journal carries null: the zero head."""
+    return {"seq": 0, "hash": ZERO} if start is None else {"seq": int(start["seq"]), "hash": str(start["hash"])}
+
+
+def _signed_alone(key: bytes, obj: dict[str, Any]) -> bool:
+    """A mirrored entry is the journal's own, whatever comes before it: its hash and signature hold."""
+    try:
+        body = {k: v for k, v in obj.items() if k != "signature"}
+        return obj["hash"] == entry_hash(obj) and verify(key, body, str(obj["signature"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def check_chain(key: bytes, documents_dir: Path, start: dict[str, Any] | None) -> Chain:
+    """Walk the mirror from the snapshot's head. The unbroken, verified part is applied; after a break only hides
+    whose own signature holds (a hide can only add privacy), and the files past the chain are set aside."""
+    head = zero_head(start)
+    later = [obj for obj in read_mirror(documents_dir) if obj["seq"] > head["seq"]]
+    chain = Chain(apply=[], verified_to=head)
+    expected, prev = head["seq"] + 1, head["hash"]
+    folder = Path(documents_dir) / MIRROR_SUBDIR
+    for obj in later:
+        if chain.broken_at is None and obj["seq"] == expected and verify_entry(key, obj, prev):
+            chain.apply.append(obj)
+            chain.verified_to = {"seq": obj["seq"], "hash": obj["hash"]}
+            expected, prev = expected + 1, obj["hash"]
+            continue
+        if chain.broken_at is None:
+            chain.broken_at = expected
+        if obj.get("action") == "hide" and _signed_alone(key, obj):
+            chain.extra_hides.append(obj)
+    if chain.broken_at is not None:
+        chain.beyond = sorted(
+            folder / mirror_name(obj["seq"]) for obj in later if obj["seq"] > chain.verified_to["seq"]
+        )
+    return chain
+
+
+def problems(manifest: dict[str, Any], typed: Typed, chain: Chain, start: dict[str, Any] | None) -> list[str]:
+    """What the owner must decide on at the Mac (`ROLLBACK`): an older snapshot than the last one known, or a journal
+    that does not reach the head the owner typed, or one that breaks."""
+    found = []
+    if int(manifest["generation"]) < typed.generation:
+        found.append("generation_lower")
+    known = [zero_head(start), *({"seq": obj["seq"], "hash": obj["hash"]} for obj in chain.apply)]
+    if typed.seq < known[0]["seq"]:
+        pass  # the line is older than the snapshot, whose signed manifest already holds a later head
+    elif not any(h["seq"] == typed.seq and str(h["hash"]).startswith(typed.hash8) for h in known):
+        found.append("journal_short")
+    if chain.broken_at is not None:
+        found.append("journal_broken")
+    return found
+
+
+# ---- prepare: steps 3 to 6 of spec 9.1, on a stopped Core ----------------------------------------------------------
+class RestoreError(Exception):
+    """The restore cannot go on; nothing of the current state was lost (the old db is put back)."""
+
+
+@dataclass
+class Report:
+    epoch: int
+    generation: int
+    snapshot_at: str
+    window_hours: int
+    hides_applied: int = 0
+    unhides_applied: int = 0
+    unmatched_hides: int = 0
+    records_recreated: int = 0
+    records_quarantined: int = 0
+    records_not_extracted: int = 0
+    sends_failed: int = 0
+    reminders_skipped: int = 0
+    journal_quarantined: int = 0
+    rollback: bool = False
+    window_messages: dict[str, int] = field(default_factory=dict)
+    members: list[dict[str, Any]] = field(default_factory=list)
+    settings: dict[str, str] = field(default_factory=dict)
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str) -> Report:
+        return cls(**json.loads(text))
+
+
+def _stamp(now: float) -> str:
+    return datetime.fromtimestamp(now, UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _swap_in(db_path: Path, source: Path, sha256: str, aside: Path) -> None:
+    """Move the current db (and its WAL files) aside, never deleting it, and copy the snapshot's in."""
+    aside.mkdir(mode=0o700)
+    moved = []
+    for suffix in ("", "-wal", "-shm"):
+        current = db_path.with_name(db_path.name + suffix)
+        if current.exists():
+            os.rename(current, aside / current.name)
+            moved.append(current)
+    fsync_dir(db_path.parent)
+    try:
+        shutil.copyfile(source, db_path)
+        os.chmod(db_path, 0o600)
+        if sha256_of(db_path) != sha256:
+            raise RestoreError("the copied snapshot does not match its manifest")
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            db_path.unlink()
+        for current in moved:
+            os.rename(aside / current.name, current)
+        raise
+
+
+def _swap_back(db_path: Path, aside: Path) -> None:
+    """Undo `_swap_in` after a restore that broke: the restored db goes, the old one comes back as it was."""
+    for suffix in ("", "-wal", "-shm"):
+        with contextlib.suppress(FileNotFoundError):
+            db_path.with_name(db_path.name + suffix).unlink()
+    for path in aside.iterdir():
+        os.rename(path, db_path.parent / path.name)
+    aside.rmdir()
+    fsync_dir(db_path.parent)
+
+
+Moves = list[tuple[Path, Path]]  # files to set aside, and where to: done only once the restored db is committed
+
+
+def _move_aside(path: Path, folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / path.name
+    if target.exists():
+        target = folder / f"{path.stem}-{secrets.token_hex(4)}{path.suffix}"
+    os.rename(path, target)
+
+
+def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
+    """One journal entry on the restored db: 'applied', 'unmatched' (no such item there), or 'kept' (an unhide that
+    would put two current values of one field side by side)."""
+    kind, _, ident = str(entry["item"]).partition(":")
+    hide = entry["action"] == "hide"
+    if kind == "fact":
+        row = conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchone()
+        if row is None:
+            return "unmatched"
+        if hide:
+            conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
+            return "applied"
+        if row["field_kind"] is not None and row["conflict_with"] is None:
+            newer = conn.execute(
+                "SELECT 1 FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
+                "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
+                (row["entity_id"], row["field_kind"], row["space_id"], ident),
+            ).fetchone()
+            if newer is not None:
+                return "kept"
+        shown = "confirmed" if row["source_kind"] == "message" else "extracted"
+        conn.execute("UPDATE fact SET status = ? WHERE id = ?", (shown, row["id"]))
+        return "applied"
+    if kind == "habit" and ident.isdigit():
+        changed = conn.execute(
+            "UPDATE habit SET status = ? WHERE id = ?", ("hidden" if hide else "active", int(ident))
+        ).rowcount
+        return "applied" if changed else "unmatched"
+    return "unmatched"
+
+
+def _apply_journal(
+    conn: sqlite3.Connection, key: bytes, chain: Chain, report: Report, quarantine: Path, moves: Moves
+) -> None:
+    for path in chain.beyond:  # set aside before Core writes entries under these numbers again
+        if path.exists():
+            moves.append((path, quarantine / "privacy"))
+            report.journal_quarantined += 1
+    copied = utc_now_iso()
+    for entry in chain.apply:
+        _count(conn, report, entry, _apply(conn, entry))
+        conn.execute(
+            "INSERT INTO privacy_journal(seq, at, action, item, space_id, person_id, source, prev, hash, signature, "
+            "copied_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (*(entry[k] for k in ("seq", "at", "action", "item", "space_id", "person_id", "source", "prev")),
+             entry["hash"], entry["signature"], copied),
+        )  # fmt: skip
+    journal = PrivacyJournal(conn, key)
+    for entry in chain.extra_hides:  # the chain broke: the hide is kept, as a new entry of the chain
+        _count(conn, report, entry, _apply(conn, entry))
+        journal.record("hide", entry["item"], entry["space_id"], entry["person_id"], entry.get("source"))
+
+
+def _count(conn: sqlite3.Connection, report: Report, entry: dict[str, Any], outcome: str) -> None:
+    if outcome == "applied":
+        if entry["action"] == "hide":
+            report.hides_applied += 1
+        else:
+            report.unhides_applied += 1
+    elif outcome == "unmatched" and entry["action"] == "hide":
+        report.unmatched_hides += 1
+        if entry.get("source"):
+            conn.execute("INSERT OR IGNORE INTO no_extract(evidence_id) VALUES (?)", (entry["source"],))
+
+
+def _recreate(
+    conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report, quarantine: Path, moves: Moves
+) -> None:
+    """Originals that came after the snapshot, from their signed cards; anything unsigned or broken is set aside."""
+    root = cfg.documents_dir
+    for path in sorted(root.rglob("*" + cards.card_file_name(""))):
+        relative = path.relative_to(root)
+        if relative.parts[0] == "_klepa":
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            evidence_id, disk_name = str(raw["evidence_id"]), str(raw["disk_name"])
+        except (OSError, ValueError, KeyError, TypeError):
+            moves.append((path, quarantine / "cards"))
+            report.records_quarantined += 1
+            continue
+        known = conn.execute("SELECT 1 FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
+        merged = conn.execute("SELECT 1 FROM merged_record WHERE old_id = ?", (evidence_id,)).fetchone()
+        if known is not None or merged is not None:
+            continue
+        original = path.parent / disk_name
+        card = cards.read_card(path, key)
+        if card is None or not original.is_file() or sha256_of(original) != card["sha256"] or not _fits(conn, card):
+            for item in (path, original):
+                if item.is_file():
+                    moves.append((item, quarantine / "cards"))
+            report.records_quarantined += 1
+            continue
+        incoming = "/".join((*relative.parent.parts[1:], disk_name))
+        target = cfg.incoming_dir / incoming
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, target)
+        _insert(conn, card, incoming, str(relative.parent / disk_name))
+        report.records_recreated += 1
+
+
+def _fits(conn: sqlite3.Connection, card: dict[str, Any]) -> bool:
+    space = conn.execute("SELECT 1 FROM space WHERE space_id = ?", (card["space_id"],)).fetchone()
+    member = conn.execute("SELECT 1 FROM member WHERE person_id = ?", (card["authenticated_subject"],)).fetchone()
+    return space is not None and member is not None
+
+
+def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, documents: str) -> None:
+    key = f"restored:{card['evidence_id']}"
+    if card["channel"] == "telegram":
+        candidate = ingest_key(int(card["chat_id"]), int(card["message_id"]))
+        taken = conn.execute(
+            "SELECT 1 FROM evidence WHERE ingest_key = ? UNION SELECT 1 FROM arrival WHERE ingest_key = ?",
+            (candidate, candidate),
+        ).fetchone()
+        key = key if taken else candidate
+    tags = json.dumps(card.get("tags") or [])
+    derived = json.dumps(card["derived_from"]) if card.get("derived_from") else None
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, documents_path, mime, size, "
+        "sha256, received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state, "
+        "copy_state, caption, tags, derived_from) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?)",
+        (card["evidence_id"], card["space_id"], card["kind"], card["original_name"], card["disk_name"], incoming,
+         documents, card["mime"], card["size"], card["sha256"], card["received_at"], card["channel"],
+         card["chat_id"], card["message_id"], card["authenticated_subject"], key, card["caption"], tags, derived),
+    )  # fmt: skip
+    conn.execute(
+        "INSERT INTO arrival(ingest_key, evidence_id, update_id, chat_id, message_id, received_at, "
+        "authenticated_subject, caption, tags) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+        (key, card["evidence_id"], card["chat_id"], card["message_id"], card["received_at"],
+         card["authenticated_subject"], card["caption"], tags),
+    )  # fmt: skip
+
+
+def _window_messages(cfg: Config, since: str) -> dict[str, int]:
+    """Member messages that came in after the snapshot: counted per person, never their text."""
+    if not cfg.journal_path.exists():
+        return {}
+    members = {member.telegram_id: member.person_id for member in cfg.members}
+    counts: dict[str, int] = {}
+    with contextlib.closing(sqlite3.connect(f"{cfg.journal_path.resolve().as_uri()}?mode=ro", uri=True)) as journal:
+        for (raw,) in journal.execute("SELECT raw FROM inbound_update WHERE received_at > ?", (since,)):
+            try:
+                sender = json.loads(raw)["message"]["from"]["id"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if sender in members:
+                counts[members[sender]] = counts.get(members[sender], 0) + 1
+    return counts
+
+
+def prepare(
+    cfg: Config, key: bytes, snapshot_dir: Path, typed: Typed, chain: Chain, *, rollback: bool, now: float
+) -> Report:
+    """Steps 3 to 6 of spec 9.1. Core must be stopped. The old db is kept beside, in `before-restore-<stamp>/`."""
+    manifest = verify_snapshot(snapshot_dir, key)
+    stamp = _stamp(now)
+    aside = cfg.data_dir / f"before-restore-{stamp}"
+    _swap_in(cfg.core_db_path, snapshot_dir / "core.db", manifest["sha256"], aside)
+    moves: Moves = []
+    try:
+        report = _restore_db(cfg, key, manifest, typed, chain, rollback=rollback, now=now, stamp=stamp, moves=moves)
+    except BaseException:
+        _swap_back(cfg.core_db_path, aside)
+        raise
+    for path, folder in moves:
+        if path.exists():
+            _move_aside(path, folder)
+    return report
+
+
+def _restore_db(
+    cfg: Config,
+    key: bytes,
+    manifest: dict[str, Any],
+    typed: Typed,
+    chain: Chain,
+    *,
+    rollback: bool,
+    now: float,
+    stamp: str,
+    moves: Moves,
+) -> Report:
+    """The restored db's own changes, in one transaction; file moves are only collected."""
+    zone = ZoneInfo(cfg.timezone)
+    quarantine = cfg.documents_dir / "_klepa" / "quarantine" / stamp
+    taken = datetime.fromisoformat(str(manifest["created_at"])).timestamp()
+    with contextlib.closing(connect(cfg.core_db_path)) as conn:
+        migrate(conn)
+        seed(conn, cfg)
+        events = EventLog(conn)
+        with transaction(conn):
+            epoch = int(conn.execute("SELECT COALESCE(MAX(epoch), 0) + 1 FROM restore").fetchone()[0])
+            report = Report(epoch, int(manifest["generation"]), str(manifest["created_at"]),
+                            max(0, round((now - taken) / 3600)), rollback=rollback)  # fmt: skip
+            conn.execute("INSERT OR IGNORE INTO sqlite_sequence(name, seq) VALUES ('snapshot', 0)")
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = MAX(seq, ?, ?) WHERE name = 'snapshot'",
+                (typed.generation, int(manifest["generation"])),
+            )
+            # a new epoch: every registration and button of before is void
+            conn.execute("UPDATE button_action SET used_at = ? WHERE used_at IS NULL", (utc_now_iso(),))
+            conn.execute(
+                "UPDATE host_run SET ended_at = COALESCE(ended_at, ?), succeeded = COALESCE(succeeded, 0), "
+                "expires_at = MIN(COALESCE(expires_at, ?), ?)",
+                (now, now, now),
+            )
+            conn.execute(
+                "UPDATE host_message SET cancelled_at = ? WHERE answered_at IS NULL AND cancelled_at IS NULL", (now,)
+            )
+            # D22, no repeats: what may have gone out since the snapshot never goes again
+            report.sends_failed = conn.execute(
+                "UPDATE outbound SET state = 'FAILED', last_error = 'restore', next_attempt_at = NULL, updated_at = ? "
+                "WHERE state IN ('PENDING', 'SENDING', 'RETRY_WAIT', 'UNKNOWN')",
+                (utc_now_iso(),),
+            ).rowcount
+            conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
+            # a digest unsent in the snapshot may have gone out since; one queued or running would offer it again
+            conn.execute(
+                "UPDATE deadline_digest SET sent_at = ? WHERE state IN ('done', 'failed') AND sent_at IS NULL", (now,)
+            )
+            conn.execute(
+                "UPDATE deadline_digest SET state = 'cancelled', ended_at = ?, error = 'restore' "
+                "WHERE state IN ('queued', 'running')",
+                (now,),
+            )
+            report.reminders_skipped = skip_through(conn, zone, now, events)
+            today = datetime.fromtimestamp(now, UTC).astimezone(zone).date().isoformat()
+            conn.execute("UPDATE job_run SET last_day = ?", (today,))
+            _apply_journal(conn, key, chain, report, quarantine, moves)
+            _recreate(conn, cfg, key, report, quarantine, moves)
+            # C1: an extraction the snapshot queued would remember again a fact hidden since
+            conn.execute(
+                "UPDATE extraction SET state = 'cancelled', ended_at = ?, error = 'restore' "
+                "WHERE state IN ('queued', 'running') AND evidence_id IN (SELECT evidence_id FROM no_extract)",
+                (now,),
+            )
+            report.records_not_extracted = int(
+                conn.execute("SELECT COUNT(*) FROM no_extract n JOIN evidence e ON e.id = n.evidence_id").fetchone()[0]
+            )
+            report.window_messages = _window_messages(cfg, str(manifest["created_at"]))
+            report.members = [
+                {"name": row["name"], "role": row["role"]}
+                for row in conn.execute("SELECT name, role FROM member ORDER BY person_id")
+            ]
+            report.settings = {row["key"]: row["value"] for row in conn.execute("SELECT * FROM host_setting")}
+            conn.execute(
+                "INSERT INTO restore(epoch, at, generation, typed_generation, typed_seq, rollback, state, report) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'hold', ?)",
+                (epoch, utc_now_iso(), report.generation, typed.generation, typed.seq, int(rollback), report.to_json()),
+            )
+            events.log("restored", {"epoch": epoch, "generation": report.generation, "rollback": rollback})
+    return report
+
+
+# ---- the owner's command -------------------------------------------------------------------------------------------
+_PROBLEMS = {
+    "generation_lower": "This snapshot is older than the last one the daily line named: restoring it rolls Klepa back "
+    "further than the last snapshot.",
+    "journal_short": "The privacy journal in the documents folder does not reach the entry the daily line named: it "
+    "may have been cut short or swapped for an older one.",
+    "journal_broken": "The privacy journal in the documents folder breaks: an entry does not verify. Entries after "
+    "the break are set aside; only the hides among them are kept.",
+}
+
+
+def run_cli(
+    cfg: Config,
+    key: bytes,
+    snapshot_dir: Path,
+    *,
+    ask: Callable[[str], str] = input,
+    say: Callable[[str], object] = print,
+    agent_loaded: Callable[[], bool],
+    now: Callable[[], float] | float = time.time,
+) -> int:
+    """The dialogue in the Mac's terminal: 0 restored, 1 the owner stopped, 2 Core runs, 3 the snapshot is bad."""
+    from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
+
+    if agent_loaded():
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        lock = acquire_lock(cfg.data_dir / "core.lock")
+    except AlreadyRunning:
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        try:
+            manifest = verify_snapshot(snapshot_dir, key)
+        except SnapshotError as exc:
+            say(f"The snapshot cannot be used: {exc}.")
+            return 3
+        start = zero_head(manifest.get("privacy_journal_head"))
+        say(
+            f"Snapshot #{manifest['generation']} of {manifest['day']}, privacy journal "
+            f"#{start['seq']} {start['hash'][:8]}."
+        )
+        say("Open the service bot and find its latest daily line.")
+        typed = _ask_typed(ask, say)
+        chain = check_chain(key, cfg.documents_dir, start)
+        found = problems(manifest, typed, chain, start)
+        for problem in found:
+            say(_PROBLEMS[problem])
+        if found:
+            if (
+                ask("This can bring back what was changed since. To go on anyway, type ROLLBACK: ").strip()
+                != "ROLLBACK"
+            ):
+                say("Nothing was changed.")
+                return 1
+        elif ask("Restore now? Type yes: ").strip().lower() != "yes":
+            say("Nothing was changed.")
+            return 1
+        moment = now() if callable(now) else now
+        report = prepare(cfg, key, snapshot_dir, typed, chain, rollback=bool(found), now=moment)
+        say(describe(report))
+        say("Start Core again: klepa_core service install --config <config>. It holds until you press "
+            "the button under the report in the service bot.")  # fmt: skip
+        if not _bound(cfg):
+            say(LEAVE_HINT)
+        return 0
+    finally:
+        os.close(lock)
+
+
+LEAVE_HINT = (
+    "No service bot is bound, so the report and its button will not come. To leave the hold: stop Core "
+    "(klepa_core service uninstall), run klepa_core restore --config <config> --done, then start Core again."
+)
+
+
+def _bound(cfg: Config) -> bool:
+    with contextlib.closing(connect(cfg.core_db_path)) as conn:
+        return conn.execute("SELECT 1 FROM service_binding LIMIT 1").fetchone() is not None
+
+
+def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loaded: Callable[[], bool]) -> int:
+    """`restore --done`: the hold ends from the terminal, for an install without a service bot (the final review's
+    I3). 0 left, 1 nothing holds, 2 Core runs."""
+    from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
+
+    if agent_loaded():
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        lock = acquire_lock(cfg.data_dir / "core.lock")
+    except AlreadyRunning:
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        with contextlib.closing(connect(cfg.core_db_path)) as conn, transaction(conn):
+            left = conn.execute("UPDATE restore SET state = 'done' WHERE state = 'hold'").rowcount
+            if left:
+                EventLog(conn).log("restore_left", {"from": "terminal"})
+        if not left:
+            say("No restore holds Klepa.")
+            return 1
+        say("The hold is over. Start Core again: klepa_core service install --config <config>")
+        return 0
+    finally:
+        os.close(lock)
+
+
+def _ask_typed(ask: Callable[[str], str], say: Callable[[str], object]) -> Typed:
+    while True:
+        generation = ask("Snapshot number from that line: ")
+        head = ask("Privacy journal from that line (number and 8 characters): ")
+        try:
+            return parse_typed(generation, head)
+        except ValueError as exc:
+            say(f"{exc}. Once more, please.")
+
+
+def describe(report: Report) -> str:
+    """The report as plain lines for the terminal (the service bot sends its own, in the family's language)."""
+    lines = [
+        f"Restored snapshot #{report.generation} ({report.snapshot_at}); about {report.window_hours} h since it.",
+        f"Privacy: {report.hides_applied} hidden and {report.unhides_applied} shown again after it; "
+        f"{report.unmatched_hides} hides of things the snapshot never had; "
+        f"{report.records_not_extracted} records are not read for facts again.",
+        f"Originals: {report.records_recreated} recreated from their cards, {report.records_quarantined} set aside.",
+        f"Not sent again: {report.sends_failed} messages; reminders passed over: {report.reminders_skipped}.",
+        "Messages since the snapshot, not handled again: "
+        + (", ".join(f"{person} {count}" for person, count in sorted(report.window_messages.items())) or "none"),
+        "Members: " + ", ".join(f"{member['name']} ({member['role']})" for member in report.members),
+    ]
+    if report.rollback:
+        lines.append("This was a rollback by your decision.")
+    return "\n".join(lines)
+
+
+def report_text(locale: Locale, report: Report, names: Mapping[str, str]) -> str:
+    """The report as the service bot sends it, in the family's language; people by their names, never their text."""
+    none = locale.service_text("restore_none")
+    messages = ", ".join(
+        f"{names.get(person, person)}: {count}" for person, count in sorted(report.window_messages.items())
+    )
+    members = ", ".join(f"{member['name']} ({member['role']})" for member in report.members)
+    return locale.service_text(
+        "restore_report",
+        generation=report.generation,
+        snapshot_at=report.snapshot_at[:16].replace("T", " "),
+        hours=report.window_hours,
+        hidden=report.hides_applied,
+        shown=report.unhides_applied,
+        unmatched=report.unmatched_hides,
+        not_read=report.records_not_extracted,
+        recreated=report.records_recreated,
+        set_aside=report.records_quarantined,
+        not_sent=report.sends_failed,
+        skipped=report.reminders_skipped,
+        messages=messages or none,
+        members=members or none,
+        rollback=locale.service_text("restore_rollback") if report.rollback else "",
+    )
+
+
+def pending_report(conn: sqlite3.Connection) -> tuple[int, Report] | None:
+    """The restore whose HOLD Core is in, if any: its epoch and report."""
+    row = conn.execute("SELECT epoch, report FROM restore WHERE state = 'hold' ORDER BY epoch DESC LIMIT 1").fetchone()
+    return None if row is None else (int(row["epoch"]), Report.from_json(str(row["report"])))
+
+
+class HoldReplies:
+    """In the HOLD of restore a member's private message gets the fixed answer, once an hour per chat; strangers and
+    groups get nothing. The update stays in the journal, to be served once the owner leaves the hold."""
+
+    def __init__(self, cfg: Config, outbox: Outbox, events: EventLog, *, clock: Callable[[], float] = time.monotonic):
+        self.members = {member.telegram_id for member in cfg.members}
+        self.text = cfg.locale.text("hold")
+        self.outbox = outbox
+        self.events = events
+        self.clock = clock
+        self._answered: dict[int, float] = {}
+
+    async def __call__(self, update_id: int, update: dict[str, Any]) -> None:
+        msg = update.get("message") or {}
+        chat, sender = msg.get("chat") or {}, msg.get("from") or {}
+        if chat.get("type") != "private" or sender.get("id") not in self.members or chat.get("id") != sender.get("id"):
+            return
+        chat_id, now = int(chat["id"]), self.clock()
+        if now - self._answered.get(chat_id, float("-inf")) < HOLD_ANSWER_SECONDS:
+            return
+        self._answered[chat_id] = now
+        self.outbox.enqueue_text(f"restore_hold:{update_id}", chat_id, self.text)
+        self.events.log("restore_hold_answered", {"update_id": update_id})

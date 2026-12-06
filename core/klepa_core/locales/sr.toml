@@ -95,6 +95,11 @@ private_keywords = ["samo za mene", "samo meni", "lično", "privatno", "privatni
 [service]
 status_button = "Status"
 pause_button = "Pauza"
+restore_report = "🛟 Snimak br. {generation} ({snapshot_at}) je vraćen; od snimka je prošlo oko {hours} h.\nPrivatnost: posle snimka sakriveno {hidden}, ponovo prikazano {shown}; sakrivanja onoga čega u snimku nije bilo: {unmatched}; zapisa iz kojih se činjenice ne uzimaju ponovo: {not_read}.\nOriginali: vraćeno po karticama {recreated}, skrajnuto {set_aside}.\nNije ponovo poslato: {not_sent}; preskočenih podsetnika: {skipped}.\nPoruke posle snimka koje nisu ponovo obrađene: {messages}.\nČlanovi i uloge: {members}.{rollback}\nProveri članove i uloge, pa pritisni «Izađi iz vraćanja»."
+restore_rollback = "\nOvo je bilo vraćanje unazad, tvojom odlukom."
+restore_none = "nema"
+restore_done_button = "Izađi iz vraćanja"
+restore_left = "Vraćanje je završeno, Klepa ponovo radi."
 resume_button = "Nastavi"
 not_yet = "Mehaničar stiže kasnije. Za sada šaljem upozorenja i dnevni izveštaj, a dugme „Status“ pokazuje kako stoje stvari."
 button_expired = "Ovo dugme više ne važi."

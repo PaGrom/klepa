@@ -121,6 +121,25 @@ Core must not run in the foreground at the same time: the service holds the data
 7. **Check it.** Press Status in the service bot. The daily line comes at 09:00; a missing line means trouble.
    `service status` shows whether launchd runs Core; `service uninstall` stops it for good.
 
+## Restoring from a snapshot
+
+Every night Core keeps a signed snapshot of its database in `<documents>/_klepa/snapshots/`. The documents folder
+alone is enough to bring Klepa back on another Mac:
+
+1. On a new Mac, install as above up to the service (steps 1–3), with the same config and tokens. Type the signing
+   key back in from paper: `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys restore --config <config>`.
+2. Stop Core if it runs: `"$KLEPA_HOME/venv/bin/python" -m klepa_core service uninstall`.
+3. Open the service bot's latest daily line: you will type its snapshot number and privacy journal.
+4. Run `"$KLEPA_HOME/venv/bin/python" -m klepa_core restore --config <config> --snapshot <documents>/_klepa/snapshots/<day>-g<number>`
+   and answer its questions. It refuses an older snapshot, or a privacy journal that is short or broken, unless you
+   type `ROLLBACK`.
+5. Start Core: `service install --config <config>`. Klepa holds, answering people that it will reply later, until you
+   check the members and roles in the report the service bot sends and press «Leave the restore».
+   Without a bound service bot no report comes: stop Core again (`service uninstall`), run
+   `klepa_core restore --config <config> --done`, and start Core.
+
+See [Restore from a snapshot](docs/architecture.md) for what is kept, what is set aside and what is never sent again.
+
 ## Running the agent host
 
 Core runs its own OpenClaw gateway, apart from any other OpenClaw on the Mac. It needs Core running as a service.

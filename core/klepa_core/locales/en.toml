@@ -94,6 +94,11 @@ private_keywords = ["just for me", "only for me", "private", "personal"]
 [service]
 status_button = "Status"
 pause_button = "Pause"
+restore_report = "🛟 Snapshot #{generation} ({snapshot_at}) is restored; about {hours} h passed since it was taken.\nPrivacy: after it {hidden} hidden, {shown} shown again; hides of things the snapshot never had: {unmatched}; records whose facts are not taken again: {not_read}.\nOriginals: {recreated} recreated from their cards, {set_aside} set aside.\nNot sent again: {not_sent}; reminders passed over: {skipped}.\nMessages since the snapshot, not handled again: {messages}.\nMembers and roles: {members}.{rollback}\nCheck the members and roles, then press «Leave the restore»."
+restore_rollback = "\nThis was a rollback, by your decision."
+restore_none = "none"
+restore_done_button = "Leave the restore"
+restore_left = "Restore is done; Klepa is working again."
 resume_button = "Resume"
 not_yet = "The mechanic arrives in a later stage. For now I send alerts and the daily line, and the Status button shows how things are."
 button_expired = "This button no longer works."
