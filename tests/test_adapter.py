@@ -384,6 +384,9 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "send_original",
         "view_draft",
         "view_page",
+        "week",
+        "week_summary",
+        "write_week",
     ]
     assert ran == {"isError": False, "content": [{"type": "text", "text": '{"facts": [], "results": []}'}]}
     assert refused["isError"] is True
@@ -606,3 +609,21 @@ async def test_a_digest_turn_gets_its_instruction_and_one_tool(server):
     assert "klepa__offer_deadline" in text
     assert text.isascii()
     assert len(text) <= MAX_CHARS
+
+
+async def test_a_week_turn_gets_its_instruction_and_one_tool(server):
+    """Stage 4b part 3: the person's reader writing the Monday summary may only write it, in the family's language."""
+    from helpers import reader_of
+    from klepa_core.host.instruction import WEEK_TOOLS, week_instruction
+
+    adapter_server, adapter, _, _ = server
+    peer = reader_of("personal:owner", KEY)
+
+    class Reader:
+        def current_kind(self, sender):
+            return "week" if sender == peer else None
+
+    adapter_server.reader = Reader()
+    _, answer = await adapter.prompt_built("run-x", peer)
+    assert answer["instruction"] == week_instruction(adapter_server.locale.code)
+    assert answer["tools_allow"] == list(WEEK_TOOLS)

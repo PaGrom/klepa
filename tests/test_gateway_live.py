@@ -1227,6 +1227,51 @@ async def test_a_digest_turn_offers_through_the_real_gateway(stand_args, fake_mo
         await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)
 
 
+async def test_a_week_turn_writes_the_summary_through_the_real_gateway(stand_args, fake_model, tmp_path):
+    """Stage 4b part 3: a queued Monday summary goes to the person's reader peer through the real gateway with the
+    week's instruction and its one tool; the text it writes with every id is what the person gets."""
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
+    today = now.date().isoformat()
+    items = [
+        {"id": f"r1@{today}", "kind": "reminder", "day": today, "time": "18:00", "text": "water the plants"},
+        {"id": "dpolicy", "kind": "deadline", "day": today, "text": "policy ends", "record": "policy.pdf"},
+    ]
+    seen = []
+
+    def script(request):
+        if "The week of" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
+                return fakemodel.Call("klepa__write_week", {"text": "WEEK: plants at six, policy ends", "ids": ids})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))  # the background reader needs the sandbox
+    extra = readers + f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with live_stand(*stand_args, model=fake_model, extra=extra) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+                "VALUES ('member', ?, ?, 'TEMPLATE', 'queued', ?)",
+                (today, json.dumps(items), now.timestamp()),
+            )
+        await wait_until(lambda: "WEEK: plants at six, policy ends" in live.sent(), timeout=180)
+        [row] = query(live.cfg, "SELECT state FROM week_summary")
+        assert row["state"] == "sent"
+        assert seen
+        assert all("# Klepa week" in system for system in seen)
+        assert "TEMPLATE" not in live.sent()
+
+
 def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
     """The adapter cancels OpenClaw's own notices after a gateway restart by their exact text: the pinned OpenClaw
     must still say them so, or a notice would reach the person and be taken for an answer (found running the live

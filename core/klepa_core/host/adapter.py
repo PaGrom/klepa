@@ -41,9 +41,11 @@ from .instruction import (
     EXTRACTOR_TOOLS,
     READER_TOOLS,
     TOOLS,
+    WEEK_TOOLS,
     digest_instruction,
     extractor_instruction,
     reader_instruction,
+    week_instruction,
 )
 from .queue import HostQueue
 from .served import clean
@@ -284,6 +286,9 @@ class AdapterServer:
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
+            if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
+                return {"ok": True, "instruction": week_instruction(self.locale.code),
+                        "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
             if kind == "digest":  # stage 4b part 2: the archive's deadlines, offered once
                 return {"ok": True, "instruction": digest_instruction(self.locale.code),
                         "tools_allow": list(DIGEST_TOOLS), "failure": ""}  # fmt: skip

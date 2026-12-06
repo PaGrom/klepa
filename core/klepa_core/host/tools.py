@@ -16,7 +16,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -34,6 +34,7 @@ from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
 from ..reminders import QuietHours, ReminderRefused, Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
+from ..week import Week, WeekRefused
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
 from .served import clean
@@ -56,6 +57,7 @@ _READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
 EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
 DIGEST_TOOLS = ("offer_deadline",)
+WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 # how a file Telegram holds goes back by its id, by what it came as (the owner, 2026-12-05)
 BY_ID = {
     "file": ("sendDocument", "document"),
@@ -138,6 +140,7 @@ class Caller:
     reading: tuple[str, int] | None = None  # a background reading's turn (stage 2c-2): its record and page
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     digest: tuple[int, str] | None = None  # a deadline digest's turn (stage 4b part 2): its id and its space
+    week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     call_id: str = ""  # the tool call's own id in its turn
 
 
@@ -236,6 +239,7 @@ class ToolBox:
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once
+        self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.tools = {tool.name: tool for tool in TOOLS}
 
@@ -256,6 +260,12 @@ class ToolBox:
                 raise ToolRefused("a deadline digest may only offer deadlines")
             raise ToolRefused("only a deadline digest offers deadlines")
         if caller.digest is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
+            if caller.week is not None:
+                raise ToolRefused("a week summary may only write the week")
+            raise ToolRefused("only a week summary writes it")
+        if caller.week is not None:
             return tool.run(self, caller, tool.check(params))
         if caller.extraction is not None and name not in EXTRACTOR_TOOLS:  # before the parameters say anything
             raise ToolRefused("an extraction may only read its own record and remember from it")
@@ -403,12 +413,28 @@ class ToolBox:
             "JOIN deadline_digest d ON d.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None or row["state"] != "running":
+        if row is None:  # stage 4b part 3: the background turn may be a Monday summary
+            return self._week(run_id, chat_id, message_id)
+        if row["state"] != "running":
             raise ToolRefused("the digest is over")
         space = str(row["space_id"])
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, space.removeprefix("personal:") if space != "shared" else "", chat_id, (space,), mid,
                       digest=(int(row["id"]), space))  # fmt: skip
+
+    def _week(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A Monday summary's turn (stage 4b part 3) acts for its person and may only write the week; one that ended,
+        or a turn no summary is behind, may do nothing."""
+        row = self.conn.execute(
+            "SELECT w.id, w.person_id, w.state FROM host_run h "
+            "JOIN week_summary w ON w.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None or row["state"] != "running":
+            raise ToolRefused("the summary is over")
+        person = str(row["person_id"])
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, week=int(row["id"]))
 
 
 def _stems(query: str) -> list[str]:
@@ -951,6 +977,38 @@ def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any
     return {"status": "offered"}
 
 
+def _write_week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.week is None or caller.week is None:
+        raise ToolRefused("no week here")
+    try:
+        box.week.write(caller.week, str(params["text"]), [str(item) for item in params["ids"]])
+    except WeekRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "written"}
+
+
+def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """The person's week from today to Sunday, for «what's on this week» on any day."""
+    if box.week is None:
+        raise ToolRefused("no week here")
+    today = datetime.fromtimestamp(box.clock(), box.week.zone).date()
+    sunday = today + timedelta(days=6 - today.weekday())
+    items = box.week.items(caller.person_id, today, sunday, left=False)
+    return {
+        "today": today.isoformat(),
+        "items": [item.as_data() for item in items],
+        "summary": box.week.mode(caller.person_id),
+        "say": "Answer from these in your own words, by day; never show ids",
+    }
+
+
+def _week_summary(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.week is None:
+        raise ToolRefused("no week here")
+    box.week.set_mode(caller.person_id, str(params["mode"]))
+    return {"status": "set", "mode": str(params["mode"]), "say": SAID_DONE}
+
+
 LABEL_CHARS = 100
 
 
@@ -1468,6 +1526,31 @@ TOOLS = (
         },
         ("fact", "line", "text", "date"),
         _offer_deadline,
+    ),
+    Tool(
+        "write_week",
+        "The person's week, written for them; Core sends it.",
+        {
+            "text": {"type": "string", "description": "The summary, plain text"},
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "Every listed id"},
+        },
+        ("text", "ids"),
+        _write_week,
+    ),
+    Tool(
+        "week",
+        "The person's week from today to Sunday: reminders by day, deadlines from documents. Answer what's on this "
+        "week from it. summary says whether their Monday summary comes.",
+        {},
+        (),
+        _week,
+    ),
+    Tool(
+        "week_summary",
+        "Turn the person's Monday summary of the week on, off, or off for empty weeks, when they ask. Only theirs.",
+        {"mode": {"type": "string", "enum": ["on", "off", "skip_empty"]}},
+        ("mode",),
+        _week_summary,
     ),
     Tool(
         "offer_answers",
