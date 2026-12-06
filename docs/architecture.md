@@ -571,13 +571,16 @@ before the session forget. A test file goes the way a family's document goes, in
 - **save:** a one-page PDF whose text holds a random token `klepacheck<12 hex>` goes to `incoming/_test/`, read back
   against its sha256, and becomes a record of space `test`, tagged `test`, channel `core`, never copied to the
   documents folder (`copy_state 'none'`). No card, so a restore never recreates it; no extraction (channel `core`).
-- **read:** its `pdf` job waits in the live queue and is read by the reader in the sandbox.
+- **read:** its `pdf` job waits in the live queue (up to 30 minutes) and is read by the reader in the sandbox
+  (up to 5 minutes once claimed: queue time never counts against the reading). Its page has enough letters to be
+  read as text, not taken for a scan.
 - **find:** the live search, in space `test`, finds the record by the token, and its text holds it.
 - **delete:** every row (`job`, texts, index, scan pages, readings, the record) and the file go.
 
 The result is kept in `host_setting` `full_path` and shown in the daily line: `ok HH:MM`, "waited for the queue"
 (still queued after 30 minutes: no alert), or "failed at <step>", which needs attention and raises
-`full_path_failed`. A check cut short leaves its record; the next check deletes it first, unless its reading still
+`full_path_failed` with the step in the family's language. The full path is the last daily job, so a catch-up run
+never holds back the snapshot or the line behind it. A check cut short leaves its record; the next check deletes it first, unless its reading still
 runs. `test` is in nobody's list of spaces: people's spaces come from the config. Schema 23 added the kind `test` to
 `space` by a rebuild, foreign keys off while it ran.
 
@@ -585,9 +588,9 @@ runs. `test` is in nobody's list of spaces: people's spaces come from the config
 flowchart LR
     S[sweep leftovers] --> W[save: PDF with token, record in space test]
     W --> Q[job queued: pdf]
-    Q --> R{done within 30 min?}
+    Q --> R{claimed within 30 min and done?}
     R -- still queued --> X[waited]
-    R -- failed or running --> F[failed: reading]
+    R -- failed, or reading over 5 min --> F[failed: reading]
     R -- done --> N{search finds the token?}
     N -- no --> F2[failed: search]
     N -- yes --> O[ok]

@@ -157,3 +157,71 @@ def test_the_full_path_runs_at_0350_by_default(make_config):
     from klepa_core.selfcheck import RUN_AT
 
     assert make_config(text=BASE_CONFIG.replace('full_path_at = "off"\n', "")).full_path_at == RUN_AT
+
+
+# ---- the final review's findings ------------------------------------------------------------------------------------
+def test_the_full_path_runs_after_the_other_daily_jobs(scene):
+    """I1: a full path waiting on a busy queue must not hold back the snapshot or the daily line."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from klepa_core.app import _daily_jobs
+    from klepa_core.selfcheck import RUN_AT
+
+    cfg, conn, _, check = scene
+    cfg = dataclasses.replace(cfg, full_path_at=RUN_AT, snapshot_at=RUN_AT)
+    names = [job.name for job in _daily_jobs(cfg, SimpleNamespace(daily=None), None, None, conn, full_path=check)]
+    assert names[-1] == "full_path"
+    assert "snapshot" in names
+
+
+def test_a_reading_claimed_just_before_the_queue_deadline_has_its_own_time(scene):
+    """I2: the queue was busy until just before the deadline; the reading itself was quick. Not a failure."""
+    cfg, conn, jobs, _ = scene
+    check = FullPath(conn, jobs, cfg.incoming_dir, EventLog(conn), alerts_of(cfg, conn), "owner", timeout=0.2,
+                     poll=0.01, read_timeout=2.0)  # fmt: skip
+
+    async def late_worker():
+        await asyncio.sleep(0.15)
+        job = jobs.claim()
+        await asyncio.sleep(0.2)  # past the queue's deadline while running
+        path = conn.execute("SELECT incoming_path FROM evidence WHERE id = ?", (job.evidence_id,)).fetchone()[0]
+        token = TOKEN.search((cfg.incoming_dir / path).read_bytes()).group().decode()
+        jobs.done(job, Pages([f"Klepa self-check {token}"], "pdftotext test"))
+
+    run_with(check, late_worker)
+    assert last_result(conn)["result"] == "ok"
+    assert check.alerts.sent == []
+
+
+def test_a_delete_that_breaks_is_a_failure_with_an_alert(scene, monkeypatch):
+    """I3: an error while deleting is recorded and alerted, not left as yesterday's ok."""
+    cfg, conn, jobs, check = scene
+
+    def broken(record):
+        raise OSError("busy")
+
+    monkeypatch.setattr(check, "_delete", broken)
+    run_with(check, worker(conn, jobs, cfg.incoming_dir))
+    assert (last_result(conn)["result"], last_result(conn)["step"]) == ("failed", "delete")
+    assert [name for name, _ in check.alerts.sent] == ["full_path_failed"]
+
+
+@pytest.mark.skipif(PDFTOTEXT is None, reason="needs pdftotext")
+def test_the_test_pdf_is_a_text_page_not_a_scan(tmp_path):
+    """I4: the page has enough letters for the reader to take it as text, as a normal text PDF."""
+    from klepa_core.processing.readers import MIN_PAGE_LETTERS, _letters
+
+    path = tmp_path / "t.pdf"
+    path.write_bytes(check_pdf("klepacheck0123456789ab"))
+    out = subprocess.run([PDFTOTEXT, "-layout", str(path), "-"], capture_output=True, check=True).stdout.decode()
+    assert _letters(out.strip()) >= MIN_PAGE_LETTERS
+
+
+def test_the_alert_names_the_step_in_the_family_language(scene):
+    """M1 (graded up): the alert's step is a word of the locale, as in the daily line."""
+    cfg, conn, jobs, _ = scene
+    check = FullPath(conn, jobs, cfg.incoming_dir, EventLog(conn), alerts_of(cfg, conn), "owner", timeout=1.0,
+                     poll=0.01, locale=cfg.locale)  # fmt: skip
+    run_with(check, worker(conn, jobs, cfg.incoming_dir, fail=True))
+    assert check.alerts.sent == [("full_path_failed", {"step": cfg.locale.service_text("full_path_step_read")})]

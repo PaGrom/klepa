@@ -21,6 +21,7 @@ from typing import Any, Protocol
 
 from .db import transaction
 from .events import EventLog, utc_now_iso
+from .locale import Locale
 from .processing.jobs import Jobs
 from .search import find
 
@@ -28,6 +29,12 @@ SPACE = "test"
 FOLDER = "_test"  # under the incoming folder
 RUN_AT = time_of_day(3, 50)  # local: after the snapshot (03:30), before the session forget (04:15)
 TIMEOUT_SECONDS = 1800.0  # a reading still queued after this: the queue was busy, the check waited
+READ_SECONDS = 300.0  # once claimed, the reading's own time (pdftotext's step limit is 120 s): the final review's I2
+# A page under the reader's MIN_PAGE_LETTERS would be taken for a scan: the text is long enough to be a text page
+PAGE_TEXT = (
+    "Klepa self-check. This page is a test file: once a day Klepa saves it, reads it, finds it by the word below "
+    "and deletes it again. {token}"
+)
 RESULT_KEY = "full_path"
 STEPS = ("save", "read", "find", "delete")
 _ROWS = ("job", "evidence_text", "scan_page", "reading", "evidence_fts")
@@ -39,7 +46,9 @@ class RaisesAlerts(Protocol):
 
 def check_pdf(token: str) -> bytes:
     """A one-page PDF whose text layer holds `token`: Helvetica, one of the fonts every reader knows."""
-    stream = f"BT /F1 18 Tf 72 760 Td (Klepa self-check {token}) Tj ET".encode("ascii")
+    lines = _wrap(PAGE_TEXT.format(token=token), 60)
+    shown = " ".join(f"({line}) Tj 0 -22 Td" for line in lines)
+    stream = f"BT /F1 16 Tf 72 760 Td {shown} ET".encode("ascii")
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -58,6 +67,16 @@ def check_pdf(token: str) -> bytes:
     out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
     out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
     return bytes(out)
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    lines: list[str] = []
+    for word in text.split():
+        if lines and len(lines[-1]) + 1 + len(word) <= width:
+            lines[-1] += " " + word
+        else:
+            lines.append(word)
+    return lines
 
 
 def record_result(conn: sqlite3.Connection, at: float, result: str, step: str | None, seconds: float) -> None:
@@ -85,8 +104,12 @@ class FullPath:
         *,
         clock: Callable[[], float] = time.time,
         timeout: float = TIMEOUT_SECONDS,
+        read_timeout: float = READ_SECONDS,
         poll: float = 2.0,
+        locale: Locale | None = None,
     ) -> None:
+        self.read_timeout = read_timeout
+        self.locale = locale
         self.conn = conn
         self.jobs = jobs
         self.incoming_dir = incoming_dir
@@ -99,11 +122,12 @@ class FullPath:
 
     async def run(self, day: str) -> None:
         started = self.clock()
-        self._sweep()
         token = "klepacheck" + secrets.token_hex(6)
         record = "selfcheck-" + token[len("klepacheck") :]
         result, step = "ok", None
         try:
+            step = "delete"  # what a check cut short left
+            self._sweep()
             step = "save"
             self._save(record, token)
             step = "read"
@@ -119,14 +143,20 @@ class FullPath:
         except Exception as exc:  # any step that breaks is that step's failure; the error's type is logged
             self.events.log("full_path_error", {"step": step, "error": type(exc).__name__})
             result = "failed"
-        if not self._delete(record) and result != "failed":
+        try:
+            deleted = self._delete(record)
+        except Exception as exc:  # the final review's I3: recorded and alerted, never yesterday's ok
+            self.events.log("full_path_error", {"step": "delete", "error": type(exc).__name__})
+            deleted = False
+        if not deleted and result != "failed":
             result, step = "failed", "delete"
         if result != "failed":
             step = None
         record_result(self.conn, self.clock(), result, step, self.clock() - started)
         self.events.log("full_path", {"result": result, "step": step})
         if result == "failed" and self.alerts is not None:
-            self.alerts.raise_("full_path_failed", step=step)
+            word = step if self.locale is None else self.locale.service_text(f"full_path_step_{step}")
+            self.alerts.raise_("full_path_failed", step=word)
 
     def _save(self, record: str, token: str) -> None:
         data = check_pdf(token)
@@ -150,12 +180,21 @@ class FullPath:
                 raise sqlite3.IntegrityError("the test record has a job already")
 
     async def _wait(self, record: str) -> str:
+        """The job's end state; 'queued' when the queue never got to it in time, 'running' when its reading took
+        longer than its own time. Queue time never counts against the reading."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout
+        claimed: float | None = None
         while True:
             row = self.conn.execute("SELECT state FROM job WHERE evidence_id = ?", (record,)).fetchone()
             state = "missing" if row is None else str(row[0])
-            if state not in ("queued", "running") or loop.time() >= deadline:
+            if state == "running" and claimed is None:
+                claimed = loop.time()
+            if state not in ("queued", "running"):
+                return state
+            if state == "queued" and loop.time() >= deadline:
+                return state
+            if state == "running" and claimed is not None and loop.time() - claimed >= self.read_timeout:
                 return state
             await asyncio.sleep(self.poll)
 

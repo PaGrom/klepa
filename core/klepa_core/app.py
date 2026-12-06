@@ -661,8 +661,6 @@ def _daily_jobs(
     full_path: FullPath | None = None,
 ) -> list[DailyJob]:
     jobs: list[DailyJob] = []
-    if full_path is not None and cfg.full_path_at is not None:  # stage 4c: a test file through the live queue,
-        jobs.append(DailyJob("full_path", cfg.full_path_at, full_path.run))  # reader and search, then deleted
     if cfg.snapshot_at is not None:
         jobs.append(DailyJob("snapshot", cfg.snapshot_at, backups.daily))
     if cfg.daily_line_at is not None and service_bot is not None:
@@ -674,6 +672,10 @@ def _daily_jobs(
             ready=host.supervisor.may_release,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
+    # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
+    # it, and it may wait on a busy queue (the final review's I1)
+    if full_path is not None and cfg.full_path_at is not None:
+        jobs.append(DailyJob("full_path", cfg.full_path_at, full_path.run))
     return jobs
 
 
@@ -774,7 +776,9 @@ async def run_service(
                 full_path = None
                 if processing is not None and cfg.full_path_at is not None:
                     owner = next(member.person_id for member in cfg.members if member.role == "owner")
-                    full_path = FullPath(conn, processing.jobs, cfg.incoming_dir, events, alerts, owner)
+                    full_path = FullPath(
+                        conn, processing.jobs, cfg.incoming_dir, events, alerts, owner, locale=cfg.locale
+                    )
                 scheduler = Scheduler(
                     conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn, full_path=full_path), events
                 )

@@ -387,3 +387,47 @@ def test_schema_23_adds_the_test_space(tmp_path, make_config):
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     kinds = {row[0] for row in conn.execute("SELECT kind FROM space")}
     assert kinds == {"shared", "personal", "test"}
+
+
+def at_schema_22(path):
+    """A db migrated up to 22, as an install or a snapshot from before stage 4c's full path."""
+    import klepa_core.db as module
+
+    conn = db.connect(path)
+    saved = module.SCHEMA_V23
+    module.SCHEMA_V23 = ()
+    try:
+        db.migrate(conn)
+    finally:
+        module.SCHEMA_V23 = saved
+    return conn
+
+
+def test_schema_23_keeps_a_populated_space_and_its_records(tmp_path):
+    """I5: an old db (or snapshot) with spaces and records: the rebuild keeps them and their references."""
+    conn = at_schema_22(tmp_path / "core.db")
+    conn.execute("DELETE FROM schema_version WHERE version = 23")
+    conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('owner', 1, 'O', 'owner')")
+    conn.execute("INSERT INTO space(space_id, kind, owner_person_id, folder) VALUES ('shared', 'shared', NULL, 'S')")
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, sha256, "
+        "received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state) "
+        "VALUES ('ev1', 'shared', 'file', 'a', 'a', 'a', 'x', 1, 'x', 't', 'telegram', 1, 1, 1, 'owner', 'k', 'stored')"
+    )
+    conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'pdf', 'queued', 1)")
+    assert db.migrate(conn) == 23
+    assert conn.execute("SELECT space_id FROM evidence").fetchone()[0] == "shared"
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert "'test'" in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'space'").fetchone()[0]
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("DELETE FROM space WHERE space_id = 'shared'")  # still referenced, still enforced
+
+
+def test_schema_23_ignores_a_violation_elsewhere(tmp_path):
+    """M2 (graded up): an unrelated old violation must not stop the rebuild, or Core would not start."""
+    conn = at_schema_22(tmp_path / "core.db")
+    conn.execute("DELETE FROM schema_version WHERE version = 23")
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('gone', 'pdf', 'queued', 1)")
+    conn.execute("PRAGMA foreign_keys=ON")
+    assert db.migrate(conn) == 23

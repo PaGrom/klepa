@@ -870,7 +870,7 @@ def migrate(conn: sqlite3.Connection) -> int:
             with transaction(conn):
                 for statement in SCHEMA_V23:
                     conn.execute(statement)
-                if conn.execute("PRAGMA foreign_key_check").fetchall():
+                if conn.execute("PRAGMA foreign_key_check(evidence)").fetchall():  # the one table referencing space
                     raise sqlite3.IntegrityError("a reference broke while space was rebuilt")
                 conn.execute("INSERT INTO schema_version(version) VALUES (23)")
         finally:
