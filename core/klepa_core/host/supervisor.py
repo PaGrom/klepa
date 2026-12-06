@@ -102,6 +102,11 @@ class HostTiming:
         return self.probe_after_exit if reason in replaced else self.probe
 
 
+def _needs_a_token(reason: str | None) -> bool:
+    """A failure only the owner's `host login` cures: the model refused the token, or there is none."""
+    return reason == "model_auth" or (reason is not None and "no model token" in reason)
+
+
 class GatewayUnknown(Exception):
     """The gateway's state could not be read this time; never a reason to restart it."""
 
@@ -238,7 +243,6 @@ class Supervisor:
         self._problems: dict[str, list[str]] = {}
         self._stop_reason: str | None = None
         self._repairs: deque[float] = deque()  # when repair step 1 restarted the gateway (monotonic)
-        self._repair_due: float | None = None
         self._repairing: str | None = None  # why the gateway failed, while a repair of it is under way
         self._gave_up = False  # the attempts are spent: the owner's Resume decides
         self._held_since: float | None = None
@@ -313,7 +317,6 @@ class Supervisor:
         self._repairs.clear()  # the owner looked: repair gets its attempts back
         self._gave_up = False
         self._repairing = None
-        self._repair_due = None
         if self._stopped:
             self._start_wanted = True  # a gateway Core stopped is started again
         self._set(GatewayState.STARTING, "resumed")
@@ -440,7 +443,7 @@ class Supervisor:
         not Core's to do: somebody else's gateway, the owner's Pause, an expired token, or the attempts spent."""
         if not self.control.managed or self.paused or self._gave_up:
             return None
-        if self.state is GatewayState.STOPPED and self.reason != "model_auth":
+        if self.state is GatewayState.STOPPED and not _needs_a_token(self.reason):
             return self.timing.repair_delay
         if self.state is GatewayState.HOLD and self.reason == "silent":
             return self.timing.hold_repair_after
@@ -448,20 +451,16 @@ class Supervisor:
 
     async def _repair_if_due(self, now: float) -> bool:
         delay = self._repairable()
-        if delay is None:
-            self._repair_due = None
-            return False
-        if self._repair_due is None:
-            self._repair_due = (self._held_since if self._held_since is not None else now) + delay
-            return False
-        if now < self._repair_due:
-            return False
-        self._repair_due = None
+        if delay is None or self._held_since is None or now < self._held_since + delay:
+            return False  # the delay counts from when this failure began
+        if self.control.login_state() == "busy":
+            return False  # host login holds OpenClaw's state: a restart now would break it; no attempt spent
         while self._repairs and now - self._repairs[0] > self.timing.repair_window:
             self._repairs.popleft()
         if len(self._repairs) >= self.timing.repair_attempts:
             self._gave_up = True
             reason = self._repairing or self.reason or "unknown"
+            self._repairing = None  # a later recovery is no repair of Core's
             self.events.log("repair_gave_up", {"reason": reason, "attempts": len(self._repairs)})
             if self.alerts is not None:
                 self.alerts.raise_("repair_gave_up", reason=reason, attempts=len(self._repairs))
@@ -479,6 +478,10 @@ class Supervisor:
         self.failed_boot = None
         self.gated_boot = None
         await self.control.stop()
+        if self.paused:  # the owner pressed Pause while it stopped: Pause wins, and the gateway stays down
+            self._stopped = True
+            self._repairing = None
+            return
         self._stopped = False
         self._start_wanted = True
         self._set(GatewayState.STARTING, "repair")
@@ -610,6 +613,7 @@ class Supervisor:
     def _set(self, state: GatewayState, reason: str | None) -> None:
         if state is GatewayState.RUNNING and self.state is not GatewayState.RUNNING:
             self.running_since = self.mono()
+            self._gave_up = False  # it works again: a later failure gets repair again, the 6 h window still counts
             if self._repairing is not None:
                 self.events.log("repair_done", {"reason": self._repairing})
                 if self.alerts is not None:

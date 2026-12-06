@@ -735,3 +735,81 @@ async def test_a_gateway_that_keeps_exiting_is_repaired_once_the_delay_passed(ma
         assert supervisor.reason == "repair"
         await gate(supervisor, boot="boot-dddddddd")
     assert alerts.raised[-1] == ("repair_done", {"reason": "exited_repeatedly"})
+
+
+class SlowStop(FakeControl):
+    """A stop that takes a while, as launchctl bootout does: the owner may press Pause meanwhile."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.release = asyncio.Event()
+        self.stopping = False
+
+    async def stop(self):
+        self.stopping = True
+        if self.starts > 0 and self.stops > 0:
+            await self.release.wait()
+        await super().stop()
+
+
+async def test_a_pause_during_a_repair_wins(make):
+    """Final review C1."""
+    control = SlowStop(managed=True)
+    supervisor, _, _ = make(control=control, timing=repairing())
+    async with running(supervisor):
+        await wait_until(lambda: control.stops == 1 and supervisor.state is GatewayState.STOPPED)
+        control.stopping = False
+        await wait_until(lambda: control.stopping)  # the repair's stop is under way
+        supervisor.pause()
+        control.release.set()
+        await asyncio.sleep(0.3)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
+        assert control.starts == 1
+
+
+async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make):
+    """Final review I1: host login holds OpenClaw's state; a missing token needs the owner, not a restart."""
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=repairing())
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        control.login = "busy"
+        await asyncio.sleep(0.3)
+        assert control.starts == 1
+        control.login = None
+        await wait_until(lambda: control.starts == 2)
+    control = FakeControl(managed=True, start="no model token: run klepa-core host login")
+    supervisor, _, _ = make(control=control, timing=repairing())
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        await asyncio.sleep(0.3)
+        assert control.starts == 1
+
+
+async def test_a_new_failure_waits_its_own_delay(make):
+    """Final review I2: held for silence, then stopped by a bad heartbeat: the stop's delay counts from the stop."""
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=repairing(hold_after=0.3, hold_repair_after=0.4, repair_delay=1.0))
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.HOLD)
+        await asyncio.sleep(0.2)
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL | {"plugin_sha256": "xyz"})
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        await asyncio.sleep(0.6)
+        assert control.starts == 1
+        await wait_until(lambda: control.starts == 2)
+
+
+async def test_after_giving_up_a_recovery_arms_repair_again_without_a_false_report(make):
+    """Final review I3 and M1."""
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(control=control, timing=repairing(repair_attempts=1))
+    async with running(supervisor):
+        await wait_until(lambda: alerts.raised and alerts.raised[-1][0] == "repair_gave_up")
+        await gate(supervisor, boot="boot-bbbbbbbb")  # somebody started it by hand: a new boot passes the gate
+        assert "repair_done" not in [name for name, _ in alerts.raised]
+        supervisor.on_heartbeat("boot-bbbbbbbb", FULL | {"plugin_sha256": "xyz"})
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        # the attempt of the last six hours is spent, so the owner hears again at once, instead of nothing at all
+        await wait_until(lambda: [name for name, _ in alerts.raised].count("repair_gave_up") == 2)

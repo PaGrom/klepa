@@ -790,8 +790,8 @@ sequenceDiagram
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. For people it looks like HOLD.
 
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
-- the gateway has been STOPPED for two minutes, for any reason but a token the model refuses: that needs the owner's
-  `host login`;
+- the gateway has been STOPPED for two minutes, for any reason but a token the model refuses or a missing token:
+  those need the owner's `host login`;
 - the gateway has been in HOLD for five minutes because its adapter fell silent, which is how a vanished plugin
   shows.
 
@@ -803,10 +803,13 @@ How it works:
   reason and the count, and stops trying until he presses Resume. Resume gives repair its attempts back. The
   mechanic of stage 7 (step 2) will sit between these two steps.
 - **When it works,** the owner gets `repair_done` with the reason the gateway had failed.
+- **Each failure's delay counts from when that failure began.**
+- **After a give-up,** a gateway that works again on its own re-arms repair. If the attempts of the last six hours
+  are still spent, the owner hears `repair_gave_up` again instead of nothing.
 - **Not repaired:**
   - a gateway somebody else runs (`external`);
-  - a paused gateway;
-  - a login.
+  - a paused gateway: a Pause pressed while a repair stops the gateway wins, and the gateway stays down;
+  - a gateway while `host login` holds OpenClaw's state. The repair waits for it and spends no attempt.
 
 ```mermaid
 stateDiagram-v2
@@ -820,6 +823,7 @@ stateDiagram-v2
     STOPPED --> STARTING: repair after 2 min (not model_auth), at most 3 in 6 h
     HOLD --> STARTING: repair after 5 min of silence
     STOPPED --> Owner: attempts spent, repair_gave_up
+    HOLD --> Owner: attempts spent, repair_gave_up
     Owner --> STARTING: Resume
 ```
 
