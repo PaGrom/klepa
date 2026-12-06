@@ -138,6 +138,9 @@ alone is enough to bring Klepa back on another Mac:
    Without a bound service bot no report comes: stop Core again (`service uninstall`), run
    `klepa_core restore --config <config> --done`, and start Core.
 
+The db that was replaced stays in `<data_dir>/before-restore-<stamp>/`. To go back to it, stop Core and move its
+`core.db` (and any `core.db-wal`, `core.db-shm`) back into `<data_dir>`.
+
 See [Restore from a snapshot](docs/architecture.md) for what is kept, what is set aside and what is never sent again.
 
 ## Running the agent host

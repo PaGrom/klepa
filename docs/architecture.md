@@ -264,7 +264,8 @@ stopped (`service uninstall`).
    - Steps 2 to 5 change the db in one transaction. If anything breaks, the restored copy goes and the old
      `core.db` comes back as it was. Files are moved to quarantine only after the commit.
    - Every button is spent and every model run ended. Every message waiting for an answer is cancelled.
-   - Snapshot numbers go on above the typed one, so no number is handed out twice.
+   - Snapshot numbers go on above the typed one and above every snapshot folder on disk, so no number is handed
+     out twice. Restore epochs go on from the db being replaced.
 3. **Privacy.**
    - The mirror's entries after the snapshot's head are applied in order, and the chain continues from them.
    - When the chain breaks, only the hides after the break whose own signature holds are kept, as new entries; the
@@ -282,7 +283,7 @@ stopped (`service uninstall`).
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
      their text.
 6. **The report**, in the terminal and then in the service bot. It lists:
-   - members and roles to confirm;
+   - members and roles to confirm, as the config has them;
    - what was hidden, shown, recreated or set aside;
    - what was not sent;
    - the messages since the snapshot.

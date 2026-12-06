@@ -421,6 +421,8 @@ def test_cancelling_a_running_job_kills_its_reader_and_keeps_no_text(setup):
         await wait_until(lambda: "job_cancelled" in EventLog(conn).kinds(), timeout=20)  # its process group is dead
         killed = loop.time() - started
         await wait_until(lambda: state("ev-next") == "done", timeout=60)  # and the queue goes on
+        # its folder goes just after its result is written; a stop before that leaves it to the next start's sweep
+        await wait_until(lambda: not list(worker.jobs_dir.iterdir()), timeout=10)
         stop.set()
         await asyncio.wait_for(task, 10)
         return killed

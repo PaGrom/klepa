@@ -35,7 +35,7 @@ from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
 from .signing import verify
-from .snapshot import SnapshotError, verify_snapshot
+from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
 
 HOLD_ANSWER_SECONDS = 3600.0  # a member hears the fixed answer once an hour at most
 _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
@@ -182,6 +182,31 @@ def _swap_in(db_path: Path, source: Path, sha256: str, aside: Path) -> None:
         for current in moved:
             os.rename(aside / current.name, current)
         raise
+
+
+GENERATION_NAME = re.compile(r"-g(\d{6})$")
+
+
+def _generations_on_disk(cfg: Config) -> int:
+    """The highest generation any snapshot folder carries, here or in the documents: never handed out again."""
+    found = 0
+    for root in (cfg.data_dir / "snapshots", cfg.documents_dir / DOCUMENTS_SUBDIR):
+        for path in root.iterdir() if root.is_dir() else ():
+            match = GENERATION_NAME.search(path.name)
+            if match:
+                found = max(found, int(match.group(1)))
+    return found
+
+
+def _last_epoch(old_db: Path) -> int:
+    """The last epoch of the db the restore replaces, read without changing it; 0 when it has none."""
+    if not old_db.exists():
+        return 0
+    try:
+        with contextlib.closing(sqlite3.connect(f"{old_db.as_uri()}?mode=ro", uri=True)) as conn:
+            return int(conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM restore").fetchone()[0])
+    except sqlite3.Error:  # an old db from before restores existed, or a broken one: the snapshot's count holds
+        return 0
 
 
 def _swap_back(db_path: Path, aside: Path) -> None:
@@ -367,9 +392,21 @@ def prepare(
     stamp = _stamp(now)
     aside = cfg.data_dir / f"before-restore-{stamp}"
     _swap_in(cfg.core_db_path, snapshot_dir / "core.db", manifest["sha256"], aside)
+    epoch_floor = _last_epoch(aside / cfg.core_db_path.name)
     moves: Moves = []
     try:
-        report = _restore_db(cfg, key, manifest, typed, chain, rollback=rollback, now=now, stamp=stamp, moves=moves)
+        report = _restore_db(
+            cfg,
+            key,
+            manifest,
+            typed,
+            chain,
+            rollback=rollback,
+            now=now,
+            stamp=stamp,
+            moves=moves,
+            epoch_floor=epoch_floor,
+        )
     except BaseException:
         _swap_back(cfg.core_db_path, aside)
         raise
@@ -390,6 +427,7 @@ def _restore_db(
     now: float,
     stamp: str,
     moves: Moves,
+    epoch_floor: int = 0,
 ) -> Report:
     """The restored db's own changes, in one transaction; file moves are only collected."""
     zone = ZoneInfo(cfg.timezone)
@@ -400,13 +438,13 @@ def _restore_db(
         seed(conn, cfg)
         events = EventLog(conn)
         with transaction(conn):
-            epoch = int(conn.execute("SELECT COALESCE(MAX(epoch), 0) + 1 FROM restore").fetchone()[0])
+            epoch = max(int(conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM restore").fetchone()[0]), epoch_floor) + 1
             report = Report(epoch, int(manifest["generation"]), str(manifest["created_at"]),
                             max(0, round((now - taken) / 3600)), rollback=rollback)  # fmt: skip
             conn.execute("INSERT OR IGNORE INTO sqlite_sequence(name, seq) VALUES ('snapshot', 0)")
             conn.execute(
-                "UPDATE sqlite_sequence SET seq = MAX(seq, ?, ?) WHERE name = 'snapshot'",
-                (typed.generation, int(manifest["generation"])),
+                "UPDATE sqlite_sequence SET seq = MAX(seq, ?, ?, ?) WHERE name = 'snapshot'",
+                (typed.generation, int(manifest["generation"]), _generations_on_disk(cfg)),
             )
             # a new epoch: every registration and button of before is void
             conn.execute("UPDATE button_action SET used_at = ? WHERE used_at IS NULL", (utc_now_iso(),))
@@ -456,9 +494,8 @@ def _restore_db(
                 conn.execute("SELECT COUNT(*) FROM no_extract n JOIN evidence e ON e.id = n.evidence_id").fetchone()[0]
             )
             report.window_messages = _window_messages(cfg, str(manifest["created_at"]))
-            report.members = [
-                {"name": row["name"], "role": row["role"]}
-                for row in conn.execute("SELECT name, role FROM member ORDER BY person_id")
+            report.members = [  # the config's, which Core serves from now: a member removed since is not listed
+                {"name": member.name, "role": member.role} for member in sorted(cfg.members, key=lambda m: m.person_id)
             ]
             report.settings = {row["key"]: row["value"] for row in conn.execute("SELECT * FROM host_setting")}
             conn.execute(
@@ -500,7 +537,7 @@ def run_cli(
     try:
         lock = acquire_lock(cfg.data_dir / "core.lock")
     except AlreadyRunning:
-        say("Core is running. Stop it first: klepa_core service uninstall")
+        say(STILL_STOPPING)
         return 2
     try:
         try:
@@ -541,6 +578,8 @@ def run_cli(
         os.close(lock)
 
 
+STILL_STOPPING = "Core is still stopping. Wait a few seconds and run the command again."
+
 LEAVE_HINT = (
     "No service bot is bound, so the report and its button will not come. To leave the hold: stop Core "
     "(klepa_core service uninstall), run klepa_core restore --config <config> --done, then start Core again."
@@ -563,7 +602,7 @@ def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loade
     try:
         lock = acquire_lock(cfg.data_dir / "core.lock")
     except AlreadyRunning:
-        say("Core is running. Stop it first: klepa_core service uninstall")
+        say(STILL_STOPPING)
         return 2
     try:
         with contextlib.closing(connect(cfg.core_db_path)) as conn, transaction(conn):
