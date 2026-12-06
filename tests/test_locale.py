@@ -107,8 +107,9 @@ button_expired = "expired"
 all_good = "good"
 attention = "attention"
 line = "{headline} {host} {last_intake} {snapshot} {documents}{pending_copies}{failed_copies}{unknown_sends}\
-{inbox}{stuck}{disk}{sleep}{watchdog}"
+{inbox}{stuck}{disk}{sleep}{privacy}{watchdog}"
 snapshot = "{generation} {hash} {integrity}"
+privacy_head = "{seq} {hash}"
 never = "never"
 no_snapshot = "none"
 ok = "ok"
@@ -264,8 +265,10 @@ def test_english_service_texts():
         stuck=0,
         disk=en.service_text("disk_free", gb=50),
         sleep=en.service_text("sleep_off"),
+        privacy=en.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
         watchdog=en.service_text("watchdog_seen", minutes=4),
     )
+    assert "privacy: #2 0f0f0f0f · watchdog" in line
     assert line.endswith("watchdog: 4 min ago")
     assert line.startswith("✅ All good · host: running")
     assert "#3 a1b2c3d4" in line

@@ -325,3 +325,17 @@ def test_sleep_probe_survives_a_missing_or_hanging_pmset(monkeypatch):
 
     monkeypatch.setattr(health.subprocess, "run", hanging)
     assert health.sleep_disabled() is None
+
+
+def test_the_line_shows_the_privacy_head(health_check):
+    """Stage 4c part 4A: the owner reads the journal's head off the daily line, to type it at a restore."""
+    from klepa_core.db import transaction
+    from klepa_core.privacy import PrivacyJournal
+
+    checker, conn, _, _ = health_check
+    assert "privacy: #0 00000000" in checker.line(Probe(True))[0]
+    journal = PrivacyJournal(conn, b"k" * 32)
+    with transaction(conn):
+        journal.record("hide", "fact:a", "shared", "owner")
+    text, _ = checker.line(Probe(True))
+    assert f"privacy: #1 {journal.head()['hash'][:8]}" in text

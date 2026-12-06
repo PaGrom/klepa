@@ -32,7 +32,7 @@ def test_take_writes_a_signed_verifiable_snapshot_with_monotonic_generations(set
     assert (first.generation, second.generation) == (1, 2)
     manifest = verify_snapshot(snapshotter.root / second.name, KEY)
     assert (manifest["generation"], manifest["day"], manifest["integrity"]) == (2, "2026-10-05", "ok")
-    assert manifest["privacy_journal_head"] is None
+    assert manifest["privacy_journal_head"] == {"seq": 0, "hash": "0" * 64}  # before the first hide: the zero head
     assert sorted(path.name for path in snapshotter.root.iterdir()) == [first.name, second.name]  # no partials
     copy = sqlite3.connect(snapshotter.root / second.name / "core.db")
     assert copy.execute("SELECT MAX(generation) FROM snapshot").fetchone()[0] == 2  # it records itself
@@ -200,3 +200,18 @@ def test_a_held_answer_of_the_host_stays_out_of_the_snapshot(setup):
     copy.close()
     assert row == ("FAILED", "snapshot")
     assert conn.execute("SELECT payload FROM outbound WHERE idempotency_key='host:1'").fetchone()[0] != "{}"
+
+
+def test_the_manifest_carries_the_head(setup):
+    """Stage 4c part 4A: the privacy journal's head is in every manifest, under the snapshot's signature."""
+    from klepa_core.db import transaction
+    from klepa_core.privacy import PrivacyJournal
+
+    _, conn, snapshotter, _ = setup
+    journal = PrivacyJournal(conn, KEY)
+    with transaction(conn):
+        journal.record("hide", "fact:a", "shared", "owner")
+    info = snapshotter.take()
+    manifest = verify_snapshot(snapshotter.root / info.name, KEY)
+    assert manifest["privacy_journal_head"] == journal.head()
+    assert manifest["privacy_journal_head"]["seq"] == 1

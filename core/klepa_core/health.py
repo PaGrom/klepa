@@ -25,6 +25,7 @@ from .config import Config
 from .documents import DocumentsFolder, DocumentsTimeout
 from .durable import write_exclusive
 from .journal import InboundJournal
+from .privacy import privacy_head
 from .watchdog import STATE_NAME
 
 PROBE_PREFIX = ".klepa-probe-"
@@ -226,6 +227,7 @@ class Health:
             now - JOB_QUEUED_LATE_SECONDS,
         )
         env = self.environment() if env is None else env
+        privacy = privacy_head(self.conn)  # the owner types it at a restore (stage 4c part 4A)
         free = env.disk_free
         disk = loc.service_text("disk_unknown") if free is None else loc.service_text("disk_free", gb=free // 10**9)
         asleep = env.sleep_disabled
@@ -247,6 +249,7 @@ class Health:
             stuck=stuck,
             disk=disk,
             sleep=sleep,
+            privacy=loc.service_text("privacy_head", seq=privacy["seq"], hash=str(privacy["hash"])[:8]),
             watchdog=watchdog,
         )
         return text, fine

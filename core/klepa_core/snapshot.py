@@ -35,6 +35,7 @@ from .db import connect, transaction
 from .durable import fsync_dir, full_fsync, write_exclusive
 from .events import EventLog, utc_now_iso
 from .keys import ensure_private_dir
+from .privacy import privacy_head
 from .signing import canonical_json, sign, verify
 
 MANIFEST_FORMAT = 1
@@ -188,7 +189,7 @@ class Snapshotter:
                     "integrity": integrity,
                     "schema_version": int(conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]),
                     "engine_version": __version__,
-                    "privacy_journal_head": None,  # the privacy journal arrives in stage 3
+                    "privacy_journal_head": privacy_head(conn),  # stage 4c part 4A, D24
                 }
                 write_exclusive(partial, "manifest.json", canonical_json(manifest))
                 write_exclusive(partial, "manifest.sig", sign(self.key, manifest).encode("ascii"))

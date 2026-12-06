@@ -53,7 +53,7 @@ from .host.turns import TurnRegistry
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
-from .privacy import PrivacyJournal
+from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
@@ -172,8 +172,17 @@ async def _final_flush(
 class Backups:
     """The daily snapshot, and retries of its copy into the documents folder."""
 
-    def __init__(self, snapshots: Snapshotter, documents: DocumentsFolder, alerts: Alerts, events: EventLog) -> None:
+    def __init__(
+        self,
+        snapshots: Snapshotter,
+        documents: DocumentsFolder,
+        alerts: Alerts,
+        events: EventLog,
+        *,
+        privacy: Callable[[], int] | None = None,
+    ) -> None:
         self.snapshots = snapshots
+        self.privacy = privacy  # mirrors the privacy journal into the documents folder (stage 4c part 4A)
         self.documents = documents
         self.alerts = alerts
         self.events = events
@@ -208,7 +217,9 @@ class Backups:
     async def copy(self) -> None:
         try:
             copied = await self.documents.call(self.snapshots.copy_pending, timeout=SNAPSHOT_FOLDER_TIMEOUT_SECONDS)
-        except SnapshotError as exc:
+            if self.privacy is not None:
+                copied += await self.documents.call(self.privacy)
+        except (SnapshotError, PrivacyJournalError) as exc:
             self.alerts.raise_("snapshot_failed", error=type(exc).__name__)
         except OSError as exc:
             self.alerts.documents_failed(type(exc).__name__, exc.errno)
@@ -618,7 +629,13 @@ async def run_service(
                     service_bot = ServiceBot(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
-                backups = Backups(snapshots, documents, alerts, events)
+                backups = Backups(
+                    snapshots,
+                    documents,
+                    alerts,
+                    events,
+                    privacy=functools.partial(mirror_pending, cfg.core_db_path, key, cfg.documents_dir),
+                )
                 batcher = ReceiptBatcher(
                     outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None if host is None else host.queue
                 )
