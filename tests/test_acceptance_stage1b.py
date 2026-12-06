@@ -90,7 +90,9 @@ async def test_snapshot_and_daily_line_come_once_a_day_even_across_a_restart(fak
     service_tg.add_text(OWNER, "/status")
     await run_until(cfg, lambda: sum(t.startswith("✅ All good") for t in sent_texts(service_tg)) == 2)
     rows = query(cfg, "SELECT data FROM event_log WHERE kind='job_started'")
-    assert sorted(json.loads(row["data"])["job"] for row in rows) == ["daily_line", "snapshot", "week_summary"]
+    jobs = [json.loads(row["data"])["job"] for row in rows]
+    assert {"daily_line", "snapshot"} <= set(jobs)  # the 09:00 and 09:05 jobs too, once the day has reached them
+    assert len(jobs) == len(set(jobs))  # none ran twice
     assert len(list((cfg.data_dir / "snapshots").iterdir())) == 1
 
 

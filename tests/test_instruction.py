@@ -21,12 +21,12 @@ def test_the_instruction_is_english_and_short_in_every_language_of_the_install()
 
 def test_the_instruction_names_exactly_cores_tools():
     """A person's turn gets every tool but save_text, which only a background reading has (stage 2c-2)."""
-    from klepa_core.host.instruction import DIGEST_TOOLS, READER_TOOLS, WEEK_TOOLS, reader_instruction
+    from klepa_core.host.instruction import DIGEST_TOOLS, EXTRACTOR_TOOLS, READER_TOOLS, WEEK_TOOLS, reader_instruction
 
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    assert sorted({*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS}) == sorted(
+    assert sorted({*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS}) == sorted(
         f"klepa__{tool.name}" for tool in CORE_TOOLS
     )
     reader = reader_instruction()

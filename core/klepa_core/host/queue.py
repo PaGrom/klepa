@@ -59,12 +59,19 @@ def reading_text(evidence_id: str, page: int) -> str:
     )
 
 
-def extraction_text(evidence_id: str) -> str:
-    """The extractor's task: the facts of one record, each remembered with a quote (stage 3b)."""
-    return (
+def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
+    """The extractor's task: the facts of one record, each remembered with a quote (stage 3b), and, when its sender
+    taught workflows, the offer of the one it is (stage 5)."""
+    text = (
         f"Find the facts of record {evidence_id} that matter to the family and remember each with klepa__remember, "
         "quoting the record. Write nothing else."
     )
+    if workflows:
+        text += (
+            f" Its sender's workflows: {workflows}. If the record is clearly one of them, offer it once with "
+            "klepa__offer_workflow (fills: the fill-ins, from the record)."
+        )
+    return text
 
 
 FORWARDED_MARK = "[forwarded message]"
@@ -110,6 +117,8 @@ class HostQueue:
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.digest_text: Callable[[int], str] | None = None  # stage 4b part 2: a deadline digest's message
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
+        self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
+        self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
         self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: probes only
 
@@ -410,8 +419,17 @@ class HostQueue:
         ]
         mark = FORWARDED_MARK if row["forwarded"] else None
         items = self._items(int(row["id"]))
+        member = self.members.get(int(row["sender_id"]))
+        workflows = None
+        if self.workflows_mark is not None and member is not None:
+            workflows = self.workflows_mark(member.person_id)
         return attachment_text(
-            captions, items, forwarded_mark=mark, draft=self._draft(row), loose=self._loose(row, items)
+            captions,
+            items,
+            forwarded_mark=mark,
+            draft=self._draft(row),
+            loose=self._loose(row, items),
+            workflows=workflows,
         )
 
     def _loose(self, row: sqlite3.Row, items: Sequence[Item]) -> tuple[str, ...]:
@@ -525,7 +543,13 @@ class HostQueue:
                     "SELECT evidence_id FROM extraction WHERE host_message_id=?", (row["id"],)
                 ).fetchone()
                 if extraction is not None:
-                    name, text = READING_NAME, extraction_text(str(extraction["evidence_id"]))
+                    listing = None
+                    if self.workflows_listing is not None:  # stage 5: the sender's document workflows
+                        sender = self.conn.execute(
+                            "SELECT authenticated_subject FROM evidence WHERE id = ?", (extraction["evidence_id"],)
+                        ).fetchone()
+                        listing = None if sender is None else self.workflows_listing(str(sender[0]))
+                    name, text = READING_NAME, extraction_text(str(extraction["evidence_id"]), listing)
                 else:  # stage 4b part 2: or a deadline digest
                     digest = self.conn.execute(
                         "SELECT id FROM deadline_digest WHERE host_message_id=?", (row["id"],)

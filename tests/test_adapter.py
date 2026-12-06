@@ -375,6 +375,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "move_reminder",
         "offer_answers",
         "offer_deadline",
+        "offer_workflow",
         "recall",
         "remember",
         "remind",
@@ -386,6 +387,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "view_page",
         "week",
         "week_summary",
+        "workflows",
         "write_week",
     ]
     assert ran == {"isError": False, "content": [{"type": "text", "text": '{"facts": [], "results": []}'}]}
@@ -584,7 +586,11 @@ async def test_an_extraction_turn_gets_the_extractor_instruction_and_tools(serve
     adapter_server.reader = Reader()
     _, answer = await adapter.prompt_built("run-x", peer)
     assert answer["instruction"] == extractor_instruction()
-    assert answer["tools_allow"] == list(EXTRACTOR_TOOLS) == ["klepa__get", "klepa__view_page", "klepa__remember"]
+    assert (
+        answer["tools_allow"]
+        == list(EXTRACTOR_TOOLS)
+        == ["klepa__get", "klepa__view_page", "klepa__remember", "klepa__offer_workflow"]
+    )
     assert len(extractor_instruction()) <= 1500
 
 

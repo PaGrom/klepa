@@ -28,7 +28,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..merge import reindex, resolve
-from ..names import sanitize_original_name
+from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
 from ..reminders import QuietHours, ReminderRefused, Reminders
@@ -42,6 +42,8 @@ from .served import clean
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
     from ..knowledge import Knowledge
+    from ..workflow_buttons import WorkflowButtons
+    from ..workflows import Workflows
     from .pictures import Pictures
 
 TOOL_DOMAIN = b"klepa-tool-call-v1"
@@ -52,20 +54,16 @@ SEARCH_FACTS = 5  # remembered facts search shows before the records (stage 3a)
 GET_CHARS = 10_000  # what get returns of one page: a dense page fits, a longer one is cut and says so
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SIG = re.compile(r"[0-9a-f]{64}")
-_MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
-_READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what get reads and search lists
+_READABLE = READABLE
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
-EXTRACTOR_TOOLS = ("get", "view_page", "remember")  # what an extraction may call (stage 3b), on its own record
+EXTRACTOR_TOOLS = (
+    "get",
+    "view_page",
+    "remember",
+    "offer_workflow",
+)  # what an extraction may call (stage 3b), on its own record
 DIGEST_TOOLS = ("offer_deadline",)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
-# how a file Telegram holds goes back by its id, by what it came as (the owner, 2026-12-05)
-BY_ID = {
-    "file": ("sendDocument", "document"),
-    "photo": ("sendPhoto", "photo"),
-    "video": ("sendVideo", "video"),
-    "voice": ("sendVoice", "voice"),
-    "audio": ("sendAudio", "audio"),
-}
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
@@ -241,6 +239,8 @@ class ToolBox:
         self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
+        self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
+        self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -437,14 +437,7 @@ class ToolBox:
         return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, week=int(row["id"]))
 
 
-def _stems(query: str) -> list[str]:
-    """The query's words by their beginnings, so that another form of a word still matches ("insurances" finds
-    "insurance"; Russian or Serbian endings likewise): a word keeps all but its last two letters, three at least, so
-    that a short word loses its ending too ("cars" finds "car"; found in the live run of 2b-1). Words of one or two
-    letters count only when there are no others."""
-    words = re.findall(r"\w+", query.casefold())[:8]
-    words = [word for word in words if len(word) >= 3] or words
-    return sorted({word if len(word) <= 3 else word[: max(3, len(word) - 2)] for word in words})
+_stems = stems
 
 
 def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -518,7 +511,7 @@ def _clean(text: str | None) -> str | None:
     return None if text is None else clean(text)
 
 
-_SENDABLE = ("stored", "processing", "processed", "failed")  # failed: its text, never its file
+_SENDABLE = SENDABLE
 
 
 def _record(box: ToolBox, caller: Caller, record_id: str, tool: str | None = None) -> sqlite3.Row:
@@ -634,31 +627,12 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "send_original")
-    # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05)
-    held = row["state"] == "too_large" and bool(row["file_id"]) and row["kind"] in BY_ID
-    stored = row["state"] in _SENDABLE and bool(row["incoming_path"])
-    if not (held or stored) or box.outbox is None or box.incoming_dir is None:
+    # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05);
+    # by Telegram's id for the file, with no upload, as a reply where it came in; the outbox uploads the stored bytes
+    # when there is none or Telegram refuses it.
+    document = None if box.incoming_dir is None else original_document(row, box.incoming_dir)
+    if document is None or box.outbox is None:
         raise ToolRefused("this record has no file to send")
-    # The name and the type came from the sender's device: a control character in either would stop the upload.
-    mime = row["mime"] if row["mime"] and _MIME.fullmatch(row["mime"]) else "application/octet-stream"
-    document = {
-        "evidence_id": row["id"],
-        "path": str(box.incoming_dir / row["incoming_path"]) if stored else "",  # none: only Telegram's id
-        "sha256": row["sha256"],
-        "size": row["size"],
-        "mime": mime,
-        "name": sanitize_original_name(row["original_name"] or row["disk_name"]),
-    }
-    # By Telegram's id for the file, with no upload, as a reply where it came in (the owner, 2026-12-05); the outbox
-    # uploads the stored bytes when there is none or Telegram refuses it.
-    by_id: dict[str, str] | None = None
-    if row["sent_file_id"]:  # Core's own upload: kept only when an id it came with was missing or refused
-        by_id = {"method": "sendDocument", "field": "document", "file_id": str(row["sent_file_id"])}
-    elif row["file_id"] and row["kind"] in BY_ID:
-        method, field = BY_ID[row["kind"]]
-        by_id = {"method": method, "field": field, "file_id": str(row["file_id"])}
-    if by_id is not None:
-        document["by_id"] = by_id
     here = row["channel"] == "telegram" and row["chat_id"] == caller.chat_id and row["message_id"]
     box.outbox.enqueue_document(
         f"original:{caller.run_id}:{row['id']}",
@@ -1012,6 +986,14 @@ def _week_summary(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 LABEL_CHARS = 100
 
 
+def _in_own_words(box: ToolBox, caller: Caller, words: str) -> bool:
+    """The words are whole words of the person's own message the turn answers (not forwarded, not a file's)."""
+    said = _own_message(box, caller, {})
+    wanted = normalize(words)
+    whole = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", normalize(said.text))
+    return bool(re.search(r"\w", wanted)) and whole is not None  # whole words, not a fragment of one
+
+
 def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The person's name for a record (part c of #137): their own words in the message the turn answers, kept on the
     record and found by search. A record's own text never names it."""
@@ -1019,16 +1001,97 @@ def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     label = " ".join(str(params["label"]).split())
     if not label or len(label) > LABEL_CHARS:
         raise ToolRefused(f"a label is one line of at most {LABEL_CHARS} characters")
-    said = _own_message(box, caller, {})
-    wanted = normalize(label)
-    whole = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", normalize(said.text))
-    if not re.search(r"\w", wanted) or whole is None:  # whole words of the message, not a fragment of one
+    if not _in_own_words(box, caller, label):
         raise ToolRefused("a label is the person's own words: ask them how to name it, and use their answer")
     with transaction(box.conn):
-        box.conn.execute("UPDATE evidence SET label = ? WHERE id = ?", (label, row["id"]))
+        box.conn.execute("UPDATE evidence SET label = ?, label_by = 'person' WHERE id = ?", (label, row["id"]))
         reindex(box.conn, str(row["id"]))
     EventLog(box.conn).log("record_labelled", {"evidence_id": str(row["id"])})
     return {"status": "labelled", "label": clean(label)}
+
+
+def _workflows(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """Stage 5: the person teaches a procedure in their own words, and the model offers or starts it; Core runs it."""
+    from ..workflow_buttons import OfferRefused
+    from ..workflows import WorkflowError
+
+    if box.workflows is None or box.workflow_buttons is None:
+        raise ToolRefused("Klepa keeps no workflows here")
+    flows, buttons, action = box.workflows, box.workflow_buttons, params["action"]
+    if action == "list":
+        items = [
+            {"workflow": row["id"], "name": row["name"], "trigger": row["trigger"], "active": row["version"],
+             "when": row["describe"], "space": row["space_id"]}
+            for row in flows.visible(caller.person_id)
+        ]  # fmt: skip
+        return {"items": items}
+    if action == "propose":
+        missing = [name for name in ("name", "trigger", "steps") if name not in params]
+        if missing:
+            raise ToolRefused(f"propose needs {', '.join(missing)}")
+        try:
+            own = _in_own_words(box, caller, str(params["name"]))
+        except ToolRefused:
+            own = False
+        if not own:
+            raise ToolRefused("a workflow is named in the person's own words: ask them what to call it")
+        space = f"personal:{caller.person_id}" if params.get("private") else "shared"
+        try:
+            workflow_id, version = flows.propose(caller.person_id, space, str(params["name"]), str(params["trigger"]),
+                                                 params.get("describe"), params["steps"])  # fmt: skip
+        except WorkflowError as exc:
+            raise ToolRefused(str(exc)) from None
+        buttons.card(workflow_id, version, caller.person_id, caller.chat_id, caller.message_id)
+        return {"status": "proposed", "workflow": workflow_id, "version": version,
+                "say": "Core shows its steps with the buttons to turn it on; do not repeat them"}  # fmt: skip
+    if "workflow" not in params:
+        raise ToolRefused(f"{action} needs the workflow")
+    workflow_id = int(params["workflow"])
+    row = next((row for row in flows.visible(caller.person_id) if row["id"] == workflow_id), None)
+    if row is None:
+        raise ToolRefused("no such workflow")
+    if action == "offer":
+        if "record" not in params:
+            raise ToolRefused("offer needs the record")
+        fills = {str(key): str(value) for key, value in (params.get("fills") or {}).items()}
+        try:
+            buttons.offer(workflow_id, str(params["record"]), caller.person_id, caller.chat_id, caller.message_id,
+                          fills)  # fmt: skip
+        except OfferRefused as exc:
+            raise ToolRefused(str(exc)) from None
+        return {"status": "offered", "say": "Core puts its button under your answer; do not repeat its steps"}
+    if action == "rollback":
+        try:
+            buttons.back(workflow_id, caller.person_id, caller.chat_id, caller.message_id)
+        except WorkflowError as exc:
+            raise ToolRefused(str(exc)) from None
+        return {"status": "asked", "say": "Core asks the approver with a button"}
+    # run: a request workflow the person named in their own message; their words are the press
+    if row["trigger"] != "request" or row["version"] is None:
+        raise ToolRefused("only a request workflow that is on is run this way")
+    try:
+        own = _in_own_words(box, caller, str(row["name"]))
+    except ToolRefused:
+        own = False
+    if not own:
+        raise ToolRefused("run it only when the person's own message names it; else offer it in words")
+    results = buttons.runner.run(workflow_id, caller.person_id, caller.chat_id)
+    return {"status": "done", "steps": [{"kind": r.kind, "ok": r.ok} for r in results],
+            "say": "Core told the person what was done; do not repeat it"}  # fmt: skip
+
+
+def _offer_workflow(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """Stage 5: an extraction recognised its record as one of the sender's workflows; Core asks the sender."""
+    from ..workflow_buttons import OfferRefused
+
+    if caller.extraction is None or box.workflow_buttons is None:
+        raise ToolRefused("only an extraction offers a workflow this way")
+    fills = {str(key): str(value) for key, value in (params.get("fills") or {}).items()}
+    try:
+        box.workflow_buttons.offer_alone(int(params["workflow"]), caller.extraction[1], fills)
+    except OfferRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "offered"}
 
 
 def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1512,6 +1575,35 @@ TOOLS = (
         {"id": {"type": "string"}, "label": {"type": "string", "description": "Their words, one line"}},
         ("id", "label"),
         _label_record,
+    ),
+    Tool(
+        "workflows",
+        "Procedures the family taught you. propose: only when the person's own message asks you to remember how to "
+        "do something, named in their words; steps are {kind: label, text (may hold {date} {year} {sender} or a "
+        "fill-in like {child})}, {kind: send, to: person id}, {kind: remind, to, before_days}, {kind: summary, "
+        "on: MM-DD} for a document; {kind: pack, queries} for a request. offer: a file is one of the workflows its "
+        "mark names (fills: the fill-ins, from the file). run: a request workflow the person's own message names. "
+        "list. rollback: back to the version before.",
+        {
+            "action": {"type": "string", "enum": ["propose", "offer", "run", "list", "rollback"]},
+            "workflow": {"type": "integer"},
+            "name": {"type": "string", "description": "Their words"},
+            "trigger": {"type": "string", "enum": ["document", "request"]},
+            "describe": {"type": "string", "description": "When it applies, one line: 'a utility bill'"},
+            "steps": {"type": "array", "items": {"type": "object"}},
+            "private": {"type": "boolean", "description": "Only for the person, approved by them"},
+            "record": {"type": "string"},
+            "fills": {"type": "object"},
+        },
+        ("action",),
+        _workflows,
+    ),
+    Tool(
+        "offer_workflow",
+        "The record is one of the listed workflows: Core offers it to the person who sent it, with a button.",
+        {"workflow": {"type": "integer"}, "fills": {"type": "object", "description": "The fill-ins, from the record"}},
+        ("workflow",),
+        _offer_workflow,
     ),
     Tool(
         "offer_deadline",

@@ -75,6 +75,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__move_reminder",
                 "klepa__offer_answers",
                 "klepa__offer_deadline",
+                "klepa__offer_workflow",
                 "klepa__recall",
                 "klepa__remember",
                 "klepa__remind",
@@ -86,6 +87,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__view_page",
                 "klepa__week",
                 "klepa__week_summary",
+                "klepa__workflows",
                 "klepa__write_week",
             ],
         ),
@@ -101,6 +103,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__move_reminder",
                 "klepa__offer_answers",
                 "klepa__offer_deadline",
+                "klepa__offer_workflow",
                 "klepa__recall",
                 "klepa__remember",
                 "klepa__remind",
@@ -112,6 +115,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__view_page",
                 "klepa__week",
                 "klepa__week_summary",
+                "klepa__workflows",
                 "klepa__write_week",
             ],
         ),
@@ -211,10 +215,10 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
         "args": ["/rt/adapter/mcp.ts"],
         "env": {"KLEPA_SOCKET": "/run/adapter.sock"},
     }
-    from klepa_core.host.instruction import DIGEST_TOOLS, READER_TOOLS, WEEK_TOOLS
+    from klepa_core.host.instruction import DIGEST_TOOLS, EXTRACTOR_TOOLS, READER_TOOLS, WEEK_TOOLS
 
     assert sorted(table["tools.alsoAllow"]) == sorted(
-        {*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS}
+        {*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS}
     )  # exact names (spec 4.3)
     assert table["gateway.tools.deny"] == table["tools.alsoAllow"]  # never through /tools/invoke
     assert "mcp.servers.klepa" in ref.policy(table)  # every heartbeat proves the gateway runs this server

@@ -738,6 +738,49 @@ SCHEMA_V25 = (
         since TEXT NOT NULL)""",
 )
 
+# stage 5: workflows the family teaches by example (design 2026-12-06-klepa-stage5-workflows-design.md)
+SCHEMA_V26 = (
+    """CREATE TABLE workflow (
+        id INTEGER PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES space(space_id),
+        owner_person_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        trigger TEXT NOT NULL CHECK (trigger IN ('document','request')),
+        created_at REAL NOT NULL,
+        UNIQUE (space_id, name))""",
+    """CREATE TABLE workflow_version (
+        workflow_id INTEGER NOT NULL REFERENCES workflow(id),
+        version INTEGER NOT NULL,
+        steps TEXT NOT NULL,
+        describe TEXT,
+        state TEXT NOT NULL
+            CHECK (state IN ('proposed','active','superseded','rejected','rolled_back','dropped')),
+        proposed_by TEXT NOT NULL,
+        proposed_at REAL NOT NULL,
+        decided_at REAL,
+        PRIMARY KEY (workflow_id, version))""",
+    "CREATE UNIQUE INDEX workflow_one_active ON workflow_version(workflow_id) WHERE state = 'active'",
+    """CREATE TABLE workflow_run (
+        id INTEGER PRIMARY KEY,
+        workflow_id INTEGER NOT NULL REFERENCES workflow(id),
+        version INTEGER NOT NULL,
+        record_id TEXT,
+        person_id TEXT NOT NULL,
+        started_at REAL NOT NULL,
+        ended_at REAL,
+        result TEXT NOT NULL DEFAULT '[]')""",
+    "CREATE INDEX workflow_run_record ON workflow_run(workflow_id, version, record_id)",
+    """CREATE TABLE workflow_offer (
+        record_id TEXT PRIMARY KEY,
+        workflow_id INTEGER NOT NULL REFERENCES workflow(id),
+        version INTEGER NOT NULL,
+        fills TEXT NOT NULL DEFAULT '{}',
+        person_id TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('offered','run','expired')))""",
+    "ALTER TABLE evidence ADD COLUMN label_by TEXT",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -902,6 +945,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (25)")
         current = 25
+    if current < 26:
+        with transaction(conn):
+            for statement in SCHEMA_V26:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (26)")
+        current = 26
     return current
 
 
