@@ -168,6 +168,7 @@ async def test_a_hanging_documents_folder_defers_the_copy_and_reports_it(store, 
     assert store.last_copy_error == ("DocumentsTimeout", errno.ETIMEDOUT)
     release.set()  # the folder answers again, and the stuck call finishes its copy
     await wait_until(lambda: not store.documents.stuck)
+    store.documents.timeout = 10.0  # the folder answers: a loaded test machine must not time out the real copy
     assert await store.copy_pending() == 1  # the finished copy is recognised, not written twice
     assert store.last_copy_error is None
 
