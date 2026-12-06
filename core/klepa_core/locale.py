@@ -133,6 +133,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_channel_dead": ("error",),
     "alert_snapshot_failed": ("error",),
     "alert_restarted": (),
+    "alert_silence": ("count",),
     "watchdog_down": (),
     "watchdog_hung_restarted": (),
     "watchdog_looping": (),

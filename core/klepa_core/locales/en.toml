@@ -117,6 +117,7 @@ alert_permission_denied = "⚠️ macOS denies Core access to the documents fold
 alert_channel_dead = "⚠️ Telegram refuses the family bot's polling ({error}). Telegram keeps messages for 24 hours."
 alert_snapshot_failed = "⚠️ The daily snapshot failed ({error})."
 alert_restarted = "⚠️ Core restarted after an unexpected stop."
+alert_silence = "⚠️ Klepa has not answered messages for more than 10 minutes: {count}. Check the host."
 watchdog_down = "⚠️ Watchdog: Klepa has not been working for more than 10 minutes."
 watchdog_hung_restarted = "⚠️ Watchdog: Klepa hung for more than 10 minutes; I restarted her."
 watchdog_looping = "⚠️ Watchdog: Klepa keeps restarting."

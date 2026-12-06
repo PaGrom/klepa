@@ -118,6 +118,7 @@ alert_permission_denied = "⚠️ macOS ne pušta jezgro u fasciklu dokumenata (
 alert_channel_dead = "⚠️ Telegram ne daje ažuriranja porodičnog bota ({error}). Telegram čuva poruke 24 sata."
 alert_snapshot_failed = "⚠️ Dnevni snimak nije uspeo ({error})."
 alert_restarted = "⚠️ Jezgro se ponovo pokrenulo posle neočekivanog zaustavljanja."
+alert_silence = "⚠️ Klepa duže od 10 minuta ne odgovara na poruke: {count}. Proveri šta je sa hostom."
 watchdog_down = "⚠️ Stražar: Klepa ne radi duže od 10 minuta."
 watchdog_hung_restarted = "⚠️ Stražar: Klepa se zaglavila duže od 10 minuta, ponovo sam je pokrenuo."
 watchdog_looping = "⚠️ Stražar: Klepa se stalno ponovo pokreće."
