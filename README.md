@@ -135,6 +135,8 @@ alone is enough to bring Klepa back on another Mac:
    type `ROLLBACK`.
 5. Start Core: `service install --config <config>`. Klepa holds, answering people that it will reply later, until you
    check the members and roles in the report the service bot sends and press «Leave the restore».
+   Without a bound service bot no report comes: stop Core again (`service uninstall`), run
+   `klepa_core restore --config <config> --done`, and start Core.
 
 See [Restore from a snapshot](docs/architecture.md) for what is kept, what is set aside and what is never sent again.
 

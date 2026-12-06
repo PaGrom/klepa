@@ -282,6 +282,80 @@ def test_a_record_with_a_hidden_fact_is_not_extracted_again(scene):
     assert (report.records_recreated, report.unmatched_hides, report.records_not_extracted) == (1, 1, 1)
 
 
+def test_an_extraction_the_snapshot_queued_is_cancelled_for_a_hidden_fact(scene):
+    """The final review's C1: the snapshot queued the record's extraction; after it, the extraction ran and its fact
+    was hidden. The restored db must not run the extraction again and bring the fact back."""
+    from helpers import job_of, record
+    from klepa_core.host import extraction
+
+    record(scene.conn, "ev5", chat_id=OWNER, message_id=5)
+    job_of(scene.conn, "ev5", "text", "done", "Valid until 10.11.2026.")
+    assert extraction.backfill(scene.conn, lambda: T0) == 1
+    folder = snapshot(scene)
+    key = fact(scene, "ev5", "10.11.2026")
+    scene.knowledge.forget(["shared"], "owner", f"fact:{key}")
+    conn, _ = restore(scene, folder)
+    row = conn.execute("SELECT state, error FROM extraction WHERE evidence_id = 'ev5'").fetchone()
+    assert (row["state"], row["error"]) == ("cancelled", "restore")
+    assert extraction.next_ready(conn, T0 + 10**7) is None
+
+
+def test_a_digest_unsent_in_the_snapshot_is_never_sent(scene):
+    """The final review's I2: a digest that ended unsent in the snapshot may have gone out since; one queued or
+    running would offer again what went out since. Neither goes (D22, no repeats)."""
+    conn = scene.conn
+    conn.execute(
+        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at, ended_at) VALUES ('shared', 'done', "
+        "'[]', 1, 2)"
+    )
+    conn.execute(
+        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('personal:owner', 'queued', "
+        "'[]', 1)"
+    )
+    conn, _ = restore(scene, snapshot(scene))
+    rows = conn.execute("SELECT space_id, state, sent_at IS NOT NULL AS sent FROM deadline_digest ORDER BY id")
+    assert [tuple(row) for row in rows] == [("shared", "done", 1), ("personal:owner", "cancelled", 0)]
+
+
+def test_a_failed_restore_puts_the_old_db_back(scene, monkeypatch):
+    """The final review's I1: a restore that breaks after the swap leaves the db as it was, and nothing set aside."""
+    from klepa_core import restore as module
+
+    folder = snapshot(scene)
+    EventLog(scene.conn).log("after_snapshot")
+    place = place_card(scene.cfg, "ev8", signed=False)
+
+    def broken(conn, cfg, key, report, quarantine, moves):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(module, "_recreate", broken)
+    with pytest.raises(RuntimeError, match="boom"):
+        restore(scene, folder)
+    conn = db.connect(scene.cfg.core_db_path)
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'after_snapshot'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM restore").fetchone()[0] == 0
+    conn.close()
+    assert (place / "ev8.pdf").exists()
+    assert not list(scene.cfg.data_dir.glob("before-restore-*/*"))
+
+
+def test_quarantine_moves_wait_for_the_commit(scene, monkeypatch):
+    """The final review's I1: files are set aside only once the restored db is committed."""
+    from klepa_core import restore as module
+
+    folder = snapshot(scene)
+    place = place_card(scene.cfg, "ev8", signed=False)
+
+    def broken(cfg):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(module, "_window_messages", lambda cfg, since: broken(cfg))
+    with pytest.raises(RuntimeError, match="boom"):
+        restore(scene, folder)
+    assert (place / "ev8.pdf").exists()
+    assert (place / cards.card_file_name("ev8")).exists()
+
+
 def test_unsigned_cards_go_to_quarantine(scene):
     folder = snapshot(scene)
     place = place_card(scene.cfg, "ev8", signed=False)
@@ -420,6 +494,29 @@ def test_a_tampered_snapshot_is_refused(scene):
     assert any("does not verify" in line or "does not match" in line for line in said)
 
 
+def test_without_a_service_bot_the_command_says_how_to_leave(scene):
+    """The final review's I3: with no service bot bound the report's button never comes; the command says so."""
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, ["1", "#0 00000000", "yes"])
+    assert code == 0
+    assert any("--done" in line for line in said)
+
+
+def test_the_hold_is_left_from_the_terminal(scene):
+    """The final review's I3: `restore --done` ends the hold while Core is stopped."""
+    from klepa_core.restore import leave_hold
+
+    folder = snapshot(scene)
+    cli(scene, folder, ["1", "#0 00000000", "yes"])
+    said = []
+    assert leave_hold(scene.cfg, say=said.append, agent_loaded=lambda: True) == 2
+    assert leave_hold(scene.cfg, say=said.append, agent_loaded=lambda: False) == 0
+    conn = db.connect(scene.cfg.core_db_path)
+    assert conn.execute("SELECT state FROM restore").fetchone()[0] == "done"
+    conn.close()
+    assert leave_hold(scene.cfg, say=said.append, agent_loaded=lambda: False) == 1  # nothing holds now
+
+
 def test_the_cli_runs_the_restore_command(make_config, install, monkeypatch):
     """`klepa_core restore --config … --snapshot …` reaches the dialogue, with Core's agent checked through launchd."""
     from klepa_core import __main__, keys
@@ -438,3 +535,21 @@ def test_the_cli_runs_the_restore_command(make_config, install, monkeypatch):
     config = str(install["tmp"] / "config.toml")
     assert __main__.main(["restore", "--config", config, "--snapshot", "/x/2027-01-15-g000003"]) == 0
     assert seen == {"folder": __main__.Path("/x/2027-01-15-g000003"), "loaded": False}
+
+
+def test_the_cli_leaves_the_hold_with_done(make_config, install, monkeypatch):
+    from klepa_core import __main__
+    from klepa_core import restore as module
+
+    make_config()
+    seen = {}
+
+    def fake(cfg, *, agent_loaded):
+        seen["loaded"] = agent_loaded()
+        return 0
+
+    monkeypatch.setattr(module, "leave_hold", fake)
+    monkeypatch.setattr(__main__.macos, "status", lambda: "not installed")
+    config = str(install["tmp"] / "config.toml")
+    assert __main__.main(["restore", "--config", config, "--done"]) == 0
+    assert seen == {"loaded": False}

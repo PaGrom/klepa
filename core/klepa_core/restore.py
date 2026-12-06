@@ -183,6 +183,20 @@ def _swap_in(db_path: Path, source: Path, sha256: str, aside: Path) -> None:
         raise
 
 
+def _swap_back(db_path: Path, aside: Path) -> None:
+    """Undo `_swap_in` after a restore that broke: the restored db goes, the old one comes back as it was."""
+    for suffix in ("", "-wal", "-shm"):
+        with contextlib.suppress(FileNotFoundError):
+            db_path.with_name(db_path.name + suffix).unlink()
+    for path in aside.iterdir():
+        os.rename(path, db_path.parent / path.name)
+    aside.rmdir()
+    fsync_dir(db_path.parent)
+
+
+Moves = list[tuple[Path, Path]]  # files to set aside, and where to: done only once the restored db is committed
+
+
 def _move_aside(path: Path, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / path.name
@@ -222,10 +236,12 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
     return "unmatched"
 
 
-def _apply_journal(conn: sqlite3.Connection, key: bytes, chain: Chain, report: Report, quarantine: Path) -> None:
+def _apply_journal(
+    conn: sqlite3.Connection, key: bytes, chain: Chain, report: Report, quarantine: Path, moves: Moves
+) -> None:
     for path in chain.beyond:  # set aside before Core writes entries under these numbers again
         if path.exists():
-            _move_aside(path, quarantine / "privacy")
+            moves.append((path, quarantine / "privacy"))
             report.journal_quarantined += 1
     copied = utc_now_iso()
     for entry in chain.apply:
@@ -254,7 +270,9 @@ def _count(conn: sqlite3.Connection, report: Report, entry: dict[str, Any], outc
             conn.execute("INSERT OR IGNORE INTO no_extract(evidence_id) VALUES (?)", (entry["source"],))
 
 
-def _recreate(conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report, quarantine: Path) -> None:
+def _recreate(
+    conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report, quarantine: Path, moves: Moves
+) -> None:
     """Originals that came after the snapshot, from their signed cards; anything unsigned or broken is set aside."""
     root = cfg.documents_dir
     for path in sorted(root.rglob("*" + cards.card_file_name(""))):
@@ -265,7 +283,7 @@ def _recreate(conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report,
             raw = json.loads(path.read_text(encoding="utf-8"))
             evidence_id, disk_name = str(raw["evidence_id"]), str(raw["disk_name"])
         except (OSError, ValueError, KeyError, TypeError):
-            _move_aside(path, quarantine / "cards")
+            moves.append((path, quarantine / "cards"))
             report.records_quarantined += 1
             continue
         known = conn.execute("SELECT 1 FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
@@ -277,7 +295,7 @@ def _recreate(conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report,
         if card is None or not original.is_file() or sha256_of(original) != card["sha256"] or not _fits(conn, card):
             for item in (path, original):
                 if item.is_file():
-                    _move_aside(item, quarantine / "cards")
+                    moves.append((item, quarantine / "cards"))
             report.records_quarantined += 1
             continue
         incoming = "/".join((*relative.parent.parts[1:], disk_name))
@@ -346,7 +364,33 @@ def prepare(
     """Steps 3 to 6 of spec 9.1. Core must be stopped. The old db is kept beside, in `before-restore-<stamp>/`."""
     manifest = verify_snapshot(snapshot_dir, key)
     stamp = _stamp(now)
-    _swap_in(cfg.core_db_path, snapshot_dir / "core.db", manifest["sha256"], cfg.data_dir / f"before-restore-{stamp}")
+    aside = cfg.data_dir / f"before-restore-{stamp}"
+    _swap_in(cfg.core_db_path, snapshot_dir / "core.db", manifest["sha256"], aside)
+    moves: Moves = []
+    try:
+        report = _restore_db(cfg, key, manifest, typed, chain, rollback=rollback, now=now, stamp=stamp, moves=moves)
+    except BaseException:
+        _swap_back(cfg.core_db_path, aside)
+        raise
+    for path, folder in moves:
+        if path.exists():
+            _move_aside(path, folder)
+    return report
+
+
+def _restore_db(
+    cfg: Config,
+    key: bytes,
+    manifest: dict[str, Any],
+    typed: Typed,
+    chain: Chain,
+    *,
+    rollback: bool,
+    now: float,
+    stamp: str,
+    moves: Moves,
+) -> Report:
+    """The restored db's own changes, in one transaction; file moves are only collected."""
     zone = ZoneInfo(cfg.timezone)
     quarantine = cfg.documents_dir / "_klepa" / "quarantine" / stamp
     taken = datetime.fromisoformat(str(manifest["created_at"])).timestamp()
@@ -380,11 +424,26 @@ def prepare(
                 (utc_now_iso(),),
             ).rowcount
             conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
+            # a digest unsent in the snapshot may have gone out since; one queued or running would offer it again
+            conn.execute(
+                "UPDATE deadline_digest SET sent_at = ? WHERE state IN ('done', 'failed') AND sent_at IS NULL", (now,)
+            )
+            conn.execute(
+                "UPDATE deadline_digest SET state = 'cancelled', ended_at = ?, error = 'restore' "
+                "WHERE state IN ('queued', 'running')",
+                (now,),
+            )
             report.reminders_skipped = skip_through(conn, zone, now, events)
             today = datetime.fromtimestamp(now, UTC).astimezone(zone).date().isoformat()
             conn.execute("UPDATE job_run SET last_day = ?", (today,))
-            _apply_journal(conn, key, chain, report, quarantine)
-            _recreate(conn, cfg, key, report, quarantine)
+            _apply_journal(conn, key, chain, report, quarantine, moves)
+            _recreate(conn, cfg, key, report, quarantine, moves)
+            # C1: an extraction the snapshot queued would remember again a fact hidden since
+            conn.execute(
+                "UPDATE extraction SET state = 'cancelled', ended_at = ?, error = 'restore' "
+                "WHERE state IN ('queued', 'running') AND evidence_id IN (SELECT evidence_id FROM no_extract)",
+                (now,),
+            )
             report.records_not_extracted = int(
                 conn.execute("SELECT COUNT(*) FROM no_extract n JOIN evidence e ON e.id = n.evidence_id").fetchone()[0]
             )
@@ -467,6 +526,46 @@ def run_cli(
         say(describe(report))
         say("Start Core again: klepa_core service install --config <config>. It holds until you press "
             "the button under the report in the service bot.")  # fmt: skip
+        if not _bound(cfg):
+            say(LEAVE_HINT)
+        return 0
+    finally:
+        os.close(lock)
+
+
+LEAVE_HINT = (
+    "No service bot is bound, so the report and its button will not come. To leave the hold: stop Core "
+    "(klepa_core service uninstall), run klepa_core restore --config <config> --done, then start Core again."
+)
+
+
+def _bound(cfg: Config) -> bool:
+    with contextlib.closing(connect(cfg.core_db_path)) as conn:
+        return conn.execute("SELECT 1 FROM service_binding LIMIT 1").fetchone() is not None
+
+
+def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loaded: Callable[[], bool]) -> int:
+    """`restore --done`: the hold ends from the terminal, for an install without a service bot (the final review's
+    I3). 0 left, 1 nothing holds, 2 Core runs."""
+    from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
+
+    if agent_loaded():
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        lock = acquire_lock(cfg.data_dir / "core.lock")
+    except AlreadyRunning:
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        with contextlib.closing(connect(cfg.core_db_path)) as conn, transaction(conn):
+            left = conn.execute("UPDATE restore SET state = 'done' WHERE state = 'hold'").rowcount
+            if left:
+                EventLog(conn).log("restore_left", {"from": "terminal"})
+        if not left:
+            say("No restore holds Klepa.")
+            return 1
+        say("The hold is over. Start Core again: klepa_core service install --config <config>")
         return 0
     finally:
         os.close(lock)

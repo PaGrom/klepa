@@ -126,3 +126,12 @@ def test_a_record_a_restore_set_aside_is_not_extracted(conn):
     conn.execute("INSERT INTO no_extract(evidence_id) VALUES ('ev1')")
     assert extraction.backfill(conn, lambda: NOW) == 0
     assert queued(conn) == []
+
+
+def test_a_queued_extraction_of_a_set_aside_record_is_not_taken(conn):
+    """The final review's C1: an extraction the snapshot had queued already is not taken once restore sets its record
+    aside from extraction."""
+    read_record(conn, "ev1", 10, "policy 4512")
+    assert extraction.backfill(conn, lambda: NOW) == 1
+    conn.execute("INSERT INTO no_extract(evidence_id) VALUES ('ev1')")
+    assert extraction.next_ready(conn, NOW + 10**6) is None

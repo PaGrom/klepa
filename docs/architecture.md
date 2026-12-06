@@ -261,6 +261,8 @@ stopped (`service uninstall`).
 2. **Load, new epoch.**
    - The current `core.db` moves to `data/before-restore-<stamp>/` and is never deleted. The snapshot's copy comes in
      and is migrated.
+   - Steps 2 to 5 change the db in one transaction. If anything breaks, the restored copy goes and the old
+     `core.db` comes back as it was. Files are moved to quarantine only after the commit.
    - Every button is spent and every model run ended. Every message waiting for an answer is cancelled.
    - Snapshot numbers go on above the typed one, so no number is handed out twice.
 3. **Privacy.**
@@ -268,7 +270,7 @@ stopped (`service uninstall`).
    - When the chain breaks, only the hides after the break whose own signature holds are kept, as new entries; the
      mirror files past the break move to `_klepa/quarantine/<stamp>/privacy/`.
    - A hide of a fact the snapshot never had, read from a record, puts that record on `no_extract`: the record comes
-     back and is read, but its facts are not taken again.
+     back and is read, but its facts are not taken again. A reading of it that the snapshot had queued is cancelled.
 4. **Originals after the snapshot** come back from their signed cards and are read again. A card without a valid
    signature, without its original, or whose original changed moves with the original to
    `_klepa/quarantine/<stamp>/cards/`.
@@ -276,6 +278,7 @@ stopped (`service uninstall`).
    - Whatever was waiting to be sent, or whose sending is unknown, is marked failed and never sent.
    - Reminders due by now move on to their next time unsent, and the repeats of "until done" stop.
    - Today's daily jobs count as done.
+   - A deadline digest the snapshot had not sent counts as sent, and one queued or running is cancelled.
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
      their text.
 6. **The report**, in the terminal and then in the service bot. It lists:
@@ -290,6 +293,7 @@ stopped (`service uninstall`).
    - the beacon goes on, so the watchdog does not restart a holding Core.
 
    The press ends the hold. Core starts again into its usual run and serves what was journalled meanwhile.
+   Without a bound service bot, the owner stops Core and runs `restore --config … --done` instead.
 
 A person's gateway session is not reset by the restore yet. The weekly night forget clears it.
 
@@ -305,6 +309,7 @@ flowchart TD
     F -- yes --> G
     E -- no --> G[old core.db kept aside; snapshot in; new epoch]
     G --> H[privacy journal applied; chain continues]
+    G -. anything breaks .-> Y[restored copy dropped, old core.db back]
     H --> I[originals from signed cards; others to quarantine]
     I --> J[pending sends failed, due reminders passed over]
     J --> K[report]
@@ -312,6 +317,7 @@ flowchart TD
     L --> M[members get the fixed answer once an hour; updates journalled]
     L --> N[owner: report with button]
     N -- Leave the restore --> O[Core restarts and serves the journalled updates]
+    L -. no service bot: uninstall, restore --done, install .-> O
 ```
 
 ## Processing

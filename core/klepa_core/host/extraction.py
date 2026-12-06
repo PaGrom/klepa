@@ -27,7 +27,8 @@ _READY = (
     "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id AND j.state IN ('queued', 'running')) "
     "AND NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
     "AND NOT EXISTS (SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id "
-    "WHERE i.evidence_id = e.id AND m.cancelled_at IS NOT NULL)"
+    "WHERE i.evidence_id = e.id AND m.cancelled_at IS NOT NULL) "
+    "AND NOT EXISTS (SELECT 1 FROM no_extract n WHERE n.evidence_id = e.id)"
 ).format(states=", ".join(repr(state) for state in READY_STATES))
 
 
