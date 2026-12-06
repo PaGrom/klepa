@@ -13,6 +13,7 @@ no OCR anywhere).
 from __future__ import annotations
 
 import array
+import asyncio
 import contextlib
 import importlib.metadata
 import importlib.util
@@ -253,7 +254,7 @@ class Readers:
             return Pages(fragments(text), "text", TEXT_CUT if cut else None)
         suffix = source.suffix.lower()
         copy = job / ("input" + (suffix if _SUFFIX.fullmatch(suffix) else ""))
-        shutil.copyfile(source, copy)
+        await asyncio.to_thread(shutil.copyfile, source, copy)  # up to 2 GB: never on Core's event loop
         readers = {
             "voice": self._voice,
             "video": self._video,
@@ -261,6 +262,7 @@ class Readers:
             "image": self._image,
             "document": self._document,
             "sheet": self._sheet,
+            "archive": self._archive,
         }
         if kind not in readers:
             raise ReaderFailed(f"no reader for {kind}")
@@ -490,6 +492,15 @@ class Readers:
         await self._step([self.processing.textutil, *convert], job, 120)
         text, cut = _read(target)
         return Pages(fragments(text), "textutil", TEXT_CUT if cut else None)
+
+    async def _archive(self, source: Path, job: Path) -> Pages:
+        """ZIP and tar through Core's own lister, run in the sandbox: its contents named, never unpacked (#137)."""
+        target = job / "archive.txt"
+        await self._step(
+            [sys.executable, "-I", "-m", "klepa_core.processing.archives", source, target], job, 600, name="archives"
+        )
+        text, cut = _read(target)
+        return Pages([page.strip() for page in _pages(text)], "archives", TEXT_CUT if cut else None)
 
     async def _sheet(self, source: Path, job: Path) -> Pages:
         """xlsx and ods through Core's own reader, run in the sandbox like the others: a sheet is a page."""

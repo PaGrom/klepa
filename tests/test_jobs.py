@@ -61,7 +61,8 @@ def texts(conn, record_id):
         ("file", None, "list.md", "text"),
         ("file", "image/heic", "photo.heic", "image"),  # ffmpeg turns it into a PNG for tesseract
         ("file", None, "IMG_0042.HEIF", "image"),
-        ("file", "application/zip", "a.zip", None),
+        ("file", "application/zip", "a.zip", "archive"),  # part c of #137: its contents listed
+        ("file", "application/octet-stream", "a.7z", None),
         ("video", "video/mp4", "clip.mp4", "video"),  # a video, a video note or an animation: its sound
         ("file", "video/quicktime", "IMG_0042.MOV", "video"),
         ("file", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "lease.docx", "document"),
@@ -254,7 +255,7 @@ def test_a_job_that_was_running_is_queued_again_at_start(setup):
 def test_originals_stored_before_processing_was_set_up_are_read_too(setup):
     cfg, conn, jobs, _ = setup
     store(cfg, conn, "ev-old", "file", "old.pdf", b"an old policy document with text", mime="application/pdf")
-    store(cfg, conn, "ev-zip", "file", "a.zip", b"zip", mime="application/zip")
+    store(cfg, conn, "ev-odd", "file", "a.7z", b"7z", mime="application/octet-stream")
     store(cfg, conn, "ev-big", "file", "big.pdf", b"", mime="application/pdf", state="too_large")
     assert jobs.backfill() == 1
     assert [row[0] for row in conn.execute("SELECT evidence_id FROM job")] == ["ev-old"]
@@ -627,3 +628,54 @@ def test_the_plain_runner_kills_a_gone_process_quietly():
     from fakereaders import PlainRunner
 
     assert "ProcessLookupError" in inspect.getsource(PlainRunner.run)
+
+
+@pytest.mark.parametrize(
+    ("name", "mime"),
+    [("photos.zip", "application/zip"), ("photos.ZIP", None), ("b.tar.gz", "application/gzip"), ("c.tgz", None),
+     ("d.tar", "application/x-tar"), ("e.bin", "application/x-zip-compressed")],
+)  # fmt: skip
+def test_archives_are_read_for_their_contents(name, mime):
+    """Part c of #137: an archive is listed by Core's own reader."""
+    from klepa_core.processing.jobs import job_kind
+
+    assert job_kind("file", mime, name) == "archive"
+
+
+def test_a_plain_gzip_or_an_office_file_is_not_an_archive():
+    from klepa_core.processing.jobs import job_kind
+
+    assert job_kind("file", "application/gzip", "log.gz") is None
+    assert job_kind("file", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "t.xlsx") == "sheet"
+
+
+def test_kept_archives_get_one_job(setup):
+    """Archives kept before Core could read them get a job at the next start, once."""
+    cfg, conn, jobs, _worker = setup
+    store(cfg, conn, "ev-zip", "file", "old.zip", b"PK\x05\x06" + b"\x00" * 18, mime="application/zip")
+    assert jobs.backfill() == 1
+    assert jobs.backfill() == 0
+    assert conn.execute("SELECT kind FROM job WHERE evidence_id = 'ev-zip'").fetchone()[0] == "archive"
+
+
+def test_an_archive_is_listed_by_the_worker(setup, tmp_path):
+    import io
+    import zipfile
+
+    cfg, conn, jobs, worker = setup
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("Dacha/IMG_1.JPG", b"x")
+    store(cfg, conn, "ev-zip", "file", "dacha.zip", data.getvalue(), mime="application/zip")
+    jobs.add("ev-zip", "archive")
+    asyncio.run(worker.run_once())
+    text = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = 'ev-zip' AND page = 1").fetchone()[0]
+    assert "ZIP archive: 1 file" in text
+    assert "Dacha (1)" in text
+
+
+def test_a_spreadsheet_sent_as_zip_is_still_a_spreadsheet():
+    from klepa_core.processing.jobs import job_kind
+
+    assert job_kind("file", "application/zip", "bills.xlsx") == "sheet"
+    assert job_kind("file", "application/zip", "letter.docx") == "document"

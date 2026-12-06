@@ -98,7 +98,8 @@ def label(item: Item) -> str:
         return "photo"
     if item.kind in ("audio", "video"):
         return f"{item.kind}{name}"
-    kinds = {"pdf": "PDF", "document": "document", "sheet": "spreadsheet", "text": "text file", "image": "image"}
+    kinds = {"pdf": "PDF", "document": "document", "sheet": "spreadsheet", "text": "text file", "image": "image",
+             "archive": "archive"}  # fmt: skip
     if item.reader in kinds:
         return f"{kinds[item.reader]}{name}"
     if item.reader in RECORDINGS:
@@ -186,6 +187,10 @@ def attachment_text(
             continue
         body, head = _body(item, budget)
         budget -= len(body)
+        if item.reader == "archive":  # part c of #137: its contents listed, never unpacked; the person names it
+            head += (
+                "; its table of contents, nothing unpacked: say what is in it, and ask how to name it (label_record)"
+            )
         if item.reader == "pdf" and item.reading:  # stage 2c-2: its scanned pages come later
             head += f"; {item.reading} scanned page(s) are being read in the background, {VIEW_PAGE} shows them now"
         lines += [f"{OPEN}{prefix} · {head}:{CLOSE}", body, f"{OPEN}end of the {label(item)}{CLOSE}"]

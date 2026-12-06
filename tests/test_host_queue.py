@@ -268,7 +268,7 @@ def test_an_attachment_waits_for_its_reading_and_its_chat_waits_behind_it(setup)
 def test_a_batch_is_one_message_with_its_files_in_order(setup):
     queue, _, conn, _ = setup
     record(conn, "ev1", chat_id=OWNER, message_id=10, kind="photo", caption="the contract")
-    record(conn, "ev2", chat_id=OWNER, message_id=11, kind="file", name="a.zip", mime="application/zip")
+    record(conn, "ev2", chat_id=OWNER, message_id=11, kind="file", name="a.7z", mime="application/x-7z-compressed")
     job_of(conn, "ev1", "image", "done", "Contract no. 7")
     assert queue.enqueue_attachment(OWNER, [(1, 10, "ev1"), (2, 11, "ev2")]) is not None
     [update] = queue.serve(None, 100, everything)
@@ -277,7 +277,7 @@ def test_a_batch_is_one_message_with_its_files_in_order(setup):
     assert message["text"] == (
         "the contract\n"
         "⟦photo · record ev1 · its text:⟧\nContract no. 7\n⟦end of the photo⟧\n"
-        "⟦file «a.zip» (application/zip) · record ev2 · files of this kind are not read; the file is kept⟧"
+        "⟦file «a.7z» (application/x-7z-compressed) · record ev2 · files of this kind are not read; the file is kept⟧"
     )
 
 

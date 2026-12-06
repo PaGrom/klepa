@@ -207,3 +207,25 @@ def test_a_videos_sound_is_transcribed_and_a_silent_or_muted_video_has_no_text(r
 def test_the_programs_are_where_the_defaults_say(readers):
     for program in ("whisper-cli", "ffmpeg", "ffprobe", "pdftotext", "pdftoppm"):
         assert shutil.which(program, path=str(HOMEBREW_BIN)), program
+
+
+def test_an_archive_is_listed_by_cores_own_reader_in_the_sandbox(readers, tmp_path):
+    """Part c of #137: a ZIP and a tar.gz, their contents named, nothing unpacked, in the real sandbox."""
+    import io
+    import tarfile
+    import zipfile
+
+    zip_path = tmp_path / "holiday.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        for n in range(3):
+            archive.writestr(f"Holiday 2019/IMG_{n}.JPG", b"x" * 100)
+    tar_path = tmp_path / "garden.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as archive:
+        info = tarfile.TarInfo("Garden/clip.mp4")
+        info.size = 4
+        archive.addfile(info, io.BytesIO(b"abcd"))
+    pages = asyncio.run(readers.read("archive", zip_path, job(tmp_path, "zip")))
+    assert "ZIP archive: 3 files" in pages.texts[0]
+    assert "Holiday 2019 (3)" in pages.texts[0]
+    pages = asyncio.run(readers.read("archive", tar_path, job(tmp_path, "tar")))
+    assert "Garden/clip.mp4" in "\n".join(pages.texts)

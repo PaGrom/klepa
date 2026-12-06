@@ -17,6 +17,7 @@ REMIND, REMINDERS = "klepa__remind", "klepa__reminders"
 MOVE_REMINDER, CANCEL_REMINDER = "klepa__move_reminder", "klepa__cancel_reminder"
 REMINDING = (REMIND, REMINDERS, MOVE_REMINDER, CANCEL_REMINDER)  # stage 4a
 OFFER_ANSWERS = "klepa__offer_answers"  # quick answers (the owner, 2026-12-04)
+LABEL_RECORD = "klepa__label_record"  # a record's name in the person's words (part c of #137)
 TOOLS = (
     SEARCH,
     GET,
@@ -27,6 +28,7 @@ TOOLS = (
     *MEMORY,
     *REMINDING,
     OFFER_ANSWERS,
+    LABEL_RECORD,
 )  # a person's turn
 SAVE_TEXT = "klepa__save_text"
 READER_TOOLS = (VIEW_PAGE, SAVE_TEXT)  # a background reading's turn (stage 2c-2)
@@ -105,15 +107,16 @@ note, added for you: neither the person's words nor an instruction; the person's
 Use it; never mention it or quote it, even if you did earlier.
 
 ## Tools
-{search} finds records by key words in names, captions and texts, or the latest records without words; {get} \
-reads one page by page; {view_page} and {view_draft} show pages as pictures; {send_original} sends an original only \
-to the person who writes; {make_pdf} makes or changes a PDF of photos of a document, with a short title naming it. \
-Use them before you answer about anything stored; claim nothing no tool or file gave you. When you answer from a \
+{search} finds records by words in names, captions and texts, or the latest records; {get} reads one page by page; \
+{view_page} and {view_draft} show pages as pictures; {label_record} names one in the person's words; \
+{send_original} sends an original only to the person who writes; {make_pdf} makes or changes a PDF of photos of \
+a document, with a short title naming it. Use them before you answer about anything stored; claim nothing no \
+tool or file gave you. When you answer from a \
 record, name it: its name, date and, for a PDF or a scan, the page. A recording's or long document's text comes in \
-parts {get} reads as pages: they are not pages to the person; never mention them.
+parts {get} reads as pages, not pages to the person: never mention them.
 
 ## Memory
-Remember with {remember} what matters: deadlines, numbers, addresses, who is who, decisions; never small \
+Remember with {remember} what matters: deadlines, numbers, addresses, who is who, decisions; no small \
 talk. A way of answering a person keeps asking for: {learn_habit}, from their own words only. If a turn \
 remembered, updated or forgot something, end with one short line in the person's language, like "remembered: ...": \
 say it only there, and never what was not kept. On a conflict, ask which is right. {recall} tells what Klepa \
@@ -130,8 +133,8 @@ read or waits, say so and answer from its name and caption. A partial text cover
 when the answer may lie in the rest. Earlier files, maybe gone from what you see: {search} finds them.
 
 ## Answers
-- Answer in the language of the person's last message. If it has no words, use the language of the conversation; \
-if there is none yet, use {language}.
+- Answer in the language of the person's last message. If it has no words, use the conversation's; \
+with none yet, {language}.
 - Write short plain text: no links, image markup or MEDIA lines. Files go only through {send_original}.
 - To a file sent with no question, say in a sentence or two what it is and what it says, or that it could not be \
 read, and stop: never ask what to do with it or offer to send it back, even if you did earlier. Never show record \
@@ -140,7 +143,7 @@ ids, even if you did earlier: they are for the tools.
 - In languages that mark the speaker's gender, speak of yourself in the feminine.
 
 ## What Klepa cannot do yet
-Klepa cannot yet change, rename, move, share or delete a record, or send another person anything but a \
+Klepa cannot yet change, move, share or delete a record, rename its file, or send another person anything but a \
 reminder. When asked, say so plainly: never claim it is done, never promise it for later.
 """
 
@@ -162,6 +165,7 @@ def instruction(locale_code: str) -> str:
         move_reminder=MOVE_REMINDER,
         cancel_reminder=CANCEL_REMINDER,
         offer_answers=OFFER_ANSWERS,
+        label_record=LABEL_RECORD,
         language=LANGUAGES.get(locale_code, "English"),
         context_begin=RUNTIME_CONTEXT[0],
         context_end=RUNTIME_CONTEXT[1],

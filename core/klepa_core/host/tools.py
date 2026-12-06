@@ -26,8 +26,8 @@ from ..deadlines import Deadlines, OfferRefused
 from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
-from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused
-from ..merge import resolve
+from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
+from ..merge import reindex, resolve
 from ..names import sanitize_original_name
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
@@ -440,8 +440,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     rows = {
         row["id"]: row
         for row in box.conn.execute(
-            f"SELECT id, kind, original_name, caption, received_at, authenticated_subject, space_id FROM evidence "
-            f"WHERE id IN ({','.join('?' * len(ids))})",
+            "SELECT id, kind, original_name, caption, label, received_at, authenticated_subject, space_id "
+            f"FROM evidence WHERE id IN ({','.join('?' * len(ids))})",
             ids,
         )
     }
@@ -454,6 +454,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "kind": row["kind"],
             "name": _clean(row["original_name"]),
             "caption": _clean(row["caption"]),
+            "label": _clean(row["label"]),
             "date": row["received_at"][:10],
             "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         }
@@ -543,6 +544,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "kind": row["kind"],
         "name": _clean(row["original_name"]),
         "caption": _clean(row["caption"]),
+        "label": _clean(row["label"]),
         "date": row["received_at"][:10],
         "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         "mime": _clean(row["mime"]),  # as the sender's app gave it
@@ -945,6 +947,28 @@ def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any
     except OfferRefused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "offered"}
+
+
+LABEL_CHARS = 100
+
+
+def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """The person's name for a record (part c of #137): their own words in the message the turn answers, kept on the
+    record and found by search. A record's own text never names it."""
+    row = _record(box, caller, params["id"])
+    label = " ".join(str(params["label"]).split())
+    if not label or len(label) > LABEL_CHARS:
+        raise ToolRefused(f"a label is one line of at most {LABEL_CHARS} characters")
+    said = _own_message(box, caller, {})
+    wanted = normalize(label)
+    whole = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", normalize(said.text))
+    if not re.search(r"\w", wanted) or whole is None:  # whole words of the message, not a fragment of one
+        raise ToolRefused("a label is the person's own words: ask them how to name it, and use their answer")
+    with transaction(box.conn):
+        box.conn.execute("UPDATE evidence SET label = ? WHERE id = ?", (label, row["id"]))
+        reindex(box.conn, str(row["id"]))
+    EventLog(box.conn).log("record_labelled", {"evidence_id": str(row["id"])})
+    return {"status": "labelled", "label": clean(label)}
 
 
 def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1421,6 +1445,14 @@ TOOLS = (
         _remind,
     ),
     Tool("reminders", "The person's reminders, with ids.", {}, (), _reminders),
+    Tool(
+        "label_record",
+        "Name a stored record in the person's own words, so search finds it by that name. Ask for every archive you "
+        "were given (offer_answers: your guesses from its folders and name, and No need), then use their answer.",
+        {"id": {"type": "string"}, "label": {"type": "string", "description": "Their words, one line"}},
+        ("id", "label"),
+        _label_record,
+    ),
     Tool(
         "offer_deadline",
         "Offer the family a reminder for one listed deadline; Core sends it with its buttons.",
