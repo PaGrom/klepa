@@ -622,6 +622,31 @@ SCHEMA_V17 = (
 SCHEMA_V18 = ("ALTER TABLE evidence ADD COLUMN sent_file_id TEXT",)
 
 
+# Part c of #137: an archive is read for its table of contents (a job kind of its own; SQLite changes a CHECK only by
+# building the table anew), and a record keeps the name a person gave it (`label`), found by search.
+SCHEMA_V19 = (
+    """CREATE TABLE job_v19 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        evidence_id TEXT NOT NULL UNIQUE REFERENCES evidence(id),
+        kind TEXT NOT NULL
+            CHECK (kind IN ('voice', 'video', 'pdf', 'image', 'document', 'sheet', 'text', 'archive')),
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        pages INTEGER,
+        note TEXT,
+        created_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL)""",
+    "INSERT INTO job_v19 SELECT id, evidence_id, kind, state, attempts, error, pages, note, created_at, started_at, "
+    "ended_at FROM job",
+    "DROP TABLE job",
+    "ALTER TABLE job_v19 RENAME TO job",
+    "CREATE INDEX job_state ON job(state, id)",
+    "ALTER TABLE evidence ADD COLUMN label TEXT",
+)
+
+
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     current = int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0])
@@ -737,6 +762,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (18)")
         current = 18
+    if current < 19:
+        with transaction(conn):
+            for statement in SCHEMA_V19:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (19)")
+        current = 19
     return current
 
 

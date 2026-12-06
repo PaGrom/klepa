@@ -31,7 +31,7 @@ from .readers import Pages, ReaderFailed, ReaderMissing, Readers
 from .sandbox import ProcessingStopped
 
 MAX_ATTEMPTS = 3  # starts of one job; a crash in the middle of each is the original's fault
-KINDS = frozenset({"voice", "video", "pdf", "image", "document", "sheet", "text"})
+KINDS = frozenset({"voice", "video", "pdf", "image", "document", "sheet", "text", "archive"})
 RECORDING_KINDS = frozenset({"voice", "video"})  # read by a worker of their own: a voice note never waits for a scan
 IDLE_SECONDS = 60.0  # the worker looks at the queue at least this often, even without a wake-up
 _TEXT_SUFFIXES = frozenset({".txt", ".md", ".csv"})
@@ -48,6 +48,11 @@ _DOCUMENT_TYPES = frozenset(
         "application/vnd.oasis.opendocument.text",
         "text/html",
     }
+)
+# What Core's own reader of archives lists (part c of #137): ZIP and tar, compressed or not
+_ARCHIVE_SUFFIXES = (".zip", ".tar", ".tgz", ".tar.gz", ".tbz2", ".tar.bz2", ".txz", ".tar.xz")
+_ARCHIVE_TYPES = frozenset(
+    {"application/zip", "application/x-zip-compressed", "application/x-tar", "application/x-gtar"}
 )
 # What Core's own reader of spreadsheets reads: Excel's xlsx and xlsm, OpenDocument's ods; not the old binary xls.
 _SHEET_SUFFIXES = frozenset({".xlsx", ".xlsm", ".ods"})
@@ -74,6 +79,8 @@ def job_kind(kind: str, mime: str | None, name: str | None) -> str | None:
         return "image"
     if mime in _DOCUMENT_TYPES or suffix in _DOCUMENT_SUFFIXES:
         return "document"
+    if mime in _ARCHIVE_TYPES or (name or "").lower().endswith(_ARCHIVE_SUFFIXES):
+        return "archive"
     if mime in _SHEET_TYPES or suffix in _SHEET_SUFFIXES:
         return "sheet"
     if kind == "text" or mime in _TEXT_TYPES or suffix in _TEXT_SUFFIXES:
