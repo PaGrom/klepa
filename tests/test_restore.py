@@ -1,6 +1,7 @@
 """Stage 4c part 4B: restore from a snapshot (restore.py, spec 9.1, acceptance 22)."""
 
 import json
+import os
 
 import pytest
 
@@ -340,3 +341,100 @@ def test_window_messages_are_counted_per_member(scene):
     journal.close()
     _, report = restore(scene, folder)
     assert report.window_messages == {"owner": 1, "member": 2}
+
+
+# ---- Task 3: the command ---------------------------------------------------------------------------------------------
+from klepa_core.app import acquire_lock  # noqa: E402
+from klepa_core.restore import run_cli  # noqa: E402
+
+
+def dialogue(answers):
+    said, queue = [], list(answers)
+
+    def ask(prompt):
+        said.append(prompt)
+        return queue.pop(0)
+
+    return ask, said
+
+
+def cli(scene, folder, answers, *, loaded=False):
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    scene.conn.close()
+    ask, said = dialogue(answers)
+    code = run_cli(scene.cfg, KEY, folder, ask=ask, say=said.append, agent_loaded=lambda: loaded, now=T0 + 3600)
+    return code, said
+
+
+def generation_of(cfg):
+    conn = db.connect(cfg.core_db_path)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM restore").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_the_command_refuses_while_core_runs(scene):
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, [], loaded=True)
+    assert code == 2
+    assert any("service uninstall" in line for line in said)
+    lock = acquire_lock(scene.cfg.data_dir / "core.lock")
+    try:
+        ask, said = dialogue([])
+        assert run_cli(scene.cfg, KEY, folder, ask=ask, say=said.append, agent_loaded=lambda: False) == 2
+    finally:
+        os.close(lock)
+
+
+def test_the_command_restores_with_the_right_numbers(scene):
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, ["x", "#0 00000000", "1", "#0 00000000", "yes"])  # a bad number is asked again
+    assert code == 0
+    assert generation_of(scene.cfg) == 1
+    assert any("service install" in line for line in said)
+
+
+def test_a_rollback_needs_the_word(scene):
+    folder = snapshot(scene)
+    code, said = cli(scene, folder, ["5", "#0 00000000", "rollback"])
+    assert code == 1
+    assert any("older" in line for line in said)
+    assert generation_of(scene.cfg) == 0  # the db is untouched
+    assert not list(scene.cfg.data_dir.glob("before-restore-*"))
+
+
+def test_a_rollback_goes_on_with_the_word(scene):
+    folder = snapshot(scene)
+    code, _ = cli(scene, folder, ["5", "#0 00000000", "ROLLBACK"])
+    assert code == 0
+    assert generation_of(scene.cfg) == 1
+
+
+def test_a_tampered_snapshot_is_refused(scene):
+    folder = snapshot(scene)
+    with open(folder / "core.db", "ab") as file:
+        file.write(b"x")
+    code, said = cli(scene, folder, [])
+    assert code == 3
+    assert any("does not verify" in line or "does not match" in line for line in said)
+
+
+def test_the_cli_runs_the_restore_command(make_config, install, monkeypatch):
+    """`klepa_core restore --config … --snapshot …` reaches the dialogue, with Core's agent checked through launchd."""
+    from klepa_core import __main__, keys
+    from klepa_core import restore as module
+
+    cfg = make_config()
+    keys.load_or_create_key(cfg.signing_key_path)
+    seen = {}
+
+    def fake(cfg, key, folder, *, agent_loaded):
+        seen.update(folder=folder, loaded=agent_loaded())
+        return 0
+
+    monkeypatch.setattr(module, "run_cli", fake)
+    monkeypatch.setattr(__main__.macos, "status", lambda: "not installed")
+    config = str(install["tmp"] / "config.toml")
+    assert __main__.main(["restore", "--config", config, "--snapshot", "/x/2027-01-15-g000003"]) == 0
+    assert seen == {"folder": __main__.Path("/x/2027-01-15-g000003"), "loaded": False}

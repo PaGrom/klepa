@@ -15,6 +15,8 @@ import re
 import secrets
 import shutil
 import sqlite3
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +32,7 @@ from .evidence import ingest_key
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
 from .signing import verify
-from .snapshot import verify_snapshot
+from .snapshot import SnapshotError, verify_snapshot
 
 _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
 
@@ -396,3 +398,100 @@ def prepare(
             )
             events.log("restored", {"epoch": epoch, "generation": report.generation, "rollback": rollback})
     return report
+
+
+# ---- the owner's command -------------------------------------------------------------------------------------------
+_PROBLEMS = {
+    "generation_lower": "This snapshot is older than the last one the daily line named: restoring it rolls Klepa back "
+    "further than the last snapshot.",
+    "journal_short": "The privacy journal in the documents folder does not reach the entry the daily line named: it "
+    "may have been cut short or swapped for an older one.",
+    "journal_broken": "The privacy journal in the documents folder breaks: an entry does not verify. Entries after "
+    "the break are set aside; only the hides among them are kept.",
+}
+
+
+def run_cli(
+    cfg: Config,
+    key: bytes,
+    snapshot_dir: Path,
+    *,
+    ask: Callable[[str], str] = input,
+    say: Callable[[str], object] = print,
+    agent_loaded: Callable[[], bool],
+    now: Callable[[], float] | float = time.time,
+) -> int:
+    """The dialogue in the Mac's terminal: 0 restored, 1 the owner stopped, 2 Core runs, 3 the snapshot is bad."""
+    from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
+
+    if agent_loaded():
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        lock = acquire_lock(cfg.data_dir / "core.lock")
+    except AlreadyRunning:
+        say("Core is running. Stop it first: klepa_core service uninstall")
+        return 2
+    try:
+        try:
+            manifest = verify_snapshot(snapshot_dir, key)
+        except SnapshotError as exc:
+            say(f"The snapshot cannot be used: {exc}.")
+            return 3
+        start = zero_head(manifest.get("privacy_journal_head"))
+        say(
+            f"Snapshot #{manifest['generation']} of {manifest['day']}, privacy journal "
+            f"#{start['seq']} {start['hash'][:8]}."
+        )
+        say("Open the service bot and find its latest daily line.")
+        typed = _ask_typed(ask, say)
+        chain = check_chain(key, cfg.documents_dir, start)
+        found = problems(manifest, typed, chain, start)
+        for problem in found:
+            say(_PROBLEMS[problem])
+        if found:
+            if (
+                ask("This can bring back what was changed since. To go on anyway, type ROLLBACK: ").strip()
+                != "ROLLBACK"
+            ):
+                say("Nothing was changed.")
+                return 1
+        elif ask("Restore now? Type yes: ").strip().lower() != "yes":
+            say("Nothing was changed.")
+            return 1
+        moment = now() if callable(now) else now
+        report = prepare(cfg, key, snapshot_dir, typed, chain, rollback=bool(found), now=moment)
+        say(describe(report))
+        say("Start Core again: klepa_core service install --config <config>. It holds until you press "
+            "the button under the report in the service bot.")  # fmt: skip
+        return 0
+    finally:
+        os.close(lock)
+
+
+def _ask_typed(ask: Callable[[str], str], say: Callable[[str], object]) -> Typed:
+    while True:
+        generation = ask("Snapshot number from that line: ")
+        head = ask("Privacy journal from that line (number and 8 characters): ")
+        try:
+            return parse_typed(generation, head)
+        except ValueError as exc:
+            say(f"{exc}. Once more, please.")
+
+
+def describe(report: Report) -> str:
+    """The report as plain lines for the terminal (the service bot sends its own, in the family's language)."""
+    lines = [
+        f"Restored snapshot #{report.generation} ({report.snapshot_at}); about {report.window_hours} h since it.",
+        f"Privacy: {report.hides_applied} hidden and {report.unhides_applied} shown again after it; "
+        f"{report.unmatched_hides} hides of things the snapshot never had; "
+        f"{report.records_not_extracted} records are not read for facts again.",
+        f"Originals: {report.records_recreated} recreated from their cards, {report.records_quarantined} set aside.",
+        f"Not sent again: {report.sends_failed} messages; reminders passed over: {report.reminders_skipped}.",
+        "Messages since the snapshot, not handled again: "
+        + (", ".join(f"{person} {count}" for person, count in sorted(report.window_messages.items())) or "none"),
+        "Members: " + ", ".join(f"{member['name']} ({member['role']})" for member in report.members),
+    ]
+    if report.rollback:
+        lines.append("This was a rollback by your decision.")
+    return "\n".join(lines)
