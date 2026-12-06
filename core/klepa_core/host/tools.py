@@ -960,11 +960,14 @@ def _label_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not label or len(label) > LABEL_CHARS:
         raise ToolRefused(f"a label is one line of at most {LABEL_CHARS} characters")
     said = _own_message(box, caller, {})
-    if normalize(label) not in normalize(said.text):
+    wanted = normalize(label)
+    whole = re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", normalize(said.text))
+    if not re.search(r"\w", wanted) or whole is None:  # whole words of the message, not a fragment of one
         raise ToolRefused("a label is the person's own words: ask them how to name it, and use their answer")
     with transaction(box.conn):
         box.conn.execute("UPDATE evidence SET label = ? WHERE id = ?", (label, row["id"]))
         reindex(box.conn, str(row["id"]))
+    EventLog(box.conn).log("record_labelled", {"evidence_id": str(row["id"])})
     return {"status": "labelled", "label": clean(label)}
 
 

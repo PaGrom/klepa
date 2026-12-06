@@ -42,3 +42,43 @@ def test_a_label_is_short_and_one_line(mem):  # noqa: F811
     turn(mem, OWNER, "run-1", long, 10)
     with pytest.raises(ToolRefused, match="100"):
         call(mem, "label_record", {"id": "ev-zip", "label": long})
+
+
+def press(mem, chat, run_id, label, message_id):  # noqa: F811
+    """The person presses a quick answer: their message is the button's text (answers.py)."""
+    from test_memory_tools import NOW, SEQ
+
+    box, queue, journal = mem
+    update = next(SEQ)
+    box.outbox.enqueue_text("k", chat, "How should I name it?")
+    box.conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, 'k', ?)",
+        (f"b{update}", f"answer:{label}", chat, NOW + 3600),
+    )
+    journal.append_batch([{"update_id": update, "callback_query": {
+        "id": "cb", "data": f"b{update}", "from": {"id": chat},
+        "message": {"message_id": message_id - 1, "chat": {"id": chat}}}}], "t")  # fmt: skip
+    queue.enqueue(update, chat, message_id, chat, 1)
+    host_message = box.conn.execute(
+        "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ?", (chat, message_id)
+    ).fetchone()[0]
+    box.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES (?, 'boot', ?, ?, ?, ?, ?, ?)",
+        (run_id, chat, chat, NOW, host_message, NOW, NOW + 600),
+    )
+
+
+def test_a_pressed_guess_names_the_record(mem):  # noqa: F811
+    """The final review's C1: the designed flow is a guess offered as a button and pressed."""
+    store(mem[0].conn, "ev-zip", "owner", "a.zip", caption=None)
+    press(mem, OWNER, "run-1", "Holiday 2019", 20)
+    assert call(mem, "label_record", {"id": "ev-zip", "label": "Holiday 2019"})["status"] == "labelled"
+
+
+@pytest.mark.parametrize("label", ["o", "cat", "duca", "!!"])
+def test_a_label_is_whole_words_of_the_message(mem, label):  # noqa: F811
+    store(mem[0].conn, "ev-zip", "owner", "a.zip", caption=None)
+    turn(mem, OWNER, "run-1", "what is the education plan?", 10)
+    with pytest.raises(ToolRefused):
+        call(mem, "label_record", {"id": "ev-zip", "label": label})

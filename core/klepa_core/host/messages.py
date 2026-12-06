@@ -32,6 +32,10 @@ class OwnMessages:
                 return None
             update = self.journal.get(int(row["source_update_id"])) or {}
             text = (update.get("message") or {}).get("text")
+            if "callback_query" in update:  # a quick answer pressed: the person's message is the button's text
+                from .answers import answer_text
+
+                text = answer_text(self.conn, update["callback_query"])
             return text if isinstance(text, str) else None
         if row["kind"] != "attachment":
             return None

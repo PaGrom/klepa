@@ -88,3 +88,75 @@ def test_a_listing_is_capped(tmp_path, monkeypatch):
     assert "8 files" in text
     assert "only the first 5 are listed" in text
     assert text.count(".jpg\t") == 5
+
+
+def test_a_zip_with_too_many_entries_is_refused_before_it_is_read(tmp_path, monkeypatch):
+    """The final review's I2: the entry count comes from the end record, before zipfile builds a ZipInfo for each."""
+    monkeypatch.setattr(archives, "MAX_ZIP_ENTRIES", 5)
+    members = [(f"f{n}.jpg", b"", (2020, 1, 1, 0, 0, 0)) for n in range(8)]
+    called = []
+    real = archives.zipfile.ZipFile
+    monkeypatch.setattr(archives.zipfile, "ZipFile", lambda *a, **k: called.append(1) or real(*a, **k))
+    path = zip_of(tmp_path, members)
+    called.clear()
+    assert run(tmp_path, path)[0] == archives.TOO_LARGE
+    assert called == []
+
+
+def test_a_tar_keeps_no_member_list_and_stops_counting(tmp_path, monkeypatch):
+    """The final review's I3: tarfile's own member list is never kept, and counting stops at a ceiling."""
+    monkeypatch.setattr(archives, "MAX_ENTRIES", 3)
+    monkeypatch.setattr(archives, "MAX_COUNT", 10)
+    path = tmp_path / "many.tar"
+    with tarfile.open(path, "w") as archive:
+        for n in range(25):
+            info = tarfile.TarInfo(f"f{n}.jpg")
+            info.size = 0
+            archive.addfile(info, io.BytesIO(b""))
+    code, text = run(tmp_path, path)
+    assert code == 0
+    assert "more than 10 files" in text
+    assert text.count(".jpg\t") == 3
+
+
+def test_a_tar_gz_that_unpacks_past_its_bound_is_refused(tmp_path, monkeypatch):
+    """The final review's I5: a tar.gz of zeros cannot hold the reader for long."""
+    monkeypatch.setattr(archives, "UNPACK_FACTOR", 2)
+    monkeypatch.setattr(archives, "UNPACK_SLACK", 0)
+    path = tmp_path / "zeros.tar.gz"
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo("zeros.bin")
+        info.size = 5_000_000
+        archive.addfile(info, io.BytesIO(b"\0" * 5_000_000))
+    assert run(tmp_path, path)[0] == archives.TOO_LARGE
+
+
+def test_names_from_windows_and_mac_zips_are_read_right(tmp_path):
+    """The final review's I4: without the UTF-8 flag zipfile reads names as cp437; a Russian name from Windows is in
+    cp866, one from macOS in UTF-8 without the flag."""
+    name = bytes([0xD0, 0xBE, 0xD1, 0x82, 0xD0, 0xBF, 0xD1, 0x83, 0xD1, 0x81, 0xD0, 0xBA]).decode("utf-8")  # a word
+    path = tmp_path / "names.zip"
+    windows, mac = name.encode("cp866"), name.encode("utf-8")
+    with zipfile.ZipFile(path, "w") as archive:  # ASCII stand-ins of the same length: no UTF-8 flag is set
+        for raw in (windows, mac):
+            archive.writestr(zipfile.ZipInfo("a" * len(raw) + ".jpg", date_time=(2020, 1, 2, 0, 0, 0)), b"x")
+    data = path.read_bytes()
+    for raw in (windows, mac):
+        data = data.replace(b"a" * len(raw) + b".jpg", raw + b".jpg")
+    path.write_bytes(data)
+    code, text = run(tmp_path, path)
+    assert code == 0
+    assert text.count(name + ".jpg") == 2
+
+
+def test_zip_and_tar_dates_that_mean_nothing_are_left_out(tmp_path):
+    path = zip_of(tmp_path, [("a.jpg", b"x", (1980, 1, 1, 0, 0, 0))])
+    assert "Dates:" not in run(tmp_path, path)[1]
+    tar = tmp_path / "t.tar"
+    with tarfile.open(tar, "w") as archive:
+        info = tarfile.TarInfo("b.jpg")
+        info.size, info.mtime = 0, 10**18
+        archive.addfile(info, io.BytesIO(b""))
+    code, text = run(tmp_path, tar)
+    assert code == 0
+    assert "b.jpg" in text

@@ -79,7 +79,8 @@ def job_kind(kind: str, mime: str | None, name: str | None) -> str | None:
         return "image"
     if mime in _DOCUMENT_TYPES or suffix in _DOCUMENT_SUFFIXES:
         return "document"
-    if mime in _ARCHIVE_TYPES or (name or "").lower().endswith(_ARCHIVE_SUFFIXES):
+    office = suffix in _SHEET_SUFFIXES or suffix in _DOCUMENT_SUFFIXES  # an xlsx or docx is a zip too
+    if not office and (mime in _ARCHIVE_TYPES or (name or "").lower().endswith(_ARCHIVE_SUFFIXES)):
         return "archive"
     if mime in _SHEET_TYPES or suffix in _SHEET_SUFFIXES:
         return "sheet"

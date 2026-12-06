@@ -672,3 +672,10 @@ def test_an_archive_is_listed_by_the_worker(setup, tmp_path):
     text = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = 'ev-zip' AND page = 1").fetchone()[0]
     assert "ZIP archive: 1 file" in text
     assert "Dacha (1)" in text
+
+
+def test_a_spreadsheet_sent_as_zip_is_still_a_spreadsheet():
+    from klepa_core.processing.jobs import job_kind
+
+    assert job_kind("file", "application/zip", "bills.xlsx") == "sheet"
+    assert job_kind("file", "application/zip", "letter.docx") == "document"
