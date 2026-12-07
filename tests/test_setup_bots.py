@@ -58,7 +58,7 @@ def _folders(ctx, tmp_path):
 async def test_bot_step_shows_the_name_and_stores_the_token(fake_tg, ctx_for, tmp_path) -> None:
     ctx, asker = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
     _folders(ctx, tmp_path)
-    await steps.bot(ctx)
+    await asyncio.to_thread(steps.bot, ctx)
     assert any("@test_bot" in line for line in asker.said)
     token_file = Path(ctx.progress.answers["token_file"])
     assert token_file.read_text() == TEST_TOKEN
@@ -71,7 +71,7 @@ async def test_bot_step_stops_when_the_person_says_it_is_the_wrong_bot(fake_tg, 
     ctx, _ = ctx_for({"bot_is_right": False}, {"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
     _folders(ctx, tmp_path)
     with pytest.raises(steps.StepFailed):
-        await steps.bot(ctx)
+        await asyncio.to_thread(steps.bot, ctx)
     assert "token_file" not in ctx.progress.answers
 
 
@@ -79,7 +79,7 @@ async def test_a_refused_token_is_said_plainly(fake_tg, ctx_for, tmp_path) -> No
     ctx, _ = ctx_for(secrets={"bot_token": "999:WRONG"}, api_root=fake_tg.url)
     _folders(ctx, tmp_path)
     with pytest.raises(steps.StepFailed, match="Telegram"):
-        await steps.bot(ctx)
+        await asyncio.to_thread(steps.bot, ctx)
 
 
 async def test_a_token_the_old_klepa_uses_needs_a_typed_yes(fake_tg, ctx_for, tmp_path) -> None:
@@ -88,12 +88,12 @@ async def test_a_token_the_old_klepa_uses_needs_a_typed_yes(fake_tg, ctx_for, tm
     ctx, asker = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url, old=old)
     _folders(ctx, tmp_path)
     with pytest.raises(steps.StepFailed):
-        await steps.bot(ctx)  # no "yes" given: never taken silently
+        await asyncio.to_thread(steps.bot, ctx)  # no "yes" given: never taken silently
     assert any("another" in line.lower() for line in asker.said)
 
     ctx, _ = ctx_for({"token_in_use": "yes"}, {"bot_token": TEST_TOKEN}, api_root=fake_tg.url, old=old)
     _folders(ctx, tmp_path)
-    await steps.bot(ctx)
+    await asyncio.to_thread(steps.bot, ctx)
     assert Path(ctx.progress.answers["token_file"]).read_text() == TEST_TOKEN
 
 
@@ -102,7 +102,7 @@ async def test_a_bot_another_program_polls_needs_a_typed_yes(fake_tg, ctx_for, t
     ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
     _folders(ctx, tmp_path)
     with pytest.raises(steps.StepFailed):
-        await steps.bot(ctx)
+        await asyncio.to_thread(steps.bot, ctx)
 
 
 async def test_from_bot_replaces_only_the_token_file(fake_tg, ctx_for, tmp_path) -> None:
@@ -114,7 +114,7 @@ async def test_from_bot_replaces_only_the_token_file(fake_tg, ctx_for, tmp_path)
     token_file.parent.mkdir(mode=0o700)
     token_file.write_text("1:OLD")
     token_file.chmod(0o600)
-    await steps.bot(ctx)
+    await asyncio.to_thread(steps.bot, ctx)
     assert token_file.read_text() == TEST_TOKEN
     assert ctx.progress.answers["members"] == members
 
@@ -171,7 +171,7 @@ async def test_members_step_pairs_the_owner_first_then_others(fake_tg, ctx_for, 
     ctx.progress.set_answer("token_file", str(token_file))
     ctx.progress.set_answer("bot_username", "test_bot")
     fake_tg.add_text(42, "/start 1111")
-    await steps.members(ctx)
+    await asyncio.to_thread(steps.members, ctx)
     assert ctx.progress.answers["members"] == [
         {"person_id": "owner", "telegram_id": 42, "name": "Pat", "role": "owner"}
     ]
@@ -185,7 +185,7 @@ async def test_members_step_keeps_whoever_was_paired_before_a_stop(fake_tg, ctx_
     (tmp_path / "t").write_text(TEST_TOKEN)
     owner = {"person_id": "owner", "telegram_id": 42, "name": "Pat", "role": "owner"}
     ctx.progress.set_answer("members", [owner])
-    await steps.members(ctx)  # nothing to pair: the owner is there, nobody else wanted
+    await asyncio.to_thread(steps.members, ctx)  # nothing to pair: the owner is there, nobody else wanted
     assert ctx.progress.answers["members"] == [owner]
 
 
@@ -252,7 +252,7 @@ async def test_service_bot_step_binds_the_owners_chat(fake_tg, service_tg, ctx_f
         "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091}
     )
     service_tg.add_text(42, "/start BINDCODE")
-    await steps.service_bot(ctx)
+    await asyncio.to_thread(steps.service_bot, ctx)
     service_file = Path(ctx.progress.answers["service_token_file"])
     assert service_file.read_text() == SERVICE_TOKEN
     cfg = load_config(Path(ctx.progress.answers["config"]))
@@ -265,7 +265,7 @@ async def test_service_bot_must_not_be_the_family_bot(fake_tg, ctx_for, tmp_path
     ctx.progress.set_answer("token_file", str(tmp_path / "t"))
     (tmp_path / "t").write_text(TEST_TOKEN)
     with pytest.raises(steps.StepFailed):
-        await steps.service_bot(ctx)
+        await asyncio.to_thread(steps.service_bot, ctx)
 
 
 def test_every_language_has_every_setup_text() -> None:

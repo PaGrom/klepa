@@ -104,11 +104,19 @@ class WithFlags:
 class Terminal:
     """A person at the terminal. `label(key)` gives each question's words in Klepa's language."""
 
-    def __init__(self, label: Callable[[str], str], *, pastes: Mapping[str, Callable[[], str]] | None = None) -> None:
+    def __init__(
+        self,
+        label: Callable[[str], str],
+        *,
+        pastes: Mapping[str, Callable[[], str]] | None = None,
+        input: Any = None,
+        output: Any = None,
+    ) -> None:
         import questionary  # the `setup` extra; only a terminal run needs it
 
         self.q = questionary
         self.label = label
+        self.io = {key: value for key, value in (("input", input), ("output", output)) if value is not None}
         self.pastes = dict(pastes or {})  # secrets a display may break into lines: read whole, never shown
 
     def _ask(self, question: Any) -> Any:
@@ -118,7 +126,7 @@ class Terminal:
         return answer
 
     def text(self, key: str, default: str | None) -> str:
-        return str(self._ask(self.q.text(self.label(key), default=default or "")))
+        return str(self._ask(self.q.text(self.label(key), default=default or "", **self.io)))
 
     def secret(self, key: str) -> str:
         if key in self.pastes:
@@ -129,10 +137,10 @@ class Terminal:
 
     def choose(self, key: str, options: Sequence[str], default: str) -> str:
         choices = [self.q.Choice(self.label(f"{key}_{option}"), value=option) for option in options]
-        return str(self._ask(self.q.select(self.label(key), choices=choices, default=default)))
+        return str(self._ask(self.q.select(self.label(key), choices=choices, default=default, **self.io)))
 
     def confirm(self, key: str, default: bool) -> bool:
-        return bool(self._ask(self.q.confirm(self.label(key), default=default)))
+        return bool(self._ask(self.q.confirm(self.label(key), default=default, **self.io)))
 
     def say(self, line: str) -> None:
         print(line, flush=True)

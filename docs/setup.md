@@ -55,10 +55,13 @@ stateDiagram-v2
 
 - `setup --instance <name>` again: goes on where it stopped; a finished setup says so and changes nothing.
 - `setup --instance <name> --from <step>`: that one step again, the others keep what they did. `--from bot` gives
-  the family Klepa a new bot token and keeps the paired members; `--from members` adds someone.
+  the family Klepa a new bot token and keeps the paired members; `--from members` adds someone. On a Klepa that is
+  already running, setup first stops Core (one program per bot) and ends by starting it again with what changed.
+- Running `setup` again without `--instance` offers the Klepa this Mac already set up, never a second one.
 
 ## Without a terminal
 
 `--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
 `--model claude|chatgpt`, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
-answer is an error naming its flag; nothing waits for input that cannot come.
+answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
+never printed there (they would land in a log): the `paper` step stays to do at a terminal.

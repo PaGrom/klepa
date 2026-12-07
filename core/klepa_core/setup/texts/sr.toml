@@ -66,3 +66,5 @@ already_done = "Ova Klepa ('{instance}') je već podešena. Da ponovite korak: s
 resume_hint = "Ponovo pokrenite klepa-core setup --instance {instance} da nastavite odavde."
 stopped = "Zaustavljeno. Ponovo pokrenite klepa-core setup --instance {instance} da nastavite odavde."
 finish_later = "Preostalo: klepa-core setup --instance {instance} --from {step}"
+paper_not_shown = "Redovi ključa za potpisivanje prikazuju se samo u terminalu, nikada u dnevniku. Kasnije, za Mac-om: klepa-core setup --instance {instance} --from paper"
+unexpected = "Nešto nije u redu: {what}"

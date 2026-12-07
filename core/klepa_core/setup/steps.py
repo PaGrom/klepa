@@ -3,6 +3,7 @@ answers in the progress file; the run marks a step done only after it returned, 
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import os
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,7 @@ from ..host import install as host
 from ..instance import program_root
 from ..keys import ensure_private_dir, load_key, paper_copy
 from ..servicebot import bind_owner_chat, new_bind_code
-from ..telegram.client import BotApi, Conflict, NotSent, TelegramError, Unauthorized
+from ..telegram.client import Ambiguous, BotApi, Conflict, NotSent, TelegramError, Unauthorized
 from . import compose, discover, pairing
 from .state import Progress
 from .texts import Texts
@@ -117,6 +118,17 @@ class Context:
     service_install: Callable[[Config, Path], object] = lambda cfg, path: macos.install(cfg, path, Path(sys.executable))
     wait_running: Callable[[Config, float], bool] = _wait_running
     paper: Callable[[Config], list[str]] = lambda cfg: paper_copy(load_key(cfg.signing_key_path))
+    private_screen: Callable[[], bool] = lambda: sys.stdout.isatty()
+    clear_screen: Callable[[], None] = lambda: print("\033[2J\033[3J\033[H", end="", flush=True)
+    stop_core: Callable[[], None] | None = None
+
+    def stop_running_core(self) -> None:
+        """Before a step polls a bot Core polls: one poller per bot (setup --from on a started Klepa)."""
+        if self.stop_core is not None:
+            self.stop_core()
+            return
+        macos.uninstall(instance=self.instance)
+        macos.unload_gateway(instance=self.instance)
 
     def __post_init__(self) -> None:
         if self.programs is None:
@@ -144,11 +156,14 @@ class Context:
         self.progress.set_answer("config", str(path))
         return path
 
+    def config(self) -> Config:
+        return load_config(self.write_config())
+
 
 @dataclass(frozen=True)
 class Step:
     name: str
-    run: Callable[[Context], Awaitable[None]]
+    run: Callable[[Context], None]
 
 
 def token_hash(token: str) -> str:
@@ -165,7 +180,25 @@ def _store_secret(path: Path, secret: str) -> None:
     os.replace(temp, path)
 
 
-async def checks(ctx: Context) -> None:
+def telegram(ctx: Context, work: Callable[[aiohttp.ClientSession], Coroutine[Any, Any, Any]]) -> Any:
+    """Telegram calls in a loop of their own, so every other part of a step is plain blocking code: questionary runs
+    its own loop, and Ctrl-C stops a download or a wait at once."""
+
+    async def session() -> Any:
+        async with aiohttp.ClientSession() as http:
+            return await work(http)
+
+    try:
+        return asyncio.run(session())
+    except Unauthorized:
+        raise ctx.fail("token_refused") from None
+    except Conflict:
+        raise ctx.fail("token_in_use_stopped") from None
+    except (TelegramError, NotSent, Ambiguous) as exc:
+        raise ctx.fail("telegram_unreachable", why=type(exc).__name__) from None
+
+
+def checks(ctx: Context) -> None:
     if not ctx.is_mac():
         raise ctx.fail("not_a_mac")
     for found in ctx.others():
@@ -187,7 +220,7 @@ async def checks(ctx: Context) -> None:
     ctx.progress.set_answer("timezone", zone)
 
 
-async def folders(ctx: Context) -> None:
+def folders(ctx: Context) -> None:
     home = Path.home()
     data = Path(ctx.ask.text("data_dir", str(home / "Klepa" / ctx.instance))).expanduser()
     documents = Path(
@@ -205,25 +238,25 @@ async def folders(ctx: Context) -> None:
     ctx.progress.set_answer("documents_dir", str(documents))
 
 
-async def _check_bot(ctx: Context, api: BotApi, token: str, *, kind: str) -> str:
+def _check_bot(ctx: Context, root: str, token: str, *, kind: str) -> str:
     """The bot's @name, confirmed by the person; a token some other program uses needs a typed yes."""
-    try:
-        me = await api.get_me()
-    except Unauthorized:
-        raise ctx.fail("token_refused") from None
-    except (TelegramError, NotSent) as exc:
-        raise ctx.fail("telegram_unreachable", why=type(exc).__name__) from None
+    me = telegram(ctx, lambda http: BotApi(http, root, token).get_me())
     username = str(me.get("username") or "")
     ctx.say("bot_found", kind=ctx.texts.get(kind), username=username, name=me.get("first_name", ""))
     if not ctx.ask.confirm("bot_is_right", True):
         raise ctx.fail("bot_not_right")
     configs = [found.config for found in ctx.others() if found.config is not None]
     in_use = token_hash(token) in discover.token_hashes(configs, ctx.old_openclaw)
-    if not in_use:
+
+    async def polled_elsewhere(http: aiohttp.ClientSession) -> bool:
         try:
-            await api.get_updates(None, 0)  # nothing is confirmed: whoever else polls it still gets every update
+            await BotApi(http, root, token).get_updates(None, 0)  # confirms nothing: the other poller loses nothing
         except Conflict:
-            in_use = True
+            return True
+        return False
+
+    if not in_use and telegram(ctx, polled_elsewhere):
+        in_use = True
     if in_use:
         ctx.say("token_in_use", username=username)
         if ctx.ask.text("token_in_use", "").strip().lower() != "yes":
@@ -231,10 +264,9 @@ async def _check_bot(ctx: Context, api: BotApi, token: str, *, kind: str) -> str
     return username
 
 
-async def bot(ctx: Context) -> None:
-    token = ctx.ask.secret("bot_token")
-    async with aiohttp.ClientSession() as session:
-        username = await _check_bot(ctx, BotApi(session, ctx.api_root, token), token, kind="family_bot")
+def bot(ctx: Context) -> None:
+    token = ctx.ask.secret("bot_token").strip()
+    username = _check_bot(ctx, ctx.api_root, token, kind="family_bot")
     path = Path(ctx.answers["data_dir"]) / "keys" / "family-bot.token"
     _store_secret(path, token)
     ctx.progress.set_answer("token_file", str(path))
@@ -245,79 +277,83 @@ def _family_token(ctx: Context) -> str:
     return Path(ctx.answers["token_file"]).read_text(encoding="utf-8").strip()
 
 
-async def members(ctx: Context) -> None:
+def members(ctx: Context) -> None:
     paired: list[dict[str, Any]] = list(ctx.answers.get("members", []))
-    async with aiohttp.ClientSession() as session:
-        api = BotApi(session, ctx.api_root, _family_token(ctx))
-        while True:
-            owner_missing = not any(member["role"] == "owner" for member in paired)
-            if not owner_missing and not ctx.ask.confirm("add_member", False):
-                break
-            code = ctx.pair_code()
-            ctx.say(
-                "owner_pairing" if owner_missing else "member_pairing",
-                username=ctx.answers.get("bot_username", ""),
-                code=code,
-            )
-            found = await pairing.pair(
+    token = _family_token(ctx)
+    while True:
+        owner_missing = not any(member["role"] == "owner" for member in paired)
+        if not owner_missing and not ctx.ask.confirm("add_member", False):
+            break
+        code = ctx.pair_code()
+        ctx.say(
+            "owner_pairing" if owner_missing else "member_pairing",
+            username=ctx.answers.get("bot_username", ""),
+            code=code,
+        )
+        taken = {member["telegram_id"] for member in paired}
+
+        async def wait_for_code(
+            http: aiohttp.ClientSession, code: str = code, taken: set[int] = taken
+        ) -> tuple[int, str] | None:
+            api = BotApi(http, ctx.api_root, token)
+            return await pairing.pair(
                 api,
                 code=code,
-                taken={member["telegram_id"] for member in paired},
+                taken=taken,
                 reply=ctx.texts.get("paired_reply"),
                 seconds=ctx.pairing_seconds,
                 poll_timeout=ctx.poll_timeout,
             )
-            if found is None:
-                raise ctx.fail("pairing_expired")
-            telegram_id, first_name = found
-            name = ctx.ask.text("member_name", first_name or None).strip()
-            if not name:
-                raise ctx.fail("member_needs_name")
-            role = "owner" if owner_missing else "member"
-            person_id = "owner" if owner_missing else f"member{len(paired) + 1}"
-            paired.append({"person_id": person_id, "telegram_id": telegram_id, "name": name, "role": role})
-            ctx.progress.set_answer("members", paired)  # kept at once: a stop after this never pairs them again
-            ctx.say("paired", name=name)
+
+        found = telegram(ctx, wait_for_code)
+        if found is None:
+            raise ctx.fail("pairing_expired")
+        telegram_id, first_name = found
+        name = ctx.ask.text("member_name", first_name or None).strip()
+        if not name:
+            raise ctx.fail("member_needs_name")
+        role = "owner" if owner_missing else "member"
+        person_id = "owner" if owner_missing else f"member{len(paired) + 1}"
+        paired.append({"person_id": person_id, "telegram_id": telegram_id, "name": name, "role": role})
+        ctx.progress.set_answer("members", paired)  # kept at once: a stop after this never pairs them again
+        ctx.say("paired", name=name)
 
 
-async def service_bot(ctx: Context) -> None:
-    token = ctx.ask.secret("service_token")
-    if bot_id(token.strip()) == bot_id(_family_token(ctx)):
+def service_bot(ctx: Context) -> None:
+    token = ctx.ask.secret("service_token").strip()
+    if bot_id(token) == bot_id(_family_token(ctx)):
         raise ctx.fail("service_is_family")
     root = ctx.service_api_root or ctx.api_root
-    async with aiohttp.ClientSession() as session:
-        api = BotApi(session, root, token.strip())
-        username = await _check_bot(ctx, api, token, kind="service_bot")
-        path = Path(ctx.answers["data_dir"]) / "keys" / "service-bot.token"
-        _store_secret(path, token)
-        ctx.progress.set_answer("service_token_file", str(path))
-        config = ctx.write_config()
-        cfg = load_config(config)
-        init_layout(cfg)
-        code = ctx.bind_code()
-        ctx.say("service_binding", username=username, code=code)
+    username = _check_bot(ctx, root, token, kind="service_bot")
+    path = Path(ctx.answers["data_dir"]) / "keys" / "service-bot.token"
+    _store_secret(path, token)
+    ctx.progress.set_answer("service_token_file", str(path))
+    cfg = ctx.config()
+    init_layout(cfg)
+    code = ctx.bind_code()
+    ctx.say("service_binding", username=username, code=code)
+
+    async def bind(http: aiohttp.ClientSession) -> int | None:
         conn = db.connect(cfg.core_db_path)
         try:
-            chat = await bind_owner_chat(
-                cfg, api, conn, code, lambda _question: ctx.ask.confirm("bind_service_bot", True),
+            # the code proves the sender, and only the configured owner's own private chat counts: no question here,
+            # a terminal question cannot run inside this loop
+            return await bind_owner_chat(
+                cfg, BotApi(http, root, token), conn, code, lambda _question: True,
                 deadline_seconds=ctx.pairing_seconds, poll_timeout=ctx.poll_timeout,
             )  # fmt: skip
         finally:
             conn.close()
-    if chat is None:
+
+    if telegram(ctx, bind) is None:
         raise ctx.fail("service_not_bound")
     ctx.say("service_bound")
 
 
-def _config(ctx: Context) -> tuple[Path, Config]:
-    path = ctx.write_config()
-    return path, load_config(path)
-
-
-async def model(ctx: Context) -> None:
+def model(ctx: Context) -> None:
     choice = ctx.ask.choose("model", ("claude", "chatgpt"), "claude")
     ctx.progress.set_answer("model", DEFAULT_OPENAI_MODEL if choice == "chatgpt" else DEFAULT_MODEL)
-    _, cfg = _config(ctx)
+    cfg = ctx.config()
     ctx.say("host_installing")
     ctx.host_install(cfg)
     if choice == "chatgpt":
@@ -331,7 +367,7 @@ async def model(ctx: Context) -> None:
     ctx.say("model_ready")
 
 
-async def reading(ctx: Context) -> None:
+def reading(ctx: Context) -> None:
     if not ctx.ask.confirm("reading", True):
         ctx.say("reading_skipped")
         return
@@ -362,26 +398,31 @@ async def reading(ctx: Context) -> None:
     ctx.say("reading_ready")
 
 
-async def own_botapi(ctx: Context) -> None:
+def own_botapi(ctx: Context) -> None:
     if ctx.ask.confirm("own_botapi", False):
         ctx.say("botapi_commands", config=ctx.write_config())
 
 
-async def paper(ctx: Context) -> None:
-    _, cfg = _config(ctx)
-    init_layout(cfg)
+def paper(ctx: Context) -> None:
+    if not ctx.private_screen():
+        ctx.say("paper_not_shown", instance=ctx.instance)  # never into a log or a pipe
+        raise StepSkipped
+    lines = ctx.paper(ctx.config())
     ctx.say("paper_note")
-    for line in ctx.paper(cfg):
+    for line in lines:
         ctx.ask.say(line)
-    if not ctx.ask.confirm("paper_written", True):
+    written = ctx.ask.confirm("paper_written", True)
+    ctx.clear_screen()
+    if not written:
         raise ctx.fail("paper_later")
 
 
-async def start(ctx: Context) -> None:
+def start(ctx: Context) -> None:
     if not ctx.progress.done("model"):
         ctx.say("start_after_model")
         raise StepSkipped
-    path, cfg = _config(ctx)
+    cfg = ctx.config()
+    path = Path(ctx.answers["config"])
     ctx.service_install(cfg, path)
     ctx.say("starting")
     if not ctx.wait_running(cfg, START_SECONDS):

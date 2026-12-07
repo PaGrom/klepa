@@ -66,3 +66,5 @@ already_done = "This Klepa ('{instance}') is already set up. To do a step again:
 resume_hint = "Run klepa-core setup --instance {instance} again to go on from here."
 stopped = "Stopped. Run klepa-core setup --instance {instance} again to go on from here."
 finish_later = "Still to do: klepa-core setup --instance {instance} --from {step}"
+paper_not_shown = "The signing key's lines are shown only at a terminal, never into a log. Later, at the Mac: klepa-core setup --instance {instance} --from paper"
+unexpected = "Something went wrong: {what}"

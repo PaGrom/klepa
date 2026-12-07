@@ -62,6 +62,8 @@ def ready(tmp_path, short_dir, monkeypatch):
             service_install=lambda cfg, path: calls.append(("service_install", path)),
             wait_running=lambda cfg, seconds: True,
             paper=lambda cfg: ["AAAA BBBB", "CCCC DDDD"],
+            private_screen=lambda: True,
+            clear_screen=lambda: None,
         )
         return ctx, asker
 
@@ -72,7 +74,7 @@ async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> No
     make, calls = ready
     ctx, asker = make({"model": "chatgpt", "chatgpt_when": "later"})
     with pytest.raises(steps.StepSkipped):
-        await steps.model(ctx)
+        steps.model(ctx)
     assert any("sign out" in line for line in asker.said)
     assert ("host_install", "openai/gpt-5.6-terra") in calls
     assert ("login_device",) not in calls
@@ -82,14 +84,14 @@ async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> No
 async def test_chatgpt_now_signs_in_by_the_device_code(ready) -> None:
     make, calls = ready
     ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})
-    await steps.model(ctx)
+    steps.model(ctx)
     assert ("login_device",) in calls
 
 
 async def test_claude_takes_the_hidden_paste(ready) -> None:
     make, calls = ready
     ctx, _ = make({"model": "claude"}, {"setup_token": "sk-paste"})
-    await steps.model(ctx)
+    steps.model(ctx)
     assert ("login", "sk-paste") in calls
     assert "sk-paste" not in Path(ctx.progress.path).read_text()
     assert load_config(Path(ctx.answers["config"])).host.provider == "anthropic"
@@ -98,7 +100,7 @@ async def test_claude_takes_the_hidden_paste(ready) -> None:
 async def test_reading_installs_the_programs_and_the_checked_speech_model(ready) -> None:
     make, calls = ready
     ctx, _ = make({"reading": True, "model": "claude"})
-    await steps.reading(ctx)
+    steps.reading(ctx)
     assert ("run", ("/opt/homebrew/bin/brew", "install", "whisper-cpp", "ffmpeg", "poppler")) in calls
     model = Path(ctx.answers["whisper_model"])
     assert model.read_bytes() == SPEECH
@@ -112,7 +114,7 @@ async def test_reading_refuses_a_wrong_speech_model(ready) -> None:
     ctx, _ = make({"reading": True})
     ctx.download = lambda url, dest: dest.write_bytes(b"something else") and None
     with pytest.raises(steps.StepFailed):
-        await steps.reading(ctx)
+        steps.reading(ctx)
     assert "whisper_model" not in ctx.answers
     assert not list((ctx.programs / "models").glob("*.bin"))
 
@@ -123,14 +125,14 @@ async def test_reading_keeps_a_speech_model_already_there(ready) -> None:
     (ctx.programs / "models").mkdir(parents=True)
     (ctx.programs / "models" / steps.SPEECH_MODEL_NAME).write_bytes(SPEECH)
     ctx.download = lambda url, dest: pytest.fail("downloaded again")
-    await steps.reading(ctx)
+    steps.reading(ctx)
     assert ctx.answers["whisper_model"].endswith(steps.SPEECH_MODEL_NAME)
 
 
 async def test_reading_skipped_says_so_and_installs_nothing(ready) -> None:
     make, calls = ready
     ctx, asker = make({"reading": False})
-    await steps.reading(ctx)
+    steps.reading(ctx)
     assert not [call for call in calls if call[0] == "run"]
     assert "whisper_model" not in ctx.answers
     assert any("voice" in line.lower() for line in asker.said)
@@ -141,23 +143,23 @@ async def test_reading_without_homebrew_stops_with_the_hint(ready) -> None:
     ctx, _ = make({"reading": True})
     ctx.which = lambda name: None
     with pytest.raises(steps.StepFailed, match=r"brew\.sh"):
-        await steps.reading(ctx)
+        steps.reading(ctx)
 
 
 async def test_paper_shows_the_lines(ready) -> None:
     make, _ = ready
     ctx, asker = make({"paper_written": True})
     ctx.write_config()
-    await steps.paper(ctx)
+    steps.paper(ctx)
     assert "AAAA BBBB" in asker.said
 
 
 async def test_start_installs_the_service_and_waits_for_the_gateway(ready) -> None:
     make, calls = ready
     ctx, asker = make({"model": "claude"}, {"setup_token": "x"})
-    await steps.model(ctx)
+    steps.model(ctx)
     ctx.progress.mark("model")
-    await steps.start(ctx)
+    steps.start(ctx)
     assert ("service_install", Path(ctx.answers["config"])) in calls
     assert any("@" in line or "Telegram" in line for line in asker.said)
 
@@ -165,11 +167,11 @@ async def test_start_installs_the_service_and_waits_for_the_gateway(ready) -> No
 async def test_start_reports_a_gateway_that_did_not_come_up(ready) -> None:
     make, _ = ready
     ctx, _ = make({"model": "claude"}, {"setup_token": "x"})
-    await steps.model(ctx)
+    steps.model(ctx)
     ctx.progress.mark("model")
     ctx.wait_running = lambda cfg, seconds: False
     with pytest.raises(steps.StepFailed):
-        await steps.start(ctx)
+        steps.start(ctx)
 
 
 async def test_start_waits_for_the_model_step(ready) -> None:
@@ -177,7 +179,7 @@ async def test_start_waits_for_the_model_step(ready) -> None:
     ctx, _ = make()
     ctx.write_config()
     with pytest.raises(steps.StepSkipped):
-        await steps.start(ctx)
+        steps.start(ctx)
     assert not [call for call in calls if call[0] == "service_install"]
 
 
@@ -194,7 +196,7 @@ async def test_the_run_resumes_where_it_stopped(tmp_path) -> None:
     said: list[str] = []
 
     def step(name, stop=False):
-        async def run(ctx):
+        def run(ctx):
             order.append(name)
             if stop:
                 raise KeyboardInterrupt
@@ -202,12 +204,12 @@ async def test_the_run_resumes_where_it_stopped(tmp_path) -> None:
         return steps.Step(name, run)
 
     ctx = _run_ctx(tmp_path, said)
-    code = await setup.run_steps(ctx, (step("a"), step("b", stop=True), step("c")))
+    code = setup.run_steps(ctx, (step("a"), step("b", stop=True), step("c")))
     assert code == 130
     assert ctx.progress.done("a")
     assert not ctx.progress.done("b")
     order.clear()
-    code = await setup.run_steps(ctx, (step("a"), step("b"), step("c")))
+    code = setup.run_steps(ctx, (step("a"), step("b"), step("c")))
     assert code == 0
     assert order == ["b", "c"]
 
@@ -215,13 +217,13 @@ async def test_the_run_resumes_where_it_stopped(tmp_path) -> None:
 async def test_a_finished_setup_changes_nothing(tmp_path) -> None:
     ran: list[str] = []
 
-    async def run(ctx):
+    def run(ctx):
         ran.append("x")
 
     said: list[str] = []
     ctx = _run_ctx(tmp_path, said)
     ctx.progress.mark("a")
-    assert await setup.run_steps(ctx, (steps.Step("a", run),)) == 0
+    assert setup.run_steps(ctx, (steps.Step("a", run),)) == 0
     assert ran == []
     assert any("already" in line for line in said)
 
@@ -230,7 +232,7 @@ async def test_from_redoes_one_step(tmp_path) -> None:
     ran: list[str] = []
 
     def step(name):
-        async def run(ctx):
+        def run(ctx):
             ran.append(name)
 
         return steps.Step(name, run)
@@ -238,22 +240,22 @@ async def test_from_redoes_one_step(tmp_path) -> None:
     ctx = _run_ctx(tmp_path, [])
     for name in ("a", "b", "c"):
         ctx.progress.mark(name)
-    assert await setup.run_steps(ctx, (step("a"), step("b"), step("c")), from_step="b") == 0
+    assert setup.run_steps(ctx, (step("a"), step("b"), step("c")), from_step="b") == 0
     assert ran == ["b"]
 
 
 async def test_a_skipped_step_is_named_at_the_end_and_the_rest_runs(tmp_path) -> None:
     ran: list[str] = []
 
-    async def later(ctx):
+    def later(ctx):
         raise steps.StepSkipped
 
-    async def other(ctx):
+    def other(ctx):
         ran.append("other")
 
     said: list[str] = []
     ctx = _run_ctx(tmp_path, said)
-    code = await setup.run_steps(ctx, (steps.Step("model", later), steps.Step("other", other)))
+    code = setup.run_steps(ctx, (steps.Step("model", later), steps.Step("other", other)))
     assert code == 0
     assert ran == ["other"]
     assert not ctx.progress.done("model")
@@ -261,12 +263,12 @@ async def test_a_skipped_step_is_named_at_the_end_and_the_rest_runs(tmp_path) ->
 
 
 async def test_a_failed_step_stops_the_run_with_its_text(tmp_path) -> None:
-    async def broken(ctx):
+    def broken(ctx):
         raise steps.StepFailed("the reason")
 
     said: list[str] = []
     ctx = _run_ctx(tmp_path, said)
-    assert await setup.run_steps(ctx, (steps.Step("a", broken),)) == 1
+    assert setup.run_steps(ctx, (steps.Step("a", broken),)) == 1
     assert "the reason" in said
 
 

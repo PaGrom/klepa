@@ -66,3 +66,5 @@ already_done = "Цю Клепу ('{instance}') уже налаштовано. Щ
 resume_hint = "Запустіть klepa-core setup --instance {instance} знову, щоб продовжити звідси."
 stopped = "Зупинено. Запустіть klepa-core setup --instance {instance} знову, щоб продовжити звідси."
 finish_later = "Залишилося зробити: klepa-core setup --instance {instance} --from {step}"
+paper_not_shown = "Рядки ключа підпису показуються лише в терміналі й ніколи не потрапляють у журнал. Пізніше, за Mac: klepa-core setup --instance {instance} --from paper"
+unexpected = "Щось пішло не так: {what}"

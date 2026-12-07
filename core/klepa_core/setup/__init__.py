@@ -8,7 +8,6 @@ stopped goes on where it was; `--from STEP` does a step again.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -30,7 +29,10 @@ def choose_instance(ask: Asker, texts: Texts, agents_dir: Path, programs_home: P
     from .steps import StepFailed
 
     used = {found.instance for found in discover.installs(agents_dir)}
-    default = next(name for name in ("family", *(f"family{n}" for n in range(2, 100))) if name not in used)
+    started = sorted(name for name in used if name and (programs_home / name / "setup.json").exists())
+    candidates = ("family", *(f"family{n}" for n in range(2, 100)))
+    # a Klepa this Mac already set up comes first: running setup again goes on with it, never starts another
+    default = started[0] if started else next(name for name in candidates if name not in used)
     name = ask.text("instance", default).strip()
     try:
         validate(name)
@@ -41,12 +43,16 @@ def choose_instance(ask: Asker, texts: Texts, agents_dir: Path, programs_home: P
     return name
 
 
-async def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None = None) -> int:
-    """Each step not done yet, in order; a step is marked done only after it returned."""
+def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None = None) -> int:
+    """Each step not done yet, in order; a step is marked done only after it returned. The steps are plain blocking
+    code, so the first Ctrl-C stops one at once."""
     from .steps import StepFailed, StepSkipped
     from .ui import Missing
 
     if from_step is not None:
+        if ctx.progress.done("start") and from_step != "start":
+            ctx.stop_running_core()  # one poller per bot; the start step brings Core back with what changed
+            ctx.progress.redo("start")
         ctx.progress.redo(from_step)
     pending = [step for step in steps if not ctx.progress.done(step.name)]
     if not pending:
@@ -55,7 +61,7 @@ async def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None =
     skipped: list[str] = []
     for step in pending:
         try:
-            await step.run(ctx)
+            step.run(ctx)
         except StepSkipped:
             skipped.append(step.name)
             continue
@@ -69,6 +75,10 @@ async def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None =
         except KeyboardInterrupt:
             ctx.say("stopped", instance=ctx.instance)
             return 130
+        except Exception as exc:  # a timeout, a host or launchd error: said plainly, with how to go on
+            ctx.say("unexpected", what=f"{type(exc).__name__}: {exc}")
+            ctx.say("resume_hint", instance=ctx.instance)
+            return 1
         ctx.progress.mark(step.name)
     for name in skipped:
         ctx.say("finish_later", instance=ctx.instance, step=name)
@@ -108,11 +118,7 @@ def run(args: argparse.Namespace) -> int:
         return 130
     progress = Progress(program_root(instance) / "setup.json")
     ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts)
-    try:
-        return asyncio.run(run_steps(ctx, steps.STEPS, args.from_step))
-    except KeyboardInterrupt:
-        print(texts.get("stopped", instance=instance), file=sys.stderr)
-        return 130
+    return run_steps(ctx, steps.STEPS, args.from_step)
 
 
 def _paste() -> str:
