@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from helpers import OWNER, STRANGER, copied_count, evidence_rows, query, run_until, sent_texts
+from helpers import OWNER, STRANGER, copied_count, evidence_rows, query, receipts, run_until, sent_texts
 from klepa_core.__main__ import main
 from klepa_core.app import AlreadyRunning, run_service
 from klepa_core.locale import load_locale
@@ -97,10 +97,10 @@ async def test_a_document_sent_again_is_kept_once_and_acknowledged_twice(fake_tg
     fake_tg.add_document(OWNER, "Invoice.pdf", b"%PDF-1.4 invoice")
     await run_until(cfg, lambda: copied_count(cfg) == 1)
     fake_tg.add_document(OWNER, "Invoice (1).pdf", b"%PDF-1.4 invoice", caption="again")
-    await run_until(cfg, lambda: len(query(cfg, "SELECT 1 FROM arrival")) == 2 and len(sent_texts(fake_tg)) == 2)
+    await run_until(cfg, lambda: len(query(cfg, "SELECT 1 FROM arrival")) == 2 and len(receipts(fake_tg)) == 2)
     assert len(evidence_rows(cfg)) == 1
     assert len([p for p in cfg.incoming_dir.rglob("*") if p.is_file()]) == 1
-    assert sent_texts(fake_tg) == ["📄 got it", "📄 got it"]
+    assert receipts(fake_tg) == ["📄 got it", "📄 got it"]  # a Monday adds the week: not a receipt
 
 
 async def test_the_same_file_twice_in_an_album_is_one_document(fake_tg, make_config):

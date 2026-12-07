@@ -132,6 +132,24 @@ def test_deadlines_of_the_week(wk):
     ]
 
 
+def test_a_deadline_with_its_reminder_in_the_week_is_said_once(wk):
+    """The owner, 2026-12-07: a reminder set from a deadline and that deadline were two lines of one week."""
+    record(wk.conn, "ev-1", "dose.md", label="Dog's dose")
+    fact(wk.conn, "dose", "2027-01-14")
+    bound = reminder(wk.conn, "give the dog its dose", start="2027-01-13", at="09:00")
+    wk.conn.execute("UPDATE reminder SET fact_key = 'dose', fact_version = 1 WHERE id = ?", (bound,))
+    items = wk.items("owner", MONDAY, SUNDAY, left=False)
+    assert [(item.id, item.kind, item.record) for item in items] == [(f"r{bound}@2027-01-13", "reminder", "Dog's dose")]
+
+
+def test_a_bound_reminder_keeps_its_deadline_from_another_week(wk):
+    record(wk.conn, "ev-1", "dose.md")
+    fact(wk.conn, "dose", "2027-01-14")
+    bound = reminder(wk.conn, "give the dog its dose", start="2027-01-20")
+    wk.conn.execute("UPDATE reminder SET fact_key = 'dose', fact_version = 1 WHERE id = ?", (bound,))
+    assert [item.kind for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["deadline"]
+
+
 def test_left_from_last_week(wk):
     open_one = reminder(wk.conn, "pay rent", start="2027-01-05")
     left = firing(wk.conn, open_one, datetime(2027, 1, 6, 9, tzinfo=ZONE))
@@ -359,6 +377,15 @@ def test_turn_text_lists_items_as_data(wk):
     assert RUNTIME_CARRIER[0] not in text
     assert "2027-01-11" in text.splitlines()[0]
     assert "klepa__write_week" in text
+
+
+def test_turn_text_asks_to_say_each_thing_once(wk):
+    """The owner, 2026-12-07: one bill said three times, and a line that only said a reminder would come."""
+    reminder(wk.conn, "pay the bill")
+    head = wk.turn_text(queued(wk)).split("\n\n")[0]
+    assert "the same thing" in head
+    assert "once" in head
+    assert "only says a reminder is set" in head
 
 
 # ---- the week's turn in the reader -----------------------------------------------------------------------------------
