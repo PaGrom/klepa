@@ -182,3 +182,28 @@ async def test_a_photo_sent_after_an_album_joins_none_of_its_pages(store):
     page = await store.ingest(photo(1, first_bytes, album="A1"), settled)
     alone = await store.ingest(photo(2, recompressed(first_bytes)), settled)
     assert alone["id"] != page["id"]
+
+
+async def test_a_merged_photos_files_are_cleaned_though_its_bytes_differ(store):
+    """The kept photo holds other bytes than its twin by nature: the cleanup checks the kept one's own bytes."""
+    first_bytes = jpeg(bill(), 87)
+    first = await store.ingest(photo(1, first_bytes), lambda row: False)
+    second = await store.ingest(photo(2, recompressed(first_bytes), date=DEC5 + DAY), lambda row: False)
+    twin = store.incoming_dir / second["incoming_path"]
+    assert twin.exists()
+    with db.transaction(store.conn):
+        merge.merge_records(store.conn, [first["id"], second["id"]], same_picture=True)
+    assert await store.clean_merged() == 1
+    assert not twin.exists()
+    assert (store.incoming_dir / first["incoming_path"]).exists()
+
+
+async def test_a_kept_photo_changed_since_keeps_its_twins_files(store):
+    first_bytes = jpeg(bill(), 87)
+    first = await store.ingest(photo(1, first_bytes), lambda row: False)
+    second = await store.ingest(photo(2, recompressed(first_bytes), date=DEC5 + DAY), lambda row: False)
+    with db.transaction(store.conn):
+        merge.merge_records(store.conn, [first["id"], second["id"]], same_picture=True)
+    store.conn.execute("UPDATE evidence SET sha256 = 'other' WHERE id = ?", (first["id"],))
+    assert await store.clean_merged() == 0
+    assert (store.incoming_dir / second["incoming_path"]).exists()

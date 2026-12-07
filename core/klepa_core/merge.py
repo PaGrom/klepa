@@ -101,6 +101,8 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str], *, same_pict
             "INSERT INTO merged_record(old_id, into_id, incoming_path, documents_path, sha256) VALUES (?, ?, ?, ?, ?)",
             (old, keep, row["incoming_path"], row["documents_path"], row["sha256"]),
         )
+        if same_picture and row["sha256"] != kept["sha256"]:  # schema 27 on: older migrations merge the same bytes
+            conn.execute("UPDATE merged_record SET kept_sha256 = ? WHERE old_id = ?", (kept["sha256"], old))
         conn.execute("DELETE FROM evidence WHERE id = ?", (old,))
     conn.execute("UPDATE evidence SET tags = ? WHERE id = ?", (json.dumps(sorted(tags)), keep))
     reindex(conn, keep)
@@ -141,7 +143,8 @@ async def clean_merged(
     memo: dict[str, Any] | None = None,
 ) -> int:
     """Remove the files of merged twins; how many rows were cleaned. A twin's files go only when the record it went
-    into still has the same bytes, its documents copy only once that record's own copy is made and only when the
+    into still has the same bytes (for a photo of the same picture, the bytes it had when merged), its documents copy
+    only once that record's own copy is made and only when the
     twin's copy is still the bytes Core wrote. A file already gone counts as removed, so a run cut short is finished
     by the next. The documents folder is reached only through its guard. `memo`, kept by the caller across passes,
     keeps a pass every few seconds from rereading kept files and from logging the same counts again."""
@@ -157,7 +160,8 @@ async def clean_merged(
             "SELECT incoming_path, sha256, copy_state FROM evidence WHERE id = ?",
             (resolve(conn, str(row["into_id"])),),
         ).fetchone()
-        if kept is None or kept["sha256"] != row["sha256"]:
+        expected = str(row["kept_sha256"] or row["sha256"])  # a photo of the same picture: the kept one's own bytes
+        if kept is None or kept["sha256"] != expected:
             kept_back += 1
             continue
         if row["documents_path"]:
@@ -173,7 +177,7 @@ async def clean_merged(
                 kept_back += 1
                 continue
         if row["old_id"] not in verified:
-            if not await asyncio.to_thread(_holds, incoming_dir, kept["incoming_path"], str(row["sha256"])):
+            if not await asyncio.to_thread(_holds, incoming_dir, kept["incoming_path"], expected):
                 kept_back += 1
                 continue
             verified.add(str(row["old_id"]))

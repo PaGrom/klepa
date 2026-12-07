@@ -781,6 +781,10 @@ SCHEMA_V26 = (
     "ALTER TABLE evidence ADD COLUMN label_by TEXT",
 )
 
+# a photo merged into another of the same picture (the owner, 2026-12-07): the kept one's bytes differ from the twin's,
+# so its files are cleaned against these
+SCHEMA_V27 = ("ALTER TABLE merged_record ADD COLUMN kept_sha256 TEXT",)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -951,6 +955,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (26)")
         current = 26
+    if current < 27:
+        with transaction(conn):
+            for statement in SCHEMA_V27:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (27)")
+        current = 27
     return current
 
 
