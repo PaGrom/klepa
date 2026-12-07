@@ -634,6 +634,35 @@ and `full_path` (its configured time, last).
 the snapshot copier and the start-up probe restart themselves after a failure, and a broken service bot token turns
 only the service bot off.
 
+## Instances
+
+Code: `klepa_core/instance.py`. Several Klepas can live on one Mac, for example the family's and a test one. A
+config's `instance` names one; every launchd label and the program folder are built from it in `instance.py` and
+nowhere else (`tests/test_instance_guard.py` keeps it so). A config without a name is the unnamed install and keeps
+the names it always had.
+
+```mermaid
+flowchart LR
+    subgraph unnamed["config without instance (test Klepa)"]
+        A1["klepa.core<br/>klepa.watchdog<br/>klepa.gateway<br/>klepa.botapi"]
+        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi, tessdata"]
+        A3["its data_dir, bots, ports"]
+    end
+    subgraph named["config with instance = &quot;family&quot;"]
+        B1["klepa.family.core<br/>klepa.family.watchdog<br/>klepa.family.gateway<br/>klepa.family.botapi"]
+        B2["~/Library/Application Support/Klepa/family/<br/>python, venv, openclaw, botapi, tessdata"]
+        B3["its data_dir, bots, ports"]
+    end
+    LA["~/Library/LaunchAgents"] --> A1
+    LA --> B1
+```
+
+- Core's and the watchdog's agents are written by `service install`; the watchdog gets Core's label as `--label`
+  (an agent written before instances has none and watches `klepa.core`).
+- The gateway's agent lives in the data folder and is named by `HostLayout.label`.
+- `service restart|status|uninstall` act on the unnamed install, or on `--config`'s instance.
+- Ports, bots and folders are each config's own; nothing checks that two configs differ yet (the installer will).
+
 ## Watchdog
 
 Code: `klepa_core/watchdog.py` (stdlib only), `klepa_core/beacon.py`, `klepa_core/macos.py`.

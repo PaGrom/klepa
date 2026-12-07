@@ -2,6 +2,7 @@
 # Real tokens, names and Telegram IDs never go into the repository.
 timezone = "Europe/Berlin"
 locale = "ru"      # en, ru, sr or uk: what Core says, the shared folder name, private keywords
+# instance = "family"   # a second Klepa on this Mac: its own launchd agents and program folder (docs/configuration.md)
 
 [paths]
 data_dir = "/Users/you/KlepaData"                # 0700, local disk, not iCloud/CloudStorage
