@@ -62,6 +62,7 @@ def ready(tmp_path, short_dir, monkeypatch):
             service_install=lambda cfg, path: calls.append(("service_install", path)),
             wait_running=lambda cfg, seconds: True,
             paper=lambda cfg: ["AAAA BBBB", "CCCC DDDD"],
+            list_models=lambda cfg: [],
             private_screen=lambda: True,
             clear_screen=lambda: None,
         )
@@ -88,16 +89,40 @@ async def test_chatgpt_now_signs_in_by_the_device_code(ready) -> None:
     assert ("login_device",) in calls
 
 
-@pytest.mark.parametrize(
-    ("picked", "model"),
-    [("terra", "openai/gpt-5.6-terra"), ("sol", "openai/gpt-5.6-sol"), ("astra", "openai/gpt-6-astra")],
-)
-async def test_the_person_picks_the_chatgpt_model(ready, picked, model) -> None:
-    make, calls = ready
-    ctx, _ = make({"model": "chatgpt", "chatgpt_model": picked, "chatgpt_when": "now"})
+OFFERED = [("openai/gpt-6.1-sol", "GPT-6.1-Sol"), ("openai/gpt-5.6-sol", "GPT-5.6 Sol")]
+
+
+async def test_the_person_picks_a_model_the_account_offers(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-6.1-sol"})
+    ctx.list_models = lambda cfg: OFFERED
     steps.model(ctx)
-    assert ("host_install", model) in calls
-    assert load_config(Path(ctx.answers["config"])).host.model == model
+    assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-6.1-sol"
+
+
+async def test_sol_is_offered_first_when_the_account_has_it(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})
+    ctx.list_models = lambda cfg: OFFERED
+    steps.model(ctx)
+    assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-5.6-sol"
+
+
+async def test_a_model_the_account_lacks_is_refused(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-9"})
+    ctx.list_models = lambda cfg: OFFERED
+    with pytest.raises(ui.Missing, match="model_id"):
+        steps.model(ctx)
+
+
+async def test_without_a_list_the_default_model_stays(ready) -> None:
+    make, _ = ready
+    ctx, asker = make({"model": "chatgpt", "chatgpt_when": "now"})
+    ctx.list_models = lambda cfg: []
+    steps.model(ctx)
+    assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-5.6-sol"
+    assert any("host.model" in line for line in asker.said)
 
 
 async def test_claude_takes_the_hidden_paste(ready) -> None:

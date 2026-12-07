@@ -24,7 +24,9 @@ class Missing(Exception):
 class Asker(Protocol):
     def text(self, key: str, default: str | None) -> str: ...
     def secret(self, key: str) -> str: ...
-    def choose(self, key: str, options: Sequence[str], default: str) -> str: ...
+    def choose(
+        self, key: str, options: Sequence[str], default: str, *, names: Mapping[str, str] | None = None
+    ) -> str: ...
     def confirm(self, key: str, default: bool) -> bool: ...
     def say(self, line: str) -> None: ...
 
@@ -59,7 +61,7 @@ class Scripted:
             return self.read_secret(key)
         raise Missing(f"no {key}: pipe it in on stdin")
 
-    def choose(self, key: str, options: Sequence[str], default: str) -> str:
+    def choose(self, key: str, options: Sequence[str], default: str, *, names: Mapping[str, str] | None = None) -> str:
         value = str(self.answers.get(key, default))
         if value not in options:
             raise Missing(f"{key} must be one of {', '.join(options)}")
@@ -97,8 +99,12 @@ class WithFlags:
     def secret(self, key: str) -> str:
         return self.inner.secret(key)
 
-    def choose(self, key: str, options: Sequence[str], default: str) -> str:
-        return str(self.flags[key]) if key in self.flags else self.inner.choose(key, options, default)
+    def choose(self, key: str, options: Sequence[str], default: str, *, names: Mapping[str, str] | None = None) -> str:
+        if key in self.flags:
+            if self.flags[key] not in options:
+                raise Missing(f"{key} must be one of {', '.join(options)}")
+            return str(self.flags[key])
+        return self.inner.choose(key, options, default, names=names)
 
     def confirm(self, key: str, default: bool) -> bool:
         return bool(self.flags[key]) if key in self.flags else self.inner.confirm(key, default)
@@ -141,8 +147,11 @@ class Terminal:
             return sys.stdin.readline().strip()
         return getpass.getpass(self.label(key) + " ")
 
-    def choose(self, key: str, options: Sequence[str], default: str) -> str:
-        choices = [self.q.Choice(self.label(f"{key}_{option}"), value=option) for option in options]
+    def choose(self, key: str, options: Sequence[str], default: str, *, names: Mapping[str, str] | None = None) -> str:
+        shown = names or {}
+        choices = [
+            self.q.Choice(shown.get(option) or self.label(f"{key}_{option}"), value=option) for option in options
+        ]
         return str(self._ask(self.q.select(self.label(key), choices=choices, default=default, **self.io)))
 
     def confirm(self, key: str, default: bool) -> bool:

@@ -654,3 +654,33 @@ def test_device_login_signs_in_through_the_egress(openai_cfg):
     host.login_device(openai_cfg, run=fake, attached=attached, say=lambda line: None, egress=Egress)
     assert seen == [[True]]
     assert serving == [True, False]
+
+
+def test_the_models_the_account_offers_are_read_from_openclaw(openai_cfg):
+    listing = {
+        "models": [
+            {"key": "openai/gpt-5.6-sol", "name": "GPT-5.6 Sol", "available": True},
+            {"key": "openai/gpt-6.1-sol", "name": "GPT-6.1-Sol", "available": True},
+            {"key": "openai/gpt-old", "name": "Old", "available": False},
+            {"key": "openai/bad id; rm", "name": "Bad", "available": True},
+            {"name": "No key", "available": True},
+        ]
+    }
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(listing), "")
+
+    assert host.available_models(openai_cfg, run=run) == [
+        ("openai/gpt-5.6-sol", "GPT-5.6 Sol"),
+        ("openai/gpt-6.1-sol", "GPT-6.1-Sol"),
+    ]
+    assert seen[0][-5:] == ["models", "list", "--provider", "openai", "--json"]
+
+
+def test_no_model_list_is_no_list(openai_cfg):
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "busy")
+
+    assert host.available_models(openai_cfg, run=run) == []

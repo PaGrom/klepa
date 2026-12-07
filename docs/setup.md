@@ -22,7 +22,7 @@ flowchart TD
     B["bot<br/>family bot token (hidden), its @name confirmed,<br/>a token another program uses needs a typed yes"] --> M
     M["members<br/>owner first, then anyone else:<br/>each sends the bot a 4-digit code within 15 minutes"] --> S
     S["service-bot<br/>its token, then the owner connects its chat"] --> MO
-    MO["model<br/>Claude (paste a setup-token) or ChatGPT: Sol, Terra or Astra (sign in by a code, now or later)"] --> R
+    MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later),<br/>then one of the models the account offers"] --> R
     R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
     BA["botapi<br/>an own Bot API server for big files: prints the commands, default no"] --> P
     P["paper<br/>the signing key's lines, to write on paper"] --> ST
@@ -61,14 +61,16 @@ stateDiagram-v2
 
 ## The model
 
-The person picks the model account: Claude, or ChatGPT and then one of its models. GPT-5.6 Sol is the default
-(lively answers at a moderate price); GPT-5.6 Terra is the cheapest and driest, GPT-6 Astra the best and the most
-expensive. `host.model` in the config changes it later (`openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`,
-`openai/gpt-6-astra`), then `service restart`.
+The person picks the model account, Claude or ChatGPT, and signs in. Then setup asks which model, from the models
+that account offers as OpenClaw's catalog lists them (`models list --provider <provider> --json`, available ones
+only): Klepa keeps no list of its own, which a new model would leave behind. Klepa's default for the provider
+(`anthropic/claude-sonnet-5`, `openai/gpt-5.6-sol`) is offered first when the account has it. When the list cannot be
+read, or the ChatGPT sign-in is left for later, the default stays. `host.model` in the config changes it later, then
+`service restart`.
 
 ## Without a terminal
 
 `--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
-`--model claude|chatgpt`, `--chatgpt-model sol|terra|astra`, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
+`--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.

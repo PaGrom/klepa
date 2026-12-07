@@ -136,8 +136,8 @@ def test_setup_command_passes_its_answers_without_a_config(monkeypatch: pytest.M
             "--yes",
             "--model",
             "chatgpt",
-            "--chatgpt-model",
-            "astra",
+            "--model-id",
+            "openai/gpt-6.1-sol",
             "--no-reading",
             "--from",
             "bot",
@@ -148,7 +148,7 @@ def test_setup_command_passes_its_answers_without_a_config(monkeypatch: pytest.M
     assert args.instance == "trial"
     assert args.yes is True
     assert args.model == "chatgpt"
-    assert args.chatgpt_model == "astra"
+    assert args.model_id == "openai/gpt-6.1-sol"
     assert args.reading is False
     assert args.from_step == "bot"
 

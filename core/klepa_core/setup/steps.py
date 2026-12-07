@@ -110,6 +110,7 @@ class Context:
     host_install: Callable[[Config], object] = host.install
     host_login: Callable[[Config, str], str] = host.login
     host_login_device: Callable[[Config], str] = host.login_device
+    list_models: Callable[[Config], list[tuple[str, str]]] = host.available_models
     run_attached: Callable[[list[str]], int] = _run_attached
     which: Callable[[str], str | None] = shutil.which
     download: Callable[[str, Path], None] = _download
@@ -350,18 +351,10 @@ def service_bot(ctx: Context) -> None:
     ctx.say("service_bound")
 
 
-# The ChatGPT models a subscription gives, by the person's choice (the owner, 2026-12-07: "the person decides").
-CHATGPT_MODELS = {"sol": "openai/gpt-5.6-sol", "terra": "openai/gpt-5.6-terra", "astra": "openai/gpt-6-astra"}
-
-
 def model(ctx: Context) -> None:
     choice = ctx.ask.choose("model", ("claude", "chatgpt"), "claude")
-    if choice == "chatgpt":
-        default = next(key for key, value in CHATGPT_MODELS.items() if value == DEFAULT_OPENAI_MODEL)
-        picked = CHATGPT_MODELS[ctx.ask.choose("chatgpt_model", tuple(CHATGPT_MODELS), default)]
-    else:
-        picked = DEFAULT_MODEL
-    ctx.progress.set_answer("model", picked)
+    default = DEFAULT_OPENAI_MODEL if choice == "chatgpt" else DEFAULT_MODEL
+    ctx.progress.set_answer("model", default)
     cfg = ctx.config()
     ctx.say("host_installing")
     ctx.host_install(cfg)
@@ -373,6 +366,17 @@ def model(ctx: Context) -> None:
     else:
         ctx.say("claude_how")
         ctx.host_login(cfg, ctx.ask.secret("setup_token"))
+    # The models this account offers, as OpenClaw lists them after the sign-in: never a list of our own, which a new
+    # model would leave behind (the owner, 2026-12-07). The default goes first when the account has it.
+    offered = dict(ctx.list_models(cfg))
+    if offered:
+        first = default if default in offered else next(iter(offered))
+        picked = ctx.ask.choose("model_id", tuple(offered), first, names=offered)
+        if picked != default:
+            ctx.progress.set_answer("model", picked)
+            ctx.write_config()
+    else:
+        ctx.say("models_unknown", model=default)
     ctx.say("model_ready")
 
 

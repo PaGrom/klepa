@@ -157,3 +157,27 @@ async def test_pairing_rides_out_a_dropped_poll(fake_tg) -> None:
             api, code="4321", taken=set(), reply="ok", seconds=5.0, poll_timeout=0, retry_seconds=0
         )
     assert found == (9, "Test")
+
+
+def test_a_terminal_choice_shows_the_names_it_was_given() -> None:
+    shown: list[str] = []
+
+    class Question:
+        def ask(self):
+            return "openai/gpt-5.6-sol"
+
+    class Stub:
+        @staticmethod
+        def Choice(title, value):
+            shown.append(title)
+            return value
+
+        @staticmethod
+        def select(*args, **kwargs):
+            return Question()
+
+    asker = ui.Terminal(lambda key: key)
+    asker.q = Stub
+    names = {"openai/gpt-5.6-sol": "GPT-5.6 Sol"}
+    assert asker.choose("model_id", tuple(names), "openai/gpt-5.6-sol", names=names) == "openai/gpt-5.6-sol"
+    assert shown == ["GPT-5.6 Sol"]

@@ -100,7 +100,7 @@ def run(args: argparse.Namespace) -> int:
             "documents_dir": args.documents_dir,
             "timezone": args.timezone,
             "model": args.model,
-            "chatgpt_model": args.chatgpt_model,
+            "model_id": args.model_id,
             "reading": args.reading,
         }.items()
         if value is not None
