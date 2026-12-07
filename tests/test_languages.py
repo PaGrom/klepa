@@ -357,3 +357,24 @@ def test_a_stem_of_soft_signs_matches_no_fact(core_db):
     _fact(knowledge, "dentist appointment on Friday")
     assert knowledge.facts_matching(["shared"], ["ь"], 5) == []
     assert knowledge.recall(["shared"], about="ъ") == []
+
+
+@pytest.mark.parametrize(
+    ("code", "caption", "private"),
+    [
+        ("ru", "just for me", True),
+        ("en", "только мне", True),
+        ("en", "тільки для мене", True),
+        ("ru", "samo za mene", True),
+        ("en", "наличные", False),
+        ("en", "удостоверение личности", False),
+        ("ru", "посвідчення особи", False),
+        ("uk", "lična karta", False),
+    ],
+)
+def test_private_keywords_of_every_language(make_config, code, caption, private):
+    """A family speaks more than the install's language: "just for me" works in a Russian Klepa, and so on."""
+    from helpers import BASE_CONFIG
+
+    cfg = make_config(text=BASE_CONFIG.replace('locale = "en"', f'locale = "{code}"'))
+    assert is_private_caption(caption, cfg.private_keywords) is private

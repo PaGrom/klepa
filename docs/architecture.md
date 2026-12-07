@@ -509,7 +509,7 @@ Code: `klepa_core/spaces.py`, `klepa_core/gatekeeper/service.py`.
 
 Every record belongs to a space: `shared`, or `personal:<member>`.
 
-**The caption decides (D32).** The space is chosen at intake, from the caption. A private keyword puts the file into the sender's personal space: "just for me", "private", and the equivalents in each locale. Keywords match whole words, ignoring case and spacing.
+**The caption decides (D32).** The space is chosen at intake, from the caption. A private keyword puts the file into the sender's personal space: "just for me", "private", and the equivalents in each locale. Every locale's keywords count in every install (a family speaks more than one language), unless the config lists its own. Keywords match whole words, ignoring case and spacing.
 
 **Albums move together.** Telegram puts an album's caption on one of its items, so a private caption on any item makes the whole album personal. Copies of album items wait until no new item of the album has arrived for a while (`intake.album_quiet_seconds`, a minute by default), so a private caption that arrives late still keeps the whole album out of the shared folder.
 

@@ -372,6 +372,16 @@ def available_locales() -> list[str]:
     return sorted(item.name.removesuffix(".toml") for item in _packaged().iterdir() if item.name.endswith(".toml"))
 
 
+def private_keywords_of_all(own: Locale) -> tuple[str, ...]:
+    """The words that make a caption private, in every language Core knows: the install's own first. A family speaks
+    more than one language (the owner, 2026-12-07), and "just for me" must work in a Russian Klepa too."""
+    words = list(own.private_keywords)
+    for code in available_locales():
+        if code != own.code:
+            words += [word for word in load_locale(code).private_keywords if word not in words]
+    return tuple(words)
+
+
 def load_locale(code: str, directory: Path | None = None) -> Locale:
     if not isinstance(code, str) or not _CODE.match(code):
         raise LocaleError(f"bad locale code: {code!r}")

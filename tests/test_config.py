@@ -12,7 +12,9 @@ def test_loads_members_and_defaults(make_config):
     assert cfg.default_space == "shared"
     assert cfg.shared_folder == "Shared"
     assert cfg.locale.code == "en"
-    assert cfg.private_keywords == cfg.locale.private_keywords
+    # the install's own words first, then every other language's (a family speaks more than one)
+    assert cfg.private_keywords[: len(cfg.locale.private_keywords)] == cfg.locale.private_keywords
+    assert len(cfg.private_keywords) > len(cfg.locale.private_keywords)
     assert cfg.max_file_bytes == 20 * 1024 * 1024
     assert cfg.members_by_telegram_id()[111111].role == "owner"
     assert cfg.journal_path == cfg.data_dir / "inbound-journal" / "inbound.db"
