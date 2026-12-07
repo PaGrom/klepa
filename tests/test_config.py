@@ -325,14 +325,17 @@ def test_named_instance_moves_program_defaults(make_config, short_dir):
     text = _named(BASE_CONFIG) + f'\n[host]\nsocket = "{short_dir / "a.sock"}"\n\n[processing]\n'
     cfg = make_config(text=text)
     assert cfg.instance == "family"
-    assert cfg.host is not None and cfg.host.runtime_dir == PROGRAMS_HOME / "family" / "openclaw"
-    assert cfg.processing is not None and cfg.processing.tessdata == PROGRAMS_HOME / "family" / "tessdata"
+    assert cfg.host is not None
+    assert cfg.host.runtime_dir == PROGRAMS_HOME / "family" / "openclaw"
+    assert cfg.processing is not None
+    assert cfg.processing.tessdata == PROGRAMS_HOME / "family" / "tessdata"
 
 
 def test_explicit_runtime_dir_wins_over_instance(make_config, tmp_path, short_dir):
     text = _named(BASE_CONFIG) + f'\n[host]\nsocket = "{short_dir / "a.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
     cfg = make_config(text=text)
-    assert cfg.host is not None and cfg.host.runtime_dir == tmp_path / "rt"
+    assert cfg.host is not None
+    assert cfg.host.runtime_dir == tmp_path / "rt"
 
 
 @pytest.mark.parametrize("name", ['"Family"', '"openclaw"', "3"])

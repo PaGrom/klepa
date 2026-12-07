@@ -27,5 +27,5 @@ def test_good_names_pass():
 
 @pytest.mark.parametrize("bad", ["Family", "1x", "", "a" * 17, "openclaw", "venv", "models", "fa.mily", 3])
 def test_bad_names_are_refused(bad):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must be|program folder"):
         instance.validate(bad)

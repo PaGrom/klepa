@@ -213,7 +213,7 @@ def write_private_json(path: Path, data: object) -> None:
         raise
 
 
-def _round(brief_path: Path, state_path: Path, run: Runner, send: Sender, now: float) -> None:
+def _round(brief_path: Path, state_path: Path, run: Runner, send: Sender, now: float, core: str = CORE_LABEL) -> None:
     loaded = _read_json(state_path)
     state: dict[str, Any] = loaded if isinstance(loaded, dict) else {}
     brief = _brief(brief_path)
@@ -224,7 +224,7 @@ def _round(brief_path: Path, state_path: Path, run: Runner, send: Sender, now: f
         state["last_run"] = now
         write_private_json(state_path, state)
         return
-    target = f"gui/{os.getuid()}/{CORE_LABEL}"
+    target = f"gui/{os.getuid()}/{core}"
     printed = run(["launchctl", "print", target])
     planned = planned_restarts(brief_path.parent, now)
     decision = decide(brief, state, parse_agent(printed.returncode, printed.stdout), now, planned=planned)
@@ -269,9 +269,11 @@ def main(
     parser = argparse.ArgumentParser(prog="watchdog")
     parser.add_argument("--brief", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
+    # Core's launchd label (instance.py); an agent written before instances has none and watches the unnamed Core
+    parser.add_argument("--label", default=CORE_LABEL)
     args = parser.parse_args(argv)
     try:
-        _round(args.brief, args.state, run, send, clock())
+        _round(args.brief, args.state, run, send, clock(), args.label)
     except Exception as exc:  # a round that fails is logged; launchd runs the next one anyway
         _log(f"round failed: {type(exc).__name__}")
     return 0

@@ -87,7 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("--config", required=True, type=Path)
     install.add_argument("--python", type=Path, default=Path(sys.executable))
     for name in ("uninstall", "restart", "status"):
-        service.add_parser(name)
+        service.add_parser(name).add_argument("--config", type=Path)  # optional: the unnamed install without it
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
     for name in ("install", "login", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -165,17 +165,19 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
             print(f"klepa-core: warning: {path.name} is not excluded from Time Machine: {problem}", file=sys.stderr)
 
 
-def _service(action: str) -> int:
-    """The launchd commands that need no config."""
+def _service(action: str, config: Path | None) -> int:
+    """The launchd commands that need no config; with one, they act on its instance (instance.py)."""
+    name = None if config is None else load_config(config).instance
+    who = "klepa-core" if name is None else f"klepa-core ({name})"
     if action == "uninstall":
-        macos.uninstall()
-        macos.unload_gateway()  # without Core nobody gives the gateway messages; it goes too
-        print("klepa-core: the launchd agents of Core and its watchdog are removed")
+        macos.uninstall(instance=name)
+        macos.unload_gateway(instance=name)  # without Core nobody gives the gateway messages; it goes too
+        print(f"{who}: the launchd agents of Core and its watchdog are removed")
     elif action == "restart":
-        macos.restart()
-        print("klepa-core: Core is restarting")
+        macos.restart(instance=name)
+        print(f"{who}: Core is restarting")
     else:
-        print(f"klepa-core: {macos.status()}")
+        print(f"{who}: {macos.status(instance=name)}")
     return 0
 
 
@@ -232,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     try:
         if args.command == "service" and args.action != "install":
-            return _service(args.action)
+            return _service(args.action, args.config)
         cfg = load_config(args.config)
         if args.command == "init":
             init_layout(cfg)
@@ -326,7 +328,7 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     try:
         report = importer.run(cfg, root, dry_run=dry_run)
     except AlreadyRunning:
-        print("klepa-core: Core is running: stop it first (launchctl bootout gui/$UID/klepa.core)", file=sys.stderr)
+        print("klepa-core: Core is running: stop it first (service uninstall --config <this config>)", file=sys.stderr)
         return 3
     except importer.NotInitialized:
         print("klepa-core: run init first", file=sys.stderr)
