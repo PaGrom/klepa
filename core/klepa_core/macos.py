@@ -1,6 +1,7 @@
 """Core on macOS: a launchd agent in the owner's session, its watchdog's agent, and keys kept out of Time Machine.
 
-KeepAlive restarts Core after a crash but not after a clean exit, so `service uninstall` stops it for good.
+KeepAlive restarts Core after a crash but not after a clean exit:
+`service uninstall --config <config>` stops it for good.
 The interpreter given at install time is the one macOS asks about when Core first opens a protected
 documents folder; give Core its own, so the permission belongs to Core alone.
 """
@@ -132,7 +133,7 @@ def _load(
 
 
 def uninstall(
-    *, instance: str | None = None, agents_dir: Path | None = None, run: Runner | None = None, uid: int | None = None
+    *, instance: str | None, agents_dir: Path | None = None, run: Runner | None = None, uid: int | None = None
 ) -> None:
     # the watchdog first, so it never reports Core's removal as an outage
     for name in (label(instance, "watchdog"), label(instance, "core")):
@@ -140,19 +141,19 @@ def uninstall(
         (_agents(agents_dir) / f"{name}.plist").unlink(missing_ok=True)
 
 
-def unload_gateway(*, instance: str | None = None, run: Runner | None = None, uid: int | None = None) -> None:
+def unload_gateway(*, instance: str | None, run: Runner | None = None, uid: int | None = None) -> None:
     """Unload the engine's gateway agent, if loaded (host/gateway.py); its files stay."""
     _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{label(instance, 'gateway')}"])
 
 
-def restart(*, instance: str | None = None, run: Runner | None = None, uid: int | None = None) -> None:
+def restart(*, instance: str | None, run: Runner | None = None, uid: int | None = None) -> None:
     """Restart Core, for example after it was allowed into the documents folder."""
     result = _runner(run)(["launchctl", "kickstart", "-k", f"{_target(uid)}/{label(instance, 'core')}"])
     if result.returncode != 0:
         raise ServiceError(f"launchctl kickstart failed: {result.stderr.strip()}")
 
 
-def status(*, instance: str | None = None, run: Runner | None = None, uid: int | None = None) -> str:
+def status(*, instance: str | None, run: Runner | None = None, uid: int | None = None) -> str:
     result = _runner(run)(["launchctl", "print", f"{_target(uid)}/{label(instance, 'core')}"])
     if result.returncode != 0:
         return "not installed"

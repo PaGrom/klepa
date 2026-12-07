@@ -566,7 +566,7 @@ def run_cli(
     from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
 
     if agent_loaded():
-        say("Core is running. Stop it first: klepa_core service uninstall")
+        say("Core is running. Stop it first: klepa_core service uninstall --config <config>")
         return 2
     try:
         lock = acquire_lock(cfg.data_dir / "core.lock")
@@ -616,7 +616,8 @@ STILL_STOPPING = "Core is still stopping. Wait a few seconds and run the command
 
 LEAVE_HINT = (
     "No service bot is bound, so the report and its button will not come. To leave the hold: stop Core "
-    "(klepa_core service uninstall), run klepa_core restore --config <config> --done, then start Core again."
+    "(klepa_core service uninstall --config <config>), run klepa_core restore --config <config> --done, "
+    "then start Core again."
 )
 
 
@@ -631,7 +632,7 @@ def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loade
     from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
 
     if agent_loaded():
-        say("Core is running. Stop it first: klepa_core service uninstall")
+        say("Core is running. Stop it first: klepa_core service uninstall --config <config>")
         return 2
     try:
         lock = acquire_lock(cfg.data_dir / "core.lock")

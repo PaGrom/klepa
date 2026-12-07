@@ -79,7 +79,7 @@ def _migrate(
     except AlreadyRunning:
         raise rt.HostRuntimeError(
             f"OpenClaw {rt.OPENCLAW_VERSION} must migrate the gateway's state while Core is stopped: "
-            "run klepa-core service uninstall, then host install again, then service install"
+            "run klepa-core service uninstall --config <config>, then host install again, then service install"
         ) from None
     try:
         run(["launchctl", "bootout", _agent(layout)])  # an agent launchd does not have is already down

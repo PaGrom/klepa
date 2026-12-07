@@ -300,8 +300,8 @@ class LaunchdGateway:
             return "OpenClaw is not installed: run klepa-core host install"
         if not rt.state_ready(self.layout):
             return (
-                f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run klepa-core service uninstall, "
-                "host install, service install"
+                f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run "
+                "klepa-core service uninstall --config <config>, host install, service install"
             )
         try:
             await asyncio.to_thread(prepare_host, self.runtime, self.layout, self.reference)

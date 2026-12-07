@@ -619,7 +619,7 @@ def test_the_cli_runs_the_restore_command(make_config, install, monkeypatch):
         return 0
 
     monkeypatch.setattr(module, "run_cli", fake)
-    monkeypatch.setattr(__main__.macos, "status", lambda: "not installed")
+    monkeypatch.setattr(__main__.macos, "status", lambda instance: "not installed")
     config = str(install["tmp"] / "config.toml")
     assert __main__.main(["restore", "--config", config, "--snapshot", "/x/2027-01-15-g000003"]) == 0
     assert seen == {"folder": __main__.Path("/x/2027-01-15-g000003"), "loaded": False}
@@ -637,7 +637,7 @@ def test_the_cli_leaves_the_hold_with_done(make_config, install, monkeypatch):
         return 0
 
     monkeypatch.setattr(module, "leave_hold", fake)
-    monkeypatch.setattr(__main__.macos, "status", lambda: "not installed")
+    monkeypatch.setattr(__main__.macos, "status", lambda instance: "not installed")
     config = str(install["tmp"] / "config.toml")
     assert __main__.main(["restore", "--config", config, "--done"]) == 0
     assert seen == {"loaded": False}

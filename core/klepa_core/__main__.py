@@ -199,7 +199,10 @@ def _host(cfg: Config, action: str) -> int:
         print("klepa-core: the gateway's runtime is installed. Next:")
         print("  1. Give the gateway the model: in your own terminal run `claude setup-token`, then")
         print("     klepa-core host login --config <this config>, and paste the token when it asks.")
-        print("  2. Restart Core (service restart): it starts the gateway and checks it before it gets messages.")
+        print(
+            "  2. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
+            "before it gets messages."
+        )
         print(f"  OpenClaw as the engine runs it, for your own use: {runtime.wrapper}")
         return 0
     if action == "login":
@@ -249,13 +252,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "keys":
             return _keys(cfg, args.action)
         if args.command == "restore" and args.done:
-            return restore.leave_hold(cfg, agent_loaded=lambda: macos.status() != "not installed")
+            return restore.leave_hold(cfg, agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed")
         if args.command == "restore":
             return restore.run_cli(
                 cfg,
                 load_key(cfg.signing_key_path),
                 args.snapshot,
-                agent_loaded=lambda: macos.status() != "not installed",
+                agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed",
             )
         if args.command == "host":
             return _host(cfg, args.action)
@@ -265,7 +268,10 @@ def main(argv: list[str] | None = None) -> int:
             path = macos.install(cfg, args.config, args.python)
             _exclude_keys_from_backups(cfg)
             print(f"klepa-core: installed {path}; Core and its watchdog now run under launchd")
-            print("If macOS asks whether Python may open the documents folder, allow it, then run: service restart")
+            print(
+                "If macOS asks whether Python may open the documents folder, allow it, then run: "
+                "service restart --config <this config>"
+            )
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
         return _serve(cfg)
