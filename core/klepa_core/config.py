@@ -10,6 +10,7 @@ import tomllib
 from dataclasses import dataclass
 from datetime import time as time_of_day
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -31,8 +32,12 @@ DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
 DEFAULT_MODEL = "anthropic/claude-sonnet-5"
 GATEWAY_MODES = ("launchd", "external")
-# The provider is Anthropic's API, through the proxy; no dots, so the model can be part of a dotted settings key.
-_MODEL = re.compile(r"^anthropic/[a-z0-9][a-z0-9-]{0,63}$")
+# The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,
+# section 2). The gateway's settings keep a model id whole, so an OpenAI id may hold dots.
+_MODEL = re.compile(r"^(anthropic/[a-z0-9][a-z0-9-]{0,63}|openai/[a-z0-9][a-z0-9.-]{0,63})$")
+DEFAULT_OPENAI_MODEL = "openai/gpt-5.6-terra"
+# What the ChatGPT route reaches: the model's endpoint, and the sign-in service that refreshes the login.
+OPENAI_HOSTS = (("chatgpt.com", 443), ("auth.openai.com", 443))
 HOMEBREW_BIN = Path("/opt/homebrew/bin")
 # Scans are read in the installation's language and in English, which documents mix in most often.
 OCR_LANGUAGES = {"en": "eng", "ru": "rus+eng", "uk": "ukr+rus+eng", "sr": "srp+srp_latn+eng"}
@@ -63,6 +68,11 @@ class HostConfig:
     gateway_port: int = DEFAULT_GATEWAY_PORT
     model: str = DEFAULT_MODEL
     runtime_dir: Path = program_root(None) / "openclaw"  # Node, OpenClaw and the adapter: program files, not data
+
+    @property
+    def provider(self) -> Literal["anthropic", "openai"]:
+        """Whose model the gateway calls: Anthropic's API, or a ChatGPT account."""
+        return "openai" if self.model.startswith("openai/") else "anthropic"
 
 
 @dataclass(frozen=True)
@@ -280,7 +290,14 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         raise ConfigError("host.gateway_port must differ from host.api_port and host.proxy_port")
     model = raw.get("model", DEFAULT_MODEL)
     if not isinstance(model, str) or not _MODEL.match(model):
-        raise ConfigError("host.model must be an Anthropic model, for example 'anthropic/claude-sonnet-5'")
+        raise ConfigError(
+            "host.model must be an Anthropic or a ChatGPT model, for example 'anthropic/claude-sonnet-5' or "
+            f"'{DEFAULT_OPENAI_MODEL}'"
+        )
+    if model.startswith("openai/"):
+        missing = [f"{host}:{port}" for host, port in OPENAI_HOSTS if (host, port) not in egress_allow]
+        if missing:
+            raise ConfigError(f"a ChatGPT model needs host.egress_allow to hold {', '.join(missing)}")
     runtime_dir = (
         _abs_path(raw["runtime_dir"], "host.runtime_dir") if "runtime_dir" in raw else program_root(name) / "openclaw"
     )

@@ -203,7 +203,7 @@ def test_the_gateway_settings_can_be_set(make_config):
         ('gateway = "systemd"', "launchd"),
         ("gateway_port = 19201", "differ"),
         ("gateway_port = 70000", "port"),
-        ('model = "openai/gpt-5"', "Anthropic"),
+        ('model = "openai/gpt-5"', "chatgpt.com"),  # the ChatGPT route needs its hosts in egress_allow
         ('model = "claude-cli/claude-sonnet-5"', "Anthropic"),
         ('model = "anthropic/claude-3.5-sonnet"', "Anthropic"),
         ('runtime_dir = "relative/dir"', "absolute"),
@@ -342,3 +342,38 @@ def test_explicit_runtime_dir_wins_over_instance(make_config, tmp_path, short_di
 def test_bad_instance_is_a_config_error(make_config, name):
     with pytest.raises(ConfigError, match="instance"):
         make_config(text=f"instance = {name}\n" + BASE_CONFIG)
+
+
+def _host_section(short_dir, model: str, allow: str) -> str:
+    return f'\n[host]\nsocket = "{short_dir / "a.sock"}"\nmodel = "{model}"\negress_allow = [{allow}]\n'
+
+
+def test_openai_model_with_dots_is_accepted(make_config, short_dir):
+    allow = '"chatgpt.com:443", "auth.openai.com:443"'
+    cfg = make_config(text=BASE_CONFIG + _host_section(short_dir, "openai/gpt-5.6-terra", allow))
+    assert cfg.host is not None
+    assert cfg.host.model == "openai/gpt-5.6-terra"
+    assert cfg.host.provider == "openai"
+
+
+def test_openai_model_needs_its_hosts(make_config, short_dir):
+    with pytest.raises(ConfigError, match=r"auth\.openai\.com"):
+        make_config(text=BASE_CONFIG + _host_section(short_dir, "openai/gpt-5.6-terra", '"chatgpt.com:443"'))
+
+
+def test_other_providers_are_refused(make_config, short_dir):
+    with pytest.raises(ConfigError, match=r"host\.model"):
+        make_config(text=BASE_CONFIG + _host_section(short_dir, "mistral/large", '"api.mistral.ai:443"'))
+
+
+def test_anthropic_model_keeps_refusing_dots(make_config, short_dir):
+    with pytest.raises(ConfigError, match=r"host\.model"):
+        make_config(text=BASE_CONFIG + _host_section(short_dir, "anthropic/claude-5.1", '"api.anthropic.com:443"'))
+
+
+def test_anthropic_is_the_default_provider(make_config, short_dir):
+    cfg = make_config(
+        text=BASE_CONFIG + _host_section(short_dir, "anthropic/claude-sonnet-5", '"api.anthropic.com:443"')
+    )
+    assert cfg.host is not None
+    assert cfg.host.provider == "anthropic"
