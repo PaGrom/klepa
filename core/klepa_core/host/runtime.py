@@ -56,6 +56,14 @@ Fetch = Callable[[str, Path, int], None]
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
+def _run_attached(
+    argv: Sequence[str], *, env: dict[str, str] | None = None, timeout: float = 900.0, input: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """A command the person at the terminal takes part in (the ChatGPT sign-in): its output goes to the terminal, never
+    into Core's hands or logs."""
+    return subprocess.run(list(argv), env=env, timeout=timeout, check=False, text=True)
+
+
 def _run(
     argv: Sequence[str], *, env: dict[str, str] | None = None, timeout: float = 600.0, input: str | None = None
 ) -> subprocess.CompletedProcess[str]:

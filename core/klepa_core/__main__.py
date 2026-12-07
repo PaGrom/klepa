@@ -20,6 +20,7 @@ from . import botapi, db, macos, restore
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
 from .config import Config, ConfigError, load_config, read_service_token
 from .host import install as host
+from .host.reference import model_profile
 from .host.runtime import HostRuntimeError
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
@@ -204,6 +205,21 @@ def _host(cfg: Config, action: str) -> int:
             "before it gets messages."
         )
         print(f"  OpenClaw as the engine runs it, for your own use: {runtime.wrapper}")
+        return 0
+    if action == "login" and cfg.host is not None and cfg.host.provider == "openai":
+        try:
+            taken = host.login_device(cfg, say=print)
+        except KeyboardInterrupt:
+            print("\nklepa-core: the sign-in was stopped; nothing changed", file=sys.stderr)
+            return 130
+        profile = model_profile("openai")
+        print(f"klepa-core: the gateway is signed in to ChatGPT ({profile}); OpenClaw refreshes the sign-in itself")
+        print(
+            {
+                "now": "The running gateway uses it now.",
+                "restarted": "The gateway was stopped for it: Core starts it again (if Core runs).",
+            }.get(taken, "The gateway uses it when Core starts it.")
+        )
         return 0
     if action == "login":
         paste = _read_token()

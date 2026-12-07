@@ -75,7 +75,7 @@ class FakeOpenClaw:
                 self.claimed = "klepa-core"
             answer = {"status": "external", "ownership": {"managerId": self.claimed} if self.claimed else None}
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
-        if self.owned and ("list" in tail or "paste-token" in tail):
+        if self.owned and ("list" in tail or "paste-token" in tail or "login" in tail):
             refusal = {
                 "error": "operation requires exclusive offline state ownership. Inspect openclaw gateway status."
             }
@@ -86,6 +86,11 @@ class FakeOpenClaw:
         if "list" in tail:
             answer = {"profiles": [{"id": name, "type": "token"} for name in self.profiles]}
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+        if "login" in tail:  # the device-code sign-in: OpenClaw prints a link and a code, then stores the profile
+            if self.paste is not None:
+                return subprocess.CompletedProcess(argv, 1, None, None)
+            self.profiles.append(tail[tail.index("--profile-id") + 1])
+            return subprocess.CompletedProcess(argv, 0, None, None)
         if "paste-token" in tail:
             if self.paste is not None:
                 return subprocess.CompletedProcess(argv, 1, "", self.paste)
@@ -486,3 +491,58 @@ def test_layout_of_a_named_instance_carries_its_gateway_label(cfg):
 
     assert reference.layout_of(cfg).label == "klepa.gateway"
     assert reference.layout_of(dataclasses.replace(cfg, instance="family")).label == "klepa.family.gateway"
+
+
+@pytest.fixture
+def openai_cfg(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "openai/gpt-5.6-terra"\negress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
+    )
+    return make_config(text=BASE_CONFIG + section)
+
+
+def test_device_login_runs_openclaw_with_the_profile(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+    assert host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None) == "later"
+    argv, env, given = next(call for call in fake.calls if "login" in call[0])
+    assert argv[-7:] == ["auth", "login", "--provider", "openai", "--device-code", "--profile-id", "openai:klepa"]
+    assert env == rt.gateway_env(rt.Runtime(openai_cfg.host.runtime_dir), reference.layout_of(openai_cfg))
+    assert given is None  # nothing is typed in for the person: they see OpenClaw's link and code themselves
+
+
+def test_device_login_stops_cores_gateway_when_it_owns_the_state(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+    fake.owned = True
+    assert host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None) == "restarted"
+    bootouts = [call[0] for call in fake.calls if call[0][:2] == ["launchctl", "bootout"]]
+    assert bootouts == [["launchctl", "bootout", f"gui/{os.getuid()}/klepa.gateway"]]
+
+
+def test_device_login_failure_is_reported(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=(), paste="refused")
+    with pytest.raises(rt.HostRuntimeError, match="did not sign in"):
+        host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None)
+
+
+def test_paste_login_refuses_a_chatgpt_config(openai_cfg):
+    with pytest.raises(rt.HostRuntimeError, match="device code"):
+        host.login(openai_cfg, TOKEN)
+
+
+def test_device_login_refuses_a_claude_config(cfg):
+    with pytest.raises(rt.HostRuntimeError, match="setup-token"):
+        host.login_device(cfg, say=lambda line: None)
+
+
+def test_the_cli_signs_in_by_device_code_for_chatgpt(openai_cfg, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli, "_read_token", lambda: pytest.fail("no token is pasted for ChatGPT"))
+    monkeypatch.setattr(cli.host, "login_device", lambda config, say: "now")
+    assert cli.main(["host", "login", "--config", str(tmp_path / "config.toml")]) == 0
+    assert "openai:klepa" in capsys.readouterr().out
+
+
+def test_status_names_the_chatgpt_profile(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=("openai:klepa",))
+    lines = host.status(openai_cfg, run=fake, launchctl=fake)
+    assert "model token (openai:klepa): stored" in lines

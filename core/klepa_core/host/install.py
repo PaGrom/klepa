@@ -127,6 +127,9 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     That refusal is expected, and the profile list proves the token is stored. Since 2026.10 OpenClaw stores a token
     only while no gateway owns its state: login stops Core's gateway, holding the login lock (gateway.login_lock), so
     that Core starts nothing meanwhile, and leaves a mark that lets Core start it again without an alert."""
+    assert cfg.host is not None
+    if cfg.host.provider == "openai":
+        raise rt.HostRuntimeError("a ChatGPT model signs in by a device code: run host login without a token")
     runtime, layout = _parts(cfg)
     token = setup_token(token)
     if not layout.config_path.exists():
@@ -167,6 +170,59 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     return "now"
 
 
+def login_device(
+    cfg: Config,
+    *,
+    run: rt.Runner = rt._run,
+    attached: rt.Runner = rt._run_attached,
+    say: Callable[[str], None] = print,
+) -> str:
+    """Sign the gateway in to a ChatGPT account (installer design, section 2): OpenClaw's own Codex login by a device
+    code, into the gateway's auth store as openai:klepa. OpenClaw prints a link and a code to the person's terminal;
+    Core sees neither, nor the tokens, which OpenClaw keeps and refreshes itself. Returns as `login` does.
+
+    Like `login`, it needs OpenClaw's state free: when Core's gateway owns it, the gateway is stopped under the login
+    lock, and Core starts it again."""
+    assert cfg.host is not None
+    if cfg.host.provider != "openai":
+        raise rt.HostRuntimeError("a Claude model logs in with a setup-token: run host login and paste it")
+    runtime, layout = _parts(cfg)
+    if not layout.config_path.exists():
+        raise rt.HostRuntimeError("the gateway is not installed: run klepa-core host install first")
+    profile = reference.model_profile("openai")
+    env = rt.gateway_env(runtime, layout)
+    listing = rt.openclaw_argv(runtime, "models", "auth", "list", "--provider", "openai", "--json")
+    argv = rt.openclaw_argv(
+        runtime, "models", "auth", "login", "--provider", "openai", "--device-code", "--profile-id", profile
+    )
+    with gateway.login_lock(layout) as mark:
+        free = run(listing, env=env, timeout=60)
+        if free.returncode != 0 and rt.OFFLINE_OWNERSHIP in free.stdout + free.stderr:
+            stop = run(["launchctl", "bootout", _agent(layout)], timeout=60)
+            if stop.returncode != 0:
+                raise rt.HostRuntimeError(
+                    "another OpenClaw owns the gateway's state, not Core's gateway: stop it, then sign in again"
+                )
+            mark.stopped()
+            _until_free(lambda: run(listing, env=env, timeout=60))
+        elif free.returncode != 0 and _busy(free):
+            _until_free(lambda: run(listing, env=env, timeout=60))
+        say("OpenClaw shows a link and a code: open the link in any browser, sign in to ChatGPT, enter the code.")
+        result = attached(argv, env=env, timeout=900)
+        if result.returncode != 0:
+            raise rt.HostRuntimeError(f"OpenClaw did not sign in (exit {result.returncode}); nothing changed")
+        if has_model_access(cfg, run=run) is False:
+            raise rt.HostRuntimeError(f"OpenClaw does not list {profile} after signing in")
+        if mark.stopped_gateway:
+            return "restarted"
+    params = json.dumps({"refresh": True, "agentId": "main"})
+    try:
+        rt.openclaw_json(runtime, layout, "gateway", "call", "models.authStatus", "--params", params, run=run)
+    except rt.HostRuntimeError:
+        return "later"
+    return "now"
+
+
 def _busy(result: subprocess.CompletedProcess[str]) -> bool:
     """OpenClaw refused because the state is not free yet: a gateway releasing it, or another offline command."""
     text = result.stdout + result.stderr
@@ -200,7 +256,8 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
         access = {True: "stored", None: "not readable while the gateway runs"}.get(
             stored, "missing: run klepa-core host login"
         )
-        lines.append(f"model token ({PROFILE_ID}): {access}")
+        assert cfg.host is not None
+        lines.append(f"model token ({reference.model_profile(cfg.host.provider)}): {access}")
     lines.append(f"Core: {_core_view(cfg)}")
     return lines
 
