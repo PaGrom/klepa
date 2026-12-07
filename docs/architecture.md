@@ -96,6 +96,18 @@ Code: `klepa_core/gatekeeper/`, `klepa_core/journal.py`, `klepa_core/telegram/`.
 - a document whose reading failed or was cancelled is read again, which is how a person asks again;
 - the document is `external` if any arrival is, and every arrival's caption is in its search index.
 
+**One picture, two photos** (the owner, 2026-12-07; `looks.py`). Telegram compresses a photo anew at each sending, so one picture sent twice as a photo arrives with other bytes and another `file_unique_id`. When a single photo (not an album's) matches no bytes, Core compares it with the settled single photos of the same sender and space from the last 30 days whose size is within a quarter of its own: the same size in pixels and, at 256 pixels wide, no point of any colour more than 28 of 255 apart and 2 on average. A match is an arrival of that photo, as with the same bytes. A recompression moved points by up to 19; one changed digit on the same bill moves some by 39. When unsure the photos stay two records. Without Pillow (the processing extra) no two photos match. The vault import of stage 3c makes the same check among the space's photos. `merge_records(..., same_picture=True)` merges two such records kept before.
+
+```mermaid
+flowchart TD
+    p[a single photo arrives] --> b{same bytes in the space?}
+    b -- yes --> a[arrival of that document]
+    b -- no --> c[settled single photos: same sender and space,<br/>last 30 days, size within 25%]
+    c --> d{same picture?<br/>same pixels size, 256 wide:<br/>no point over 28, mean up to 2}
+    d -- yes --> a
+    d -- no --> n[a record of its own]
+```
+
 A document is **settled** when it may be copied: its update is done and its album, if any, is quiet. Until then a late private caption may still move it to a personal space. So an open album's record takes no arrival, and an album's item joins nothing while its own album is open. The **settle sweep** merges such twins once they are settled, never across spaces, and never while one is being read.
 
 ```mermaid

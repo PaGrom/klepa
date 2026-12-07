@@ -28,6 +28,7 @@ from .db import transaction
 from .documents import DocumentsFolder
 from .durable import copy_new_atomically, make_dirs_durably, sha256_of, write_new_atomically
 from .events import EventLog, utc_now_iso
+from .looks import same_picture
 from .names import disk_name
 from .search import index_names, index_pages
 
@@ -59,6 +60,9 @@ class IncomingFile:
 class CopyConflict(Exception):
     """The documents folder already holds different content under our name."""
 
+
+PICTURE_DAYS = 30  # how far back a photo sent again is looked for (the owner, 2026-12-07)
+PICTURE_SIZE_GAP = 0.25  # a recompression's bytes stay within a quarter of the first's
 
 _EXTENSIONS = {
     "image/jpeg": ".jpg",
@@ -141,6 +145,37 @@ class EvidenceStore:
                 return row
         return None
 
+    async def _same_picture(self, f: IncomingFile, settled: Callable[[sqlite3.Row], bool]) -> sqlite3.Row | None:
+        """A settled photo of the same person and space from the last PICTURE_DAYS days that shows this one's picture
+        (the owner, 2026-12-07): Telegram compresses each sending of a photo anew. Of a size near this one's only, so a
+        photo is compared with a few. An album's photo joins nothing and is joined by nothing: its pages make a PDF."""
+        if f.kind != "photo" or f.media_group_id is not None or f.source is not None:
+            return None
+        size = len(f.data)
+        rows = [
+            row
+            for row in self.conn.execute(
+                f"SELECT * FROM evidence WHERE channel = 'telegram' AND kind = 'photo' AND space_id = ? "
+                f"AND authenticated_subject = ? AND message_date >= ? AND size BETWEEN ? AND ? "
+                f"AND media_group_id IS NULL "
+                f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY received_at",
+                (
+                    f.space_id,
+                    f.person_id,
+                    f.message_date - PICTURE_DAYS * 86400,
+                    size * (1 - PICTURE_SIZE_GAP),
+                    size * (1 + PICTURE_SIZE_GAP),
+                    *merge.LIVE,
+                ),
+            ).fetchall()
+            if settled(row)
+        ]
+        for row in rows:
+            if await asyncio.to_thread(same_picture, f.data, self.incoming_dir / str(row["incoming_path"])):
+                found: sqlite3.Row = row
+                return found
+        return None
+
     def _add_arrival(self, f: IncomingFile, key: str, evidence_id: str) -> None:
         self.conn.execute(
             "INSERT INTO arrival(ingest_key, evidence_id, update_id, chat_id, message_id, message_date, received_at, "
@@ -176,6 +211,8 @@ class EvidenceStore:
         else:
             digest, size = hashlib.sha256(f.data).hexdigest(), len(f.data)
         known = self._known(f, digest, settled)  # a read: the file of a new record is durable before its row
+        if known is None:
+            known = await self._same_picture(f, settled)
         if known is not None:
             with transaction(self.conn):
                 self._add_arrival(f, key, known["id"])

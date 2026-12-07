@@ -180,3 +180,18 @@ def test_a_changed_note_forgets_the_id_of_its_old_upload(setup):
     permit.write_text("# Permit\nValid until 07.11.2028.\n", encoding="utf-8")
     importer.run(cfg, root)
     assert [row["sent_file_id"] for row in rows(cfg, "SELECT sent_file_id FROM evidence WHERE kind = 'text'")] == [None]
+
+
+def test_one_picture_kept_twice_as_photos_is_one_record(setup):
+    """The owner, 2026-12-07: a photo sent again was compressed anew; the move keeps one record of it, too."""
+    pytest.importorskip("PIL")
+    from test_photo_twins import bill, jpeg, recompressed
+
+    cfg, root = setup
+    first = jpeg(bill(), 87)
+    original(root, "raw/pasha/2026/12/photo.jpg", data=first)
+    original(root, "raw/pasha/2026/12/photo (1).jpg", data=recompressed(first), telegram_message_id="43")
+    original(root, "raw/pasha/2026/12/other.jpg", data=jpeg(bill("9 120,00"), 87), telegram_message_id="44")
+    report = importer.run(cfg, root)
+    assert (report.originals_new, report.originals_known) == (2, 1)
+    assert len(rows(cfg, "SELECT ingest_key FROM arrival")) == 3

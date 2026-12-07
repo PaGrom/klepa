@@ -69,8 +69,10 @@ def merge_all(conn: sqlite3.Connection) -> int:
     return merged
 
 
-def merge_records(conn: sqlite3.Connection, records: Sequence[str]) -> str | None:
-    """Merge twins (one space, one content) into the earliest; the kept id. In the caller's transaction."""
+def merge_records(conn: sqlite3.Connection, records: Sequence[str], *, same_picture: bool = False) -> str | None:
+    """Merge twins (one space, one content) into the earliest; the kept id. In the caller's transaction. With
+    `same_picture` the twins are photos of one picture the caller compared, whose bytes differ (the owner,
+    2026-12-07)."""
     rows = conn.execute(
         f"SELECT *, rowid AS position, (SELECT COUNT(*) FROM evidence_text t WHERE t.evidence_id = e.id) AS pages "
         f"FROM evidence e WHERE id IN ({_marks(records)}) AND channel IN ('telegram', 'vault')",
@@ -78,7 +80,7 @@ def merge_records(conn: sqlite3.Connection, records: Sequence[str]) -> str | Non
     ).fetchall()
     if not rows:
         return None
-    if len({(row["space_id"], row["sha256"]) for row in rows}) != 1:
+    if len({(row["space_id"], None if same_picture else row["sha256"]) for row in rows}) != 1:
         raise ValueError("only twins of one space are merged")
     kept = min(rows, key=lambda row: (row["received_at"], row["position"]))
     best = max(rows, key=lambda row: (row["pages"], _STATE_RANK.get(row["state"], -1)))
