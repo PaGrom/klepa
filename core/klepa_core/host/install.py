@@ -29,6 +29,7 @@ PROFILE_ID = reference.MODEL_PROFILE
 SETUP_TOKEN_PREFIX = "sk-ant-oat01-"  # OpenClaw takes only Anthropic's setup-token here, from `claude setup-token`
 SETUP_TOKEN_MIN_LENGTH = 80
 MODEL_API = ("api.anthropic.com", 443)
+SIGN_IN_SECONDS = 1200.0  # longer than a device code lives (about 15 minutes): OpenClaw ends its own wait first
 
 
 def _parts(cfg: Config) -> tuple[rt.Runtime, reference.HostLayout]:
@@ -64,7 +65,7 @@ def install(
         rt.mark_state_ready(layout)
     elif rt.state_version(layout) != rt.OPENCLAW_VERSION:
         _migrate(cfg, runtime, layout, run=run, say=say)
-    if MODEL_API not in cfg.host.egress_allow:
+    if cfg.host.provider == "anthropic" and MODEL_API not in cfg.host.egress_allow:
         say('warning: host.egress_allow lacks "api.anthropic.com:443"; the gateway cannot reach the model')
     return runtime
 
@@ -208,11 +209,22 @@ def login_device(
         elif free.returncode != 0 and _busy(free):
             _until_free(lambda: run(listing, env=env, timeout=60))
         say("OpenClaw shows a link and a code: open the link in any browser, sign in to ChatGPT, enter the code.")
-        result = attached(argv, env=env, timeout=900)
-        if result.returncode != 0:
-            raise rt.HostRuntimeError(f"OpenClaw did not sign in (exit {result.returncode}); nothing changed")
-        if has_model_access(cfg, run=run) is False:
-            raise rt.HostRuntimeError(f"OpenClaw does not list {profile} after signing in")
+        try:
+            result = attached(argv, env=env, timeout=SIGN_IN_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise rt.HostRuntimeError("the code expired before the sign-in ended; run host login again") from None
+        # OpenClaw saves the sign-in, then tries to write its config, which Core keeps read-only: that refusal is
+        # expected, as for a setup-token, and only the profile list tells whether the sign-in was kept.
+        stored = has_model_access(cfg, run=run)
+        for _ in range(int(LOGIN_SECONDS)):
+            if stored is not None:
+                break
+            time.sleep(1.0)
+            stored = has_model_access(cfg, run=run)
+        if not stored:
+            raise rt.HostRuntimeError(
+                f"OpenClaw did not sign in (exit {result.returncode}): {profile} is not stored; run host login again"
+            )
         if mark.stopped_gateway:
             return "restarted"
     params = json.dumps({"refresh": True, "agentId": "main"})

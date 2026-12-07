@@ -90,6 +90,8 @@ class FakeOpenClaw:
             if self.paste is not None:
                 return subprocess.CompletedProcess(argv, 1, None, None)
             self.profiles.append(tail[tail.index("--profile-id") + 1])
+            if (env or {}).get("OPENCLAW_CONFIG_READONLY") == "1":  # it saves, then fails to write the config
+                return subprocess.CompletedProcess(argv, 1, None, None)
             return subprocess.CompletedProcess(argv, 0, None, None)
         if "paste-token" in tail:
             if self.paste is not None:
@@ -546,3 +548,29 @@ def test_status_names_the_chatgpt_profile(openai_cfg):
     _, fake = installed(openai_cfg, profiles=("openai:klepa",))
     lines = host.status(openai_cfg, run=fake, launchctl=fake)
     assert "model token (openai:klepa): stored" in lines
+
+
+def test_device_login_that_expires_says_so(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+
+    def expired(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    with pytest.raises(rt.HostRuntimeError, match="expired"):
+        host.login_device(openai_cfg, run=fake, attached=expired, say=lambda line: None)
+
+
+def test_install_for_chatgpt_does_not_ask_for_anthropic(openai_cfg):
+    runtime = rt.Runtime(openai_cfg.host.runtime_dir)
+    installed_node(runtime)
+    said: list[str] = []
+    host.install(openai_cfg, say=said.append, run=FakeOpenClaw(runtime), exclude=lambda path: None)
+    assert not [line for line in said if "anthropic" in line]
+
+
+def test_the_cli_install_hint_fits_chatgpt(openai_cfg, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli.host, "install", lambda config: rt.Runtime(tmp_path / "rt"))
+    assert cli.main(["host", "install", "--config", str(tmp_path / "config.toml")]) == 0
+    out = capsys.readouterr().out
+    assert "setup-token" not in out
+    assert "device code" in out
