@@ -14,7 +14,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -115,10 +115,28 @@ class Week:
 
     def items(self, person: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
         """The person's items from `start` to `end`, both whole days: by day, then time."""
-        found = self._reminders(person, start, end) + self._deadlines(person, start, end)
+        found = self._said_once(self._reminders(person, start, end), self._deadlines(person, start, end))
         if left:
             found += self._left(person, start)
         return sorted(found, key=lambda item: (item.kind == "left", item.day, item.time or "99:99", item.id))
+
+    def _said_once(self, reminders: list[WeekItem], deadlines: list[WeekItem]) -> list[WeekItem]:
+        """A deadline whose reminder falls in the same week is said once, by its reminder, which names its record (the
+        owner, 2026-12-07)."""
+        bound = {
+            f"r{row['id']}@": f"d{row['fact_key']}"
+            for row in self.conn.execute("SELECT id, fact_key FROM reminder WHERE fact_key IS NOT NULL")
+        }
+        by_id = {item.id: item for item in deadlines}
+        said: set[str] = set()
+        kept = []
+        for item in reminders:
+            deadline = by_id.get(bound.get(item.id.split("@")[0] + "@", ""))
+            if deadline is not None:
+                said.add(deadline.id)
+                item = replace(item, record=deadline.record)
+            kept.append(item)
+        return kept + [item for item in deadlines if item.id not in said]
 
     def _reminders(self, person: str, start: date, end: date) -> list[WeekItem]:
         after = place(start, time_of_day(0), self.zone) - timedelta(microseconds=1)
@@ -312,7 +330,9 @@ class Week:
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (
             f"The week of {name}, {start.isoformat()} to {(start + timedelta(days=6)).isoformat()}. Items of kind left "
-            "fired last week and are still not marked done. Write the summary and call klepa__write_week with it and "
+            "fired last week and are still not marked done. Items may be the same thing (one bill photographed twice, "
+            "a reminder and the due date it is about): say each thing once, on its day. Leave out an item that only "
+            "says a reminder is set. Write the summary and call klepa__write_week with it and "
             "every id, then answer with the one word: done."
         )
         return head + "\n\n" + ("\n".join(lines) if lines else "(nothing this week)")

@@ -139,7 +139,7 @@ async def test_s5_duplicate_delivery_gives_one_record(fake_tg, make_config):
     fake_tg.redeliver(update)  # the same update_id again
     fake_tg.redeliver(update, new_update_id=True)  # the same message under a new update_id
     fake_tg.add_text(OWNER, "still there?")
-    await run_until(cfg, lambda: len(fake_tg.sent) == 2)
+    await run_until(cfg, lambda: EN.text("stage1") in sent_texts(fake_tg))  # a Monday adds the week: not counted
     assert receipts(fake_tg) == ["📄 got it"]
     assert len(evidence_rows(cfg)) == 1
     assert len(stored_files(cfg)) == 1
