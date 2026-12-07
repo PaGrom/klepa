@@ -1286,7 +1286,8 @@ async def test_a_week_turn_writes_the_summary_through_the_real_gateway(stand_arg
 
     fake_model.script = script
     readers = processing_section(processing_config(tmp_path / "readers"))  # the background reader needs the sandbox
-    extra = readers + f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    # on a Monday the stand queues its own empty weeks: none, so this row is the only one
+    extra = readers + f'\n[reminders]\nquiet_hours = "{quiet}"\nweek_summary_when_empty = false\n'
     async with live_stand(*stand_args, model=fake_model, extra=extra) as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=90)
         with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
