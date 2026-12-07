@@ -1,4 +1,4 @@
-"""Core's instruction for the model (spec 10): in English, at most 4,000 characters. Core hands it to the adapter in
+"""Core's instruction for the model (spec 10): in English, at most 5,000 characters. Core hands it to the adapter in
 its answer to prompt_built, the adapter gives it to the gateway as the whole system prompt through before_prompt_build
 (none of OpenClaw's own prompt reaches the model), and a turn reaches the model only when Core registered it for a run
 whose prompt Core answered so."""
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from .served import RUNTIME_CARRIER, RUNTIME_CONTEXT
 
-MAX_CHARS = 4000
+MAX_CHARS = 5000  # the owner raised it from 4000, 2026-12-07
 LANGUAGES = {"en": "English", "ru": "Russian", "sr": "Serbian", "uk": "Ukrainian"}
 SEARCH, GET, SEND_ORIGINAL, MAKE_PDF = "klepa__search", "klepa__get", "klepa__send_original", "klepa__make_pdf"
 VIEW_PAGE, VIEW_DRAFT = "klepa__view_page", "klepa__view_draft"
