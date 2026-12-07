@@ -21,6 +21,7 @@ from typing import Any
 
 from .config import Member
 from .db import transaction
+from .deadlines import ASKED_REMINDER_KINDS
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .knowledge import Knowledge
@@ -545,10 +546,10 @@ class Runner:
         today = datetime.fromtimestamp(self.clock(), self.tz).date().isoformat()
         row: sqlite3.Row | None = self.conn.execute(
             "SELECT key, version, field_value FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
-            "AND status != 'hidden' AND conflict_with IS NULL AND field_kind LIKE 'date%' "
+            "AND status != 'hidden' AND conflict_with IS NULL AND field_kind LIKE 'date%' AND field_kind NOT LIKE ? "
             "AND field_value GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND field_value > ? "
             "ORDER BY field_value LIMIT 1",
-            (record_id, today),
+            (record_id, ASKED_REMINDER_KINDS, today),
         ).fetchone()
         return row
 

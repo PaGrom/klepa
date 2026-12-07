@@ -132,6 +132,22 @@ def test_deadlines_of_the_week(wk):
     ]
 
 
+def test_a_date_a_reminder_was_asked_for_is_no_deadline_of_the_week(wk):
+    record(wk.conn, "ev-1", "note.md")
+    fact(wk.conn, "asked", "2027-01-14", field_kind="date:reminder")
+    fact(wk.conn, "due", "2027-01-15")
+    assert [item.id for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["ddue"]
+
+
+def test_one_date_read_twice_from_one_record_is_said_once(wk):
+    record(wk.conn, "ev-1", "invoice.pdf")
+    fact(wk.conn, "first", "2027-01-14", statement="The invoice is due on 14.01.2027.")
+    fact(wk.conn, "again", "2027-01-14", statement="The November invoice is due on 14.01.2027.")
+    fact(wk.conn, "other", "2027-01-14", evidence="ev-2")
+    record(wk.conn, "ev-2", "permit.pdf")
+    assert [item.id for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["dfirst", "dother"]
+
+
 def test_a_deadline_with_its_reminder_in_the_week_is_said_once(wk):
     """The owner, 2026-12-07: a reminder set from a deadline and that deadline were two lines of one week."""
     record(wk.conn, "ev-1", "dose.md", label="Dog's dose")
