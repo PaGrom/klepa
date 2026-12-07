@@ -24,8 +24,9 @@ from .config import Config
 from .db import transaction
 from .durable import make_dirs_durably
 from .events import EventLog
-from .evidence import EvidenceStore
+from .evidence import PICTURE_SIZE_GAP, EvidenceStore
 from .keys import load_or_create_key
+from .looks import same_picture
 from .names import disk_name
 from .search import index_names, index_pages
 
@@ -91,6 +92,19 @@ class _Importer:
         self.members = {member.telegram_id: member.person_id for member in cfg.members}
         self.owner = next(member.person_id for member in cfg.members if member.role == "owner")
 
+    def _same_picture(self, item: vault.Original, space: str) -> sqlite3.Row | None:
+        """A photo of the space that shows this one's picture with other bytes (the owner, 2026-12-07)."""
+        size = item.file.stat().st_size
+        for row in self.conn.execute(
+            f"SELECT id, incoming_path FROM evidence WHERE space_id = ? AND kind = 'photo' AND size BETWEEN ? AND ? "
+            f"AND channel IN ({_marks(merge.ORIGINALS)}) AND state IN ({_marks(merge.LIVE)}) ORDER BY received_at",
+            (space, size * (1 - PICTURE_SIZE_GAP), size * (1 + PICTURE_SIZE_GAP), *merge.ORIGINALS, *merge.LIVE),
+        ).fetchall():
+            if same_picture(item.file, self.cfg.incoming_dir / str(row["incoming_path"])):
+                found: sqlite3.Row = row
+                return found
+        return None
+
     def original(self, item: vault.Original, report: Report) -> None:
         key = f"vault:{item.path}"
         if self._arrival(key) is not None:
@@ -104,6 +118,8 @@ class _Importer:
             f"AND state IN ({_marks(merge.LIVE)}) ORDER BY received_at LIMIT 1",
             (space, item.sha256, *merge.ORIGINALS, *merge.LIVE),
         ).fetchone()
+        if known is None and item.kind == "photo":
+            known = self._same_picture(item, space)
         if known is not None:
             report.originals_known += 1
             if not self.dry_run:
