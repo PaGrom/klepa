@@ -101,6 +101,15 @@ def test_a_signed_call_runs_for_the_person_the_turn_answers(box):
     assert [record["name"] for record in found["results"]] == ["shared.pdf"]
 
 
+def test_a_chatgpt_call_id_is_signed_like_any_other(box):
+    # OpenClaw's OpenAI route names a call "call_<id>|fc_<id>": the Responses API's call id and item id.
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-shared", "member", "shared.pdf")
+    call_id = "call_e280bbd16bf74497b91d89325f04003c|fc_0f83e9b6efd4bcf7016b172a9f8d2087d29f3febc2b1bf2784"
+    found = box.call("search", signed("search", {"query": "insurance"}, call_id=call_id))
+    assert [record["name"] for record in found["results"]] == ["shared.pdf"]
+
+
 @pytest.mark.parametrize(
     ("arguments", "reason"),
     [
