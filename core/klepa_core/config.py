@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .instance import program_root
+from .instance import validate as valid_instance
 from .locale import Locale, LocaleError, available_locales, load_locale
 
 _PERSON_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
@@ -28,12 +30,10 @@ DEFAULT_HOST_API_PORT = 19201
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
 DEFAULT_MODEL = "anthropic/claude-sonnet-5"
-DEFAULT_RUNTIME_DIR = Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
 GATEWAY_MODES = ("launchd", "external")
 # The provider is Anthropic's API, through the proxy; no dots, so the model can be part of a dotted settings key.
 _MODEL = re.compile(r"^anthropic/[a-z0-9][a-z0-9-]{0,63}$")
 HOMEBREW_BIN = Path("/opt/homebrew/bin")
-DEFAULT_TESSDATA = Path.home() / "Library" / "Application Support" / "Klepa" / "tessdata"
 # Scans are read in the installation's language and in English, which documents mix in most often.
 OCR_LANGUAGES = {"en": "eng", "ru": "rus+eng", "uk": "ukr+rus+eng", "sr": "srp+srp_latn+eng"}
 _OCR_LANGUAGES = re.compile(r"[a-z_]{3,16}(?:\+[a-z_]{3,16}){0,7}")
@@ -62,7 +62,7 @@ class HostConfig:
     gateway: str = "launchd"  # Core runs the gateway under launchd; "external": somebody else runs it (tests)
     gateway_port: int = DEFAULT_GATEWAY_PORT
     model: str = DEFAULT_MODEL
-    runtime_dir: Path = DEFAULT_RUNTIME_DIR  # Node, OpenClaw and the adapter: program files, not data
+    runtime_dir: Path = program_root(None) / "openclaw"  # Node, OpenClaw and the adapter: program files, not data
 
 
 @dataclass(frozen=True)
@@ -114,6 +114,7 @@ class Config:
     # an own Telegram Bot API server (part b of #137, 2026-12-05): "local" allows it; Core's state says if it is used
     bot_api: str = "cloud"
     bot_api_port: int = 8081
+    instance: str | None = None  # one of several Klepas on this Mac; None: the unnamed install (instance.py)
 
     @property
     def botapi_dir(self) -> Path:
@@ -258,7 +259,7 @@ def _egress_entry(item: object, i: int) -> tuple[str, int]:
     return name, int(port)
 
 
-def _host(raw: object, data_dir: Path) -> HostConfig | None:
+def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -280,7 +281,9 @@ def _host(raw: object, data_dir: Path) -> HostConfig | None:
     model = raw.get("model", DEFAULT_MODEL)
     if not isinstance(model, str) or not _MODEL.match(model):
         raise ConfigError("host.model must be an Anthropic model, for example 'anthropic/claude-sonnet-5'")
-    runtime_dir = _abs_path(raw["runtime_dir"], "host.runtime_dir") if "runtime_dir" in raw else DEFAULT_RUNTIME_DIR
+    runtime_dir = (
+        _abs_path(raw["runtime_dir"], "host.runtime_dir") if "runtime_dir" in raw else program_root(name) / "openclaw"
+    )
     socket_path = _abs_path(raw["socket"], "host.socket") if "socket" in raw else data_dir / "run" / "adapter.sock"
     if len(str(socket_path).encode()) > _MAX_SOCKET_PATH_BYTES:
         raise ConfigError(f"the adapter socket path is longer than {_MAX_SOCKET_PATH_BYTES} bytes; set host.socket")
@@ -299,7 +302,7 @@ def _host(raw: object, data_dir: Path) -> HostConfig | None:
     )
 
 
-def _processing(raw: object, locale_code: str) -> ProcessingConfig | None:
+def _processing(raw: object, locale_code: str, name: str | None = None) -> ProcessingConfig | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -321,7 +324,7 @@ def _processing(raw: object, locale_code: str) -> ProcessingConfig | None:
         pdftoppm=program("pdftoppm", program("pdftotext", HOMEBREW_BIN / "pdftotext").parent / "pdftoppm"),
         tesseract=program("tesseract", HOMEBREW_BIN / "tesseract"),
         ocrmypdf=program("ocrmypdf", Path(sys.executable).parent / "ocrmypdf"),
-        tessdata=program("tessdata", DEFAULT_TESSDATA),
+        tessdata=program("tessdata", program_root(name) / "tessdata"),
         ocr_languages=languages,
         textutil=program("textutil", Path("/usr/bin/textutil")),
     )
@@ -343,6 +346,12 @@ def load_config(path: Path) -> Config:
         raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"cannot read config: {type(exc).__name__}") from None
+    name: str | None = None
+    if "instance" in raw:
+        try:
+            name = valid_instance(raw["instance"])
+        except ValueError as exc:
+            raise ConfigError(f"instance {exc}") from None
     paths = raw.get("paths", {})
     telegram = raw.get("telegram", {})
     spaces = raw.get("spaces", {})
@@ -446,8 +455,9 @@ def load_config(path: Path) -> Config:
         daily_line_at=daily_line_at,
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", locale.private_keywords)),
-        host=_host(raw.get("host"), data_dir),
-        processing=_processing(raw.get("processing"), code),
+        host=_host(raw.get("host"), data_dir, name),
+        processing=_processing(raw.get("processing"), code, name),
+        instance=name,
         quiet_hours=(quiet[0], quiet[1]),
         reminders_for_others=for_others,
         week_summary_when_empty=week_when_empty,

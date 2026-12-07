@@ -309,3 +309,33 @@ def test_no_folder_may_be_the_test_spaces(make_config, mutation):
     """#163 minor: the daily full path's space has the folder `_test`; a person's or the shared folder may not."""
     with pytest.raises(ConfigError, match="_test"):
         make_config(text=mutation(BASE_CONFIG))
+
+
+def test_instance_defaults_to_none(make_config):
+    assert make_config().instance is None
+
+
+def _named(text: str) -> str:
+    return 'instance = "family"\n' + text
+
+
+def test_named_instance_moves_program_defaults(make_config, short_dir):
+    from klepa_core.instance import PROGRAMS_HOME
+
+    text = _named(BASE_CONFIG) + f'\n[host]\nsocket = "{short_dir / "a.sock"}"\n\n[processing]\n'
+    cfg = make_config(text=text)
+    assert cfg.instance == "family"
+    assert cfg.host is not None and cfg.host.runtime_dir == PROGRAMS_HOME / "family" / "openclaw"
+    assert cfg.processing is not None and cfg.processing.tessdata == PROGRAMS_HOME / "family" / "tessdata"
+
+
+def test_explicit_runtime_dir_wins_over_instance(make_config, tmp_path, short_dir):
+    text = _named(BASE_CONFIG) + f'\n[host]\nsocket = "{short_dir / "a.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
+    cfg = make_config(text=text)
+    assert cfg.host is not None and cfg.host.runtime_dir == tmp_path / "rt"
+
+
+@pytest.mark.parametrize("name", ['"Family"', '"openclaw"', "3"])
+def test_bad_instance_is_a_config_error(make_config, name):
+    with pytest.raises(ConfigError, match="instance"):
+        make_config(text=f"instance = {name}\n" + BASE_CONFIG)

@@ -23,7 +23,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from klepa_core.config import DEFAULT_TESSDATA, HOMEBREW_BIN, ProcessingConfig
+from klepa_core.config import HOMEBREW_BIN, ProcessingConfig
+from klepa_core.instance import program_root
 from klepa_core.processing import readers as readers_module
 from klepa_core.processing.readers import Readers
 from klepa_core.processing.sandbox import sandbox_available, sandbox_for
@@ -61,7 +62,7 @@ def readers():
         pdftoppm=HOMEBREW_BIN / "pdftoppm",
         tesseract=HOMEBREW_BIN / "tesseract",
         ocrmypdf=Path(sys.executable).parent / "ocrmypdf",
-        tessdata=DEFAULT_TESSDATA,
+        tessdata=program_root(None) / "tessdata",
         ocr_languages="eng",
     )
     sandbox = sandbox_for(processing, ())  # as Core makes it: the home folder and the user's own folders hidden
