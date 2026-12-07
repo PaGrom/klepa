@@ -304,3 +304,17 @@ def test_a_running_gateway_leaves_the_model_token_unknown_not_missing(tmp_path):
     listed = '{"profiles": [{"id": "anthropic:klepa", "provider": "anthropic", "type": "token"}]}'
     assert rt.model_token_stored(runtime, layout, run=answering(listed)) is True
     assert rt.model_token_stored(runtime, layout, run=answering('{"profiles": []}')) is False  # only an answer says no
+
+
+def test_token_stored_lists_the_provider(tmp_path):
+    runtime = rt.Runtime(tmp_path / "runtime")
+    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, '{"profiles": [{"id": "openai:klepa"}]}', "")
+
+    assert rt.model_token_stored(runtime, layout, "openai", run=run) is True
+    assert seen[-1][seen[-1].index("--provider") + 1] == "openai"
+    assert rt.model_token_stored(runtime, layout, run=run) is False  # anthropic:klepa is not listed

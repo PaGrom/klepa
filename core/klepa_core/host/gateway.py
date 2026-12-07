@@ -35,7 +35,7 @@ import aiohttp
 from .. import macos
 from ..keys import KeyFileError, ensure_private_dir
 from . import runtime as rt
-from .reference import PLUGIN_ID, HostLayout, render
+from .reference import PLUGIN_ID, HostLayout, provider_of, render
 from .supervisor import GatewayUnknown
 
 LOGIN_SECONDS = 120.0  # how long host login's mark explains a stopped gateway
@@ -256,7 +256,7 @@ class LaunchdGateway:
         self.ready_seconds = ready_seconds
         self.retry_seconds = 1.0  # right after a bootout launchd may still be tearing the old agent down
         self.validate = validate or (lambda: rt.validate_config(runtime, layout))
-        self.model_access = model_access or (lambda: rt.model_token_stored(runtime, layout))
+        self.model_access = model_access or (lambda: rt.model_token_stored(runtime, layout, provider_of(reference)))
 
     @property
     def plist_path(self) -> Path:

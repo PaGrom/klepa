@@ -185,7 +185,8 @@ def _until_free(attempt: Callable[[], subprocess.CompletedProcess[str]]) -> subp
 
 def has_model_access(cfg: Config, *, run: rt.Runner = rt._run) -> bool | None:
     runtime, layout = _parts(cfg)
-    return rt.model_token_stored(runtime, layout, run=run)
+    assert cfg.host is not None
+    return rt.model_token_stored(runtime, layout, cfg.host.provider, run=run)
 
 
 def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner | None = None) -> list[str]:

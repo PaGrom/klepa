@@ -25,6 +25,14 @@ from .supervisor import REQUIRED_HOOKS, Expectations
 
 PLUGIN_ID = "klepa-adapter"
 MODEL_PROFILE = "anthropic:klepa"  # the gateway's auth profile for the model: `host login` stores the token there
+
+
+def model_profile(provider: str) -> str:
+    """The gateway's auth profile for the model's provider: `host login` stores Claude's token, or ChatGPT's sign-in,
+    there (installer design, section 2)."""
+    return f"{provider}:klepa"
+
+
 RUNTIME_ID = "openclaw"  # OpenClaw's built-in runtime; never claude-cli, which leaves the proxy (spec 7.1)
 GATEWAY_TOKEN_PROVIDER = "klepa-gateway-token"
 
@@ -41,9 +49,6 @@ FIXED: dict[str, Any] = {
     "gateway.http.endpoints.chatCompletions.enabled": False,
     "gateway.http.endpoints.responses.enabled": False,
     "discovery.mdns.mode": "off",
-    # Plugins: Telegram, the model's provider and the adapter. OpenClaw adds memory-core to the list on its own (spike
-    # report, point 24), so the table says so; the memory slot "none" keeps it from loading.
-    "plugins.allow": ["telegram", "anthropic", PLUGIN_ID, "memory-core"],
     "plugins.slots.memory": "none",
     "plugins.entries.memory-core.config.dreaming.enabled": False,
     f"plugins.entries.{PLUGIN_ID}.enabled": True,
@@ -252,6 +257,12 @@ class HostSettings:
     time_zone: str  # the family's offset without its place: placeless_zone()
     readers: tuple[int, ...] = ()  # each space's reader peer (stage 2c-2), in reader_spaces() order
 
+    @property
+    def provider(self) -> str:
+        """The model's provider plugin: `openai` for a ChatGPT model, `anthropic` otherwise (tests' scripted model
+        included, which needs no provider plugin of its own)."""
+        return "openai" if self.model.startswith("openai/") else "anthropic"
+
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
     """The family's current offset as a time zone that names no place: OpenClaw 2026.10 sends the zone's name with
@@ -318,7 +329,11 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "agents.defaults.userTimezone": settings.time_zone,
         "agents.defaults.model.primary": model,
         "agents.defaults.modelPolicy.allow": [model],  # one model, and nothing a session could switch to
-        f"agents.defaults.models.{model}.agentRuntime.id": RUNTIME_ID,
+        # one value, not a dotted key: an OpenAI model id holds dots, which would split the key
+        "agents.defaults.models": {model: {"agentRuntime": {"id": RUNTIME_ID}}},
+        # Plugins: Telegram, the model's provider and the adapter. OpenClaw adds memory-core to the list on its own
+        # (spike report, point 24), so the table says so; the memory slot "none" keeps it from loading.
+        "plugins.allow": ["telegram", settings.provider, PLUGIN_ID, "memory-core"],
         "plugins.load.paths": [str(layout.adapter_dir)],
         "mcp.servers.klepa": {
             "command": str(_node(layout)),
@@ -341,6 +356,11 @@ def _node(layout: HostLayout) -> Path:
     from .runtime import Runtime  # runtime imports this module
 
     return Runtime(layout.runtime_dir).node
+
+
+def provider_of(reference: Mapping[str, Any]) -> str:
+    """The model's provider in a table, as HostSettings.provider names it."""
+    return "openai" if str(reference["agents.defaults.model.primary"]).startswith("openai/") else "anthropic"
 
 
 def policy(reference: Mapping[str, Any]) -> dict[str, Any]:
