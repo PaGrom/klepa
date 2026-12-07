@@ -574,3 +574,83 @@ def test_the_cli_install_hint_fits_chatgpt(openai_cfg, monkeypatch, capsys, tmp_
     out = capsys.readouterr().out
     assert "setup-token" not in out
     assert "device code" in out
+
+
+def _free_port() -> int:
+    import socket
+
+    with closing(socket.socket()) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _accepts(port: int) -> bool:
+    import socket
+
+    with closing(socket.socket()) as client:
+        client.settimeout(2.0)
+        return client.connect_ex(("127.0.0.1", port)) == 0
+
+
+@pytest.fixture
+def proxied_cfg(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        f'model = "openai/gpt-5.6-terra"\nproxy_port = {_free_port()}\n'
+        'egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
+    )
+    return make_config(text=BASE_CONFIG + section)
+
+
+def test_login_egress_serves_the_port_while_core_is_stopped(proxied_cfg):
+    port = proxied_cfg.host.proxy_port
+    assert not _accepts(port)
+    with host.login_egress(proxied_cfg):
+        assert _accepts(port)
+    assert not _accepts(port)
+
+
+def test_login_egress_keeps_the_allow_list(proxied_cfg):
+    import socket
+
+    with (
+        host.login_egress(proxied_cfg),
+        closing(socket.create_connection(("127.0.0.1", proxied_cfg.host.proxy_port))) as client,
+    ):
+        client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        assert client.recv(64).startswith(b"HTTP/1.1 403")
+
+
+def test_login_egress_leaves_cores_own_proxy_alone(proxied_cfg):
+    import socket
+
+    with closing(socket.socket()) as core:
+        core.bind(("127.0.0.1", proxied_cfg.host.proxy_port))
+        core.listen()
+        with host.login_egress(proxied_cfg):
+            pass  # Core's proxy serves the login: nothing else binds the port
+
+
+def test_device_login_signs_in_through_the_egress(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+    serving: list[bool] = []
+
+    class Egress:
+        def __init__(self, cfg):
+            assert cfg is openai_cfg
+
+        def __enter__(self):
+            serving.append(True)
+
+        def __exit__(self, *exc):
+            serving.append(False)
+
+    seen = []
+
+    def attached(argv, **kwargs):
+        seen.append(list(serving))
+        return fake(argv, **kwargs)
+
+    host.login_device(openai_cfg, run=fake, attached=attached, say=lambda line: None, egress=Egress)
+    assert seen == [[True]]
+    assert serving == [True, False]

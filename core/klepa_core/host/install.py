@@ -6,22 +6,29 @@ and never printed: the model's token is read without echo and handed to OpenClaw
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 import re
+import socket
 import sqlite3
 import subprocess
+import threading
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 from .. import macos
 from ..app import AlreadyRunning, acquire_lock
 from ..config import Config, bot_id, read_token
+from ..events import EventLog
 from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
 from . import gateway, reference
 from . import runtime as rt
+from .egress import EgressProxy
 from .supervisor import GatewayUnknown
 
 LOGIN_SECONDS = 60.0  # how long host login waits for OpenClaw's state to be free, in all
@@ -171,12 +178,82 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     return "now"
 
 
+log = logging.getLogger(__name__)
+
+
+class _LoggedOnly(EventLog):
+    """The login's own proxy has no Core database: a refusal goes to the log only."""
+
+    def __init__(self) -> None:
+        pass
+
+    def log(self, kind: str, data: dict[str, Any] | None = None) -> None:
+        log.info("login egress: %s %s", kind, data or {})
+
+
+def _listening(port: int) -> bool:
+    with closing(socket.socket()) as probe:
+        probe.settimeout(1.0)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+@contextmanager
+def login_egress(cfg: Config) -> Iterator[None]:
+    """OpenClaw sends all its traffic to Core's egress proxy, the sign-in included. When Core is stopped (a first
+    install signs in before Core ever starts) nothing listens there, so the login runs its own proxy, with the same
+    allow list, on the same port, for as long as the sign-in lasts. A running Core's proxy is left to serve it."""
+    assert cfg.host is not None
+    if _listening(cfg.host.proxy_port):
+        yield
+        return
+    proxy = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, (), _LoggedOnly())
+    loop = asyncio.new_event_loop()
+    stop = asyncio.Event()
+    ready = threading.Event()
+    failed: list[BaseException] = []
+
+    async def serve() -> None:
+        try:
+            await proxy.start()
+        except BaseException as exc:
+            failed.append(exc)
+            ready.set()
+            return
+        ready.set()
+        try:
+            await stop.wait()
+        finally:
+            await proxy.stop()
+            rest = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+            for task in rest:
+                task.cancel()
+            await asyncio.gather(*rest, return_exceptions=True)
+
+    thread = threading.Thread(target=loop.run_until_complete, args=(serve(),), name="login-egress", daemon=True)
+    thread.start()
+    ready.wait()
+    if failed:
+        thread.join()
+        loop.close()
+        if _listening(cfg.host.proxy_port):  # Core started meanwhile: its proxy serves the sign-in
+            yield
+            return
+        raise rt.HostRuntimeError(f"the sign-in's network proxy did not start: {failed[0]}") from failed[0]
+    try:
+        yield
+    finally:
+        loop.call_soon_threadsafe(stop.set)
+        thread.join()
+        loop.close()
+
+
 def login_device(
     cfg: Config,
     *,
     run: rt.Runner = rt._run,
     attached: rt.Runner = rt._run_attached,
     say: Callable[[str], None] = print,
+    egress: Callable[[Config], AbstractContextManager[None]] = login_egress,
 ) -> str:
     """Sign the gateway in to a ChatGPT account (installer design, section 2): OpenClaw's own Codex login by a device
     code, into the gateway's auth store as openai:klepa. OpenClaw prints a link and a code to the person's terminal;
@@ -210,7 +287,8 @@ def login_device(
             _until_free(lambda: run(listing, env=env, timeout=60))
         say("OpenClaw shows a link and a code: open the link in any browser, sign in to ChatGPT, enter the code.")
         try:
-            result = attached(argv, env=env, timeout=SIGN_IN_SECONDS)
+            with egress(cfg):
+                result = attached(argv, env=env, timeout=SIGN_IN_SECONDS)
         except subprocess.TimeoutExpired:
             raise rt.HostRuntimeError("the code expired before the sign-in ended; run host login again") from None
         # OpenClaw saves the sign-in, then tries to write its config, which Core keeps read-only: that refusal is

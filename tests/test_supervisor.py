@@ -165,7 +165,9 @@ def test_a_full_heartbeat_has_no_problems():
         ({"policy": {}}, Expectations(policy={"x": None}), "policy:x"),
         ({"policy": []}, Expectations(), "policy"),
         ({"model": "claude-cli/opus"}, Expectations(), "model"),
-        ({"model": "openai/gpt"}, Expectations(), "model"),
+        ({"model": "openai/gpt-5.6-terra"}, Expectations(model="anthropic/claude-sonnet-5"), "model"),
+        ({"model": "openai-codex/gpt-5.6-terra"}, Expectations(), "model"),
+        ({"model": "codex/gpt"}, Expectations(), "model"),
         ({"model": ""}, Expectations(), "model"),
         ({"runtime": None}, Expectations(), "runtime"),
         ({"runtime": "acp"}, Expectations(runtime="embedded"), "runtime"),
@@ -173,6 +175,12 @@ def test_a_full_heartbeat_has_no_problems():
 )
 def test_heartbeat_problems_are_named(change, expect, problem):
     assert problem in check_heartbeat(FULL | change, expect)
+
+
+def test_the_configured_chatgpt_model_is_no_problem():
+    # A ChatGPT model on OpenClaw's own runtime stays under the egress proxy (installer design, section 2).
+    expect = Expectations(model="openai/gpt-5.6-terra")
+    assert check_heartbeat(FULL | {"model": "openai/gpt-5.6-terra"}, expect) == []
 
 
 def test_another_openclaw_release_is_a_problem():

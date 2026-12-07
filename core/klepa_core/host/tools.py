@@ -53,6 +53,7 @@ SEARCH_MAX = 50
 SEARCH_FACTS = 5  # remembered facts search shows before the records (stage 3a)
 GET_CHARS = 10_000  # what get returns of one page: a dense page fits, a longer one is cut and says so
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_CALL_ID = re.compile(r"[A-Za-z0-9_.:|-]{1,128}")  # OpenAI's route joins two ids: "call_<id>|fc_<id>"
 _SIG = re.compile(r"[0-9a-f]{64}")
 _READABLE = READABLE
 READER_TOOLS = ("view_page", "save_text")  # what a background reading may call (stage 2c-2)
@@ -316,7 +317,7 @@ class ToolBox:
         run_id, call_id, sig = klepa["run_id"], klepa["tool_call_id"], klepa["sig"]
         if not all(isinstance(value, str) for value in (run_id, call_id, sig)):
             raise ToolRefused("the call is not signed")
-        if not _ID.fullmatch(run_id) or not _ID.fullmatch(call_id) or call_id.startswith("http-"):
+        if not _ID.fullmatch(run_id) or not _CALL_ID.fullmatch(call_id) or call_id.startswith("http-"):
             raise ToolRefused("the call is not signed")  # /tools/invoke gives ids "http-…" and has no turn
         if not _SIG.fullmatch(sig):
             raise ToolRefused("the call is not signed")
