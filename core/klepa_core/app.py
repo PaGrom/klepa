@@ -902,7 +902,7 @@ async def run_service(
                                 probe=functools.partial(botapi.probe, session, cfg, token),
                                 listening=functools.partial(botapi.listening, session, cfg),
                                 log_out_cloud=functools.partial(botapi.log_out_cloud, session, cfg, token),
-                                set_agent=lambda enabled: botapi.set_agent(enabled),
+                                set_agent=lambda enabled: botapi.set_agent(enabled, instance=cfg.instance),
                                 pause=functools.partial(_sleep_unless, stop),
                             )
                             botapi_watch = tasks.create_task(watch.run(stop))

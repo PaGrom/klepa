@@ -305,7 +305,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
             return 7
         botapi.read_keys(cfg)
         print("klepa-core: building Telegram's Bot API server; this takes ten to twenty minutes")
-        program = botapi.build()
+        program = botapi.build(botapi.server_root(cfg))
         for problem in botapi.exclude_from_backups(cfg):
             print(f"klepa-core: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))

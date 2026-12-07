@@ -282,3 +282,25 @@ def test_a_failing_step_never_ends_the_watch(watch, monkeypatch):
 
     assert asyncio.run(run()) is False
     assert "botapi_watch_failed" in w.events.kinds()
+
+
+def test_leave_on_a_named_instance_stops_its_own_core(make_config):
+    from helpers import BASE_CONFIG
+
+    text = 'instance = "family"\n' + BASE_CONFIG.replace(
+        'api_root = "{api_root}"', 'api_root = "{api_root}"\nbot_api = "local"'
+    )
+    cfg = make_config(text=text)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    botapi.set_mode(conn, "local", "use")
+    conn.close()
+    launchctl = []
+    botapi.switch(cfg, "leave", say=lambda text: None, http=lambda url, **kw: (200, '{"ok": true, "result": true}'),
+                  run=lambda argv, **kw: launchctl.append(argv), wait=0)  # fmt: skip
+    targets = [argv[-1] for argv in launchctl]
+    assert any(t.endswith("/klepa.family.core") for t in targets)
+    assert any(t.endswith("/klepa.family.botapi") for t in targets)
+    assert any(t.endswith("klepa.family.core.plist") for t in targets)
+    assert not any(t.endswith("/klepa.core") or t.endswith("/klepa.botapi") for t in targets)

@@ -462,3 +462,12 @@ def test_the_login_mark_says_busy_while_login_holds_it_then_stopped_once(setup):
     os.utime(layout.login_mark, (old, old))
     assert gateway.login_state() is None  # a stale mark explains nothing
     assert not layout.login_mark.exists()
+
+
+def test_a_named_layout_names_the_gateway_agent(tmp_path):
+    from klepa_core.host.reference import HostLayout
+
+    runtime = rt.Runtime(tmp_path / "rt")
+    named = HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host", label="klepa.family.gateway")
+    assert gw.plist_for(runtime, named)["Label"] == "klepa.family.gateway"
+    assert HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host").label == "klepa.gateway"

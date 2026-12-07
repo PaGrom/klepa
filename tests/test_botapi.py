@@ -118,3 +118,18 @@ def test_the_servers_folder_and_logs_stay_out_of_time_machine(make_config):
     excluded = [call[2] for call in run.calls if call[:2] == ["tmutil", "addexclusion"]]
     assert str(cfg.botapi_dir) in excluded
     assert str(cfg.data_dir / "logs" / "botapi.log") in excluded
+
+
+def test_a_named_instance_has_its_own_agent_and_server_folder(make_config, tmp_path):
+    from helpers import BASE_CONFIG
+    from klepa_core.instance import PROGRAMS_HOME
+
+    cfg = make_config(text='instance = "family"\n' + BASE_CONFIG)
+    botapi.write_keys(cfg, "1234567", "0123456789abcdef0123456789abcdef")
+    path = botapi.install_agent(
+        cfg, tmp_path / "config.toml", Path("/py/python"), agents_dir=tmp_path, run=Runner(), uid=501
+    )
+    assert path.name == "klepa.family.botapi.plist"
+    assert plistlib.loads(path.read_bytes())["Label"] == "klepa.family.botapi"
+    assert botapi.server_root(cfg) == PROGRAMS_HOME / "family" / "botapi"
+    assert botapi.server_root(make_config()) == PROGRAMS_HOME / "botapi"
