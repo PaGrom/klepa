@@ -45,7 +45,8 @@ REQUIRED_HOOKS = frozenset(
 # What the adapter returns for the probe's turn, and what the host must then write to the probe's chat: the
 # host's "Your message could not be sent: …" (spike report, point 15) proves the turn was blocked.
 PROBE_BLOCK = "Klepa start probe: this turn is blocked on purpose."
-FORBIDDEN_MODEL_PREFIXES = ("claude-cli/", "openai/", "codex")  # spec 7.1: the model stays under the proxy
+# spec 7.1: the model stays under the proxy. A CLI runtime leaves it; openai/<id> on OpenClaw's own runtime does not.
+FORBIDDEN_MODEL_PREFIXES = ("claude-cli/", "openai-codex/", "codex")
 RESTARTS_AFTER_EXIT = 3  # a gateway that exits this often within the window is stopped, not started again
 RESTART_WINDOW_SECONDS = 600.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
