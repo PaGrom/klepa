@@ -8,12 +8,114 @@ stopped goes on where it was; `--from STEP` does a step again.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 STEP_NAMES = ("checks", "folders", "bot", "members", "service-bot", "model", "reading", "botapi", "paper", "start")
 
+if TYPE_CHECKING:
+    from .steps import Context, Step
+    from .texts import Texts
+    from .ui import Asker
+
+
+def choose_instance(ask: Asker, texts: Texts, agents_dir: Path, programs_home: Path) -> str:
+    """This Klepa's name: `family` unless another install has it. A name another install uses is refused, unless
+    its own setup is the one being resumed."""
+    from ..instance import validate
+    from . import discover
+    from .steps import StepFailed
+
+    used = {found.instance for found in discover.installs(agents_dir)}
+    default = next(name for name in ("family", *(f"family{n}" for n in range(2, 100))) if name not in used)
+    name = ask.text("instance", default).strip()
+    try:
+        validate(name)
+    except ValueError as exc:
+        raise StepFailed(texts.get("bad_instance", name=name, why=exc)) from None
+    if name in used and not (programs_home / name / "setup.json").exists():
+        raise StepFailed(texts.get("instance_taken", name=name))
+    return name
+
+
+async def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None = None) -> int:
+    """Each step not done yet, in order; a step is marked done only after it returned."""
+    from .steps import StepFailed, StepSkipped
+    from .ui import Missing
+
+    if from_step is not None:
+        ctx.progress.redo(from_step)
+    pending = [step for step in steps if not ctx.progress.done(step.name)]
+    if not pending:
+        ctx.say("already_done", instance=ctx.instance)
+        return 0
+    skipped: list[str] = []
+    for step in pending:
+        try:
+            await step.run(ctx)
+        except StepSkipped:
+            skipped.append(step.name)
+            continue
+        except StepFailed as exc:
+            ctx.ask.say(str(exc))
+            ctx.say("resume_hint", instance=ctx.instance)
+            return 1
+        except Missing as exc:
+            ctx.ask.say(str(exc))
+            return 2
+        except KeyboardInterrupt:
+            ctx.say("stopped", instance=ctx.instance)
+            return 130
+        ctx.progress.mark(step.name)
+    for name in skipped:
+        ctx.say("finish_later", instance=ctx.instance, step=name)
+    return 0
+
 
 def run(args: argparse.Namespace) -> int:
-    """The whole setup run; its steps land in the next commits."""
-    print("klepa-core: setup is not ready yet", file=sys.stderr)
-    return 2
+    from ..instance import PROGRAMS_HOME, program_root
+    from . import discover, steps, ui
+    from .state import Progress
+    from .texts import Texts
+
+    texts = Texts(discover.mac_locale())
+    flags = {
+        key: value
+        for key, value in {
+            "instance": args.instance,
+            "data_dir": args.data_dir,
+            "documents_dir": args.documents_dir,
+            "timezone": args.timezone,
+            "model": args.model,
+            "reading": args.reading,
+        }.items()
+        if value is not None
+    }
+    asker: ui.Asker
+    if args.yes:
+        asker = ui.Scripted(flags, {}, read_secret=ui.secret_from_stdin)
+    else:
+        asker = ui.WithFlags(ui.Terminal(texts.label, pastes={"setup_token": _paste}), flags)
+    try:
+        instance = choose_instance(asker, texts, Path.home() / "Library" / "LaunchAgents", PROGRAMS_HOME)
+    except (steps.StepFailed, ui.Missing) as exc:
+        print(f"klepa-core: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    progress = Progress(program_root(instance) / "setup.json")
+    ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts)
+    try:
+        return asyncio.run(run_steps(ctx, steps.STEPS, args.from_step))
+    except KeyboardInterrupt:
+        print(texts.get("stopped", instance=instance), file=sys.stderr)
+        return 130
+
+
+def _paste() -> str:
+    from ..__main__ import _read_token
+
+    return _read_token()

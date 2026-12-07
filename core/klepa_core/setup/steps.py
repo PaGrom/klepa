@@ -7,6 +7,12 @@ import contextlib
 import hashlib
 import os
 import platform
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,19 +21,24 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 
-from .. import db
+from .. import db, macos
 from ..app import init_layout
 from ..config import (
     DEFAULT_EGRESS_PORT,
     DEFAULT_GATEWAY_PORT,
     DEFAULT_HOST_API_PORT,
+    DEFAULT_MODEL,
+    DEFAULT_OPENAI_MODEL,
+    Config,
     ConfigError,
     _check_data_dir,
     bot_id,
     load_config,
 )
-from ..durable import partial_name, write_exclusive
-from ..keys import ensure_private_dir
+from ..durable import partial_name, sha256_of, write_exclusive
+from ..host import install as host
+from ..instance import program_root
+from ..keys import ensure_private_dir, load_key, paper_copy
 from ..servicebot import bind_owner_chat, new_bind_code
 from ..telegram.client import BotApi, Conflict, NotSent, TelegramError, Unauthorized
 from . import compose, discover, pairing
@@ -38,6 +49,46 @@ from .ui import Asker
 
 class StepFailed(Exception):
     """A step could not finish; its text says why and what to do. The run stops, and goes on from here next time."""
+
+
+class StepSkipped(Exception):
+    """The person chose to do this step later: it stays undone, the run goes on, and the end names it."""
+
+
+SPEECH_MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin"
+SPEECH_MODEL_NAME = "ggml-large-v3-turbo-q8_0.bin"
+SPEECH_MODEL = (874188075, "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1")
+READING_PROGRAMS = ("whisper-cpp", "ffmpeg", "poppler")
+START_SECONDS = 600.0
+
+
+def _run_attached(argv: list[str]) -> int:
+    return subprocess.run(argv, check=False).returncode  # the person sees brew's own output
+
+
+def _download(url: str, dest: Path) -> None:
+    with urllib.request.urlopen(url, timeout=60) as response, dest.open("wb") as out:
+        shutil.copyfileobj(response, out, 1024 * 1024)
+
+
+def _wait_running(cfg: Config, seconds: float) -> bool:
+    """True once Core's gateway reports RUNNING after `since` (the model answered its probe), within `seconds`."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with contextlib.suppress(sqlite3.Error):
+            conn = sqlite3.connect(f"file:{cfg.core_db_path}?mode=ro", uri=True)
+            try:
+                row = conn.execute(
+                    "SELECT data FROM event_log WHERE kind = 'host_state' AND at >= ? ORDER BY id DESC LIMIT 1",
+                    (since,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is not None and '"RUNNING"' in row[0]:
+                return True
+        time.sleep(3)
+    return False
 
 
 @dataclass
@@ -55,6 +106,21 @@ class Context:
     pairing_seconds: float = pairing.PAIRING_SECONDS
     poll_timeout: int = 30
     is_mac: Callable[[], bool] = lambda: platform.system() == "Darwin"
+    host_install: Callable[[Config], object] = host.install
+    host_login: Callable[[Config, str], str] = host.login
+    host_login_device: Callable[[Config], str] = host.login_device
+    run_attached: Callable[[list[str]], int] = _run_attached
+    which: Callable[[str], str | None] = shutil.which
+    download: Callable[[str, Path], None] = _download
+    speech_model: tuple[int, str] = SPEECH_MODEL
+    programs: Path | None = None
+    service_install: Callable[[Config, Path], object] = lambda cfg, path: macos.install(cfg, path, Path(sys.executable))
+    wait_running: Callable[[Config, float], bool] = _wait_running
+    paper: Callable[[Config], list[str]] = lambda cfg: paper_copy(load_key(cfg.signing_key_path))
+
+    def __post_init__(self) -> None:
+        if self.programs is None:
+            self.programs = program_root(self.instance)
 
     @property
     def answers(self) -> dict[str, Any]:
@@ -243,10 +309,95 @@ async def service_bot(ctx: Context) -> None:
     ctx.say("service_bound")
 
 
+def _config(ctx: Context) -> tuple[Path, Config]:
+    path = ctx.write_config()
+    return path, load_config(path)
+
+
+async def model(ctx: Context) -> None:
+    choice = ctx.ask.choose("model", ("claude", "chatgpt"), "claude")
+    ctx.progress.set_answer("model", DEFAULT_OPENAI_MODEL if choice == "chatgpt" else DEFAULT_MODEL)
+    _, cfg = _config(ctx)
+    ctx.say("host_installing")
+    ctx.host_install(cfg)
+    if choice == "chatgpt":
+        ctx.say("chatgpt_warning")
+        if ctx.ask.choose("chatgpt_when", ("now", "later"), "now") == "later":
+            raise StepSkipped
+        ctx.host_login_device(cfg)
+    else:
+        ctx.say("claude_how")
+        ctx.host_login(cfg, ctx.ask.secret("setup_token"))
+    ctx.say("model_ready")
+
+
+async def reading(ctx: Context) -> None:
+    if not ctx.ask.confirm("reading", True):
+        ctx.say("reading_skipped")
+        return
+    brew = ctx.which("brew")
+    if brew is None:
+        raise ctx.fail("no_brew")
+    if ctx.run_attached([brew, "install", *READING_PROGRAMS]) != 0:
+        raise ctx.fail("brew_failed")
+    assert ctx.programs is not None
+    folder = ctx.programs / "models"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / SPEECH_MODEL_NAME
+    size, digest = ctx.speech_model
+    if not (target.exists() and target.stat().st_size == size and sha256_of(target) == digest):
+        partial = folder / partial_name(SPEECH_MODEL_NAME)
+        ctx.say("speech_model_downloading", megabytes=size // 1_000_000)
+        try:
+            ctx.download(SPEECH_MODEL_URL, partial)
+        except OSError as exc:
+            partial.unlink(missing_ok=True)
+            raise ctx.fail("speech_model_unreachable", why=type(exc).__name__) from None
+        if partial.stat().st_size != size or sha256_of(partial) != digest:
+            partial.unlink(missing_ok=True)
+            raise ctx.fail("speech_model_wrong")
+        os.replace(partial, target)
+    ctx.progress.set_answer("whisper_model", str(target))
+    ctx.write_config()
+    ctx.say("reading_ready")
+
+
+async def own_botapi(ctx: Context) -> None:
+    if ctx.ask.confirm("own_botapi", False):
+        ctx.say("botapi_commands", config=ctx.write_config())
+
+
+async def paper(ctx: Context) -> None:
+    _, cfg = _config(ctx)
+    init_layout(cfg)
+    ctx.say("paper_note")
+    for line in ctx.paper(cfg):
+        ctx.ask.say(line)
+    if not ctx.ask.confirm("paper_written", True):
+        raise ctx.fail("paper_later")
+
+
+async def start(ctx: Context) -> None:
+    if not ctx.progress.done("model"):
+        ctx.say("start_after_model")
+        raise StepSkipped
+    path, cfg = _config(ctx)
+    ctx.service_install(cfg, path)
+    ctx.say("starting")
+    if not ctx.wait_running(cfg, START_SECONDS):
+        raise ctx.fail("not_running", config=path)
+    ctx.say("ready", username=ctx.answers.get("bot_username", ""))
+
+
 STEPS: tuple[Step, ...] = (
     Step("checks", checks),
     Step("folders", folders),
     Step("bot", bot),
     Step("members", members),
     Step("service-bot", service_bot),
+    Step("model", model),
+    Step("reading", reading),
+    Step("botapi", own_botapi),
+    Step("paper", paper),
+    Step("start", start),
 )
