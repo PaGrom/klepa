@@ -34,10 +34,10 @@ def test_progress_can_redo_a_step(tmp_path):
     progress = state.Progress(tmp_path / "setup.json")
     for step in ("checks", "folders", "bot"):
         progress.mark(step)
-    progress.redo_from("folders", order=("checks", "folders", "bot", "members"))
+    progress.redo("folders")
     assert progress.done("checks")
     assert not progress.done("folders")
-    assert not progress.done("bot")
+    assert progress.done("bot")  # one step again: a new bot token keeps the members paired after it
 
 
 def _plist(agents, label, config):
@@ -143,3 +143,9 @@ def test_setup_command_refuses_an_unknown_step() -> None:
 
     with pytest.raises(SystemExit):
         cli.main(["setup", "--from", "nowhere"])
+
+
+def test_progress_keeps_the_path_of_a_token_file(tmp_path) -> None:
+    progress = state.Progress(tmp_path / "setup.json")
+    progress.set_answer("token_file", "/x/keys/family-bot.token")
+    assert progress.answers["token_file"] == "/x/keys/family-bot.token"

@@ -1,0 +1,281 @@
+"""The setup run's bot and member steps against a fake Telegram (installer PR 3, task 2)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import stat
+import tomllib
+from pathlib import Path
+
+import aiohttp
+import pytest
+
+from faketg import FakeTelegram
+from helpers import SERVICE_TOKEN, TEST_TOKEN
+from klepa_core.config import load_config
+from klepa_core.setup import compose, pairing, steps, texts, ui
+from klepa_core.setup.state import Progress
+from klepa_core.telegram.client import BotApi
+
+
+@pytest.fixture
+def ctx_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    (tmp_path / "home").mkdir()
+    agents = tmp_path / "agents"
+    agents.mkdir()
+
+    def make(answers=None, secrets=None, *, api_root="http://127.0.0.1:9", old=None):
+        asker = ui.Scripted(answers or {}, secrets or {})
+        ctx = steps.Context(
+            instance="trial",
+            ask=asker,
+            progress=Progress(tmp_path / "setup.json"),
+            texts=texts.Texts("en"),
+            agents_dir=agents,
+            old_openclaw=old,
+            api_root=api_root,
+            pair_code=iter(["1111", "2222", "3333"]).__next__,
+            bind_code=lambda: "BINDCODE",
+            pairing_seconds=5.0,
+            poll_timeout=0,
+        )
+        return ctx, asker
+
+    return make
+
+
+def _folders(ctx, tmp_path):
+    ctx.progress.set_answer("data_dir", str(tmp_path / "data"))
+    ctx.progress.set_answer("documents_dir", str(tmp_path / "docs"))
+    ctx.progress.set_answer("locale", "en")
+    ctx.progress.set_answer("timezone", "Europe/Berlin")
+    (tmp_path / "data").mkdir(mode=0o700, exist_ok=True)
+
+
+async def test_bot_step_shows_the_name_and_stores_the_token(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, asker = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    await steps.bot(ctx)
+    assert any("@test_bot" in line for line in asker.said)
+    token_file = Path(ctx.progress.answers["token_file"])
+    assert token_file.read_text() == TEST_TOKEN
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert ctx.progress.answers["bot_username"] == "test_bot"
+    assert TEST_TOKEN not in (tmp_path / "setup.json").read_text()
+
+
+async def test_bot_step_stops_when_the_person_says_it_is_the_wrong_bot(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for({"bot_is_right": False}, {"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    with pytest.raises(steps.StepFailed):
+        await steps.bot(ctx)
+    assert "token_file" not in ctx.progress.answers
+
+
+async def test_a_refused_token_is_said_plainly(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for(secrets={"bot_token": "999:WRONG"}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    with pytest.raises(steps.StepFailed, match="Telegram"):
+        await steps.bot(ctx)
+
+
+async def test_a_token_the_old_klepa_uses_needs_a_typed_yes(fake_tg, ctx_for, tmp_path) -> None:
+    old = tmp_path / "openclaw.json"
+    old.write_text(json.dumps({"channels": {"telegram": {"botToken": TEST_TOKEN}}}))
+    ctx, asker = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url, old=old)
+    _folders(ctx, tmp_path)
+    with pytest.raises(steps.StepFailed):
+        await steps.bot(ctx)  # no "yes" given: never taken silently
+    assert any("another" in line.lower() for line in asker.said)
+
+    ctx, _ = ctx_for({"token_in_use": "yes"}, {"bot_token": TEST_TOKEN}, api_root=fake_tg.url, old=old)
+    _folders(ctx, tmp_path)
+    await steps.bot(ctx)
+    assert Path(ctx.progress.answers["token_file"]).read_text() == TEST_TOKEN
+
+
+async def test_a_bot_another_program_polls_needs_a_typed_yes(fake_tg, ctx_for, tmp_path) -> None:
+    fake_tg.fail("getUpdates", status=409, description="Conflict: terminated by other getUpdates request")
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    with pytest.raises(steps.StepFailed):
+        await steps.bot(ctx)
+
+
+async def test_from_bot_replaces_only_the_token_file(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    members = [{"person_id": "owner", "telegram_id": 5, "name": "A", "role": "owner"}]
+    ctx.progress.set_answer("members", members)
+    token_file = tmp_path / "data" / "keys" / "family-bot.token"
+    token_file.parent.mkdir(mode=0o700)
+    token_file.write_text("1:OLD")
+    token_file.chmod(0o600)
+    await steps.bot(ctx)
+    assert token_file.read_text() == TEST_TOKEN
+    assert ctx.progress.answers["members"] == members
+
+
+async def _say_after(telegram: FakeTelegram, delay: float, *messages: tuple[int, str]) -> None:
+    await asyncio.sleep(delay)
+    for sender, text in messages:
+        telegram.add_text(sender, text)
+
+
+async def test_pairing_takes_only_the_right_code_from_a_private_chat(fake_tg) -> None:
+    async with aiohttp.ClientSession() as session:
+        api = BotApi(session, fake_tg.url, TEST_TOKEN)
+        noise = asyncio.create_task(_say_after(fake_tg, 0.05, (7, "/start 9999"), (8, "hello"), (9, "1234")))
+        fake_tg.add_text(6, "/start 1234", chat_id=-100, chat_type="group")
+        found = await pairing.pair(api, code="1234", taken=set(), reply="connected", seconds=5.0, poll_timeout=0)
+        await noise
+    assert found == (9, "Test")
+    sent = fake_tg.sent[-1]["params"]
+    assert (sent["chat_id"], sent["text"]) == (9, "connected")
+
+
+async def test_pairing_skips_someone_already_paired(fake_tg) -> None:
+    async with aiohttp.ClientSession() as session:
+        api = BotApi(session, fake_tg.url, TEST_TOKEN)
+        fake_tg.add_text(5, "/start 2222")
+        fake_tg.add_text(6, "/start 2222")
+        found = await pairing.pair(api, code="2222", taken={5}, reply="ok", seconds=5.0, poll_timeout=0)
+    assert found == (6, "Test")
+
+
+async def test_pairing_expires(fake_tg) -> None:
+    times = iter([0.0, 0.0, 901.0, 902.0])
+    async with aiohttp.ClientSession() as session:
+        api = BotApi(session, fake_tg.url, TEST_TOKEN)
+        found = await pairing.pair(
+            api, code="1234", taken=set(), reply="ok", seconds=900.0, poll_timeout=0, clock=lambda: next(times)
+        )
+    assert found is None
+
+
+def test_pairing_codes_are_four_digits() -> None:
+    codes = {pairing.new_code() for _ in range(50)}
+    assert all(len(code) == 4 and code.isdigit() for code in codes)
+
+
+async def test_members_step_pairs_the_owner_first_then_others(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, asker = ctx_for({"member_name": "Pat", "add_member": False}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    token_file = tmp_path / "data" / "keys" / "family-bot.token"
+    token_file.parent.mkdir(mode=0o700)
+    token_file.write_text(TEST_TOKEN)
+    token_file.chmod(0o600)
+    ctx.progress.set_answer("token_file", str(token_file))
+    ctx.progress.set_answer("bot_username", "test_bot")
+    fake_tg.add_text(42, "/start 1111")
+    await steps.members(ctx)
+    assert ctx.progress.answers["members"] == [
+        {"person_id": "owner", "telegram_id": 42, "name": "Pat", "role": "owner"}
+    ]
+    assert any("t.me/test_bot?start=1111" in line for line in asker.said)
+
+
+async def test_members_step_keeps_whoever_was_paired_before_a_stop(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for({"add_member": False}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    ctx.progress.set_answer("token_file", str(tmp_path / "t"))
+    (tmp_path / "t").write_text(TEST_TOKEN)
+    owner = {"person_id": "owner", "telegram_id": 42, "name": "Pat", "role": "owner"}
+    ctx.progress.set_answer("members", [owner])
+    await steps.members(ctx)  # nothing to pair: the owner is there, nobody else wanted
+    assert ctx.progress.answers["members"] == [owner]
+
+
+def test_composed_config_loads_with_the_owner_first(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    data = tmp_path / "data"
+    data.mkdir(mode=0o700)
+    answers = {
+        "instance": "trial",
+        "locale": "ru",
+        "timezone": "Europe/Belgrade",
+        "data_dir": str(data),
+        "documents_dir": str(tmp_path / 'Klepa "Trial"'),
+        "token_file": str(data / "keys" / "family-bot.token"),
+        "service_token_file": str(data / "keys" / "service-bot.token"),
+        "members": [
+            {"person_id": "member2", "telegram_id": 2, "name": "B", "role": "member"},
+            {"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"},
+        ],
+        "ports": {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091},
+    }
+    path = compose.write(tmp_path / "config.toml", answers)
+    cfg = load_config(path)
+    assert cfg.instance == "trial"
+    assert [m.role for m in cfg.members] == ["owner", "member"]
+    assert cfg.documents_dir == tmp_path / 'Klepa "Trial"'
+    assert cfg.bot_api_port == 8091
+    raw = tomllib.loads(path.read_text())
+    assert "host" not in raw  # the model step adds it
+
+
+def test_composed_config_carries_the_host_when_given(tmp_path, short_dir, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    data = short_dir / "data"  # the adapter's socket lives in it: a Unix socket path holds 104 bytes
+    data.mkdir(mode=0o700)
+    answers = {
+        "instance": "trial",
+        "locale": "en",
+        "timezone": "UTC",
+        "data_dir": str(data),
+        "documents_dir": str(tmp_path / "docs"),
+        "token_file": str(data / "keys" / "family-bot.token"),
+        "members": [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}],
+        "ports": {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091},
+        "model": "openai/gpt-5.6-terra",
+    }
+    cfg = load_config(compose.write(tmp_path / "config.toml", answers))
+    assert cfg.host is not None
+    assert cfg.host.provider == "openai"
+    assert cfg.host.api_port == 19211
+
+
+async def test_service_bot_step_binds_the_owners_chat(fake_tg, service_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for({"bind_service_bot": True}, {"service_token": SERVICE_TOKEN}, api_root=fake_tg.url)
+    ctx.service_api_root = service_tg.url
+    _folders(ctx, tmp_path)
+    token_file = tmp_path / "data" / "keys" / "family-bot.token"
+    token_file.parent.mkdir(mode=0o700)
+    token_file.write_text(TEST_TOKEN)
+    token_file.chmod(0o600)
+    ctx.progress.set_answer("token_file", str(token_file))
+    ctx.progress.set_answer("members", [{"person_id": "owner", "telegram_id": 42, "name": "Pat", "role": "owner"}])
+    ctx.progress.set_answer(
+        "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091}
+    )
+    service_tg.add_text(42, "/start BINDCODE")
+    await steps.service_bot(ctx)
+    service_file = Path(ctx.progress.answers["service_token_file"])
+    assert service_file.read_text() == SERVICE_TOKEN
+    cfg = load_config(Path(ctx.progress.answers["config"]))
+    assert cfg.service_token_file == service_file
+
+
+async def test_service_bot_must_not_be_the_family_bot(fake_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for(secrets={"service_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    ctx.progress.set_answer("token_file", str(tmp_path / "t"))
+    (tmp_path / "t").write_text(TEST_TOKEN)
+    with pytest.raises(steps.StepFailed):
+        await steps.service_bot(ctx)
+
+
+def test_every_language_has_every_setup_text() -> None:
+    english = texts.Texts("en")
+    for code in ("ru", "uk", "sr"):
+        other = texts.Texts(code)
+        assert set(other.raw) == set(english.raw), code
+        for key, line in english.raw.items():
+            assert texts.fields(other.raw[key]) == texts.fields(line), (code, key)
+
+
+def test_hash_helper_matches_discovery() -> None:
+    assert steps.token_hash(f" {TEST_TOKEN}\n") == hashlib.sha256(TEST_TOKEN.encode()).hexdigest()

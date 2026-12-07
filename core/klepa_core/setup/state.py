@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,15 +28,14 @@ class Progress:
         self._save()
 
     def set_answer(self, key: str, value: Any) -> None:
-        if _SECRET.search(key):
+        if _SECRET.search(key) and not key.endswith("_file"):  # a path to a 0600 file is not the secret
             raise ValueError(f"{key} looks like a secret: secrets are never kept in the setup's progress")
         self.answers[key] = value
         self._save()
 
-    def redo_from(self, step: str, *, order: Sequence[str]) -> None:
-        """Forget `step` and every step after it, so the run does them again."""
-        later = set(order[order.index(step) :])
-        self._done = [done for done in self._done if done not in later]
+    def redo(self, step: str) -> None:
+        """Forget one step, so the run does it again (`setup --from`); the steps after it keep what they did."""
+        self._done = [done for done in self._done if done != step]
         self._save()
 
     def _save(self) -> None:
