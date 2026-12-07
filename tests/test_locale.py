@@ -405,3 +405,13 @@ def test_serbian_counts_take_the_paucal_after_od():
     assert sr.progress("reading", done=1, total=3).endswith("od 3 strane…")
     assert sr.progress("reading", done=1, total=3, photos=True).endswith("od 3 fotografije…")
     assert sr.progress("reading", done=1, total=7).endswith("od 7 strana…")
+
+
+@pytest.mark.parametrize("code", ["en", "ru", "uk", "sr"])
+def test_the_model_auth_alert_fits_both_providers(code):
+    from klepa_core.locale import load_locale
+
+    text = load_locale(code).service_text("alert_host_model_auth")
+    assert "setup-token" in text
+    assert "ChatGPT" in text
+    assert "host login --config" in text

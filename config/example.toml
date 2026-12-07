@@ -49,6 +49,8 @@ token_file = "/Users/you/KlepaData/keys/service-bot.token"   # 0600, typed via s
 # gateway = "launchd"                      # Core runs its own OpenClaw gateway; install it with: host install
 # gateway_port = 19300                     # well away from another OpenClaw's ports (18789 and up by default)
 # model = "anthropic/claude-sonnet-5"      # the one model the gateway may use
+# For a ChatGPT account instead: model = "openai/gpt-5.6-terra" and
+# egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]; then host login signs in by a device code
 
 # Attachments read in a sandbox (optional, macOS). Without this section nothing is read: search knows a record by its
 # name and caption. The programs come from Homebrew and macOS; Pillow from the engine's `processing` extra.
