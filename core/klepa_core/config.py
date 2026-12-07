@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .instance import program_root
 from .instance import validate as valid_instance
-from .locale import Locale, LocaleError, available_locales, load_locale
+from .locale import Locale, LocaleError, available_locales, load_locale, private_keywords_of_all
 
 _PERSON_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
 _FORBIDDEN_DATA_ROOTS = ("Library/CloudStorage", "Library/Mobile Documents")
@@ -454,7 +454,7 @@ def load_config(path: Path) -> Config:
         full_path_at=full_path_at,
         daily_line_at=daily_line_at,
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
-        private_keywords=tuple(str(k) for k in intake.get("private_keywords", locale.private_keywords)),
+        private_keywords=tuple(str(k) for k in intake.get("private_keywords", private_keywords_of_all(locale))),
         host=_host(raw.get("host"), data_dir, name),
         processing=_processing(raw.get("processing"), code, name),
         instance=name,

@@ -87,7 +87,7 @@ While the bot is on the own server:
 | `batch_window_seconds` | `2.0` | Attachments of one chat that arrive less than this apart get one receipt. |
 | `album_quiet_seconds` | `60` | Album items are copied only after no new item of that album has arrived for this long, so a late private caption still keeps the whole album out of the shared folder. |
 | `poll_timeout_seconds` | `30` | Long-polling timeout for `getUpdates`. |
-| `private_keywords` | from the locale | Caption words that make a file, or a whole album, personal. They match whole words, ignoring case and spacing. |
+| `private_keywords` | every locale's | Caption words that make a file, or a whole album, personal. They match whole words, ignoring case and spacing. By default the words of every language Core knows, the install's own first, so "just for me" works in a Russian Klepa and «только мне» in an English one; a list here replaces them. |
 
 ## `[schedule]`
 
