@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from .reference import MODEL_PROFILE, HostLayout
+from .reference import HostLayout, model_profile
 
 NODE_VERSION = "24.22.3"
 NODE_ARCHIVE = f"node-v{NODE_VERSION}-darwin-arm64.tar.xz"
@@ -54,6 +54,14 @@ class HostRuntimeError(Exception):
 
 Fetch = Callable[[str, Path, int], None]
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
+
+
+def _run_attached(
+    argv: Sequence[str], *, env: dict[str, str] | None = None, timeout: float = 900.0, input: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """A command the person at the terminal takes part in (the ChatGPT sign-in): its output goes to the terminal, never
+    into Core's hands or logs."""
+    return subprocess.run(list(argv), env=env, timeout=timeout, check=False, text=True)
 
 
 def _run(
@@ -317,17 +325,19 @@ def openclaw_json(
     return answer
 
 
-def model_token_stored(runtime: Runtime, layout: HostLayout, *, run: Runner = _run) -> bool | None:
+def model_token_stored(
+    runtime: Runtime, layout: HostLayout, provider: str = "anthropic", *, run: Runner = _run
+) -> bool | None:
     """Whether the gateway's auth store holds the model's profile; None when OpenClaw cannot tell now: since 2026.10
     nothing reads its state while a gateway owns it, and another offline command may hold it for a moment. Only an
     answer without the profile says it is missing. Whether the token still works only a call shows."""
     try:
-        answer = openclaw_json(runtime, layout, "models", "auth", "list", "--provider", "anthropic", run=run)
+        answer = openclaw_json(runtime, layout, "models", "auth", "list", "--provider", provider, run=run)
     except HostRuntimeError:
         return None
     profiles = answer.get("profiles")
     return isinstance(profiles, list) and any(
-        isinstance(profile, dict) and profile.get("id") == MODEL_PROFILE for profile in profiles
+        isinstance(profile, dict) and profile.get("id") == model_profile(provider) for profile in profiles
     )
 
 

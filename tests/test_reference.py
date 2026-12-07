@@ -30,7 +30,7 @@ def test_the_table_carries_the_installation_values():
     assert table["channels.telegram.tokenFile"] == "/data/keys/host-bot.token"
     assert table["channels.telegram.allowFrom"] == ["111111", "222222", str(2**51 + 5)]
     assert table["agents.defaults.model.primary"] == "anthropic/claude-sonnet-5"
-    assert table["agents.defaults.models.anthropic/claude-sonnet-5.agentRuntime.id"] == "openclaw"
+    assert table["agents.defaults.models"] == {"anthropic/claude-sonnet-5": {"agentRuntime": {"id": "openclaw"}}}
     assert table["agents.defaults.modelPolicy.allow"] == ["anthropic/claude-sonnet-5"]
     assert table["agents.defaults.workspace"] == "/data/host/workspace"
     assert table["plugins.load.paths"] == ["/runtime/adapter"]
@@ -272,3 +272,47 @@ def test_the_gateway_allows_and_hides_every_one_of_cores_tools():
     found = ref.table(SETTINGS, LAYOUT)
     assert found["tools.alsoAllow"] == names
     assert found["gateway.tools.deny"] == names
+
+
+OPENAI = dataclasses.replace(SETTINGS, model="openai/gpt-5.6-terra")
+
+
+def test_openai_table_allows_the_openai_plugin():
+    table = ref.table(OPENAI, LAYOUT)
+    assert "openai" in table["plugins.allow"]
+    assert "anthropic" not in table["plugins.allow"]
+    assert "anthropic" in ref.table(SETTINGS, LAYOUT)["plugins.allow"]
+
+
+def test_a_dotted_model_id_stays_one_key():
+    table = ref.table(OPENAI, LAYOUT)
+    ref.check_table(table)
+    rendered = ref.render(table)
+    assert rendered["agents"]["defaults"]["models"] == {"openai/gpt-5.6-terra": {"agentRuntime": {"id": "openclaw"}}}
+    assert rendered["agents"]["defaults"]["model"]["primary"] == "openai/gpt-5.6-terra"
+
+
+def test_anthropic_render_is_unchanged():
+    """An install that keeps Claude gets the same openclaw.json as before the ChatGPT route existed."""
+    import json
+
+    expected = json.loads((Path(__file__).parent / "reference_anthropic.json").read_text())
+    rendered = json.loads(json.dumps(ref.render(ref.table(SETTINGS, LAYOUT))))
+    # The one change: the heartbeat checks the model entry as one value now, so the adapter's policy names it so.
+    policy = expected["plugins"]["entries"]["klepa-adapter"]["config"]["policy"]
+    policy.remove("agents.defaults.models.anthropic/claude-sonnet-5.agentRuntime.id")
+    policy.append("agents.defaults.models")
+    got = rendered["plugins"]["entries"]["klepa-adapter"]["config"]["policy"]
+    assert sorted(got) == sorted(policy)
+    rendered["plugins"]["entries"]["klepa-adapter"]["config"]["policy"] = policy
+    assert rendered == expected
+
+
+def test_model_profile_per_provider():
+    assert ref.model_profile("anthropic") == "anthropic:klepa"
+    assert ref.model_profile("openai") == "openai:klepa"
+
+
+def test_provider_of_a_table():
+    assert ref.provider_of(ref.table(OPENAI, LAYOUT)) == "openai"
+    assert ref.provider_of(ref.table(SETTINGS, LAYOUT)) == "anthropic"

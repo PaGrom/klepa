@@ -75,7 +75,7 @@ class FakeOpenClaw:
                 self.claimed = "klepa-core"
             answer = {"status": "external", "ownership": {"managerId": self.claimed} if self.claimed else None}
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
-        if self.owned and ("list" in tail or "paste-token" in tail):
+        if self.owned and ("list" in tail or "paste-token" in tail or "login" in tail):
             refusal = {
                 "error": "operation requires exclusive offline state ownership. Inspect openclaw gateway status."
             }
@@ -86,6 +86,13 @@ class FakeOpenClaw:
         if "list" in tail:
             answer = {"profiles": [{"id": name, "type": "token"} for name in self.profiles]}
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+        if "login" in tail:  # the device-code sign-in: OpenClaw prints a link and a code, then stores the profile
+            if self.paste is not None:
+                return subprocess.CompletedProcess(argv, 1, None, None)
+            self.profiles.append(tail[tail.index("--profile-id") + 1])
+            if (env or {}).get("OPENCLAW_CONFIG_READONLY") == "1":  # it saves, then fails to write the config
+                return subprocess.CompletedProcess(argv, 1, None, None)
+            return subprocess.CompletedProcess(argv, 0, None, None)
         if "paste-token" in tail:
             if self.paste is not None:
                 return subprocess.CompletedProcess(argv, 1, "", self.paste)
@@ -486,3 +493,164 @@ def test_layout_of_a_named_instance_carries_its_gateway_label(cfg):
 
     assert reference.layout_of(cfg).label == "klepa.gateway"
     assert reference.layout_of(dataclasses.replace(cfg, instance="family")).label == "klepa.family.gateway"
+
+
+@pytest.fixture
+def openai_cfg(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "openai/gpt-5.6-terra"\negress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
+    )
+    return make_config(text=BASE_CONFIG + section)
+
+
+def test_device_login_runs_openclaw_with_the_profile(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+    assert host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None) == "later"
+    argv, env, given = next(call for call in fake.calls if "login" in call[0])
+    assert argv[-7:] == ["auth", "login", "--provider", "openai", "--device-code", "--profile-id", "openai:klepa"]
+    assert env == rt.gateway_env(rt.Runtime(openai_cfg.host.runtime_dir), reference.layout_of(openai_cfg))
+    assert given is None  # nothing is typed in for the person: they see OpenClaw's link and code themselves
+
+
+def test_device_login_stops_cores_gateway_when_it_owns_the_state(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+    fake.owned = True
+    assert host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None) == "restarted"
+    bootouts = [call[0] for call in fake.calls if call[0][:2] == ["launchctl", "bootout"]]
+    assert bootouts == [["launchctl", "bootout", f"gui/{os.getuid()}/klepa.gateway"]]
+
+
+def test_device_login_failure_is_reported(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=(), paste="refused")
+    with pytest.raises(rt.HostRuntimeError, match="did not sign in"):
+        host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None)
+
+
+def test_paste_login_refuses_a_chatgpt_config(openai_cfg):
+    with pytest.raises(rt.HostRuntimeError, match="device code"):
+        host.login(openai_cfg, TOKEN)
+
+
+def test_device_login_refuses_a_claude_config(cfg):
+    with pytest.raises(rt.HostRuntimeError, match="setup-token"):
+        host.login_device(cfg, say=lambda line: None)
+
+
+def test_the_cli_signs_in_by_device_code_for_chatgpt(openai_cfg, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli, "_read_token", lambda: pytest.fail("no token is pasted for ChatGPT"))
+    monkeypatch.setattr(cli.host, "login_device", lambda config, say: "now")
+    assert cli.main(["host", "login", "--config", str(tmp_path / "config.toml")]) == 0
+    assert "openai:klepa" in capsys.readouterr().out
+
+
+def test_status_names_the_chatgpt_profile(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=("openai:klepa",))
+    lines = host.status(openai_cfg, run=fake, launchctl=fake)
+    assert "model token (openai:klepa): stored" in lines
+
+
+def test_device_login_that_expires_says_so(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+
+    def expired(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    with pytest.raises(rt.HostRuntimeError, match="expired"):
+        host.login_device(openai_cfg, run=fake, attached=expired, say=lambda line: None)
+
+
+def test_install_for_chatgpt_does_not_ask_for_anthropic(openai_cfg):
+    runtime = rt.Runtime(openai_cfg.host.runtime_dir)
+    installed_node(runtime)
+    said: list[str] = []
+    host.install(openai_cfg, say=said.append, run=FakeOpenClaw(runtime), exclude=lambda path: None)
+    assert not [line for line in said if "anthropic" in line]
+
+
+def test_the_cli_install_hint_fits_chatgpt(openai_cfg, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli.host, "install", lambda config: rt.Runtime(tmp_path / "rt"))
+    assert cli.main(["host", "install", "--config", str(tmp_path / "config.toml")]) == 0
+    out = capsys.readouterr().out
+    assert "setup-token" not in out
+    assert "device code" in out
+
+
+def _free_port() -> int:
+    import socket
+
+    with closing(socket.socket()) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _accepts(port: int) -> bool:
+    import socket
+
+    with closing(socket.socket()) as client:
+        client.settimeout(2.0)
+        return client.connect_ex(("127.0.0.1", port)) == 0
+
+
+@pytest.fixture
+def proxied_cfg(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        f'model = "openai/gpt-5.6-terra"\nproxy_port = {_free_port()}\n'
+        'egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
+    )
+    return make_config(text=BASE_CONFIG + section)
+
+
+def test_login_egress_serves_the_port_while_core_is_stopped(proxied_cfg):
+    port = proxied_cfg.host.proxy_port
+    assert not _accepts(port)
+    with host.login_egress(proxied_cfg):
+        assert _accepts(port)
+    assert not _accepts(port)
+
+
+def test_login_egress_keeps_the_allow_list(proxied_cfg):
+    import socket
+
+    with (
+        host.login_egress(proxied_cfg),
+        closing(socket.create_connection(("127.0.0.1", proxied_cfg.host.proxy_port))) as client,
+    ):
+        client.sendall(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        assert client.recv(64).startswith(b"HTTP/1.1 403")
+
+
+def test_login_egress_leaves_cores_own_proxy_alone(proxied_cfg):
+    import socket
+
+    with closing(socket.socket()) as core:
+        core.bind(("127.0.0.1", proxied_cfg.host.proxy_port))
+        core.listen()
+        with host.login_egress(proxied_cfg):
+            pass  # Core's proxy serves the login: nothing else binds the port
+
+
+def test_device_login_signs_in_through_the_egress(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=())
+    serving: list[bool] = []
+
+    class Egress:
+        def __init__(self, cfg):
+            assert cfg is openai_cfg
+
+        def __enter__(self):
+            serving.append(True)
+
+        def __exit__(self, *exc):
+            serving.append(False)
+
+    seen = []
+
+    def attached(argv, **kwargs):
+        seen.append(list(serving))
+        return fake(argv, **kwargs)
+
+    host.login_device(openai_cfg, run=fake, attached=attached, say=lambda line: None, egress=Egress)
+    assert seen == [[True]]
+    assert serving == [True, False]

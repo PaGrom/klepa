@@ -118,12 +118,12 @@ Optional. With it, members' text goes to an agent host behind the gatekeeper ([a
 | `socket` | `<data_dir>/run/adapter.sock` | The adapter plugin's Unix socket, in a directory of its own (0700). The path must fit in 103 bytes. |
 | `gateway` | `"launchd"` | `"launchd"`: Core runs its own OpenClaw gateway under launchd (install it with `host install`). `"external"`: somebody else runs the gateway, and only the heartbeat and the live probe gate it; its `channels.telegram.allowFrom` must hold exactly the ids `host allowed` prints, the members' stand-ins and the live probe's, never Telegram ids. |
 | `gateway_port` | `19300` | The gateway's own port on `127.0.0.1`. OpenClaw also takes some ports above it, so keep it well away from another OpenClaw's (18789 by default). |
-| `model` | `"anthropic/claude-sonnet-5"` | The one model the gateway may use, through Anthropic's API. |
+| `model` | `"anthropic/claude-sonnet-5"` | The one model the gateway may use: `anthropic/<id>` through Anthropic's API (logged in with a setup-token), or `openai/<id>`, for example `"openai/gpt-5.6-terra"`, through a ChatGPT account (signed in by a device code). |
 | `runtime_dir` | `~/Library/Application Support/Klepa/openclaw` | Where `host install` puts Node, OpenClaw and the adapter plugin. |
 
 At its first `run` or `host install` with this section Core makes two secrets, each 0600 in `keys/`: `host-bot.token`, the host's fake family bot token, and `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at both files; neither goes into chats, logs or the repository.
 
-The gateway reaches the model only through the egress proxy, so `egress_allow` needs `"api.anthropic.com:443"`; `host install` warns without it. Its own files live in `<data_dir>/host/`, which Core writes and the gateway may not change.
+The gateway reaches the model only through the egress proxy, so `egress_allow` needs `"api.anthropic.com:443"` for Claude; `host install` warns without it. A ChatGPT model needs exactly `"chatgpt.com:443"` (the model) and `"auth.openai.com:443"` (where OpenClaw refreshes the sign-in), and the config is refused without them. Its own files live in `<data_dir>/host/`, which Core writes and the gateway may not change.
 
 ## `[processing]`
 

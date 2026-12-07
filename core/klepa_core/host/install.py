@@ -6,22 +6,29 @@ and never printed: the model's token is read without echo and handed to OpenClaw
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 import re
+import socket
 import sqlite3
 import subprocess
+import threading
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 from .. import macos
 from ..app import AlreadyRunning, acquire_lock
 from ..config import Config, bot_id, read_token
+from ..events import EventLog
 from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
 from . import gateway, reference
 from . import runtime as rt
+from .egress import EgressProxy
 from .supervisor import GatewayUnknown
 
 LOGIN_SECONDS = 60.0  # how long host login waits for OpenClaw's state to be free, in all
@@ -29,6 +36,7 @@ PROFILE_ID = reference.MODEL_PROFILE
 SETUP_TOKEN_PREFIX = "sk-ant-oat01-"  # OpenClaw takes only Anthropic's setup-token here, from `claude setup-token`
 SETUP_TOKEN_MIN_LENGTH = 80
 MODEL_API = ("api.anthropic.com", 443)
+SIGN_IN_SECONDS = 1200.0  # longer than a device code lives (about 15 minutes): OpenClaw ends its own wait first
 
 
 def _parts(cfg: Config) -> tuple[rt.Runtime, reference.HostLayout]:
@@ -64,7 +72,7 @@ def install(
         rt.mark_state_ready(layout)
     elif rt.state_version(layout) != rt.OPENCLAW_VERSION:
         _migrate(cfg, runtime, layout, run=run, say=say)
-    if MODEL_API not in cfg.host.egress_allow:
+    if cfg.host.provider == "anthropic" and MODEL_API not in cfg.host.egress_allow:
         say('warning: host.egress_allow lacks "api.anthropic.com:443"; the gateway cannot reach the model')
     return runtime
 
@@ -127,6 +135,9 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     That refusal is expected, and the profile list proves the token is stored. Since 2026.10 OpenClaw stores a token
     only while no gateway owns its state: login stops Core's gateway, holding the login lock (gateway.login_lock), so
     that Core starts nothing meanwhile, and leaves a mark that lets Core start it again without an alert."""
+    assert cfg.host is not None
+    if cfg.host.provider == "openai":
+        raise rt.HostRuntimeError("a ChatGPT model signs in by a device code: run host login without a token")
     runtime, layout = _parts(cfg)
     token = setup_token(token)
     if not layout.config_path.exists():
@@ -167,6 +178,141 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     return "now"
 
 
+log = logging.getLogger(__name__)
+
+
+class _LoggedOnly(EventLog):
+    """The login's own proxy has no Core database: a refusal goes to the log only."""
+
+    def __init__(self) -> None:
+        pass
+
+    def log(self, kind: str, data: dict[str, Any] | None = None) -> None:
+        log.info("login egress: %s %s", kind, data or {})
+
+
+def _listening(port: int) -> bool:
+    with closing(socket.socket()) as probe:
+        probe.settimeout(1.0)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+@contextmanager
+def login_egress(cfg: Config) -> Iterator[None]:
+    """OpenClaw sends all its traffic to Core's egress proxy, the sign-in included. When Core is stopped (a first
+    install signs in before Core ever starts) nothing listens there, so the login runs its own proxy, with the same
+    allow list, on the same port, for as long as the sign-in lasts. A running Core's proxy is left to serve it."""
+    assert cfg.host is not None
+    if _listening(cfg.host.proxy_port):
+        yield
+        return
+    proxy = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, (), _LoggedOnly())
+    loop = asyncio.new_event_loop()
+    stop = asyncio.Event()
+    ready = threading.Event()
+    failed: list[BaseException] = []
+
+    async def serve() -> None:
+        try:
+            await proxy.start()
+        except BaseException as exc:
+            failed.append(exc)
+            ready.set()
+            return
+        ready.set()
+        try:
+            await stop.wait()
+        finally:
+            await proxy.stop()
+            rest = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
+            for task in rest:
+                task.cancel()
+            await asyncio.gather(*rest, return_exceptions=True)
+
+    thread = threading.Thread(target=loop.run_until_complete, args=(serve(),), name="login-egress", daemon=True)
+    thread.start()
+    ready.wait()
+    if failed:
+        thread.join()
+        loop.close()
+        if _listening(cfg.host.proxy_port):  # Core started meanwhile: its proxy serves the sign-in
+            yield
+            return
+        raise rt.HostRuntimeError(f"the sign-in's network proxy did not start: {failed[0]}") from failed[0]
+    try:
+        yield
+    finally:
+        loop.call_soon_threadsafe(stop.set)
+        thread.join()
+        loop.close()
+
+
+def login_device(
+    cfg: Config,
+    *,
+    run: rt.Runner = rt._run,
+    attached: rt.Runner = rt._run_attached,
+    say: Callable[[str], None] = print,
+    egress: Callable[[Config], AbstractContextManager[None]] = login_egress,
+) -> str:
+    """Sign the gateway in to a ChatGPT account (installer design, section 2): OpenClaw's own Codex login by a device
+    code, into the gateway's auth store as openai:klepa. OpenClaw prints a link and a code to the person's terminal;
+    Core sees neither, nor the tokens, which OpenClaw keeps and refreshes itself. Returns as `login` does.
+
+    Like `login`, it needs OpenClaw's state free: when Core's gateway owns it, the gateway is stopped under the login
+    lock, and Core starts it again."""
+    assert cfg.host is not None
+    if cfg.host.provider != "openai":
+        raise rt.HostRuntimeError("a Claude model logs in with a setup-token: run host login and paste it")
+    runtime, layout = _parts(cfg)
+    if not layout.config_path.exists():
+        raise rt.HostRuntimeError("the gateway is not installed: run klepa-core host install first")
+    profile = reference.model_profile("openai")
+    env = rt.gateway_env(runtime, layout)
+    listing = rt.openclaw_argv(runtime, "models", "auth", "list", "--provider", "openai", "--json")
+    argv = rt.openclaw_argv(
+        runtime, "models", "auth", "login", "--provider", "openai", "--device-code", "--profile-id", profile
+    )
+    with gateway.login_lock(layout) as mark:
+        free = run(listing, env=env, timeout=60)
+        if free.returncode != 0 and rt.OFFLINE_OWNERSHIP in free.stdout + free.stderr:
+            stop = run(["launchctl", "bootout", _agent(layout)], timeout=60)
+            if stop.returncode != 0:
+                raise rt.HostRuntimeError(
+                    "another OpenClaw owns the gateway's state, not Core's gateway: stop it, then sign in again"
+                )
+            mark.stopped()
+            _until_free(lambda: run(listing, env=env, timeout=60))
+        elif free.returncode != 0 and _busy(free):
+            _until_free(lambda: run(listing, env=env, timeout=60))
+        say("OpenClaw shows a link and a code: open the link in any browser, sign in to ChatGPT, enter the code.")
+        try:
+            with egress(cfg):
+                result = attached(argv, env=env, timeout=SIGN_IN_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise rt.HostRuntimeError("the code expired before the sign-in ended; run host login again") from None
+        # OpenClaw saves the sign-in, then tries to write its config, which Core keeps read-only: that refusal is
+        # expected, as for a setup-token, and only the profile list tells whether the sign-in was kept.
+        stored = has_model_access(cfg, run=run)
+        for _ in range(int(LOGIN_SECONDS)):
+            if stored is not None:
+                break
+            time.sleep(1.0)
+            stored = has_model_access(cfg, run=run)
+        if not stored:
+            raise rt.HostRuntimeError(
+                f"OpenClaw did not sign in (exit {result.returncode}): {profile} is not stored; run host login again"
+            )
+        if mark.stopped_gateway:
+            return "restarted"
+    params = json.dumps({"refresh": True, "agentId": "main"})
+    try:
+        rt.openclaw_json(runtime, layout, "gateway", "call", "models.authStatus", "--params", params, run=run)
+    except rt.HostRuntimeError:
+        return "later"
+    return "now"
+
+
 def _busy(result: subprocess.CompletedProcess[str]) -> bool:
     """OpenClaw refused because the state is not free yet: a gateway releasing it, or another offline command."""
     text = result.stdout + result.stderr
@@ -185,7 +331,8 @@ def _until_free(attempt: Callable[[], subprocess.CompletedProcess[str]]) -> subp
 
 def has_model_access(cfg: Config, *, run: rt.Runner = rt._run) -> bool | None:
     runtime, layout = _parts(cfg)
-    return rt.model_token_stored(runtime, layout, run=run)
+    assert cfg.host is not None
+    return rt.model_token_stored(runtime, layout, cfg.host.provider, run=run)
 
 
 def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner | None = None) -> list[str]:
@@ -199,7 +346,8 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
         access = {True: "stored", None: "not readable while the gateway runs"}.get(
             stored, "missing: run klepa-core host login"
         )
-        lines.append(f"model token ({PROFILE_ID}): {access}")
+        assert cfg.host is not None
+        lines.append(f"model token ({reference.model_profile(cfg.host.provider)}): {access}")
     lines.append(f"Core: {_core_view(cfg)}")
     return lines
 
