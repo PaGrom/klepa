@@ -901,7 +901,10 @@ flowchart TD
   `chatgpt.com:443`. Core never sees the tokens. The same lock and mark as for a setup-token apply. A refresh that
   fails surfaces as the `auth` turn error and the `host_model_auth` alert, whose text names both ways back. Each
   sign-in starts a new refresh token; OpenAI may retire an older one of the same account, so two programs signed in
-  to one account can sign each other out.
+  to one account can sign each other out. OpenClaw sends the sign-in through the egress proxy too. When Core is
+  stopped, as on a first install, which signs in before Core ever starts, nothing listens on `host.proxy_port`, so
+  `host login` runs its own proxy there, with the same allow list, for as long as the sign-in lasts. A running
+  Core's proxy serves the sign-in itself.
 
 ```mermaid
 sequenceDiagram
@@ -912,11 +915,15 @@ sequenceDiagram
     participant G as Gateway
     participant X as Egress proxy
     C->>O: stop Core's gateway if it owns the state (login lock, mark)
+    C->>X: Core stopped: serve host.proxy_port for the sign-in
     C->>O: models auth login --provider openai --device-code
+    O->>X: device code request (auth.openai.com:443)
+    X->>A: tunnel
     O-->>P: link and code (terminal)
     P->>A: sign in, enter the code (any browser)
-    O->>A: poll, receive tokens
+    O->>A: poll through X, receive tokens
     O->>O: store as openai:klepa
+    C->>X: close the sign-in's proxy
     C-->>P: signed in
     Note over G,X: later, while Klepa runs
     G->>X: refresh (auth.openai.com:443), model calls (chatgpt.com:443)
