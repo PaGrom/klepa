@@ -96,7 +96,7 @@ def run(args: argparse.Namespace) -> int:
     }
     asker: ui.Asker
     if args.yes:
-        asker = ui.Scripted(flags, {}, read_secret=ui.secret_from_stdin)
+        asker = ui.Scripted(flags, {}, read_secret=ui.secret_from_stdin, echo=True)
     else:
         asker = ui.WithFlags(ui.Terminal(texts.label, pastes={"setup_token": _paste}), flags)
     try:

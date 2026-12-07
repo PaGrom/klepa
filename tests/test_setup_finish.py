@@ -298,3 +298,9 @@ def test_an_instance_with_its_own_unfinished_setup_resumes(tmp_path) -> None:
         ui.Scripted({"instance": "family"}, {}), texts.Texts("en"), agents, tmp_path / "programs"
     )
     assert chosen == "family"
+
+
+def test_a_run_with_yes_prints_what_it_says(capsys) -> None:
+    asker = ui.Scripted({}, {}, echo=True)
+    asker.say("a line")
+    assert capsys.readouterr().out == "a line\n"

@@ -57,6 +57,11 @@ flowchart LR
 
 See [docs/architecture.md](docs/architecture.md) for the full design and the roadmap.
 
+## Installing
+
+`klepa-core setup` asks where to keep things, what to call this Klepa, the bots' tokens and who is in the family, and
+leaves Klepa running: see [docs/setup.md](docs/setup.md). The manual way, step by step, follows.
+
 ## Quick start
 
 You need macOS (Linux works for development), Python 3.13 and [uv](https://docs.astral.sh/uv/).

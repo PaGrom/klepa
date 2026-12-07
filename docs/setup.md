@@ -1,0 +1,64 @@
+# Setting up a Klepa
+
+`klepa-core setup` asks, one question at a time, everything a Klepa needs and leaves it running under launchd. It
+speaks the Mac's language (English, Russian, Ukrainian or Serbian; English for any other) and asks no language
+question: Klepa answers each person in the language they write in.
+
+```bash
+uv sync --extra setup
+uv run python -m klepa_core setup
+```
+
+The one-command install (`install.sh`, which also installs Python, Homebrew's programs and Core itself) comes next;
+until then run setup from a clone.
+
+## What it asks
+
+```mermaid
+flowchart TD
+    I["Name of this Klepa<br/>(default family; a name another Klepa uses is refused)"] --> C
+    C["checks<br/>macOS, other Klepas on this Mac, free ports, time zone"] --> F
+    F["folders<br/>data (~/Klepa/&lt;name&gt;, never iCloud), documents"] --> B
+    B["bot<br/>family bot token (hidden), its @name confirmed,<br/>a token another program uses needs a typed yes"] --> M
+    M["members<br/>owner first, then anyone else:<br/>each sends the bot a 4-digit code within 15 minutes"] --> S
+    S["service-bot<br/>its token, then the owner connects its chat"] --> MO
+    MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later)"] --> R
+    R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
+    BA["botapi<br/>an own Bot API server for big files: prints the commands, default no"] --> P
+    P["paper<br/>the signing key's lines, to write on paper"] --> ST
+    ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
+```
+
+- Secrets (bot tokens, the setup-token) are typed hidden or piped in; they are never a flag, never shown and never
+  written anywhere but their 0600 key files.
+- Pairing: the setup run reads the family bot's messages itself while Core is not running. Only the code, from a
+  private chat, counts; another sender and a wrong code are passed over, and nobody's id is guessed.
+- A bot token that another Klepa on this Mac or the old Klepa uses, or that another program is polling right now,
+  is never taken silently: two programs on one bot take each other's messages.
+
+## Stopping and going on
+
+What is done, and the answers (never a secret), are kept in
+`~/Library/Application Support/Klepa/<name>/setup.json`. A step is marked done only after it finished, so after
+Ctrl-C, a lost connection or a refused token the next run goes on at that step.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Asking
+    Asking --> Done: step finished, marked
+    Asking --> Undone: Ctrl-C / failed (said why)
+    Asking --> Later: "later" (ChatGPT sign-in), start waits for it
+    Undone --> Asking: setup again
+    Later --> Asking: setup --from model
+    Done --> Asking: setup --from step
+```
+
+- `setup --instance <name>` again: goes on where it stopped; a finished setup says so and changes nothing.
+- `setup --instance <name> --from <step>`: that one step again, the others keep what they did. `--from bot` gives
+  the family Klepa a new bot token and keeps the paired members; `--from members` adds someone.
+
+## Without a terminal
+
+`--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
+`--model claude|chatgpt`, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
+answer is an error naming its flag; nothing waits for input that cannot come.

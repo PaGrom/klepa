@@ -32,7 +32,9 @@ class Scripted:
         secrets: Mapping[str, str],
         *,
         read_secret: Callable[[str], str] | None = None,
+        echo: bool = False,
     ) -> None:
+        self.echo = echo  # `--yes`: what the run says goes to the terminal too
         self.answers = dict(answers)
         self.secrets = dict(secrets)
         self.read_secret = read_secret
@@ -62,6 +64,8 @@ class Scripted:
 
     def say(self, line: str) -> None:
         self.said.append(line)
+        if self.echo:
+            print(line, flush=True)
 
 
 def secret_from_stdin(key: str) -> str:

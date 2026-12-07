@@ -661,7 +661,30 @@ flowchart LR
   (an agent written before instances has none and watches `klepa.core`).
 - The gateway's agent lives in the data folder and is named by `HostLayout.label`.
 - `service restart|status|uninstall` act on the unnamed install, or on `--config`'s instance.
-- Ports, bots and folders are each config's own; nothing checks that two configs differ yet (the installer will).
+- Ports, bots and folders are each config's own. The setup run (below) picks ports no other install's config names
+  and refuses a bot token another install or the old Klepa uses.
+
+### The setup run
+
+Code: `klepa_core/setup/`. `klepa-core setup` (docs/setup.md) is a list of steps (`steps.STEPS`), each an async
+function of a `Context` that asks through an `Asker` (`ui.py`: questionary at a terminal, `Scripted` for `--yes` and
+tests, `WithFlags` for answers given on the command line). `state.Progress` keeps what is done and the answers in
+`<program folder>/setup.json` and refuses a key named like a secret. `discover.py` only reads: launchd plists, other
+configs' ports and token files (as hashes), the old Klepa's `openclaw.json`, the Mac's language and time zone.
+`pairing.py` reads the family bot's updates while Core is not running; `compose.py` writes the config. The run's
+words are data in `setup/texts/<code>.toml`.
+
+```mermaid
+flowchart LR
+    CLI["__main__ setup"] --> RUN["setup.run<br/>choose_instance, run_steps"]
+    RUN --> STEPS["steps.STEPS"]
+    STEPS --> UI["ui.Asker"]
+    STEPS --> ST["state.Progress<br/>setup.json"]
+    STEPS --> DI["discover<br/>plists, configs, old Klepa"]
+    STEPS --> PA["pairing<br/>getUpdates, /start code"]
+    STEPS --> CO["compose<br/>config.toml"]
+    STEPS --> EX["init_layout, bind_owner_chat,<br/>host.install / login, macos.install"]
+```
 
 ## Watchdog
 
