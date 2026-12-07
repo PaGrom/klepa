@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 from .aio import sleep_or_stop
 from .config import Member
 from .db import transaction
+from .deadlines import ASKED_REMINDER_KINDS
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
@@ -167,15 +168,21 @@ class Week:
 
     def _deadlines(self, person: str, start: date, end: date) -> list[WeekItem]:
         rows = self.conn.execute(
-            "SELECT f.key, f.field_value, f.statement, e.label, e.original_name FROM fact f "
+            "SELECT f.key, f.field_value, f.statement, f.source_evidence_id, e.label, e.original_name FROM fact f "
             "LEFT JOIN evidence e ON e.id = f.source_evidence_id "
             "WHERE f.space_id IN ('shared', ?) AND f.superseded_by IS NULL AND f.status != 'hidden' "
-            "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_value GLOB ? "
-            "AND f.field_value >= ? AND f.field_value <= ? ORDER BY f.field_value, f.id",
-            (f"personal:{person}", _ISO, start.isoformat(), end.isoformat()),
+            "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
+            "AND f.field_value GLOB ? AND f.field_value >= ? AND f.field_value <= ? ORDER BY f.field_value, f.id",
+            (f"personal:{person}", ASKED_REMINDER_KINDS, _ISO, start.isoformat(), end.isoformat()),
         ).fetchall()
         found = []
+        seen: set[tuple[str, str]] = set()  # one record's day, read twice (two wordings of one line), is said once
         for row in rows:
+            if row["source_evidence_id"] is not None:
+                same = (str(row["source_evidence_id"]), str(row["field_value"]))
+                if same in seen:
+                    continue
+                seen.add(same)
             try:
                 day = date.fromisoformat(str(row["field_value"]))
             except ValueError:  # a date no calendar has (an OCR slip): no deadline (the final review's I1)

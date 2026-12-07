@@ -42,6 +42,11 @@ FACT_ACTION = "fact_change:"  # fact_change:<move|keep>:<reminder>:<key>:<versio
 _ISO = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
 
 
+# A note keeps when someone asked to be reminded ("date:reminder", "date:reminder to book …"): that moment is no
+# deadline of the record, so no offer, no week line and no binding takes it (the owner, 2026-12-07).
+ASKED_REMINDER_KINDS = "date:reminder%"
+
+
 class OfferRefused(Exception):
     """An offer Core does not keep, and why, for the digest's model."""
 
@@ -77,14 +82,15 @@ class Deadlines:
         today = self._today()
         rows = self.conn.execute(
             "SELECT f.key FROM fact f WHERE f.space_id = ? AND f.superseded_by IS NULL AND f.status != 'hidden' "
-            "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_value GLOB ? "
-            "AND f.field_value > ? AND f.field_value <= ? "
+            "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
+            "AND f.field_value GLOB ? AND f.field_value > ? AND f.field_value <= ? "
             "AND NOT EXISTS (SELECT 1 FROM reminder r WHERE r.fact_key = f.key AND r.state = 'active') "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o WHERE o.fact_key = f.key) "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o, json_each(o.also) j WHERE j.value = f.key) "
             "ORDER BY f.field_value, f.id LIMIT ?",
             (
                 space,
+                ASKED_REMINDER_KINDS,
                 _ISO,
                 today.isoformat(),
                 (today + timedelta(days=DIGEST_DAYS)).isoformat(),
@@ -431,9 +437,9 @@ class Deadlines:
         found = self.conn.execute(
             "SELECT key, version FROM fact WHERE superseded_by IS NULL AND status != 'hidden' "
             "AND conflict_with IS NULL "
-            f"AND field_kind LIKE 'date%' AND field_value GLOB ? AND field_value >= ? AND field_value <= ? "
-            f"AND source_evidence_id IN ({marks})",
-            (_ISO, start.isoformat(), (start + timedelta(days=365)).isoformat(), *records),
+            f"AND field_kind LIKE 'date%' AND field_kind NOT LIKE ? AND field_value GLOB ? AND field_value >= ? "
+            f"AND field_value <= ? AND source_evidence_id IN ({marks})",
+            (ASKED_REMINDER_KINDS, _ISO, start.isoformat(), (start + timedelta(days=365)).isoformat(), *records),
         ).fetchall()
         if len({str(item["key"]) for item in found}) != 1:
             return  # none, or more than one deadline it could be: left unbound, nobody asked

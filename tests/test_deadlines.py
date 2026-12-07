@@ -80,6 +80,14 @@ def test_candidates_are_current_dates_in_the_next_half_year(dl):
     assert dl.candidates("shared") == ["soon", "moved", "said"]
 
 
+def test_a_date_a_reminder_was_asked_for_is_no_deadline(dl):
+    # An imported note keeps when someone asked to be reminded: that moment is not a deadline of the record.
+    fact(dl.conn, "asked", "2027-01-25", kind="date:reminder")
+    fact(dl.conn, "asked-to-book", "2027-01-26", kind="date:reminder to book tests")
+    fact(dl.conn, "due", "2027-01-27", kind="date:due")
+    assert dl.candidates("shared") == ["due"]
+
+
 def test_candidates_leave_out_facts_with_a_bound_reminder_or_an_offer(dl):
     conn = dl.conn
     fact(conn, "bound", "2027-02-01")
