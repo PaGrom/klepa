@@ -109,6 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     setup_run.add_argument("--documents-dir", type=Path)
     setup_run.add_argument("--timezone")
     setup_run.add_argument("--model", choices=("claude", "chatgpt"))
+    setup_run.add_argument("--chatgpt-model", choices=("sol", "terra", "astra"))
     setup_run.add_argument("--reading", action=argparse.BooleanOptionalAction, default=None)
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):

@@ -169,7 +169,7 @@ Core runs its own OpenClaw gateway, apart from any other OpenClaw on the Mac. It
    the command says how many characters it stored: compare that with the token. Never paste it into a chat. Run
    `host login` again to replace the token; a running gateway takes the new one at once.
 
-   **Or a ChatGPT account:** set `model = "openai/gpt-5.6-terra"` and
+   **Or a ChatGPT account:** set `model = "openai/gpt-5.6-sol"` and
    `egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]` under `[host]`, then run `host login --config …`
    without a token: it shows a link and a code; sign in to ChatGPT in any browser and enter the code. OpenClaw keeps
    and refreshes the sign-in itself. A new sign-in may sign out another program on the same ChatGPT account.

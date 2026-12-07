@@ -8,7 +8,13 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
-FLAGS = {"data_dir": "--data-dir", "documents_dir": "--documents-dir", "timezone": "--timezone", "model": "--model"}
+FLAGS = {
+    "data_dir": "--data-dir",
+    "documents_dir": "--documents-dir",
+    "timezone": "--timezone",
+    "model": "--model",
+    "chatgpt_model": "--chatgpt-model",
+}
 
 
 class Missing(Exception):

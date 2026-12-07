@@ -350,9 +350,18 @@ def service_bot(ctx: Context) -> None:
     ctx.say("service_bound")
 
 
+# The ChatGPT models a subscription gives, by the person's choice (the owner, 2026-12-07: "the person decides").
+CHATGPT_MODELS = {"sol": "openai/gpt-5.6-sol", "terra": "openai/gpt-5.6-terra", "astra": "openai/gpt-6-astra"}
+
+
 def model(ctx: Context) -> None:
     choice = ctx.ask.choose("model", ("claude", "chatgpt"), "claude")
-    ctx.progress.set_answer("model", DEFAULT_OPENAI_MODEL if choice == "chatgpt" else DEFAULT_MODEL)
+    if choice == "chatgpt":
+        default = next(key for key, value in CHATGPT_MODELS.items() if value == DEFAULT_OPENAI_MODEL)
+        picked = CHATGPT_MODELS[ctx.ask.choose("chatgpt_model", tuple(CHATGPT_MODELS), default)]
+    else:
+        picked = DEFAULT_MODEL
+    ctx.progress.set_answer("model", picked)
     cfg = ctx.config()
     ctx.say("host_installing")
     ctx.host_install(cfg)

@@ -35,7 +35,7 @@ GATEWAY_MODES = ("launchd", "external")
 # The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,
 # section 2). The gateway's settings keep a model id whole, so an OpenAI id may hold dots.
 _MODEL = re.compile(r"^(anthropic/[a-z0-9][a-z0-9-]{0,63}|openai/[a-z0-9][a-z0-9.-]{0,63})$")
-DEFAULT_OPENAI_MODEL = "openai/gpt-5.6-terra"
+DEFAULT_OPENAI_MODEL = "openai/gpt-5.6-sol"  # the owner, 2026-12-07: livelier than Terra, cheaper than Astra
 # What the ChatGPT route reaches: the model's endpoint, and the sign-in service that refreshes the login.
 OPENAI_HOSTS = (("chatgpt.com", 443), ("auth.openai.com", 443))
 HOMEBREW_BIN = Path("/opt/homebrew/bin")

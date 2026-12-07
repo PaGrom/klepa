@@ -76,7 +76,7 @@ async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> No
     with pytest.raises(steps.StepSkipped):
         steps.model(ctx)
     assert any("sign out" in line for line in asker.said)
-    assert ("host_install", "openai/gpt-5.6-terra") in calls
+    assert ("host_install", "openai/gpt-5.6-sol") in calls  # Sol unless the person picks another (2026-12-07)
     assert ("login_device",) not in calls
     assert load_config(Path(ctx.answers["config"])).host.provider == "openai"
 
@@ -86,6 +86,18 @@ async def test_chatgpt_now_signs_in_by_the_device_code(ready) -> None:
     ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})
     steps.model(ctx)
     assert ("login_device",) in calls
+
+
+@pytest.mark.parametrize(
+    ("picked", "model"),
+    [("terra", "openai/gpt-5.6-terra"), ("sol", "openai/gpt-5.6-sol"), ("astra", "openai/gpt-6-astra")],
+)
+async def test_the_person_picks_the_chatgpt_model(ready, picked, model) -> None:
+    make, calls = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_model": picked, "chatgpt_when": "now"})
+    steps.model(ctx)
+    assert ("host_install", model) in calls
+    assert load_config(Path(ctx.answers["config"])).host.model == model
 
 
 async def test_claude_takes_the_hidden_paste(ready) -> None:

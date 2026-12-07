@@ -128,12 +128,27 @@ def test_setup_command_passes_its_answers_without_a_config(monkeypatch: pytest.M
         return 0
 
     monkeypatch.setattr(setup, "run", fake_run)
-    code = cli.main(["setup", "--instance", "trial", "--yes", "--model", "chatgpt", "--no-reading", "--from", "bot"])
+    code = cli.main(
+        [
+            "setup",
+            "--instance",
+            "trial",
+            "--yes",
+            "--model",
+            "chatgpt",
+            "--chatgpt-model",
+            "astra",
+            "--no-reading",
+            "--from",
+            "bot",
+        ]
+    )
     assert code == 0
     args = seen["args"]
     assert args.instance == "trial"
     assert args.yes is True
     assert args.model == "chatgpt"
+    assert args.chatgpt_model == "astra"
     assert args.reading is False
     assert args.from_step == "bot"
 
