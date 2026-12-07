@@ -38,7 +38,6 @@ from . import runtime as rt
 from .reference import PLUGIN_ID, HostLayout, render
 from .supervisor import GatewayUnknown
 
-LABEL = "klepa.gateway"
 LOGIN_SECONDS = 120.0  # how long host login's mark explains a stopped gateway
 BOOTSTRAP_ATTEMPTS = 5
 READY_SECONDS = 60.0  # after a long outage of Core the gateway may wait 30 s before it polls again
@@ -97,7 +96,7 @@ def parse_print(result: subprocess.CompletedProcess[str]) -> AgentState:
 
 def plist_for(runtime: rt.Runtime, layout: HostLayout) -> dict[str, object]:
     return {
-        "Label": LABEL,
+        "Label": layout.label,
         "ProgramArguments": rt.openclaw_argv(runtime, "gateway", "run"),
         "EnvironmentVariables": rt.gateway_env(runtime, layout),
         "WorkingDirectory": str(layout.host_dir),
@@ -261,7 +260,7 @@ class LaunchdGateway:
 
     @property
     def plist_path(self) -> Path:
-        return self.layout.host_dir / f"{LABEL}.plist"
+        return self.layout.host_dir / f"{self.layout.label}.plist"
 
     @property
     def applied_path(self) -> Path:
@@ -285,7 +284,7 @@ class LaunchdGateway:
             return subprocess.CompletedProcess(argv, -1, "", f"launchctl did not answer: {type(exc).__name__}")
 
     async def state(self) -> AgentState:
-        return parse_print(await self._launchctl("print", f"{self.target}/{LABEL}"))
+        return parse_print(await self._launchctl("print", f"{self.target}/{self.layout.label}"))
 
     async def process(self) -> GatewayProcess | None:
         """The running process; a crashed one launchd is bringing back counts as a new process (pid 0), and only
@@ -301,8 +300,8 @@ class LaunchdGateway:
             return "OpenClaw is not installed: run klepa-core host install"
         if not rt.state_ready(self.layout):
             return (
-                f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run klepa-core service uninstall, "
-                "host install, service install"
+                f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run "
+                "klepa-core service uninstall --config <config>, host install, service install"
             )
         try:
             await asyncio.to_thread(prepare_host, self.runtime, self.layout, self.reference)
@@ -344,7 +343,7 @@ class LaunchdGateway:
         return login_state(self.layout)
 
     async def stop(self) -> None:
-        await self._launchctl("bootout", f"{self.target}/{LABEL}")
+        await self._launchctl("bootout", f"{self.target}/{self.layout.label}")
         for _ in range(50):
             try:
                 if not (await self.state()).loaded:

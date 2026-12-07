@@ -367,3 +367,21 @@ def test_core_notes_an_orderly_end(tmp_path, monkeypatch, make_config):
     with pytest.raises(RuntimeError):
         __main__._serve(cfg)
     assert not (cfg.data_dir / watchdog.PLANNED_NAME).exists()
+
+
+def test_round_kickstarts_the_given_label(tmp_path):
+    brief_path, state_path = _files(tmp_path, T0)
+    run, send = FakeRun(), FakeSend()
+    for now in (T0, T0 + 300, T0 + 600):
+        argv = ["--brief", str(brief_path), "--state", str(state_path), "--label", "klepa.family.core"]
+        assert watchdog.main(argv, run=run, send=send, clock=lambda now=now: now) == 0
+    assert run.calls[0] == ["launchctl", "print", f"gui/{os.getuid()}/klepa.family.core"]
+    assert run.calls[-1] == ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/klepa.family.core"]
+
+
+def test_label_defaults_to_legacy_core(tmp_path):
+    """A watchdog agent written before instances had no --label: it still watches the unnamed Core."""
+    brief_path, state_path = _files(tmp_path, T0)
+    run = FakeRun()
+    _main(brief_path, state_path, T0, run, FakeSend())
+    assert run.calls[0] == ["launchctl", "print", f"gui/{os.getuid()}/klepa.core"]

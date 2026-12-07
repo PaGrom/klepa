@@ -87,7 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("--config", required=True, type=Path)
     install.add_argument("--python", type=Path, default=Path(sys.executable))
     for name in ("uninstall", "restart", "status"):
-        service.add_parser(name)
+        service.add_parser(name).add_argument("--config", type=Path)  # optional: the unnamed install without it
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
     for name in ("install", "login", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -165,17 +165,19 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
             print(f"klepa-core: warning: {path.name} is not excluded from Time Machine: {problem}", file=sys.stderr)
 
 
-def _service(action: str) -> int:
-    """The launchd commands that need no config."""
+def _service(action: str, config: Path | None) -> int:
+    """The launchd commands that need no config; with one, they act on its instance (instance.py)."""
+    name = None if config is None else load_config(config).instance
+    who = "klepa-core" if name is None else f"klepa-core ({name})"
     if action == "uninstall":
-        macos.uninstall()
-        macos.unload_gateway()  # without Core nobody gives the gateway messages; it goes too
-        print("klepa-core: the launchd agents of Core and its watchdog are removed")
+        macos.uninstall(instance=name)
+        macos.unload_gateway(instance=name)  # without Core nobody gives the gateway messages; it goes too
+        print(f"{who}: the launchd agents of Core and its watchdog are removed")
     elif action == "restart":
-        macos.restart()
-        print("klepa-core: Core is restarting")
+        macos.restart(instance=name)
+        print(f"{who}: Core is restarting")
     else:
-        print(f"klepa-core: {macos.status()}")
+        print(f"{who}: {macos.status(instance=name)}")
     return 0
 
 
@@ -197,7 +199,10 @@ def _host(cfg: Config, action: str) -> int:
         print("klepa-core: the gateway's runtime is installed. Next:")
         print("  1. Give the gateway the model: in your own terminal run `claude setup-token`, then")
         print("     klepa-core host login --config <this config>, and paste the token when it asks.")
-        print("  2. Restart Core (service restart): it starts the gateway and checks it before it gets messages.")
+        print(
+            "  2. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
+            "before it gets messages."
+        )
         print(f"  OpenClaw as the engine runs it, for your own use: {runtime.wrapper}")
         return 0
     if action == "login":
@@ -232,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     try:
         if args.command == "service" and args.action != "install":
-            return _service(args.action)
+            return _service(args.action, args.config)
         cfg = load_config(args.config)
         if args.command == "init":
             init_layout(cfg)
@@ -247,13 +252,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "keys":
             return _keys(cfg, args.action)
         if args.command == "restore" and args.done:
-            return restore.leave_hold(cfg, agent_loaded=lambda: macos.status() != "not installed")
+            return restore.leave_hold(cfg, agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed")
         if args.command == "restore":
             return restore.run_cli(
                 cfg,
                 load_key(cfg.signing_key_path),
                 args.snapshot,
-                agent_loaded=lambda: macos.status() != "not installed",
+                agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed",
             )
         if args.command == "host":
             return _host(cfg, args.action)
@@ -263,7 +268,10 @@ def main(argv: list[str] | None = None) -> int:
             path = macos.install(cfg, args.config, args.python)
             _exclude_keys_from_backups(cfg)
             print(f"klepa-core: installed {path}; Core and its watchdog now run under launchd")
-            print("If macOS asks whether Python may open the documents folder, allow it, then run: service restart")
+            print(
+                "If macOS asks whether Python may open the documents folder, allow it, then run: "
+                "service restart --config <this config>"
+            )
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
         return _serve(cfg)
@@ -303,7 +311,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
             return 7
         botapi.read_keys(cfg)
         print("klepa-core: building Telegram's Bot API server; this takes ten to twenty minutes")
-        program = botapi.build()
+        program = botapi.build(botapi.server_root(cfg))
         for problem in botapi.exclude_from_backups(cfg):
             print(f"klepa-core: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
@@ -326,7 +334,7 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     try:
         report = importer.run(cfg, root, dry_run=dry_run)
     except AlreadyRunning:
-        print("klepa-core: Core is running: stop it first (launchctl bootout gui/$UID/klepa.core)", file=sys.stderr)
+        print("klepa-core: Core is running: stop it first (service uninstall --config <this config>)", file=sys.stderr)
         return 3
     except importer.NotInitialized:
         print("klepa-core: run init first", file=sys.stderr)

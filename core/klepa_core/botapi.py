@@ -30,6 +30,7 @@ import aiohttp
 
 from .config import Config
 from .db import transaction
+from .instance import label, program_root
 from .keys import ensure_private_dir
 
 CLOUD_MAX_BYTES = 20 * 1024 * 1024  # what the cloud Bot API hands a bot
@@ -57,9 +58,7 @@ def family_root(cfg: Config, conn: sqlite3.Connection) -> tuple[str, Path | None
 # ---- build, keys, the agent -----------------------------------------------------------------------------------------
 REPO = "https://github.com/tdlib/telegram-bot-api.git"
 COMMIT = "5df614c91dab8662cfbb24a501ec89949fdcfebb"  # pinned: a build is reproducible, and a new one is a choice
-BUILD_ROOT = Path.home() / "Library" / "Application Support" / "Klepa" / "botapi"
 KEYS_FILE = "botapi.toml"  # in the keys folder: the owner's api_id and api_hash from my.telegram.org
-LABEL = "klepa.botapi"
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -82,11 +81,16 @@ def prerequisites(run: Runner = _run, *, which: Callable[[str], object] = shutil
     return missing
 
 
-def binary(build_root: Path = BUILD_ROOT) -> Path:
+def server_root(cfg: Config) -> Path:
+    """Where this Klepa builds and keeps Telegram's server: in its own program folder (instance.py)."""
+    return program_root(cfg.instance) / "botapi"
+
+
+def binary(build_root: Path) -> Path:
     return build_root / COMMIT / "bin" / "telegram-bot-api"
 
 
-def build(build_root: Path = BUILD_ROOT, run: Runner = _run, *, say: Callable[[str], None] = print) -> Path:
+def build(build_root: Path, run: Runner = _run, *, say: Callable[[str], None] = print) -> Path:
     """Build Telegram's server at the pinned commit, once: some ten to twenty minutes."""
     target = binary(build_root)
     if target.exists():
@@ -139,13 +143,13 @@ def read_keys(cfg: Config) -> tuple[str, str]:
 def serve(
     cfg: Config,
     *,
-    build_root: Path = BUILD_ROOT,
+    build_root: Path | None = None,
     execve: Callable[[str, list[str], dict[str, str]], object] = os.execve,
 ) -> None:
     """What the agent runs: Telegram's server with the owner's keys in its environment, never in its arguments or the
     agent's plist. Loopback only."""
     api_id, api_hash = read_keys(cfg)
-    program = binary(build_root)
+    program = binary(build_root or server_root(cfg))
     if not program.exists():
         raise BotApiError("the server is not built: run klepa-core botapi install first")
     ensure_private_dir(cfg.botapi_dir)
@@ -194,7 +198,7 @@ def install_agent(
     agents = agents_dir or Path.home() / "Library" / "LaunchAgents"
     agents.mkdir(parents=True, exist_ok=True)
     plist = {
-        "Label": LABEL,
+        "Label": label(cfg.instance, "botapi"),
         "ProgramArguments": [
             str(python),
             "-m",
@@ -210,28 +214,37 @@ def install_agent(
         "StandardOutPath": str(logs / "botapi.out.log"),
         "StandardErrorPath": str(logs / "botapi.err.log"),
     }
-    path = agents / f"{LABEL}.plist"
+    name = label(cfg.instance, "botapi")
+    path = agents / f"{name}.plist"
     path.write_bytes(plistlib.dumps(plist))
     path.chmod(0o644)
     target = f"gui/{os.getuid() if uid is None else uid}"
-    run(["launchctl", "enable", f"{target}/{LABEL}"])
-    run(["launchctl", "bootout", f"{target}/{LABEL}"])
+    run(["launchctl", "enable", f"{target}/{name}"])
+    run(["launchctl", "bootout", f"{target}/{name}"])
     result = run(["launchctl", "bootstrap", target, str(path)])
     if result.returncode != 0:
         raise BotApiError(f"launchctl bootstrap failed: {result.stderr.strip()}")
     return path
 
 
-def set_agent(enabled: bool, *, agents_dir: Path | None = None, run: Runner = _run, uid: int | None = None) -> None:
+def set_agent(
+    enabled: bool,
+    *,
+    instance: str | None = None,
+    agents_dir: Path | None = None,
+    run: Runner = _run,
+    uid: int | None = None,
+) -> None:
     """Start the agent and let it start at login, or stop it so that neither a login nor a restart starts it."""
     target = f"gui/{os.getuid() if uid is None else uid}"
-    path = (agents_dir or Path.home() / "Library" / "LaunchAgents") / f"{LABEL}.plist"
+    name = label(instance, "botapi")
+    path = (agents_dir or Path.home() / "Library" / "LaunchAgents") / f"{name}.plist"
     if enabled:
-        run(["launchctl", "enable", f"{target}/{LABEL}"])
+        run(["launchctl", "enable", f"{target}/{name}"])
         run(["launchctl", "bootstrap", target, str(path)])
     else:
-        run(["launchctl", "bootout", f"{target}/{LABEL}"])
-        run(["launchctl", "disable", f"{target}/{LABEL}"])
+        run(["launchctl", "bootout", f"{target}/{name}"])
+        run(["launchctl", "disable", f"{target}/{name}"])
 
 
 # ---- in use: switching, watching, falling back, coming back ---------------------------------------------------------
@@ -462,17 +475,18 @@ def switch(
         raise BotApiError('set bot_api = "local" under [telegram] in the config first')
     token = read_token(cfg)
     target = f"gui/{os.getuid() if uid is None else uid}"
-    core_plist = Path.home() / "Library" / "LaunchAgents" / "klepa.core.plist"
+    core = label(cfg.instance, "core")
+    core_plist = Path.home() / "Library" / "LaunchAgents" / f"{core}.plist"
     local = local_root(cfg)
     if action == "use":
-        set_agent(True, run=run, uid=uid)
+        set_agent(True, instance=cfg.instance, run=run, uid=uid)
         deadline = time.monotonic() + wait
         while not _answers(http, local + "/"):
             if time.monotonic() >= deadline:
                 raise BotApiError("the own Bot API server does not answer: check klepa-core botapi status and its log")
             time.sleep(2.0)
         say("klepa-core: stopping Core; messages sent in the next seconds may be lost")
-        run(["launchctl", "bootout", f"{target}/klepa.core"])
+        run(["launchctl", "bootout", f"{target}/{core}"])
         try:
             if not _ok(http, f"{cfg.api_root}/bot{token}/logOut", "POST"):
                 raise BotApiError("the cloud did not let the bot go; nothing changed")
@@ -491,10 +505,10 @@ def switch(
             run(["launchctl", "bootstrap", target, str(core_plist)])
     if action == "leave":
         say("klepa-core: stopping Core; messages sent in the next seconds may be lost")
-        run(["launchctl", "bootout", f"{target}/klepa.core"])
+        run(["launchctl", "bootout", f"{target}/{core}"])
         try:
             _ok(http, f"{local}/bot{token}/logOut", "POST")  # a server that is down has nothing to give back
-            set_agent(False, run=run, uid=uid)
+            set_agent(False, instance=cfg.instance, run=run, uid=uid)
             conn = db.connect(cfg.core_db_path)
             try:
                 set_mode(conn, "cloud", "leave")

@@ -121,6 +121,11 @@ Core must not run in the foreground at the same time: the service holds the data
 7. **Check it.** Press Status in the service bot. The daily line comes at 09:00; a missing line means trouble.
    `service status` shows whether launchd runs Core; `service uninstall` stops it for good.
 
+**A second Klepa on the same Mac** (for example a test one beside the family's) needs `instance = "<name>"` at the
+top of its config, its own data folder, bots and ports, and its own program folder
+(`KLEPA_HOME="$HOME/Library/Application Support/Klepa/<name>"` in step 3). Its `service restart|status|uninstall`
+take `--config`. See [configuration](docs/configuration.md#top-level).
+
 ## Restoring from a snapshot
 
 Every night Core keeps a signed snapshot of its database in `<documents>/_klepa/snapshots/`. The documents folder

@@ -27,7 +27,7 @@ import fakemodel
 from fakereaders import processing_config, processing_section
 from helpers import BASE_CONFIG, MEMBER, OWNER, free_port, query, wait_until, with_service_bot
 from klepa_core import app as core_app
-from klepa_core import db
+from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
 from klepa_core.host import gateway as gw
 from klepa_core.host import install as host
@@ -99,7 +99,8 @@ async def live_stand(
         model = fakemodel.FakeModel()
         await model.start()
     label = f"klepa.gateway.test-{secrets.token_hex(4)}"
-    monkeypatch.setattr(gw, "LABEL", label)
+    plain = instance.label  # every other agent keeps its name; this stand's gateway gets one of its own
+    monkeypatch.setattr(instance, "label", lambda name, part: label if part == "gateway" else plain(name, part))
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
     runtime = linked_runtime(install["tmp"] / "runtime")
     section = (

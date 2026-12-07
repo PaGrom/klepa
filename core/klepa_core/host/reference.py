@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .. import instance
 from ..config import Config
 from .peers import probe_peer, reader_peer, stand_in
 from .supervisor import REQUIRED_HOOKS, Expectations
@@ -194,6 +195,7 @@ class HostLayout:
 
     runtime_dir: Path  # Node, OpenClaw and the adapter
     host_dir: Path  # the gateway's config, state, workspace and logs; personal data, like the rest of data_dir
+    label: str = instance.label(None, "gateway")  # its launchd agent: one per Klepa on this Mac (instance.py)
 
     @property
     def adapter_dir(self) -> Path:
@@ -267,7 +269,9 @@ def placeless_zone(zone: str, now: datetime | None = None) -> str:
 
 def layout_of(cfg: Config) -> HostLayout:
     assert cfg.host is not None
-    return HostLayout(runtime_dir=cfg.host.runtime_dir, host_dir=cfg.host_dir)
+    return HostLayout(
+        runtime_dir=cfg.host.runtime_dir, host_dir=cfg.host_dir, label=instance.label(cfg.instance, "gateway")
+    )
 
 
 def settings_of(cfg: Config, key: bytes) -> HostSettings:

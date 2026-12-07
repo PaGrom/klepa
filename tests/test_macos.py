@@ -73,6 +73,8 @@ def test_install_writes_the_watchdog_agent(make_config, tmp_path):
         str(cfg.data_dir / watchdog.BRIEF_NAME),
         "--state",
         str(cfg.data_dir / watchdog.STATE_NAME),
+        "--label",
+        "klepa.core",
     ]
     assert plist["StartInterval"] == 300
     assert plist["RunAtLoad"] is True
@@ -116,8 +118,8 @@ def test_uninstall_restart_and_status(tmp_path):
     (tmp_path / "klepa.core.plist").write_text("x")
     (tmp_path / "klepa.watchdog.plist").write_text("x")
     run = FakeRun()
-    macos.uninstall(agents_dir=tmp_path, run=run, uid=501)
-    macos.restart(run=run, uid=501)
+    macos.uninstall(instance=None, agents_dir=tmp_path, run=run, uid=501)
+    macos.restart(instance=None, run=run, uid=501)
     assert run.calls == [
         ["launchctl", "bootout", "gui/501/klepa.watchdog"],
         ["launchctl", "bootout", "gui/501/klepa.core"],
@@ -126,8 +128,8 @@ def test_uninstall_restart_and_status(tmp_path):
     assert not (tmp_path / "klepa.core.plist").exists()
     assert not (tmp_path / "klepa.watchdog.plist").exists()
     printed = "gui/501/klepa.core = {\n\tstate = running\n\tpid = 4242\n\tendpoints = {\n\t\tstate = active\n\t}\n}"
-    assert macos.status(run=FakeRun(stdout=printed), uid=501) == "running, pid 4242"
-    assert macos.status(run=FakeRun({"print"}), uid=501) == "not installed"
+    assert macos.status(instance=None, run=FakeRun(stdout=printed), uid=501) == "running, pid 4242"
+    assert macos.status(instance=None, run=FakeRun({"print"}), uid=501) == "not installed"
 
 
 def test_keys_are_excluded_from_time_machine_and_a_failure_is_reported(tmp_path):
@@ -166,7 +168,7 @@ def test_init_keeps_token_files_outside_keys_out_of_time_machine(make_config, in
 
 def test_the_gateway_is_unloaded_with_core(monkeypatch):
     run = FakeRun()
-    macos.unload_gateway(run=run, uid=501)
+    macos.unload_gateway(instance=None, run=run, uid=501)
     assert run.calls == [["launchctl", "bootout", "gui/501/klepa.gateway"]]
     calls: list[list[str]] = []
     monkeypatch.setattr(macos, "_run", lambda argv: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0))
@@ -183,3 +185,85 @@ def test_no_test_touches_the_real_launch_agents_folder(tmp_path):
 
     assert macos._agents(None) != Path.home() / "Library" / "LaunchAgents"
     assert Path.home() / "Library" not in macos._agents(None).parents
+
+
+def _named(make_config):
+    from helpers import BASE_CONFIG
+
+    return make_config(text='instance = "family"\n' + BASE_CONFIG)
+
+
+def test_named_install_writes_named_plists(make_config, tmp_path):
+    cfg = _named(make_config)
+    python = tmp_path / "venv" / "bin" / "python"
+    agents = tmp_path / "agents"
+    macos.install(cfg, tmp_path / "config.toml", python, agents_dir=agents, run=FakeRun(), uid=501)
+    core = plistlib.loads((agents / "klepa.family.core.plist").read_bytes())
+    dog = plistlib.loads((agents / "klepa.family.watchdog.plist").read_bytes())
+    assert core["Label"] == "klepa.family.core"
+    assert dog["Label"] == "klepa.family.watchdog"
+    assert dog["ProgramArguments"][-2:] == ["--label", "klepa.family.core"]
+    assert not (agents / "klepa.core.plist").exists()
+
+
+def test_legacy_install_keeps_names(make_config, tmp_path):
+    agents = tmp_path / "agents"
+    macos.install(
+        make_config(), tmp_path / "config.toml", tmp_path / "python", agents_dir=agents, run=FakeRun(), uid=501
+    )
+    dog = plistlib.loads((agents / "klepa.watchdog.plist").read_bytes())
+    assert (agents / "klepa.core.plist").exists()
+    assert dog["ProgramArguments"][-2:] == ["--label", "klepa.core"]
+
+
+def test_restart_and_status_use_the_instance_label():
+    run = FakeRun()
+    macos.restart(instance="family", run=run, uid=501)
+    macos.status(instance="family", run=run, uid=501)
+    macos.unload_gateway(instance="family", run=run, uid=501)
+    assert [call[-1] for call in run.calls] == [
+        "gui/501/klepa.family.core",
+        "gui/501/klepa.family.core",
+        "gui/501/klepa.family.gateway",
+    ]
+
+
+def test_uninstall_named_leaves_legacy_plist(tmp_path):
+    for name in ("klepa.core.plist", "klepa.family.core.plist", "klepa.family.watchdog.plist"):
+        (tmp_path / name).write_text("x")
+    run = FakeRun()
+    macos.uninstall(instance="family", agents_dir=tmp_path, run=run, uid=501)
+    assert (tmp_path / "klepa.core.plist").exists()
+    assert not (tmp_path / "klepa.family.core.plist").exists()
+    assert [call[-1] for call in run.calls] == ["gui/501/klepa.family.watchdog", "gui/501/klepa.family.core"]
+
+
+def test_service_status_with_config_names_instance(make_config, install, monkeypatch, capsys):
+    _named(make_config)
+    path = install["tmp"] / "config.toml"
+    seen: list[list[str]] = []
+    monkeypatch.setattr(macos, "_run", lambda argv: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 1))
+    assert cli.main(["service", "status", "--config", str(path)]) == 0
+    assert capsys.readouterr().out.startswith("klepa-core (family): not installed")
+    assert seen[-1][-1].endswith("/klepa.family.core")
+
+
+def test_service_status_without_config_is_unchanged(monkeypatch, capsys):
+    monkeypatch.setattr(macos, "_run", lambda argv: subprocess.CompletedProcess(argv, 1))
+    assert cli.main(["service", "status"]) == 0
+    assert capsys.readouterr().out == "klepa-core: not installed\n"
+
+
+def test_restore_checks_its_own_instance_core(make_config, install, monkeypatch):
+    _named(make_config)
+    seen: list[list[str]] = []
+
+    def run(argv):
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="state = running\npid = 7\n", stderr="")
+
+    monkeypatch.setattr(macos, "_run", run)
+    cli.main(["restore", "--config", str(install["tmp"] / "config.toml"), "--done"])
+    printed = [argv[-1] for argv in seen if argv[:2] == ["launchctl", "print"]]
+    assert printed
+    assert all(target.endswith("/klepa.family.core") for target in printed)

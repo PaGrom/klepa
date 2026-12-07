@@ -79,10 +79,10 @@ def _migrate(
     except AlreadyRunning:
         raise rt.HostRuntimeError(
             f"OpenClaw {rt.OPENCLAW_VERSION} must migrate the gateway's state while Core is stopped: "
-            "run klepa-core service uninstall, then host install again, then service install"
+            "run klepa-core service uninstall --config <config>, then host install again, then service install"
         ) from None
     try:
-        run(["launchctl", "bootout", _agent()])  # an agent launchd does not have is already down
+        run(["launchctl", "bootout", _agent(layout)])  # an agent launchd does not have is already down
         rt.migrate_state(runtime, layout, run=run, say=say)
     finally:
         os.close(lock)
@@ -137,7 +137,7 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     with gateway.login_lock(layout) as mark:
         result = run(argv, env=rt.gateway_env(runtime, layout), input=token + "\n", timeout=120)
         if result.returncode != 0 and rt.OFFLINE_OWNERSHIP in result.stdout + result.stderr:
-            stop = run(["launchctl", "bootout", _agent()], timeout=60)
+            stop = run(["launchctl", "bootout", _agent(layout)], timeout=60)
             if stop.returncode != 0:  # 3 or 113: launchd has no such agent, so not Core's gateway owns the state
                 raise rt.HostRuntimeError(
                     "another OpenClaw owns the gateway's state, not Core's gateway: stop it, then log in again"
@@ -193,7 +193,7 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
     runtime, layout = _parts(cfg)
     node, openclaw = rt._node_version(runtime, run), rt._openclaw_version(runtime, run)
     lines = [f"runtime: Node {node or 'missing'}, OpenClaw {openclaw or 'missing'}"]
-    lines.append(f"gateway: {_agent_line(launchctl or gateway._run)}")
+    lines.append(f"gateway: {_agent_line(launchctl or gateway._run, layout)}")
     if openclaw is not None and layout.config_path.exists():
         stored = has_model_access(cfg, run=run)
         access = {True: "stored", None: "not readable while the gateway runs"}.get(
@@ -204,9 +204,9 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
     return lines
 
 
-def _agent_line(launchctl: gateway.Runner) -> str:
+def _agent_line(launchctl: gateway.Runner, layout: reference.HostLayout) -> str:
     try:
-        agent = gateway.parse_print(launchctl(["launchctl", "print", _agent()]))
+        agent = gateway.parse_print(launchctl(["launchctl", "print", _agent(layout)]))
     except GatewayUnknown as exc:
         return f"launchd's answer is unreadable ({exc})"
     if not agent.loaded:
@@ -246,8 +246,8 @@ def _core_runs(cfg: Config) -> bool:
     return False
 
 
-def _agent() -> str:
-    return f"gui/{os.getuid()}/{gateway.LABEL}"
+def _agent(layout: reference.HostLayout) -> str:
+    return f"gui/{os.getuid()}/{layout.label}"
 
 
 def uninstall(cfg: Config, *, launchctl: gateway.Runner | None = None) -> None:
@@ -258,8 +258,8 @@ def uninstall(cfg: Config, *, launchctl: gateway.Runner | None = None) -> None:
     except AlreadyRunning:
         raise rt.HostRuntimeError("Core is running and would load the gateway again: stop Core first") from None
     try:
-        (launchctl or gateway._run)(["launchctl", "bootout", _agent()])
-        for name in (f"{gateway.LABEL}.plist", "applied.sha256"):
+        (launchctl or gateway._run)(["launchctl", "bootout", _agent(layout)])
+        for name in (f"{layout.label}.plist", "applied.sha256"):
             (layout.host_dir / name).unlink(missing_ok=True)
     finally:
         os.close(lock)

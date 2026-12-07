@@ -1,0 +1,36 @@
+"""One Klepa among several on one Mac (the installer design, section 1).
+
+A config's `instance` names it: its launchd agents and its program folder carry the name, so a real and a test Klepa
+live side by side. Without a name an install keeps the names it always had. Every label and the program folder are
+built here and nowhere else (a test keeps it so).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+PROGRAMS_HOME = Path.home() / "Library" / "Application Support" / "Klepa"
+Part = Literal["core", "watchdog", "gateway", "botapi"]
+_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
+# A legacy install keeps its programs right in PROGRAMS_HOME: an instance named like one of them would share it.
+RESERVED = frozenset({"openclaw", "botapi", "tessdata", "python", "venv", "models"})
+
+
+def validate(name: object) -> str:
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ValueError("must be a lowercase letter, then up to 15 lowercase letters, digits or '-'")
+    if name in RESERVED:
+        raise ValueError(f"'{name}' is the name of a program folder; choose another")
+    return name
+
+
+def label(name: str | None, part: Part) -> str:
+    """A launchd label: `klepa.core` for the unnamed install, `klepa.<name>.core` for a named one."""
+    return f"klepa.{part}" if name is None else f"klepa.{name}.{part}"
+
+
+def program_root(name: str | None) -> Path:
+    """Where an install keeps its programs (Python, venv, OpenClaw, the Bot API server, tesseract's data)."""
+    return PROGRAMS_HOME if name is None else PROGRAMS_HOME / name

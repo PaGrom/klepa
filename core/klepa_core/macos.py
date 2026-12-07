@@ -1,6 +1,7 @@
 """Core on macOS: a launchd agent in the owner's session, its watchdog's agent, and keys kept out of Time Machine.
 
-KeepAlive restarts Core after a crash but not after a clean exit, so `service uninstall` stops it for good.
+KeepAlive restarts Core after a crash but not after a clean exit:
+`service uninstall --config <config>` stops it for good.
 The interpreter given at install time is the one macOS asks about when Core first opens a protected
 documents folder; give Core its own, so the permission belongs to Core alone.
 """
@@ -15,11 +16,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .config import Config, read_service_token, read_token
+from .instance import label
 from .keys import ensure_private_dir
 from .watchdog import BRIEF_NAME, STATE_NAME
 
-LABEL = "klepa.core"
-WATCHDOG_LABEL = "klepa.watchdog"
 WATCHDOG_INTERVAL = 300  # seconds between the watchdog's rounds
 WATCHDOG_SCRIPT = Path(__file__).resolve().parent / "watchdog.py"
 BOOTSTRAP_ATTEMPTS = 5
@@ -46,9 +46,9 @@ def _agents(agents_dir: Path | None) -> Path:
     return agents_dir or Path.home() / "Library" / "LaunchAgents"
 
 
-def plist_for(config_path: Path, python: Path, logs_dir: Path) -> dict[str, object]:
+def plist_for(config_path: Path, python: Path, logs_dir: Path, name: str | None = None) -> dict[str, object]:
     return {
-        "Label": LABEL,
+        "Label": label(name, "core"),
         "ProgramArguments": [str(python), "-m", "klepa_core", "run", "--config", str(config_path)],
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
@@ -62,7 +62,7 @@ def plist_for(config_path: Path, python: Path, logs_dir: Path) -> dict[str, obje
 def watchdog_plist_for(cfg: Config, python: Path, logs_dir: Path) -> dict[str, object]:
     """The watchdog runs by path in isolated mode, so a Core that cannot import still has one (spec 9)."""
     return {
-        "Label": WATCHDOG_LABEL,
+        "Label": label(cfg.instance, "watchdog"),
         "ProgramArguments": [
             str(python),
             "-I",
@@ -71,6 +71,8 @@ def watchdog_plist_for(cfg: Config, python: Path, logs_dir: Path) -> dict[str, o
             str(cfg.data_dir / BRIEF_NAME),
             "--state",
             str(cfg.data_dir / STATE_NAME),
+            "--label",
+            label(cfg.instance, "core"),
         ],
         "StartInterval": WATCHDOG_INTERVAL,
         "RunAtLoad": True,
@@ -105,20 +107,21 @@ def install(
         log.chmod(0o600)
     agents = _agents(agents_dir)
     agents.mkdir(parents=True, exist_ok=True)
-    plist_path = _load(runner, agents, LABEL, plist_for(config_path.resolve(), python, logs_dir), uid, sleep)
-    _load(runner, agents, WATCHDOG_LABEL, watchdog_plist_for(cfg, python, logs_dir), uid, sleep)
+    core = plist_for(config_path.resolve(), python, logs_dir, cfg.instance)
+    plist_path = _load(runner, agents, label(cfg.instance, "core"), core, uid, sleep)
+    _load(runner, agents, label(cfg.instance, "watchdog"), watchdog_plist_for(cfg, python, logs_dir), uid, sleep)
     return plist_path
 
 
 def _load(
-    runner: Runner, agents: Path, label: str, plist: dict[str, object], uid: int | None, sleep: Callable[[float], None]
+    runner: Runner, agents: Path, name: str, plist: dict[str, object], uid: int | None, sleep: Callable[[float], None]
 ) -> Path:
     """Write an agent and load it, replacing an older version."""
-    plist_path = agents / f"{label}.plist"
+    plist_path = agents / f"{name}.plist"
     plist_path.write_bytes(plistlib.dumps(plist))
     plist_path.chmod(0o644)
     target = _target(uid)
-    runner(["launchctl", "bootout", f"{target}/{label}"])  # harmless when absent
+    runner(["launchctl", "bootout", f"{target}/{name}"])  # harmless when absent
     error = ""
     for _ in range(BOOTSTRAP_ATTEMPTS):
         result = runner(["launchctl", "bootstrap", target, str(plist_path)])
@@ -129,26 +132,29 @@ def _load(
     raise ServiceError(f"launchctl bootstrap failed: {error}")
 
 
-def uninstall(*, agents_dir: Path | None = None, run: Runner | None = None, uid: int | None = None) -> None:
-    for label in (WATCHDOG_LABEL, LABEL):  # the watchdog first, so it never reports Core's removal as an outage
-        _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{label}"])
-        (_agents(agents_dir) / f"{label}.plist").unlink(missing_ok=True)
+def uninstall(
+    *, instance: str | None, agents_dir: Path | None = None, run: Runner | None = None, uid: int | None = None
+) -> None:
+    # the watchdog first, so it never reports Core's removal as an outage
+    for name in (label(instance, "watchdog"), label(instance, "core")):
+        _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{name}"])
+        (_agents(agents_dir) / f"{name}.plist").unlink(missing_ok=True)
 
 
-def unload_gateway(*, run: Runner | None = None, uid: int | None = None) -> None:
+def unload_gateway(*, instance: str | None, run: Runner | None = None, uid: int | None = None) -> None:
     """Unload the engine's gateway agent, if loaded (host/gateway.py); its files stay."""
-    _runner(run)(["launchctl", "bootout", f"{_target(uid)}/klepa.gateway"])
+    _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{label(instance, 'gateway')}"])
 
 
-def restart(*, run: Runner | None = None, uid: int | None = None) -> None:
+def restart(*, instance: str | None, run: Runner | None = None, uid: int | None = None) -> None:
     """Restart Core, for example after it was allowed into the documents folder."""
-    result = _runner(run)(["launchctl", "kickstart", "-k", f"{_target(uid)}/{LABEL}"])
+    result = _runner(run)(["launchctl", "kickstart", "-k", f"{_target(uid)}/{label(instance, 'core')}"])
     if result.returncode != 0:
         raise ServiceError(f"launchctl kickstart failed: {result.stderr.strip()}")
 
 
-def status(*, run: Runner | None = None, uid: int | None = None) -> str:
-    result = _runner(run)(["launchctl", "print", f"{_target(uid)}/{LABEL}"])
+def status(*, instance: str | None, run: Runner | None = None, uid: int | None = None) -> str:
+    result = _runner(run)(["launchctl", "print", f"{_target(uid)}/{label(instance, 'core')}"])
     if result.returncode != 0:
         return "not installed"
     state = pid = None

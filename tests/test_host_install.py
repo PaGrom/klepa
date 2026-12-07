@@ -477,3 +477,12 @@ def test_installing_again_on_a_ready_state_runs_no_doctor_and_stops_nothing(cfg)
     host.install(cfg, say=lambda line: None, run=fake, exclude=lambda path: None)
     assert not doctor_calls(fake)
     assert not [call for call in fake.calls if call[0][0] == "launchctl"]
+
+
+def test_layout_of_a_named_instance_carries_its_gateway_label(cfg):
+    import dataclasses
+
+    from klepa_core.host import reference
+
+    assert reference.layout_of(cfg).label == "klepa.gateway"
+    assert reference.layout_of(dataclasses.replace(cfg, instance="family")).label == "klepa.family.gateway"

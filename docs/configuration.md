@@ -40,6 +40,7 @@ flowchart LR
 |---|---|---|
 | `timezone` | yes | IANA time zone, for example `"Europe/Berlin"`. The month folder of every original (`incoming/YYYY/MM`) follows local time in this zone. |
 | `locale` | yes | `en`, `ru`, `sr` or `uk`. Sets what Core says, the default name of the shared folder and the default private keywords. |
+| `instance` | no | This Klepa's name when several live on one Mac, for example `"family"`: a lowercase letter, then up to 15 lowercase letters, digits or `-`; `openclaw`, `botapi`, `tessdata`, `python`, `venv` and `models` are refused. It names the launchd agents (`klepa.<name>.core`, `.watchdog`, `.gateway`, `.botapi`) and the program folder (`~/Library/Application Support/Klepa/<name>/`: Python, venv, OpenClaw, the Bot API server, tesseract's data). Without it the install keeps the unnamed agents (`klepa.core` …) and `~/Library/Application Support/Klepa/` itself. Two installs also need their own `data_dir`, bots and ports (`[host]` ports, `bot_api_port`). See [Instances](architecture.md#instances). |
 
 ## `[paths]`
 
@@ -162,9 +163,10 @@ uv run python -m klepa_core init --config PATH   # create the data layout, the s
 uv run python -m klepa_core run --config PATH    # run Core in the foreground until SIGINT or SIGTERM
 uv run python -m klepa_core service-bot bind --config PATH      # bind the service bot to the owner's chat; stop Core first
 python -m klepa_core service install --config PATH [--python P] # check, install and start the launchd agent
-python -m klepa_core service restart                            # for example after allowing the documents folder
-python -m klepa_core service status
-python -m klepa_core service uninstall                          # stop Core for good and remove the agent
+python -m klepa_core service restart [--config PATH]            # for example after allowing the documents folder
+python -m klepa_core service status [--config PATH]
+python -m klepa_core service uninstall [--config PATH]          # stop Core for good and remove the agent
+# without --config these act on the unnamed install; with it, on that config's instance
 python -m klepa_core keys paper-backup --config PATH            # print the signing key for a paper copy; run it yourself
 python -m klepa_core keys restore --config PATH                 # type the paper copy back in (stdin)
 python -m klepa_core restore --config PATH --snapshot DIR       # restore from a snapshot; Core stopped (service uninstall)
