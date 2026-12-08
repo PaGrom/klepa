@@ -849,3 +849,46 @@ async def test_a_model_the_account_no_longer_has_asks_the_owner_to_pick_one(make
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
     assert gone == [True]  # asked once: a missing model does not come back by asking again
     assert alerts.raised == []
+
+
+async def test_a_model_the_gateway_does_not_know_stops_it_and_asks_the_owner_to_pick_one(make):
+    """OpenClaw refuses a model it does not know before any hook runs, so the probe's turn never comes: the account's
+    list tells a missing model from a broken gateway (live trial, 2026-12-08)."""
+    supervisor, alerts, _ = make(timing=HostTiming(first_heartbeat=1.0, probe=0.2, tick=0.01))
+    gone: list[bool] = []
+    supervisor.on_model_gone = lambda: gone.append(True)
+    supervisor.model_offered = lambda: False
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "model"
+    assert gone == [True]
+    assert alerts.raised == []  # the offer is the owner's message, not "the gateway failed"
+
+
+@pytest.mark.parametrize("offered", [True, None])  # in the list, or the list unknown
+async def test_a_probe_that_fails_while_the_model_is_offered_is_a_gateway_failure(make, offered):
+    supervisor, alerts, _ = make(timing=HostTiming(first_heartbeat=1.0, probe=0.2, tick=0.01))
+    gone: list[bool] = []
+    supervisor.on_model_gone = lambda: gone.append(True)
+    supervisor.model_offered = lambda: offered
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "probe"
+    assert gone == []
+    assert [name for name, _ in alerts.raised] == ["host_failed"]
+
+
+async def test_a_gateway_stopped_for_its_model_is_not_repaired(make):
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=repairing(probe=0.2))
+    supervisor.on_model_gone = lambda: None
+    supervisor.model_offered = lambda: False
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        await asyncio.sleep(0.3)
+        assert control.starts == 1  # restarting cannot bring a model back: the owner's pick does
+        assert supervisor.reason == "model"
