@@ -435,3 +435,20 @@ def test_a_pick_of_another_providers_model_keeps_core_running(make_config, short
         pick("openai/gpt-x-1")
     assert not stop.is_set()
     assert not pick.picked
+
+
+def test_a_missing_model_is_wired_to_the_account_list_and_the_owners_pick(make_config, short_dir, monkeypatch):
+    from types import SimpleNamespace
+
+    from klepa_core.host import install
+
+    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
+    cfg = make_config(text=BASE_CONFIG + section)
+    monkeypatch.setattr(install, "available_models", lambda cfg: [("anthropic/claude-x-2", "Claude X 2")])
+    supervisor, bot = SimpleNamespace(), SimpleNamespace()
+    pick = app.ModelPick(cfg, asyncio.Event())
+    app._offer_models_when_gone(cfg, supervisor, bot, pick, events=None)
+    assert supervisor.model_offered() is False  # the account's list lacks the configured model
+    assert bot.models() == [("anthropic/claude-x-2", "Claude X 2")]
+    assert bot.on_model_chosen is pick
+    assert callable(supervisor.on_model_gone)

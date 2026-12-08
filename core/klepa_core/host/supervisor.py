@@ -103,9 +103,10 @@ class HostTiming:
         return self.probe_after_exit if reason in replaced else self.probe
 
 
-def _needs_a_token(reason: str | None) -> bool:
-    """A failure only the owner's `host login` cures: the model refused the token, or there is none."""
-    return reason == "model_auth" or (reason is not None and "no model token" in reason)
+def _owner_cures(reason: str | None) -> bool:
+    """A failure only the owner cures: the model refused the token or there is none (`host login`), or the account
+    no longer has the configured model (the owner's pick)."""
+    return reason in ("model_auth", "model") or (reason is not None and "no model token" in reason)
 
 
 class GatewayUnknown(Exception):
@@ -218,6 +219,9 @@ class Supervisor:
         # The account no longer has the configured model: the service bot offers the owner the account's models, and
         # the owner's press picks the next one (2026-12-08). Unset: an alert says so.
         self.on_model_gone: Callable[[], None] | None = None
+        # Whether the account still offers the configured model: False when its list lacks it, None when unknown.
+        # Called off the event loop; it asks OpenClaw.
+        self.model_offered: Callable[[], bool | None] | None = None
         self.expect = expect or Expectations()
         self.control: GatewayControl = control or NoGatewayControl()
         self.timing = timing or HostTiming()
@@ -454,7 +458,7 @@ class Supervisor:
         not Core's to do: somebody else's gateway, the owner's Pause, an expired token, or the attempts spent."""
         if not self.control.managed or self.paused or self._gave_up:
             return None
-        if self.state is GatewayState.STOPPED and not _needs_a_token(self.reason):
+        if self.state is GatewayState.STOPPED and not _owner_cures(self.reason):
             return self.timing.repair_delay
         if self.state is GatewayState.HOLD and self.reason == "silent":
             return self.timing.hold_repair_after
@@ -533,7 +537,11 @@ class Supervisor:
                 if self.state is not GatewayState.STARTING or self.boot_id != boot:
                     return
                 if self.mono() >= deadline:
-                    await self._fail("probe")
+                    if self._probe_turn != self.probe_id and await self._model_missing(boot):
+                        await self._fail("model", alert=None)
+                        self.model_gone()
+                    elif self.state is GatewayState.STARTING and self.boot_id == boot:
+                        await self._fail("probe")
                     return
                 await asyncio.sleep(_GATE_STEP_SECONDS)
         finally:
@@ -598,13 +606,24 @@ class Supervisor:
             self.queue.retire(self.model_probe_id)
             self.model_probe_id = None
 
-    async def _fail(self, reason: str, alert: str = "host_failed") -> None:
+    async def _model_missing(self, boot: str | None) -> bool:
+        """A probe whose turn never came: OpenClaw refuses a model it does not know before any hook runs (live
+        trial, 2026-12-08). The account's list tells that from a broken gateway."""
+        if self.model_offered is None:
+            return False
+        try:
+            offered = await asyncio.to_thread(self.model_offered)
+        except Exception:  # a list that could not be read tells nothing
+            return False
+        return offered is False and self.state is GatewayState.STARTING and self.boot_id == boot
+
+    async def _fail(self, reason: str, alert: str | None = "host_failed") -> None:
         if self.control.managed and await self._stopped_by_login():
             return  # host login stopped the gateway under the gate: it starts again, quietly
         self.failed_boot = self.boot_id
         self.gated_boot = None
         self._set(GatewayState.STOPPED, reason)
-        if self.alerts is not None:
+        if self.alerts is not None and alert is not None:
             self.alerts.raise_(alert, reason=reason)
         self._stopped = self.control.managed
         await self.control.stop()

@@ -351,6 +351,13 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run) -> list[tuple[str
     return found
 
 
+def model_offered(cfg: Config) -> bool | None:
+    """Whether the account still offers the config's model; None when OpenClaw's list cannot be read."""
+    assert cfg.host is not None
+    offered = available_models(cfg)
+    return None if not offered else any(key == cfg.host.model for key, _ in offered)
+
+
 def has_model_access(cfg: Config, *, run: rt.Runner = rt._run) -> bool | None:
     runtime, layout = _parts(cfg)
     assert cfg.host is not None

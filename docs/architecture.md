@@ -583,6 +583,12 @@ The owner's press is the pick:
 - Core stops and launchd starts it again, so the gateway's table names the new model;
 - the offer's other buttons are spent with it.
 
+A model OpenClaw does not know at all is refused before any hook runs, so the start gate's probe never gets its
+turn. When the probe times out without its turn, Core asks the account's list: if the configured model is not in it,
+the gateway is stopped with reason `model`, no "gateway failed" alert is raised, repair does not restart it (only
+the owner's pick can help), and the service bot sends the same offer. A list that cannot be read, or one that still
+has the model, leaves it a plain probe failure.
+
 When the list cannot be read, the message says how to pick by hand (`host models`, `host.model`, `service restart`).
 Without a service bot, the `host_model_unavailable` alert says the model is gone.
 
@@ -593,7 +599,13 @@ sequenceDiagram
     participant O as OpenClaw CLI
     participant S as Service bot
     participant W as Owner
-    G->>C: turn failed, kind "model"
+    alt in a turn or the model probe
+        G->>C: turn failed, kind "model"
+    else at start: the probe's turn never came
+        C->>O: models list: is host.model there?
+        O-->>C: not there
+        C->>G: stop (reason model, no repair)
+    end
     C->>O: models list --provider (available ones)
     O-->>C: the account's models
     C->>S: "the model is gone" + one button per model

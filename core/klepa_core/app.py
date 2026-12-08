@@ -460,7 +460,7 @@ def _offer_models_when_gone(
     cfg: Config, supervisor: Supervisor, bot: ServiceBot, pick: ModelPick, events: EventLog
 ) -> None:
     """A model the account no longer has: the service bot offers the account's models, off the event loop."""
-    from .host.install import available_models  # install imports this module
+    from .host.install import available_models, model_offered  # install imports this module
 
     assert cfg.host is not None
     current = cfg.host.model or ""
@@ -480,6 +480,7 @@ def _offer_models_when_gone(
     bot.models = functools.partial(available_models, cfg)
     bot.on_model_chosen = pick
     supervisor.on_model_gone = gone
+    supervisor.model_offered = functools.partial(model_offered, cfg)
 
 
 def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayControl | None]:

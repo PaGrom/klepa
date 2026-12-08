@@ -703,3 +703,15 @@ def test_models_says_when_the_list_cannot_be_read(cfg, capsys, tmp_path, monkeyp
     monkeypatch.setattr(host, "available_models", lambda cfg: [])
     assert cli.main(["host", "models", "--config", str(tmp_path / "config.toml")]) == 1
     assert "host login" in capsys.readouterr().err
+
+
+def test_whether_the_account_still_offers_the_configured_model(cfg, monkeypatch):
+    """True or False from the account's list; None when the list cannot be read, which tells nothing."""
+    listings = {
+        "offered": [("anthropic/claude-test", "Claude Test"), ("anthropic/claude-x-2", "Claude X 2")],
+        "gone": [("anthropic/claude-x-2", "Claude X 2")],
+        "unknown": [],
+    }
+    for case, expected in (("offered", True), ("gone", False), ("unknown", None)):
+        monkeypatch.setattr(host, "available_models", lambda cfg, case=case: listings[case])
+        assert host.model_offered(cfg) is expected
