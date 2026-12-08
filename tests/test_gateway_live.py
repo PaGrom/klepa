@@ -104,7 +104,8 @@ async def live_stand(
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
     runtime = linked_runtime(install["tmp"] / "runtime")
     section = (
-        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
+        f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
         f"api_port = {free_port()}\nproxy_port = {free_port()}\ngateway_port = {free_port()}\n"
     )
     text = with_service_bot(base or BASE_CONFIG, install["service_token_file"], service_tg.url) + section + extra

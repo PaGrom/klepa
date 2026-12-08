@@ -30,12 +30,13 @@ _MAX_SOCKET_PATH_BYTES = 103  # sun_path on macOS holds 104 bytes with the closi
 DEFAULT_HOST_API_PORT = 19201
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
-DEFAULT_MODEL = "anthropic/claude-sonnet-5"
 GATEWAY_MODES = ("launchd", "external")
 # The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,
 # section 2). The gateway's settings keep a model id whole, so an OpenAI id may hold dots.
 MODEL_ID = _MODEL = re.compile(r"^(anthropic/[a-z0-9][a-z0-9-]{0,63}|openai/[a-z0-9][a-z0-9.-]{0,63})$")
-DEFAULT_OPENAI_MODEL = "openai/gpt-5.6-sol"  # offered first when the account has it (the owner, 2026-12-07)
+# Klepa names no model: the person picks one of those the account offers, as OpenClaw lists them, and a name of ours
+# would outlive the model (the owner, 2026-12-08). The config keeps the provider, and the model once picked.
+PROVIDERS = ("anthropic", "openai")
 # What the ChatGPT route reaches: the model's endpoint, and the sign-in service that refreshes the login.
 OPENAI_HOSTS = (("chatgpt.com", 443), ("auth.openai.com", 443))
 HOMEBREW_BIN = Path("/opt/homebrew/bin")
@@ -66,13 +67,9 @@ class HostConfig:
     socket_path: Path
     gateway: str = "launchd"  # Core runs the gateway under launchd; "external": somebody else runs it (tests)
     gateway_port: int = DEFAULT_GATEWAY_PORT
-    model: str = DEFAULT_MODEL
+    provider: Literal["anthropic", "openai"] = "anthropic"  # whose model: Anthropic's API, or a ChatGPT account
+    model: str | None = None  # none until the person picks one: Core then starts no gateway
     runtime_dir: Path = program_root(None) / "openclaw"  # Node, OpenClaw and the adapter: program files, not data
-
-    @property
-    def provider(self) -> Literal["anthropic", "openai"]:
-        """Whose model the gateway calls: Anthropic's API, or a ChatGPT account."""
-        return "openai" if self.model.startswith("openai/") else "anthropic"
 
 
 @dataclass(frozen=True)
@@ -288,13 +285,18 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
     gateway_port = _port(raw.get("gateway_port", DEFAULT_GATEWAY_PORT), "host.gateway_port")
     if gateway_port in (api_port, proxy_port):
         raise ConfigError("host.gateway_port must differ from host.api_port and host.proxy_port")
-    model = raw.get("model", DEFAULT_MODEL)
-    if not isinstance(model, str) or not _MODEL.match(model):
-        raise ConfigError(
-            "host.model must be an Anthropic or a ChatGPT model, for example 'anthropic/claude-sonnet-5' or "
-            f"'{DEFAULT_OPENAI_MODEL}'"
-        )
-    if model.startswith("openai/"):
+    model = raw.get("model")
+    if model is not None and (not isinstance(model, str) or not _MODEL.match(model)):
+        raise ConfigError("host.model must be an Anthropic or a ChatGPT model: 'anthropic/<id>' or 'openai/<id>'")
+    provider = raw.get("provider")
+    if model is not None:
+        implied = model.split("/", 1)[0]
+        if provider not in (None, implied):
+            raise ConfigError("host.provider and host.model name different providers")
+        provider = implied
+    if provider not in PROVIDERS:
+        raise ConfigError("host.provider must be 'anthropic' or 'openai' (or set host.model)")
+    if provider == "openai":
         missing = [f"{host}:{port}" for host, port in OPENAI_HOSTS if (host, port) not in egress_allow]
         if missing:
             raise ConfigError(f"a ChatGPT model needs host.egress_allow to hold {', '.join(missing)}")
@@ -314,6 +316,7 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         socket_path=socket_path,
         gateway=gateway,
         gateway_port=gateway_port,
+        provider=provider,
         model=model,
         runtime_dir=runtime_dir,
     )

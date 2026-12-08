@@ -43,9 +43,9 @@ def render(answers: dict[str, Any]) -> str:
         lines += ["", "[service_bot]", f"token_file = {_value(answers['service_token_file'])}"]
         if answers.get("service_api_root"):
             lines.append(f"api_root = {_value(answers['service_api_root'])}")
-    model = answers.get("model")
-    if model:
-        hosts = OPENAI_HOSTS if model.startswith("openai/") else ANTHROPIC_HOSTS
+    provider, model = answers.get("provider"), answers.get("model")
+    if provider:
+        hosts = OPENAI_HOSTS if provider == "openai" else ANTHROPIC_HOSTS
         lines += [
             "",
             "[host]",
@@ -53,7 +53,8 @@ def render(answers: dict[str, Any]) -> str:
             f"proxy_port = {ports['proxy_port']}",
             f"gateway_port = {ports['gateway_port']}",
             'gateway = "launchd"',
-            f"model = {_value(model)}",
+            f"provider = {_value(provider)}",
+            *([f"model = {_value(model)}"] if model else []),
             f"egress_allow = {_value([f'{host}:{port}' for host, port in hosts])}",
         ]
     if answers.get("whisper_model"):

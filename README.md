@@ -157,7 +157,7 @@ See [Restore from a snapshot](docs/architecture.md) for what is kept, what is se
 
 Core runs its own OpenClaw gateway, apart from any other OpenClaw on the Mac. It needs Core running as a service.
 
-1. **Configure it.** Add a `[host]` section with `egress_allow = ["api.anthropic.com:443"]`
+1. **Configure it.** Add a `[host]` section with `provider = "anthropic"` and `egress_allow = ["api.anthropic.com:443"]`
    ([configuration](docs/configuration.md#host)).
 2. **Install the runtime:** `"$KLEPA_HOME/venv/bin/python" -m klepa_core host install --config ~/KlepaData-test/config.toml`.
    It downloads a pinned Node from nodejs.org (about 27 MB, checked against its SHA-256) and OpenClaw from npm with a
@@ -169,11 +169,13 @@ Core runs its own OpenClaw gateway, apart from any other OpenClaw on the Mac. It
    the command says how many characters it stored: compare that with the token. Never paste it into a chat. Run
    `host login` again to replace the token; a running gateway takes the new one at once.
 
-   **Or a ChatGPT account:** set `model = "openai/gpt-5.6-sol"` and
+   **Or a ChatGPT account:** set `provider = "openai"` and
    `egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]` under `[host]`, then run `host login --config …`
    without a token: it shows a link and a code; sign in to ChatGPT in any browser and enter the code. OpenClaw keeps
    and refreshes the sign-in itself. A new sign-in may sign out another program on the same ChatGPT account.
-4. **Restart Core:** `"$KLEPA_HOME/venv/bin/python" -m klepa_core service restart`. Core starts the gateway, checks it,
+4. **Pick the model.** `"$KLEPA_HOME/venv/bin/python" -m klepa_core host models --config ~/KlepaData-test/config.toml`
+   lists the models the account offers; put one under `[host]` as `model = "<provider/id>"`. Klepa picks none itself.
+5. **Restart Core:** `"$KLEPA_HOME/venv/bin/python" -m klepa_core service restart`. Core starts the gateway, checks it,
    and only then gives it messages. `host status` shows the runtime, the gateway, the model's token and Core's view.
 
 **Upgrading OpenClaw.** A new engine may pin a newer OpenClaw. Stop Core, install, start Core:

@@ -230,6 +230,7 @@ def test_composed_config_carries_the_host_when_given(tmp_path, short_dir, monkey
         "token_file": str(data / "keys" / "family-bot.token"),
         "members": [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}],
         "ports": {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091},
+        "provider": "openai",
         "model": "openai/gpt-5.6-terra",
     }
     cfg = load_config(compose.write(tmp_path / "config.toml", answers))

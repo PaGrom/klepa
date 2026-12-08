@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -165,7 +166,9 @@ def test_the_host_section_is_optional(make_config):
 
 def test_host_section_defaults(make_config, short_dir):
     data_dir = short_dir / "data"  # the default socket lives in the data directory; tmp_path is too long for it
-    text = BASE_CONFIG.replace("{data_dir}", str(data_dir)) + '\n[host]\negress_allow = ["API.Anthropic.com.:443"]\n'
+    text = BASE_CONFIG.replace("{data_dir}", str(data_dir)) + (
+        '\n[host]\nprovider = "anthropic"\negress_allow = ["API.Anthropic.com.:443"]\n'
+    )
     cfg = make_config(text=text)
     assert cfg.host is not None
     assert (cfg.host.api_port, cfg.host.proxy_port) == (19201, 19202)
@@ -173,7 +176,8 @@ def test_host_section_defaults(make_config, short_dir):
     assert cfg.host.socket_path == data_dir / "run" / "adapter.sock"
     assert cfg.host_token_path == data_dir / "keys" / "host-bot.token"
     assert cfg.adapter_key_path == data_dir / "keys" / "adapter.key"
-    assert (cfg.host.gateway, cfg.host.gateway_port, cfg.host.model) == ("launchd", 19300, "anthropic/claude-sonnet-5")
+    assert (cfg.host.gateway, cfg.host.gateway_port) == ("launchd", 19300)
+    assert (cfg.host.provider, cfg.host.model) == ("anthropic", None)  # no model of ours: the person picks one
     assert cfg.host.runtime_dir == Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
     assert cfg.host_dir == data_dir / "host"
 
@@ -208,13 +212,34 @@ def test_the_gateway_settings_can_be_set(make_config):
         ('model = "openai/gpt-5"', "chatgpt.com"),  # the ChatGPT route needs its hosts in egress_allow
         ('model = "claude-cli/claude-sonnet-5"', "Anthropic"),
         ('model = "anthropic/claude-3.5-sonnet"', "Anthropic"),
+        ("", "host.provider"),  # neither a provider nor a model
+        ('provider = "mistral"', "host.provider"),
+        ('provider = "openai"\nmodel = "anthropic/claude-x"', "different providers"),
+        ('provider = "openai"', "chatgpt.com"),
         ('runtime_dir = "relative/dir"', "absolute"),
     ],
 )
 def test_bad_host_sections_are_refused(make_config, section, message):
     socket = "" if section.startswith("socket") else 'socket = "/tmp/klepa-test.sock"\n'
+    named = "" if "provider" in section or "model" in section or not section else 'provider = "anthropic"\n'
     with pytest.raises(ConfigError, match=message):
-        make_config(text=BASE_CONFIG + f"\n[host]\n{socket}{section}\n")
+        make_config(text=BASE_CONFIG + f"\n[host]\n{socket}{named}{section}\n")
+
+
+def test_the_engine_names_no_model() -> None:
+    """Which models exist is the account's to say, through OpenClaw: a name of ours would outlive the model
+    (the owner, 2026-12-08)."""
+    import klepa_core
+
+    named = re.compile(r"\b(?:anthropic|openai)/[a-z0-9]")
+    root = Path(klepa_core.__file__).parent
+    found = [
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.suffix in (".py", ".toml", ".ts")
+        if named.search(path.read_text())
+    ]
+    assert found == []
 
 
 def test_the_socket_needs_a_private_directory(make_config, short_dir):
@@ -222,12 +247,17 @@ def test_the_socket_needs_a_private_directory(make_config, short_dir):
     open_dir.mkdir()
     open_dir.chmod(0o777)
     with pytest.raises(ConfigError, match="0700"):
-        make_config(text=BASE_CONFIG + f'\n[host]\nsocket = "{open_dir / "adapter.sock"}"\n')
+        make_config(
+            text=BASE_CONFIG + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{open_dir / "adapter.sock"}"\n'
+        )
 
 
 def test_a_port_in_other_digits_is_refused(make_config):
     with pytest.raises(ConfigError, match="exact"):
-        make_config(text=BASE_CONFIG + '\n[host]\nsocket = "/tmp/klepa-test.sock"\negress_allow = ["x.example:4²"]\n')
+        make_config(
+            text=BASE_CONFIG + '\n[host]\nmodel = "anthropic/claude-test"\n'
+            'socket = "/tmp/klepa-test.sock"\negress_allow = ["x.example:4²"]\n'
+        )
 
 
 def test_processing_is_off_without_its_section(make_config):
@@ -324,7 +354,10 @@ def _named(text: str) -> str:
 def test_named_instance_moves_program_defaults(make_config, short_dir):
     from klepa_core.instance import PROGRAMS_HOME
 
-    text = _named(BASE_CONFIG) + f'\n[host]\nsocket = "{short_dir / "a.sock"}"\n\n[processing]\n'
+    text = (
+        _named(BASE_CONFIG)
+        + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "a.sock"}"\n\n[processing]\n'
+    )
     cfg = make_config(text=text)
     assert cfg.instance == "family"
     assert cfg.host is not None
@@ -334,7 +367,10 @@ def test_named_instance_moves_program_defaults(make_config, short_dir):
 
 
 def test_explicit_runtime_dir_wins_over_instance(make_config, tmp_path, short_dir):
-    text = _named(BASE_CONFIG) + f'\n[host]\nsocket = "{short_dir / "a.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
+    text = (
+        _named(BASE_CONFIG) + f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "a.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
+    )
     cfg = make_config(text=text)
     assert cfg.host is not None
     assert cfg.host.runtime_dir == tmp_path / "rt"

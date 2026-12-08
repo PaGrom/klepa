@@ -118,7 +118,8 @@ Optional. With it, members' text goes to an agent host behind the gatekeeper ([a
 | `socket` | `<data_dir>/run/adapter.sock` | The adapter plugin's Unix socket, in a directory of its own (0700). The path must fit in 103 bytes. |
 | `gateway` | `"launchd"` | `"launchd"`: Core runs its own OpenClaw gateway under launchd (install it with `host install`). `"external"`: somebody else runs the gateway, and only the heartbeat and the live probe gate it; its `channels.telegram.allowFrom` must hold exactly the ids `host allowed` prints, the members' stand-ins and the live probe's, never Telegram ids. |
 | `gateway_port` | `19300` | The gateway's own port on `127.0.0.1`. OpenClaw also takes some ports above it, so keep it well away from another OpenClaw's (18789 by default). |
-| `model` | `"anthropic/claude-sonnet-5"` | The one model the gateway may use: `anthropic/<id>` through Anthropic's API (logged in with a setup-token), or `openai/<id>`, for example `"openai/gpt-5.6-sol"`, through a ChatGPT account (signed in by a device code). |
+| `provider` | — | Whose model: `"anthropic"` (Anthropic's API, logged in with a setup-token) or `"openai"` (a ChatGPT account, signed in by a device code). Needed while `model` is unset; `model` implies it. |
+| `model` | none | The one model the gateway may use, `anthropic/<id>` or `openai/<id>`: one the account offers, as `host models` lists them. Klepa names no model of its own and picks none: until it is set, Core starts no gateway and says so. |
 | `runtime_dir` | `~/Library/Application Support/Klepa/openclaw` | Where `host install` puts Node, OpenClaw and the adapter plugin. |
 
 At its first `run` or `host install` with this section Core makes two secrets, each 0600 in `keys/`: `host-bot.token`, the host's fake family bot token, and `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at both files; neither goes into chats, logs or the repository.
@@ -173,6 +174,7 @@ python -m klepa_core restore --config PATH --snapshot DIR       # restore from a
 python -m klepa_core restore --config PATH --done                 # leave the hold after a restore without a service bot; Core stopped
 python -m klepa_core host install --config PATH                 # put the gateway's Node, OpenClaw, adapter and config in place
 python -m klepa_core host login --config PATH                   # give the gateway the model's setup-token: pasted without echo, or piped in
+python -m klepa_core host models --config PATH                  # the models the signed-in account offers: one of them goes in host.model
 python -m klepa_core host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
 python -m klepa_core host allowed --config PATH                 # the ids the gateway admits: the members' stand-ins and the live probe's
 python -m klepa_core host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again

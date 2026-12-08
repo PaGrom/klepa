@@ -28,8 +28,6 @@ from ..config import (
     DEFAULT_EGRESS_PORT,
     DEFAULT_GATEWAY_PORT,
     DEFAULT_HOST_API_PORT,
-    DEFAULT_MODEL,
-    DEFAULT_OPENAI_MODEL,
     Config,
     ConfigError,
     _check_data_dir,
@@ -353,8 +351,8 @@ def service_bot(ctx: Context) -> None:
 
 def model(ctx: Context) -> None:
     choice = ctx.ask.choose("model", ("claude", "chatgpt"), "claude")
-    default = DEFAULT_OPENAI_MODEL if choice == "chatgpt" else DEFAULT_MODEL
-    ctx.progress.set_answer("model", default)
+    ctx.progress.set_answer("provider", "openai" if choice == "chatgpt" else "anthropic")
+    ctx.progress.set_answer("model", None)  # a model picked before may be another provider's
     cfg = ctx.config()
     ctx.say("host_installing")
     ctx.host_install(cfg)
@@ -366,17 +364,14 @@ def model(ctx: Context) -> None:
     else:
         ctx.say("claude_how")
         ctx.host_login(cfg, ctx.ask.secret("setup_token"))
-    # The models this account offers, as OpenClaw lists them after the sign-in: never a list of our own, which a new
-    # model would leave behind (the owner, 2026-12-07). The default goes first when the account has it.
+    # The models this account offers, as OpenClaw lists them after the sign-in, and the person picks one: never a
+    # list or a default of ours, which would outlive the model (the owner, 2026-12-07 and 2026-12-08).
     offered = dict(ctx.list_models(cfg))
-    if offered:
-        first = default if default in offered else next(iter(offered))
-        picked = ctx.ask.choose("model_id", tuple(offered), first, names=offered)
-        if picked != default:
-            ctx.progress.set_answer("model", picked)
-            ctx.write_config()
-    else:
-        ctx.say("models_unknown", model=default)
+    if not offered:
+        ctx.say("models_unknown")
+        raise StepSkipped
+    ctx.progress.set_answer("model", ctx.ask.choose("model_id", tuple(offered), None, names=offered))
+    ctx.write_config()
     ctx.say("model_ready")
 
 

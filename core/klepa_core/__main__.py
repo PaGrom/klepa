@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("uninstall", "restart", "status"):
         service.add_parser(name).add_argument("--config", type=Path)  # optional: the unnamed install without it
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
-    for name in ("install", "login", "status", "allowed", "uninstall"):
+    for name in ("install", "login", "models", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
     own = commands.add_parser("botapi").add_subparsers(dest="action", required=True)  # an own Bot API server, #137
     for name in ("install", "keys", "serve", "use", "leave", "status"):
@@ -109,7 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     setup_run.add_argument("--documents-dir", type=Path)
     setup_run.add_argument("--timezone")
     setup_run.add_argument("--model", choices=("claude", "chatgpt"))
-    setup_run.add_argument("--model-id", help="a model the account offers, for example openai/gpt-5.6-sol")
+    setup_run.add_argument("--model-id", help="one of the models the account offers (setup lists them), as provider/id")
     setup_run.add_argument("--reading", action=argparse.BooleanOptionalAction, default=None)
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
@@ -215,8 +215,11 @@ def _host(cfg: Config, action: str) -> int:
         else:
             print("  1. Give the gateway the model: in your own terminal run `claude setup-token`, then")
             print("     klepa-core host login --config <this config>, and paste the token when it asks.")
+        if cfg.host is not None and cfg.host.model is None:
+            print("  2. Pick the model: klepa-core host models --config <this config> lists those the account offers;")
+            print('     put one under [host] as model = "<provider/id>".')
         print(
-            "  2. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
+            "  3. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
             "before it gets messages."
         )
         print(f"  OpenClaw as the engine runs it, for your own use: {runtime.wrapper}")
@@ -247,6 +250,16 @@ def _host(cfg: Config, action: str) -> int:
                 "restarted": "The gateway was stopped for it: Core starts it again with the new token (if Core runs).",
             }.get(taken, "The gateway reads it when Core starts it.")
         )
+        return 0
+    if action == "models":
+        offered = host.available_models(cfg)
+        if not offered:
+            print("klepa-core: the account's models could not be read: sign in first (host login)", file=sys.stderr)
+            return 1
+        print("klepa-core: the models the account offers. Put one under [host] as host.model, then run")
+        print("service restart --config <this config>:")
+        for key, name in offered:
+            print(f"  {key}  {name}")
         return 0
     if action == "status":
         for line in host.status(cfg):

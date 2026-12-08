@@ -15,6 +15,8 @@ from klepa_core.setup import steps, texts, ui
 from klepa_core.setup.state import Progress
 
 SPEECH = b"a small speech model"
+OFFERED = [("openai/gpt-6.1-sol", "GPT-6.1-Sol"), ("openai/gpt-5.6-sol", "GPT-5.6 Sol")]
+CLAUDE_OFFERED = [("anthropic/claude-x-1", "Claude X 1")]
 
 
 @pytest.fixture
@@ -62,7 +64,7 @@ def ready(tmp_path, short_dir, monkeypatch):
             service_install=lambda cfg, path: calls.append(("service_install", path)),
             wait_running=lambda cfg, seconds: True,
             paper=lambda cfg: ["AAAA BBBB", "CCCC DDDD"],
-            list_models=lambda cfg: [],
+            list_models=lambda cfg: OFFERED if cfg.host.provider == "openai" else CLAUDE_OFFERED,
             private_screen=lambda: True,
             clear_screen=lambda: None,
         )
@@ -77,19 +79,17 @@ async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> No
     with pytest.raises(steps.StepSkipped):
         steps.model(ctx)
     assert any("sign out" in line for line in asker.said)
-    assert ("host_install", "openai/gpt-5.6-sol") in calls  # Sol unless the person picks another (2026-12-07)
+    assert ("host_install", None) in calls  # no model until the person picks one the account offers
     assert ("login_device",) not in calls
-    assert load_config(Path(ctx.answers["config"])).host.provider == "openai"
+    host = load_config(Path(ctx.answers["config"])).host
+    assert (host.provider, host.model) == ("openai", None)
 
 
 async def test_chatgpt_now_signs_in_by_the_device_code(ready) -> None:
     make, calls = ready
-    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-6.1-sol"})
     steps.model(ctx)
     assert ("login_device",) in calls
-
-
-OFFERED = [("openai/gpt-6.1-sol", "GPT-6.1-Sol"), ("openai/gpt-5.6-sol", "GPT-5.6 Sol")]
 
 
 async def test_the_person_picks_a_model_the_account_offers(ready) -> None:
@@ -100,12 +100,11 @@ async def test_the_person_picks_a_model_the_account_offers(ready) -> None:
     assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-6.1-sol"
 
 
-async def test_sol_is_offered_first_when_the_account_has_it(ready) -> None:
+async def test_no_model_is_picked_for_the_person(ready) -> None:
     make, _ = ready
-    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})
-    ctx.list_models = lambda cfg: OFFERED
-    steps.model(ctx)
-    assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-5.6-sol"
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})  # `--yes` without --model-id
+    with pytest.raises(ui.Missing, match="--model-id"):
+        steps.model(ctx)
 
 
 async def test_a_model_the_account_lacks_is_refused(ready) -> None:
@@ -116,18 +115,31 @@ async def test_a_model_the_account_lacks_is_refused(ready) -> None:
         steps.model(ctx)
 
 
-async def test_without_a_list_the_default_model_stays(ready) -> None:
+async def test_without_a_list_the_model_step_stays_undone(ready) -> None:
     make, _ = ready
     ctx, asker = make({"model": "chatgpt", "chatgpt_when": "now"})
     ctx.list_models = lambda cfg: []
+    with pytest.raises(steps.StepSkipped):
+        steps.model(ctx)
+    assert load_config(Path(ctx.answers["config"])).host.model is None
+    assert any("--from model" in line for line in asker.said)
+
+
+async def test_a_new_provider_drops_the_model_picked_before(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-6.1-sol"})
     steps.model(ctx)
-    assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-5.6-sol"
-    assert any("host.model" in line for line in asker.said)
+    ctx.ask = ui.Scripted({"model": "claude"}, {"setup_token": "x"})
+    ctx.list_models = lambda cfg: []
+    with pytest.raises(steps.StepSkipped):
+        steps.model(ctx)
+    host = load_config(Path(ctx.answers["config"])).host
+    assert (host.provider, host.model) == ("anthropic", None)
 
 
 async def test_claude_takes_the_hidden_paste(ready) -> None:
     make, calls = ready
-    ctx, _ = make({"model": "claude"}, {"setup_token": "sk-paste"})
+    ctx, _ = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "sk-paste"})
     steps.model(ctx)
     assert ("login", "sk-paste") in calls
     assert "sk-paste" not in Path(ctx.progress.path).read_text()
@@ -193,7 +205,7 @@ async def test_paper_shows_the_lines(ready) -> None:
 
 async def test_start_installs_the_service_and_waits_for_the_gateway(ready) -> None:
     make, calls = ready
-    ctx, asker = make({"model": "claude"}, {"setup_token": "x"})
+    ctx, asker = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "x"})
     steps.model(ctx)
     ctx.progress.mark("model")
     steps.start(ctx)
@@ -203,7 +215,7 @@ async def test_start_installs_the_service_and_waits_for_the_gateway(ready) -> No
 
 async def test_start_reports_a_gateway_that_did_not_come_up(ready) -> None:
     make, _ = ready
-    ctx, _ = make({"model": "claude"}, {"setup_token": "x"})
+    ctx, _ = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "x"})
     steps.model(ctx)
     ctx.progress.mark("model")
     ctx.wait_running = lambda cfg, seconds: False

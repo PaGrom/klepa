@@ -26,7 +26,10 @@ def test_the_open_file_limit_is_raised_from_launchds_256(monkeypatch):
 
 
 def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config, short_dir, tmp_path):
-    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\n'
+    )
     cfg = make_config(text=BASE_CONFIG + section)
     key = b"k" * 32
     expect, control = app._gateway(cfg, key)
@@ -41,11 +44,27 @@ def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config
     readers = [str(reader_peer(key, space)) for space in ("shared", "personal:owner", "personal:member")]
     allowed = [str(stand_in(key, "owner")), str(stand_in(key, "member")), str(probe_peer(key)), *readers]
     assert expect.policy["channels.telegram.allowFrom"] == allowed
-    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-sonnet-5", "openclaw", "2026.10.33")
+    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-x-1", "openclaw", "2026.10.33")
+
+
+def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path):
+    import pytest
+
+    from klepa_core.config import ConfigError
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'provider = "anthropic"\n'
+    )
+    with pytest.raises(ConfigError, match="--from model"):
+        app._gateway(make_config(text=BASE_CONFIG + section), b"k" * 32)
 
 
 def test_a_gateway_somebody_else_runs_is_gated_by_its_heartbeat_alone(make_config, short_dir):
-    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\ngateway = "external"\n'
+    section = (
+        f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\ngateway = "external"\n'
+    )
     assert app._gateway(make_config(text=BASE_CONFIG + section), 2**51 + 3) == (None, None)
 
 
@@ -60,7 +79,10 @@ def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(mak
     from klepa_core.gatekeeper.outbox import Outbox
     from klepa_core.journal import InboundJournal
 
-    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+    section = (
+        f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+    )
     cfg = make_config(text=BASE_CONFIG + section)
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
@@ -179,7 +201,10 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
     from klepa_core.gatekeeper.outbox import Outbox
     from klepa_core.journal import InboundJournal
 
-    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+    section = (
+        f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+    )
     cfg = make_config(text=BASE_CONFIG + section)
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
