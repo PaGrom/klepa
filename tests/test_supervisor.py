@@ -835,3 +835,17 @@ async def test_a_give_up_names_the_latest_reason(make):
     supervisor._held_since = now - 10
     assert await supervisor._repair_if_due(now) is False
     assert alerts.raised[-1] == ("repair_gave_up", {"reason": "boot_refused", "attempts": 2})
+
+
+async def test_a_model_the_account_no_longer_has_asks_the_owner_to_pick_one(make):
+    """The owner picks the next model from the account's list (2026-12-08): the host runs meanwhile, and people get
+    Core's apology."""
+    supervisor, alerts, _ = make()
+    gone: list[bool] = []
+    supervisor.on_model_gone = lambda: gone.append(True)
+    async with running(supervisor):
+        await hook_probe_passes(supervisor)
+        await model_answers(supervisor, ok=False, kind="model")
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+    assert gone == [True]  # asked once: a missing model does not come back by asking again
+    assert alerts.raised == []

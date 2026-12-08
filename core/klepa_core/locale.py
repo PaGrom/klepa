@@ -191,6 +191,10 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "resume_button": (),
     "not_yet": (),
+    "model_gone": ("model",),  # the owner picks the next model from the account's (2026-12-08)
+    "model_gone_unlisted": ("model",),
+    "model_switching": ("model",),
+    "model_switch_failed": ("model",),
     "button_expired": (),
     "all_good": (),
     "attention": (),

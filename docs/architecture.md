@@ -573,6 +573,38 @@ flowchart TD
     A -- yes --> M[alert with the count; mark those messages alerted] --> T
 ```
 
+**A model the account no longer has** (the owner, 2026-12-08). Klepa names no model and never picks one itself. When
+the model says it does not exist ("This model was not found": the adapter's failure kind `model`), at the start gate's
+model probe or in a person's turn, the host runs on and people get Core's apology. The service bot offers the owner
+the models the account offers now, as OpenClaw lists them (`host models`), one button each, at most once an hour.
+The owner's press is the pick:
+- Core writes it into the config as `host.model` (`config.set_model`: the rest of the file stays, and a file that
+  would not load is never written);
+- Core stops and launchd starts it again, so the gateway's table names the new model;
+- the offer's other buttons are spent with it.
+
+When the list cannot be read, the message says how to pick by hand (`host models`, `host.model`, `service restart`).
+Without a service bot, the `host_model_unavailable` alert says the model is gone.
+
+```mermaid
+sequenceDiagram
+    participant G as Gateway
+    participant C as Core
+    participant O as OpenClaw CLI
+    participant S as Service bot
+    participant W as Owner
+    G->>C: turn failed, kind "model"
+    C->>O: models list --provider (available ones)
+    O-->>C: the account's models
+    C->>S: "the model is gone" + one button per model
+    S->>W: offer (once an hour at most)
+    W->>S: press a model
+    S->>C: the pick
+    C->>C: host.model written into the config
+    C->>C: stop, launchd starts Core again
+    C->>G: the gateway with the new model, through its start gate
+```
+
 **The daily line.** Once a day (09:00 by default) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
 and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;

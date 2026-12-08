@@ -21,7 +21,7 @@ from . import botapi, db, restore
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
-from .config import Config, ConfigError, bot_id, read_service_token, read_token
+from .config import Config, ConfigError, bot_id, read_service_token, read_token, set_model
 from .deadlines import Deadlines
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
@@ -441,6 +441,47 @@ async def watch_zone(
     return False
 
 
+class ModelPick:
+    """The owner's press on one of the account's models (2026-12-08): written into the config as host.model, and Core
+    stops to be started again with it. A pick the config would refuse changes nothing and Core runs on."""
+
+    def __init__(self, cfg: Config, stop: asyncio.Event) -> None:
+        self.cfg, self.stop, self.picked = cfg, stop, False
+
+    def __call__(self, model: str) -> None:
+        if self.cfg.source is None:
+            raise ConfigError("the config's file is unknown")
+        set_model(self.cfg.source, model)
+        self.picked = True
+        self.stop.set()
+
+
+def _offer_models_when_gone(
+    cfg: Config, supervisor: Supervisor, bot: ServiceBot, pick: ModelPick, events: EventLog
+) -> None:
+    """A model the account no longer has: the service bot offers the account's models, off the event loop."""
+    from .host.install import available_models  # install imports this module
+
+    assert cfg.host is not None
+    current = cfg.host.model or ""
+    offers: set[asyncio.Task[None]] = set()
+
+    async def offer() -> None:
+        try:
+            await bot.offer_models(current)
+        except Exception as exc:  # an offer that failed is offered again at the next failure
+            events.log("model_offer_failed", {"error": type(exc).__name__})
+
+    def gone() -> None:
+        task = asyncio.get_running_loop().create_task(offer())
+        offers.add(task)
+        task.add_done_callback(offers.discard)
+
+    bot.models = functools.partial(available_models, cfg)
+    bot.on_model_chosen = pick
+    supervisor.on_model_gone = gone
+
+
 def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayControl | None]:
     """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1); or one somebody else runs,
     which only the heartbeat and the live probe gate."""
@@ -757,6 +798,9 @@ async def run_service(
                     service_bot = ServiceBot(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
+                model_pick = ModelPick(cfg, stop)
+                if service_bot is not None and supervisor is not None and cfg.host is not None:
+                    _offer_models_when_gone(cfg, supervisor, service_bot, model_pick, events)
                 backups = Backups(
                     snapshots,
                     documents,
@@ -923,6 +967,9 @@ async def run_service(
                 restart = zone_watch is not None and zone_watch.result()
                 if restart:
                     events.log("core_restart_for_zone")
+                if model_pick.picked:
+                    restart = True  # the owner picked the next model: Core starts again with it
+                    events.log("core_restart_for_model")
                 if botapi_watch is not None and botapi_watch.result():
                     restart = True  # the family bot moved: Core starts again on the other server
                     events.log("core_restart_for_botapi")

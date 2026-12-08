@@ -233,6 +233,17 @@ async def test_a_failed_turn_of_a_person_alerts_the_owner_and_a_blocked_one_does
     assert conn.execute("SELECT succeeded FROM host_run WHERE run_id='run-1'").fetchone()[0] == 0
 
 
+async def test_a_model_gone_in_a_persons_turn_asks_the_owner_to_pick_one(server):
+    adapter_server, adapter, _, journal = server
+    gone: list[bool] = []
+    adapter_server.supervisor.on_model_gone = lambda: gone.append(True)
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    await adapter.prompt_built("run-1", H_MEMBER)
+    await adapter.turn_start("run-1", H_MEMBER)
+    await adapter.turn_reply("run-1", error=True, error_kind="model")
+    assert gone == [True]
+
+
 async def test_a_busy_provider_in_a_persons_turn_is_no_token_alert(server):
     adapter_server, adapter, _, journal = server
     issue(adapter_server, journal, 1, MEMBER, 10)

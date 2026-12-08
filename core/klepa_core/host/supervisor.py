@@ -215,6 +215,9 @@ class Supervisor:
         self.queue = queue
         self.events = events
         self.alerts = alerts
+        # The account no longer has the configured model: the service bot offers the owner the account's models, and
+        # the owner's press picks the next one (2026-12-08). Unset: an alert says so.
+        self.on_model_gone: Callable[[], None] | None = None
         self.expect = expect or Expectations()
         self.control: GatewayControl = control or NoGatewayControl()
         self.timing = timing or HostTiming()
@@ -293,6 +296,13 @@ class Supervisor:
         """The host wrote the probe's block to the probe's chat: the turn ended there, without the model."""
         if self.probe_id is not None and self._probe_turn == self.probe_id:
             self._probe_blocked = self.probe_id
+
+    def model_gone(self) -> None:
+        """The model said it does not exist: at the gate, or in a person's turn."""
+        if self.on_model_gone is not None:
+            self.on_model_gone()
+        elif self.alerts is not None:
+            self.alerts.raise_("host_model_unavailable", reason="model")
 
     def on_model_probe_reply(self, host_message_id: int, ok: bool, kind: str | None) -> None:
         """The model probe's turn replied: the model's answer, or OpenClaw's report of the model's error and its kind.
@@ -539,7 +549,7 @@ class Supervisor:
             outcome = await self._ask_model(boot)
             if outcome is None:
                 return  # the state or the boot changed
-            if outcome in ("ok", "auth"):
+            if outcome in ("ok", "auth", "model"):  # a missing model does not come back by asking again
                 break
         if outcome == "auth":
             await self._fail("model_auth", alert="host_model_auth")
@@ -547,7 +557,9 @@ class Supervisor:
         if outcome == "silent":
             await self._fail("model_silent")  # a person would meet silence: the hold text is better
             return
-        if outcome != "ok" and self.alerts is not None:
+        if outcome == "model" and self.on_model_gone is not None:
+            self.model_gone()
+        elif outcome != "ok" and self.alerts is not None:
             # The model path works and the provider refuses: the host runs, and people get Core's apology for each
             # message until the provider answers again, without waiting for the owner's Resume.
             self.alerts.raise_("host_model_unavailable", reason=outcome)
