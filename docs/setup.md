@@ -1,0 +1,89 @@
+# Setting up a Klepa
+
+`klepa-core setup` asks, one question at a time, everything a Klepa needs and leaves it running under launchd. It
+speaks the Mac's language (English, Russian, Ukrainian or Serbian; English for any other) and asks no language
+question: Klepa answers each person in the language they write in.
+
+```bash
+uv sync --extra setup
+uv run python -m klepa_core setup
+```
+
+The one-command install (`install.sh`, which also installs Python, Homebrew's programs and Core itself) comes next;
+until then run setup from a clone.
+
+## What it asks
+
+```mermaid
+flowchart TD
+    I["Name of this Klepa<br/>(default family; a name another Klepa uses is refused)"] --> C
+    C["checks<br/>macOS, other Klepas on this Mac, free ports, time zone"] --> F
+    F["folders<br/>data (~/Klepa/&lt;name&gt;, never iCloud), documents"] --> B
+    B["bot<br/>family bot token (hidden), its @name confirmed,<br/>a token another program uses needs a typed yes"] --> M
+    M["members<br/>owner first, then anyone else:<br/>each sends the bot a 4-digit code within 15 minutes"] --> S
+    S["service-bot<br/>its token, then the owner connects its chat"] --> MO
+    MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later),<br/>then one of the models the account offers"] --> R
+    R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
+    BA["botapi<br/>an own Bot API server for big files: prints the commands, default no"] --> P
+    P["paper<br/>the signing key's lines, to write on paper"] --> ST
+    ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
+```
+
+- Secrets (bot tokens, the setup-token) are typed hidden or piped in; they are never a flag, never shown and never
+  written anywhere but their 0600 key files.
+- Pairing: the setup run reads the family bot's messages itself while Core is not running. Only the code, from a
+  private chat, counts; another sender and a wrong code are passed over, and nobody's id is guessed.
+- A bot token that another Klepa on this Mac or the old Klepa uses, or that another program is polling right now,
+  is never taken silently: two programs on one bot take each other's messages.
+
+## Stopping and going on
+
+What is done, and the answers (never a secret), are kept in
+`~/Library/Application Support/Klepa/<name>/setup.json`. A step is marked done only after it finished, so after
+Ctrl-C, a lost connection or a refused token the next run goes on at that step.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Asking
+    Asking --> Done: step finished, marked
+    Asking --> Undone: Ctrl-C / failed (said why)
+    Asking --> Later: "later" (ChatGPT sign-in), start waits for it
+    Undone --> Asking: setup again
+    Later --> Asking: setup --from model
+    Done --> Asking: setup --from step
+```
+
+- `setup --instance <name>` again: goes on where it stopped; a finished setup says so and changes nothing.
+- `setup --instance <name> --from <step>`: that one step again, the others keep what they did. `--from bot` gives
+  the family Klepa a new bot token and keeps the paired members; `--from members` adds someone. On a Klepa that is
+  already running, setup first stops Core (one program per bot) and ends by starting it again with what changed.
+- Running `setup` again without `--instance` offers the Klepa this Mac already set up, never a second one.
+
+## The model
+
+The person picks the model account, Claude or ChatGPT, and signs in. Then setup asks which model, from the models
+that account offers as OpenClaw's catalog lists them (`models list --provider <provider> --json`, available ones
+only). Klepa names no model and preselects none: a list or a default of its own would outlive the model. When the
+list cannot be read, or the ChatGPT sign-in is left for later, the step stays undone and Klepa does not start:
+`setup --instance <name> --from model` finishes it. `host models` lists the account's models again; `host.model` in
+the config changes the choice, then `service restart`.
+
+```mermaid
+flowchart TD
+    A[Claude or ChatGPT?] --> B[host install: the gateway, no model yet]
+    B --> C{sign in now?}
+    C -- later --> U[model step undone: Klepa does not start]
+    C -- now --> D[OpenClaw lists the account's models]
+    D -- none read --> U
+    D -- the list --> E[the person picks one, nothing preselected]
+    E --> F[config: host.provider + host.model]
+    F --> G[start]
+    U -. setup --from model .-> A
+```
+
+## Without a terminal
+
+`--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
+`--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
+answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
+never printed there (they would land in a log): the `paper` step stays to do at a terminal.

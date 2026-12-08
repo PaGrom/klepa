@@ -19,6 +19,8 @@ dependencies = ["aiohttp>=3.10"]
 # Attachments read in a sandbox (stage 2b): Pillow draws photos and pages for the model, which reads them (stage 2c-2,
 # no OCR), and the PDFs of drafts. The other readers come from Homebrew.
 processing = ["pillow>=13"]
+# The setup run (installer design): one question at a time, arrow-key choices, hidden secrets.
+setup = ["questionary>=2"]
 
 [project.urls]
 Homepage = "https://github.com/PaGrom/klepa"

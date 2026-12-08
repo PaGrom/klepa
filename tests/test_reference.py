@@ -18,6 +18,7 @@ SETTINGS = ref.HostSettings(
     host_token_path=Path("/data/keys/host-bot.token"),
     allowed=(111111, 222222, 2**51 + 5),
     model="anthropic/claude-sonnet-5",
+    provider="anthropic",
     time_zone="UTC",
 )
 
@@ -202,12 +203,24 @@ def test_settings_follow_the_config(make_config, short_dir):
     assert ref.layout_of(cfg).home == cfg.data_dir / "host" / "home"
 
 
+def test_a_table_without_a_model_names_none():
+    """Before the person picks a model the gateway is installed and signed in, and lists the account's models: its
+    table names the provider and no model (the owner, 2026-12-08)."""
+    table = ref.table(dataclasses.replace(SETTINGS, model=None, provider="openai"), LAYOUT)
+    assert not [key for key in table if key.startswith(("agents.defaults.model", "agents.defaults.models"))]
+    assert "openai" in table["plugins.allow"]
+
+
+def test_settings_of_a_config_without_a_model(make_config, short_dir):
+    text = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
+    settings = ref.settings_of(make_config(text=BASE_CONFIG + text), b"k" * 32)
+    assert (settings.model, settings.provider) == (None, "anthropic")
+
+
 def test_cores_tools_come_through_the_adapters_mcp_server():
     from klepa_core.host.instruction import TOOLS
 
-    settings = ref.HostSettings(
-        19300, 19201, 19202, Path("/run/adapter.sock"), Path("/k"), Path("/t"), (1,), "anthropic/claude-sonnet-5", "UTC"
-    )
+    settings = dataclasses.replace(SETTINGS, socket_path=Path("/run/adapter.sock"))
     layout = ref.HostLayout(runtime_dir=Path("/rt"), host_dir=Path("/h"))
     table = ref.table(settings, layout)
     assert table["mcp.servers.klepa"] == {
@@ -254,7 +267,10 @@ def test_each_spaces_reader_peer_is_admitted_and_keeps_one_turn_of_history(make_
     no more than one turn (a second wall beside Core's reset after every reading)."""
     from klepa_core.host.peers import reader_peer
 
-    cfg = make_config(text=BASE_CONFIG + f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\n')
+    cfg = make_config(
+        text=BASE_CONFIG
+        + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
+    )
     key = b"k" * 32
     settings = ref.settings_of(cfg, key)
     spaces = ("shared", "personal:owner", "personal:member")
@@ -274,7 +290,7 @@ def test_the_gateway_allows_and_hides_every_one_of_cores_tools():
     assert found["gateway.tools.deny"] == names
 
 
-OPENAI = dataclasses.replace(SETTINGS, model="openai/gpt-5.6-terra")
+OPENAI = dataclasses.replace(SETTINGS, model="openai/gpt-5.6-terra", provider="openai")
 
 
 def test_openai_table_allows_the_openai_plugin():

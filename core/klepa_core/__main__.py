@@ -16,7 +16,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import botapi, db, macos, restore
+from . import botapi, db, macos, restore, setup
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
 from .config import Config, ConfigError, load_config, read_service_token
 from .host import install as host
@@ -25,6 +25,7 @@ from .host.runtime import HostRuntimeError
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
 from .servicebot import bind_owner_chat, new_bind_code
+from .setup import STEP_NAMES
 from .telegram.client import BotApi
 from .watchdog import note_planned_restart
 
@@ -90,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("uninstall", "restart", "status"):
         service.add_parser(name).add_argument("--config", type=Path)  # optional: the unnamed install without it
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
-    for name in ("install", "login", "status", "allowed", "uninstall"):
+    for name in ("install", "login", "models", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
     own = commands.add_parser("botapi").add_subparsers(dest="action", required=True)  # an own Bot API server, #137
     for name in ("install", "keys", "serve", "use", "leave", "status"):
@@ -100,6 +101,16 @@ def _parser() -> argparse.ArgumentParser:
     leave = restore.add_mutually_exclusive_group(required=True)
     leave.add_argument("--snapshot", type=Path)
     leave.add_argument("--done", action="store_true", help="leave the hold after a restore, Core stopped")
+    setup_run = commands.add_parser("setup")  # the installer's questions (docs/setup.md)
+    setup_run.add_argument("--instance")
+    setup_run.add_argument("--from", dest="from_step", choices=STEP_NAMES)
+    setup_run.add_argument("--yes", action="store_true", help="take every default; secrets come on stdin")
+    setup_run.add_argument("--data-dir", type=Path)
+    setup_run.add_argument("--documents-dir", type=Path)
+    setup_run.add_argument("--timezone")
+    setup_run.add_argument("--model", choices=("claude", "chatgpt"))
+    setup_run.add_argument("--model-id", help="one of the models the account offers (setup lists them), as provider/id")
+    setup_run.add_argument("--reading", action=argparse.BooleanOptionalAction, default=None)
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -204,8 +215,11 @@ def _host(cfg: Config, action: str) -> int:
         else:
             print("  1. Give the gateway the model: in your own terminal run `claude setup-token`, then")
             print("     klepa-core host login --config <this config>, and paste the token when it asks.")
+        if cfg.host is not None and cfg.host.model is None:
+            print("  2. Pick the model: klepa-core host models --config <this config> lists those the account offers;")
+            print('     put one under [host] as model = "<provider/id>".')
         print(
-            "  2. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
+            "  3. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
             "before it gets messages."
         )
         print(f"  OpenClaw as the engine runs it, for your own use: {runtime.wrapper}")
@@ -237,6 +251,16 @@ def _host(cfg: Config, action: str) -> int:
             }.get(taken, "The gateway reads it when Core starts it.")
         )
         return 0
+    if action == "models":
+        offered = host.available_models(cfg)
+        if not offered:
+            print("klepa-core: the account's models could not be read: sign in first (host login)", file=sys.stderr)
+            return 1
+        print("klepa-core: the models the account offers. Put one under [host] as host.model, then run")
+        print("service restart --config <this config>:")
+        for key, name in offered:
+            print(f"  {key}  {name}")
+        return 0
     if action == "status":
         for line in host.status(cfg):
             print(line)
@@ -256,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     os.umask(0o077)
     try:
+        if args.command == "setup":
+            return setup.run(args)
         if args.command == "service" and args.action != "install":
             return _service(args.action, args.config)
         cfg = load_config(args.config)

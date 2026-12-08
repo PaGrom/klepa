@@ -391,7 +391,7 @@ def _host(
     names = {member.person_id: member.name for member in cfg.members}
     tools = ToolBox(conn, key, persons, names, outbox, cfg.incoming_dir, readable=readable)
     tools.readers = peers.reader_peers()
-    tools.model = cfg.host.model  # named in what the model reads (extractor "model <id>")
+    tools.model = cfg.host.model or "model"  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
@@ -447,6 +447,8 @@ def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayContr
     assert cfg.host is not None
     if cfg.host.gateway != "launchd":
         return None, None
+    if cfg.host.model is None:
+        raise ConfigError("host.model is not chosen: pick one the account offers with klepa-core setup --from model")
     layout = reference.layout_of(cfg)
     table = reference.table(reference.settings_of(cfg, key), layout)
     control = LaunchdGateway(Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port)

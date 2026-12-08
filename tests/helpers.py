@@ -20,13 +20,19 @@ def with_service_bot(text: str, token_file, api_root: str, *, snapshot_at="off",
 
 
 def with_host(
-    text: str, socket_path, api_port: int, proxy_port: int, allow: tuple[str, ...] = (), gateway: str = "external"
+    text: str,
+    socket_path,
+    api_port: int,
+    proxy_port: int,
+    allow: tuple[str, ...] = (),
+    gateway: str = "external",
+    model: str = "anthropic/claude-test",
 ) -> str:
     """Config text with a host behind the gatekeeper; by default a gateway the test runs itself."""
     entries = ", ".join(f'"{entry}"' for entry in allow)
     return text + (
         f'\n[host]\napi_port = {api_port}\nproxy_port = {proxy_port}\nsocket = "{socket_path}"\n'
-        f'egress_allow = [{entries}]\ngateway = "{gateway}"\n'
+        f'egress_allow = [{entries}]\ngateway = "{gateway}"\nmodel = "{model}"\n'
     )
 
 

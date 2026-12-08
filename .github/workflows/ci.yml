@@ -25,7 +25,7 @@ jobs:
           enable-cache: true
       # The processing extra is Pillow, which Core's renderer of a document's pages needs (stage 2c-1).
       - name: Install dependencies
-        run: uv sync --locked --extra processing
+        run: uv sync --locked --extra processing --extra setup
       - name: Lint
         run: uv run ruff check
       - name: Formatting
@@ -53,7 +53,7 @@ jobs:
         with:
           node-version: 24
       - name: Install dependencies
-        run: uv sync --locked --extra processing
+        run: uv sync --locked --extra processing --extra setup
       - name: Run tests
         run: uv run pytest
 

@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import macos
 from ..app import AlreadyRunning, acquire_lock
-from ..config import Config, bot_id, read_token
+from ..config import MODEL_ID, Config, bot_id, read_token
 from ..events import EventLog
 from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
 from . import gateway, reference
@@ -327,6 +327,28 @@ def _until_free(attempt: Callable[[], subprocess.CompletedProcess[str]]) -> subp
         time.sleep(1.0)
         result = attempt()
     return result
+
+
+def available_models(cfg: Config, *, run: rt.Runner = rt._run) -> list[tuple[str, str]]:
+    """The models the signed-in account offers for the config's provider, as OpenClaw's catalog lists them: (the
+    config's `provider/id`, OpenClaw's name for it). Empty when OpenClaw cannot tell (its state busy, no sign-in)."""
+    assert cfg.host is not None
+    runtime, layout = _parts(cfg)
+    argv = rt.openclaw_argv(runtime, "models", "list", "--provider", cfg.host.provider, "--json")
+    try:
+        result = run(argv, env=rt.gateway_env(runtime, layout), timeout=120)
+        listing = json.loads(result.stdout) if result.returncode == 0 else {}
+    except (subprocess.TimeoutExpired, ValueError):
+        return []
+    rows = listing.get("models", []) if isinstance(listing, dict) else listing
+    found = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("available") is not True:
+            continue
+        key, name = row.get("key"), row.get("name")
+        if isinstance(key, str) and MODEL_ID.fullmatch(key):
+            found.append((key, name if isinstance(name, str) and name.strip() else key))
+    return found
 
 
 def has_model_access(cfg: Config, *, run: rt.Runner = rt._run) -> bool | None:

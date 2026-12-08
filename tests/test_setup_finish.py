@@ -1,0 +1,357 @@
+"""The setup run's last steps and the run itself (installer PR 3, task 3)."""
+
+from __future__ import annotations
+
+import hashlib
+import plistlib
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from klepa_core import setup
+from klepa_core.config import load_config
+from klepa_core.setup import steps, texts, ui
+from klepa_core.setup.state import Progress
+
+SPEECH = b"a small speech model"
+OFFERED = [("openai/gpt-6.1-sol", "GPT-6.1-Sol"), ("openai/gpt-5.6-sol", "GPT-5.6 Sol")]
+CLAUDE_OFFERED = [("anthropic/claude-x-1", "Claude X 1")]
+
+
+@pytest.fixture
+def ready(tmp_path, short_dir, monkeypatch):
+    """A context whose bots and members are done: what the model, reading, paper and start steps start from."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    (tmp_path / "home").mkdir()
+    data = short_dir / "data"
+    data.mkdir(mode=0o700)
+    (data / "keys").mkdir(mode=0o700)
+    for name, token in (("family-bot.token", "1:A"), ("service-bot.token", "2:B")):
+        (data / "keys" / name).write_text(token)
+        (data / "keys" / name).chmod(0o600)
+    calls: list[tuple] = []
+
+    def make(answers=None, secrets=None):
+        asker = ui.Scripted(answers or {}, secrets or {})
+        progress = Progress(tmp_path / "setup.json")
+        for key, value in {
+            "data_dir": str(data),
+            "documents_dir": str(tmp_path / "docs"),
+            "locale": "en",
+            "timezone": "UTC",
+            "token_file": str(data / "keys" / "family-bot.token"),
+            "service_token_file": str(data / "keys" / "service-bot.token"),
+            "members": [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}],
+            "ports": {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091},
+        }.items():
+            progress.set_answer(key, value)
+        ctx = steps.Context(
+            instance="trial",
+            ask=asker,
+            progress=progress,
+            texts=texts.Texts("en"),
+            agents_dir=tmp_path / "agents",
+            old_openclaw=None,
+            host_install=lambda cfg: calls.append(("host_install", cfg.host.model)),
+            host_login=lambda cfg, paste: calls.append(("login", paste)) or "later",
+            host_login_device=lambda cfg: calls.append(("login_device",)) or "later",
+            run_attached=lambda argv: calls.append(("run", tuple(argv))) or 0,
+            which=lambda name: f"/opt/homebrew/bin/{name}",
+            download=lambda url, dest: dest.write_bytes(SPEECH) and None,
+            speech_model=(len(SPEECH), hashlib.sha256(SPEECH).hexdigest()),
+            programs=tmp_path / "programs",
+            service_install=lambda cfg, path: calls.append(("service_install", path)),
+            wait_running=lambda cfg, seconds: True,
+            paper=lambda cfg: ["AAAA BBBB", "CCCC DDDD"],
+            list_models=lambda cfg: OFFERED if cfg.host.provider == "openai" else CLAUDE_OFFERED,
+            private_screen=lambda: True,
+            clear_screen=lambda: None,
+        )
+        return ctx, asker
+
+    return make, calls
+
+
+async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> None:
+    make, calls = ready
+    ctx, asker = make({"model": "chatgpt", "chatgpt_when": "later"})
+    with pytest.raises(steps.StepSkipped):
+        steps.model(ctx)
+    assert any("sign out" in line for line in asker.said)
+    assert ("host_install", None) in calls  # no model until the person picks one the account offers
+    assert ("login_device",) not in calls
+    host = load_config(Path(ctx.answers["config"])).host
+    assert (host.provider, host.model) == ("openai", None)
+
+
+async def test_chatgpt_now_signs_in_by_the_device_code(ready) -> None:
+    make, calls = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-6.1-sol"})
+    steps.model(ctx)
+    assert ("login_device",) in calls
+
+
+async def test_the_person_picks_a_model_the_account_offers(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-6.1-sol"})
+    ctx.list_models = lambda cfg: OFFERED
+    steps.model(ctx)
+    assert load_config(Path(ctx.answers["config"])).host.model == "openai/gpt-6.1-sol"
+
+
+async def test_no_model_is_picked_for_the_person(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now"})  # `--yes` without --model-id
+    with pytest.raises(ui.Missing, match="--model-id"):
+        steps.model(ctx)
+
+
+async def test_a_model_the_account_lacks_is_refused(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-9"})
+    ctx.list_models = lambda cfg: OFFERED
+    with pytest.raises(ui.Missing, match="model_id"):
+        steps.model(ctx)
+
+
+async def test_without_a_list_the_model_step_stays_undone(ready) -> None:
+    make, _ = ready
+    ctx, asker = make({"model": "chatgpt", "chatgpt_when": "now"})
+    ctx.list_models = lambda cfg: []
+    with pytest.raises(steps.StepSkipped):
+        steps.model(ctx)
+    assert load_config(Path(ctx.answers["config"])).host.model is None
+    assert any("--from model" in line for line in asker.said)
+
+
+async def test_a_new_provider_drops_the_model_picked_before(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "chatgpt", "chatgpt_when": "now", "model_id": "openai/gpt-6.1-sol"})
+    steps.model(ctx)
+    ctx.ask = ui.Scripted({"model": "claude"}, {"setup_token": "x"})
+    ctx.list_models = lambda cfg: []
+    with pytest.raises(steps.StepSkipped):
+        steps.model(ctx)
+    host = load_config(Path(ctx.answers["config"])).host
+    assert (host.provider, host.model) == ("anthropic", None)
+
+
+async def test_claude_takes_the_hidden_paste(ready) -> None:
+    make, calls = ready
+    ctx, _ = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "sk-paste"})
+    steps.model(ctx)
+    assert ("login", "sk-paste") in calls
+    assert "sk-paste" not in Path(ctx.progress.path).read_text()
+    assert load_config(Path(ctx.answers["config"])).host.provider == "anthropic"
+
+
+async def test_reading_installs_the_programs_and_the_checked_speech_model(ready) -> None:
+    make, calls = ready
+    ctx, _ = make({"reading": True, "model": "claude"})
+    steps.reading(ctx)
+    assert ("run", ("/opt/homebrew/bin/brew", "install", "whisper-cpp", "ffmpeg", "poppler")) in calls
+    model = Path(ctx.answers["whisper_model"])
+    assert model.read_bytes() == SPEECH
+    assert model.parent == ctx.programs / "models"
+    raw = tomllib.loads(Path(ctx.answers["config"]).read_text())
+    assert raw["processing"]["whisper_model"] == str(model)
+
+
+async def test_reading_refuses_a_wrong_speech_model(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"reading": True})
+    ctx.download = lambda url, dest: dest.write_bytes(b"something else") and None
+    with pytest.raises(steps.StepFailed):
+        steps.reading(ctx)
+    assert "whisper_model" not in ctx.answers
+    assert not list((ctx.programs / "models").glob("*.bin"))
+
+
+async def test_reading_keeps_a_speech_model_already_there(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"reading": True})
+    (ctx.programs / "models").mkdir(parents=True)
+    (ctx.programs / "models" / steps.SPEECH_MODEL_NAME).write_bytes(SPEECH)
+    ctx.download = lambda url, dest: pytest.fail("downloaded again")
+    steps.reading(ctx)
+    assert ctx.answers["whisper_model"].endswith(steps.SPEECH_MODEL_NAME)
+
+
+async def test_reading_skipped_says_so_and_installs_nothing(ready) -> None:
+    make, calls = ready
+    ctx, asker = make({"reading": False})
+    steps.reading(ctx)
+    assert not [call for call in calls if call[0] == "run"]
+    assert "whisper_model" not in ctx.answers
+    assert any("voice" in line.lower() for line in asker.said)
+
+
+async def test_reading_without_homebrew_stops_with_the_hint(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"reading": True})
+    ctx.which = lambda name: None
+    with pytest.raises(steps.StepFailed, match=r"brew\.sh"):
+        steps.reading(ctx)
+
+
+async def test_paper_shows_the_lines(ready) -> None:
+    make, _ = ready
+    ctx, asker = make({"paper_written": True})
+    ctx.write_config()
+    steps.paper(ctx)
+    assert "AAAA BBBB" in asker.said
+
+
+async def test_start_installs_the_service_and_waits_for_the_gateway(ready) -> None:
+    make, calls = ready
+    ctx, asker = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "x"})
+    steps.model(ctx)
+    ctx.progress.mark("model")
+    steps.start(ctx)
+    assert ("service_install", Path(ctx.answers["config"])) in calls
+    assert any("@" in line or "Telegram" in line for line in asker.said)
+
+
+async def test_start_reports_a_gateway_that_did_not_come_up(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "x"})
+    steps.model(ctx)
+    ctx.progress.mark("model")
+    ctx.wait_running = lambda cfg, seconds: False
+    with pytest.raises(steps.StepFailed):
+        steps.start(ctx)
+
+
+async def test_start_waits_for_the_model_step(ready) -> None:
+    make, calls = ready
+    ctx, _ = make()
+    ctx.write_config()
+    with pytest.raises(steps.StepSkipped):
+        steps.start(ctx)
+    assert not [call for call in calls if call[0] == "service_install"]
+
+
+def _run_ctx(tmp_path, said):
+    asker = ui.Scripted({}, {})
+    asker.say = said.append  # type: ignore[method-assign]
+    return steps.Context(
+        instance="trial", ask=asker, progress=Progress(tmp_path / "setup.json"), texts=texts.Texts("en")
+    )
+
+
+async def test_the_run_resumes_where_it_stopped(tmp_path) -> None:
+    order: list[str] = []
+    said: list[str] = []
+
+    def step(name, stop=False):
+        def run(ctx):
+            order.append(name)
+            if stop:
+                raise KeyboardInterrupt
+
+        return steps.Step(name, run)
+
+    ctx = _run_ctx(tmp_path, said)
+    code = setup.run_steps(ctx, (step("a"), step("b", stop=True), step("c")))
+    assert code == 130
+    assert ctx.progress.done("a")
+    assert not ctx.progress.done("b")
+    order.clear()
+    code = setup.run_steps(ctx, (step("a"), step("b"), step("c")))
+    assert code == 0
+    assert order == ["b", "c"]
+
+
+async def test_a_finished_setup_changes_nothing(tmp_path) -> None:
+    ran: list[str] = []
+
+    def run(ctx):
+        ran.append("x")
+
+    said: list[str] = []
+    ctx = _run_ctx(tmp_path, said)
+    ctx.progress.mark("a")
+    assert setup.run_steps(ctx, (steps.Step("a", run),)) == 0
+    assert ran == []
+    assert any("already" in line for line in said)
+
+
+async def test_from_redoes_one_step(tmp_path) -> None:
+    ran: list[str] = []
+
+    def step(name):
+        def run(ctx):
+            ran.append(name)
+
+        return steps.Step(name, run)
+
+    ctx = _run_ctx(tmp_path, [])
+    for name in ("a", "b", "c"):
+        ctx.progress.mark(name)
+    assert setup.run_steps(ctx, (step("a"), step("b"), step("c")), from_step="b") == 0
+    assert ran == ["b"]
+
+
+async def test_a_skipped_step_is_named_at_the_end_and_the_rest_runs(tmp_path) -> None:
+    ran: list[str] = []
+
+    def later(ctx):
+        raise steps.StepSkipped
+
+    def other(ctx):
+        ran.append("other")
+
+    said: list[str] = []
+    ctx = _run_ctx(tmp_path, said)
+    code = setup.run_steps(ctx, (steps.Step("model", later), steps.Step("other", other)))
+    assert code == 0
+    assert ran == ["other"]
+    assert not ctx.progress.done("model")
+    assert any("--from model" in line for line in said)
+
+
+async def test_a_failed_step_stops_the_run_with_its_text(tmp_path) -> None:
+    def broken(ctx):
+        raise steps.StepFailed("the reason")
+
+    said: list[str] = []
+    ctx = _run_ctx(tmp_path, said)
+    assert setup.run_steps(ctx, (steps.Step("a", broken),)) == 1
+    assert "the reason" in said
+
+
+def test_step_names_match_the_steps() -> None:
+    assert tuple(step.name for step in steps.STEPS) == setup.STEP_NAMES
+
+
+def test_an_instance_another_install_uses_is_refused(tmp_path) -> None:
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    args = ["/py", "-m", "klepa_core", "run", "--config", "/x/config.toml"]
+    plist = {"Label": "klepa.family.core", "ProgramArguments": args}
+    (agents / "klepa.family.core.plist").write_bytes(plistlib.dumps(plist))
+    with pytest.raises(steps.StepFailed):
+        setup.choose_instance(ui.Scripted({"instance": "family"}, {}), texts.Texts("en"), agents, tmp_path / "programs")
+    assert setup.choose_instance(ui.Scripted({}, {}), texts.Texts("en"), agents, tmp_path / "programs") != "family"
+
+
+def test_an_instance_with_its_own_unfinished_setup_resumes(tmp_path) -> None:
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (tmp_path / "programs" / "family").mkdir(parents=True)
+    (tmp_path / "programs" / "family" / "setup.json").write_text("{}")
+    args = ["/py", "-m", "klepa_core", "run", "--config", "/x/config.toml"]
+    (agents / "klepa.family.core.plist").write_bytes(
+        plistlib.dumps({"Label": "klepa.family.core", "ProgramArguments": args})
+    )
+    chosen = setup.choose_instance(
+        ui.Scripted({"instance": "family"}, {}), texts.Texts("en"), agents, tmp_path / "programs"
+    )
+    assert chosen == "family"
+
+
+def test_a_run_with_yes_prints_what_it_says(capsys) -> None:
+    asker = ui.Scripted({}, {}, echo=True)
+    asker.say("a line")
+    assert capsys.readouterr().out == "a line\n"

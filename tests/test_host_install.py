@@ -23,7 +23,7 @@ TOKEN = "sk-ant-oat01-" + "x" * 80
 @pytest.fixture
 def cfg(make_config, short_dir, tmp_path):
     section = (
-        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
+        f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
         f'runtime_dir = "{tmp_path / "runtime"}"\negress_allow = ["api.anthropic.com:443"]\n'
     )
     return make_config(text=BASE_CONFIG + section)
@@ -140,7 +140,10 @@ def test_install_prepares_everything_core_needs_to_start_the_gateway(cfg):
 
 
 def test_install_warns_when_the_model_api_is_not_allowed(make_config, short_dir, tmp_path):
-    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
+    section = (
+        f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
+    )
     cfg = make_config(text=BASE_CONFIG + section)
     runtime = rt.Runtime(cfg.host.runtime_dir)
     installed_node(runtime)
@@ -654,3 +657,49 @@ def test_device_login_signs_in_through_the_egress(openai_cfg):
     host.login_device(openai_cfg, run=fake, attached=attached, say=lambda line: None, egress=Egress)
     assert seen == [[True]]
     assert serving == [True, False]
+
+
+def test_the_models_the_account_offers_are_read_from_openclaw(openai_cfg):
+    listing = {
+        "models": [
+            {"key": "openai/gpt-5.6-sol", "name": "GPT-5.6 Sol", "available": True},
+            {"key": "openai/gpt-6.1-sol", "name": "GPT-6.1-Sol", "available": True},
+            {"key": "openai/gpt-old", "name": "Old", "available": False},
+            {"key": "openai/bad id; rm", "name": "Bad", "available": True},
+            {"name": "No key", "available": True},
+        ]
+    }
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(listing), "")
+
+    assert host.available_models(openai_cfg, run=run) == [
+        ("openai/gpt-5.6-sol", "GPT-5.6 Sol"),
+        ("openai/gpt-6.1-sol", "GPT-6.1-Sol"),
+    ]
+    assert seen[0][-5:] == ["models", "list", "--provider", "openai", "--json"]
+
+
+def test_no_model_list_is_no_list(openai_cfg):
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", "busy")
+
+    assert host.available_models(openai_cfg, run=run) == []
+
+
+def test_models_lists_what_the_account_offers(cfg, capsys, tmp_path, monkeypatch):
+    """A hand install picks its model the way setup does: from the account's list, which Klepa never keeps."""
+    offered = [("anthropic/claude-x-1", "Claude X 1"), ("anthropic/claude-x-2", "Claude X 2")]
+    monkeypatch.setattr(host, "available_models", lambda cfg: offered)
+    assert cli.main(["host", "models", "--config", str(tmp_path / "config.toml")]) == 0
+    out = capsys.readouterr().out
+    assert "  anthropic/claude-x-1  Claude X 1" in out
+    assert "host.model" in out
+
+
+def test_models_says_when_the_list_cannot_be_read(cfg, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "available_models", lambda cfg: [])
+    assert cli.main(["host", "models", "--config", str(tmp_path / "config.toml")]) == 1
+    assert "host login" in capsys.readouterr().err
