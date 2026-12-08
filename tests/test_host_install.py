@@ -679,7 +679,9 @@ def test_the_models_the_account_offers_are_read_from_openclaw(openai_cfg):
         ("openai/gpt-5.6-sol", "GPT-5.6 Sol"),
         ("openai/gpt-6.1-sol", "GPT-6.1-Sol"),
     ]
-    assert seen[0][-5:] == ["models", "list", "--provider", "openai", "--json"]
+    # --refresh: with the gateway stopped, OpenClaw otherwise shows its local cache, empty for an account's models
+    # (live trial, 2026-12-08)
+    assert seen[0][-6:] == ["models", "list", "--provider", "openai", "--json", "--refresh"]
 
 
 def test_no_model_list_is_no_list(openai_cfg):

@@ -589,7 +589,8 @@ the gateway is stopped with reason `model`, no "gateway failed" alert is raised,
 the owner's pick can help), and the service bot sends the same offer. A list that cannot be read, or one that still
 has the model, leaves it a plain probe failure.
 
-When the list cannot be read, the message says how to pick by hand (`host models`, `host.model`, `service restart`).
+The list is read with `models list --refresh`: with the gateway stopped, OpenClaw otherwise shows only its local
+cache, which has none of the account's models. When the list cannot be read, the message says how to pick by hand (`host models`, `host.model`, `service restart`).
 Without a service bot, the `host_model_unavailable` alert says the model is gone.
 
 ```mermaid
