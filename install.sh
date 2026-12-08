@@ -156,7 +156,9 @@ main() {
             shift 2
             ;;
         -h | --help)
-            sed -n '2,14p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
+            say "usage: install.sh [--instance NAME] [--source FILE]  (Klepa $KLEPA_VERSION)"
+            say "  --instance NAME   this Klepa's name (default: family)"
+            say "  --source FILE     a release tarball downloaded by hand"
             return 0
             ;;
         *) die "unknown option: $1" ;;

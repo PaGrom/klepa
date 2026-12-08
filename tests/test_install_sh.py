@@ -66,7 +66,9 @@ def test_the_reserved_names_match_cores(home):
     assert set(out.stdout.split()) == set(RESERVED)
 
 
-@pytest.mark.parametrize(("machine", "asset"), [("arm64", "uv-aarch64-apple-darwin"), ("x86_64", "uv-x86_64-apple-darwin")])
+@pytest.mark.parametrize(
+    ("machine", "asset"), [("arm64", "uv-aarch64-apple-darwin"), ("x86_64", "uv-x86_64-apple-darwin")]
+)
 def test_the_pinned_uv_matches_the_processor(home, machine, asset):
     out = bash(home, "uv_asset", stubs={"uname": f"echo {machine}"})
     name, digest = out.stdout.split()
@@ -103,7 +105,9 @@ def test_an_installed_klepa_is_taken_but_its_own_unfinished_setup_is_not(home):
 
 def test_a_failed_download_leaves_nothing(home):
     dest = home / "file.bin"
-    out = bash(home, f'fetch https://example.invalid/x "{dest}"', stubs={"curl": 'echo partial > "${@: -2:1}"; exit 22'})
+    out = bash(
+        home, f'fetch https://example.invalid/x "{dest}"', stubs={"curl": 'echo partial > "${@: -2:1}"; exit 22'}
+    )
     assert out.returncode != 0
     assert not dest.exists()
     assert not Path(str(dest) + ".part").exists()
@@ -194,3 +198,25 @@ def test_without_a_terminal_setup_is_not_started_and_its_command_is_shown(home):
     assert out.returncode == 0
     assert not (home / "ran").exists()
     assert "-m klepa_core setup --instance family" in out.stdout + out.stderr
+
+
+def test_help_works_when_the_script_comes_through_a_pipe(home):
+    out = subprocess.run(
+        ["/bin/bash", "-s", "--", "--help"], input=SCRIPT.read_text(), capture_output=True, text=True,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, timeout=30,
+    )  # fmt: skip
+    assert out.returncode == 0
+    assert "--instance NAME" in out.stderr
+    assert __version__ in out.stderr
+
+
+def test_the_release_publishes_what_install_sh_downloads():
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert 'tags: ["v*"]' in workflow
+    assert 'git archive --prefix="klepa-$version/" -o "klepa-$version.tar.gz"' in workflow
+    assert 'sha256sum "klepa-$version.tar.gz" install.sh > SHA256SUMS' in workflow
+    assert '"klepa-$version.tar.gz" install.sh SHA256SUMS' in workflow
+    text = SCRIPT.read_text()
+    assert '"$base/$name.tar.gz"' in text
+    assert '"$base/SHA256SUMS"' in text
+    assert 'name="klepa-$KLEPA_VERSION"' in text
