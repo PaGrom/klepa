@@ -65,10 +65,12 @@ On a Mac, in Terminal:
 curl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance family
 ```
 
-It installs uv, this Klepa's own Python and Core under `~/Library/Application Support/Klepa/family/`, checks the
-download against the release's SHA-256, and starts the setup run: the bots' tokens, who is in the family, the model
+It installs a pinned uv (`~/Library/Application Support/Klepa/uv/`, shared by every Klepa on the Mac), then this
+Klepa's own Python and Core under `~/Library/Application Support/Klepa/family/`, checks the downloads against their
+SHA-256, and starts the setup run: the bots' tokens, who is in the family, the model
 (Claude or ChatGPT), reading voice messages and files, a paper copy of the signing key. It ends with Klepa running.
-No `sudo`; a run that stopped goes on when you start it again. See [docs/setup.md](docs/setup.md).
+No `sudo`; a run that stopped goes on when you start it again, and on a Klepa that is installed already it only
+goes on with the setup run, never reinstalling under it. See [docs/setup.md](docs/setup.md).
 
 The careful way: download `install.sh` and `klepa-<version>.tar.gz` from the
 [latest release](https://github.com/PaGrom/klepa/releases/latest), compare their SHA-256 with the release notes, read
@@ -81,6 +83,9 @@ Another Klepa on the same Mac (a test one, say) is another `--instance` name. Ev
 
 Every night Core keeps a signed snapshot of its database in `<documents>/_klepa/snapshots/`. The documents folder
 alone is enough to bring Klepa back on another Mac:
+
+`KLEPA_HOME` below is the program folder: `~/Library/Application Support/Klepa/<instance>` for a Klepa made by
+`install.sh`, `~/Library/Application Support/Klepa` for an unnamed one made by hand.
 
 1. On a new Mac, install by hand up to the service ([manual install](docs/manual-install.md), steps 1–3 of
    «Running as a service»), with the same config and tokens. Type the signing

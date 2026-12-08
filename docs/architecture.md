@@ -711,13 +711,17 @@ flowchart LR
 
 ### Bootstrap and releases
 
-Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` publishes a release with three assets: the
+Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` on a commit of main, once the tests pass and `uv.lock` is current, publishes a release with
+three assets: the
 source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in the release notes. The workflow
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
 `KLEPA_VERSION`, so a script from release X installs X. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
-`Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball (checked against `SHA256SUMS`), makes the
-instance's Python and venv, installs `uv export --frozen` with hashes and then Core, and runs `setup` on `/dev/tty`.
-A name whose Core agent exists is refused unless its `setup.json` says a run of its own stopped. Its functions are
+`Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
+release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: nothing in `~/.local/bin`) and venv, installs `uv
+export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
+and runs `setup` on `/dev/tty`. A name whose Core agent exists is never reinstalled under it: with this version in
+its venv only setup runs again (it goes on, or says it is done); another version stops the run (upgrading is its own
+command). `get_uv` and `get_source` set variables instead of printing: in `$(...)` bash 3.2 drops `-e`. Its functions are
 tested by sourcing the script (`tests/test_install_sh.py`).
 
 ```mermaid
@@ -728,7 +732,7 @@ sequenceDiagram
     participant K as ~/Library/Application Support/Klepa
     M->>GH: tag v0.2.0 (release.yml: versions match)
     GH-->>GH: klepa-0.2.0.tar.gz, install.sh, SHA256SUMS
-    I->>GH: install.sh, tarball, SHA256SUMS (latest)
+    I->>GH: install.sh (latest), then its own v0.2.0's tarball and SHA256SUMS
     I->>K: uv/0.10.2/uv (pinned SHA-256)
     I->>I: tarball SHA-256 == SHA256SUMS?
     I->>K: family/python, family/venv (locked deps, Core)

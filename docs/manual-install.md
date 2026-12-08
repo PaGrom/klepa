@@ -49,7 +49,7 @@ Core must not run in the foreground at the same time: the service holds the data
 
    ```bash
    KLEPA_HOME="$HOME/Library/Application Support/Klepa"
-   UV_PYTHON_INSTALL_DIR="$KLEPA_HOME/python" uv python install 3.13
+   UV_PYTHON_INSTALL_DIR="$KLEPA_HOME/python" uv python install --no-bin 3.13
    uv venv --python "$(UV_PYTHON_INSTALL_DIR="$KLEPA_HOME/python" uv python find --python-preference only-managed 3.13)" "$KLEPA_HOME/venv"
    uv pip install --python "$KLEPA_HOME/venv/bin/python" .
    ```

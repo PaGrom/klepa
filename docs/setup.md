@@ -12,12 +12,15 @@ curl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh |
 
 ```mermaid
 flowchart TD
-    A["install.sh --instance family"] --> B{"macOS? the name valid,<br/>and not an installed Klepa's?"}
+    A["install.sh --instance family"] --> B{"macOS? the name valid?"}
     B -- no --> X["stops, saying why; nothing written"]
-    B -- yes --> U["uv 0.10.2: downloaded once, checked against its pinned SHA-256<br/>(~/Library/Application Support/Klepa/uv/)"]
+    B -- yes --> K{"installed already?<br/>(its Core agent exists)"}
+    K -- "yes, this version" --> R
+    K -- "yes, another version" --> X2["stops: choose another name, or upgrade it"]
+    K -- no --> U["uv 0.10.2: downloaded once, checked against its pinned SHA-256<br/>(~/Library/Application Support/Klepa/uv/)"]
     U --> T["klepa-&lt;version&gt;.tar.gz from the release,<br/>checked against the release's SHA256SUMS (or --source FILE)"]
     T --> P["this Klepa's own Python 3.13 and venv<br/>(~/Library/Application Support/Klepa/family/)"]
-    P --> D["the locked dependencies, by hash (uv.lock), then Core"]
+    P --> D["the locked dependencies, by hash (uv.lock), then Core's wheel,<br/>built by hash-pinned build tools (build-requirements.txt)"]
     D --> S{"a terminal?"}
     S -- "yes (also under curl | bash, by /dev/tty)" --> R["klepa_core setup --instance family"]
     S -- no --> H["prints the setup command to run"]
