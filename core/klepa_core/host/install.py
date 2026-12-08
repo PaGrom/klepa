@@ -334,7 +334,7 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run) -> list[tuple[str
     config's `provider/id`, OpenClaw's name for it). Empty when OpenClaw cannot tell (its state busy, no sign-in)."""
     assert cfg.host is not None
     runtime, layout = _parts(cfg)
-    argv = rt.openclaw_argv(runtime, "models", "list", "--provider", cfg.host.provider, "--json")
+    argv = rt.openclaw_argv(runtime, "models", "list", "--provider", cfg.host.provider, "--json", "--refresh")
     try:
         result = run(argv, env=rt.gateway_env(runtime, layout), timeout=120)
         listing = json.loads(result.stdout) if result.returncode == 0 else {}
