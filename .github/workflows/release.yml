@@ -1,0 +1,80 @@
+name: Release
+
+# A tag v<version> publishes the release that install.sh downloads: the source tarball, install.sh itself and their
+# SHA256SUMS, which install.sh checks the tarball against (installer design, section 4).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the tagged commit
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main
+      - name: The tag, pyproject.toml, Core and install.sh name one version
+        run: |
+          version="${TAG#v}"
+          grep -qxF "version = \"$version\"" pyproject.toml
+          grep -qxF "__version__ = \"$version\"" core/klepa_core/__init__.py
+          grep -qxF "KLEPA_VERSION=\"$version\"" install.sh
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # --locked: install.sh exports uv.lock as it is, so a lock behind pyproject.toml must stop the release
+      - name: Install dependencies
+        run: uv sync --locked --extra processing --extra setup
+      - name: Run tests
+        run: uv run pytest
+
+  release:
+    name: Publish the release
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the assets
+        run: |
+          version="${TAG#v}"
+          git archive --prefix="klepa-$version/" -o "klepa-$version.tar.gz" HEAD
+          sha256sum "klepa-$version.tar.gz" install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          {
+            echo "Install or go on with an install (macOS):"
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | bash -s -- --instance family"
+            echo '```'
+            echo
+            echo "SHA-256 of the assets (install.sh checks the tarball against them):"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --verify-tag --title "Klepa $version" --notes-file notes.md \
+            "klepa-$version.tar.gz" install.sh SHA256SUMS

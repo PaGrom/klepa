@@ -40,7 +40,7 @@ flowchart LR
 |---|---|---|
 | `timezone` | yes | IANA time zone, for example `"Europe/Berlin"`. The month folder of every original (`incoming/YYYY/MM`) follows local time in this zone. |
 | `locale` | yes | `en`, `ru`, `sr` or `uk`. Sets what Core says, the default name of the shared folder and the default private keywords. |
-| `instance` | no | This Klepa's name when several live on one Mac, for example `"family"`: a lowercase letter, then up to 15 lowercase letters, digits or `-`; `openclaw`, `botapi`, `tessdata`, `python`, `venv` and `models` are refused. It names the launchd agents (`klepa.<name>.core`, `.watchdog`, `.gateway`, `.botapi`) and the program folder (`~/Library/Application Support/Klepa/<name>/`: Python, venv, OpenClaw, the Bot API server, tesseract's data). Without it the install keeps the unnamed agents (`klepa.core` …) and `~/Library/Application Support/Klepa/` itself. Two installs also need their own `data_dir`, bots and ports (`[host]` ports, `bot_api_port`). See [Instances](architecture.md#instances). |
+| `instance` | no | This Klepa's name when several live on one Mac, for example `"family"`: a lowercase letter, then up to 15 lowercase letters, digits or `-`; `openclaw`, `botapi`, `tessdata`, `python`, `venv`, `models` and `uv` are refused. It names the launchd agents (`klepa.<name>.core`, `.watchdog`, `.gateway`, `.botapi`) and the program folder (`~/Library/Application Support/Klepa/<name>/`: Python, venv, OpenClaw, the Bot API server, tesseract's data). Without it the install keeps the unnamed agents (`klepa.core` …) and `~/Library/Application Support/Klepa/` itself. Two installs also need their own `data_dir`, bots and ports (`[host]` ports, `bot_api_port`). See [Instances](architecture.md#instances). |
 
 ## `[paths]`
 

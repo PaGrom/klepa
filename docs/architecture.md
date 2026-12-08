@@ -690,7 +690,7 @@ the names it always had.
 flowchart LR
     subgraph unnamed["config without instance (test Klepa)"]
         A1["klepa.core<br/>klepa.watchdog<br/>klepa.gateway<br/>klepa.botapi"]
-        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi, tessdata"]
+        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi, tessdata<br/>(and uv/, shared by all)"]
         A3["its data_dir, bots, ports"]
     end
     subgraph named["config with instance = &quot;family&quot;"]
@@ -708,6 +708,36 @@ flowchart LR
 - `service restart|status|uninstall` act on the unnamed install, or on `--config`'s instance.
 - Ports, bots and folders are each config's own. The setup run (below) picks ports no other install's config names
   and refuses a bot token another install or the old Klepa uses.
+
+### Bootstrap and releases
+
+Code: `install.sh`, `.github/workflows/release.yml`. A tag `v<version>` on a commit of main, once the tests pass and `uv.lock` is current, publishes a release with
+three assets: the
+source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in the release notes. The workflow
+refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
+`KLEPA_VERSION`, so a script from release X installs X. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
+`Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
+release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: nothing in `~/.local/bin`) and venv, installs `uv
+export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
+and runs `setup` on `/dev/tty`. A name whose Core agent exists is never reinstalled under it: with this version in
+its venv only setup runs again (it goes on, or says it is done); another version stops the run (upgrading is its own
+command). `get_uv` and `get_source` set variables instead of printing: in `$(...)` bash 3.2 drops `-e`. Its functions are
+tested by sourcing the script (`tests/test_install_sh.py`).
+
+```mermaid
+sequenceDiagram
+    participant M as Maintainer
+    participant GH as GitHub release
+    participant I as install.sh
+    participant K as ~/Library/Application Support/Klepa
+    M->>GH: tag v0.2.0 (release.yml: versions match)
+    GH-->>GH: klepa-0.2.0.tar.gz, install.sh, SHA256SUMS
+    I->>GH: install.sh (latest), then its own v0.2.0's tarball and SHA256SUMS
+    I->>K: uv/0.10.2/uv (pinned SHA-256)
+    I->>I: tarball SHA-256 == SHA256SUMS?
+    I->>K: family/python, family/venv (locked deps, Core)
+    I->>I: klepa_core setup --instance family (on /dev/tty)
+```
 
 ### The setup run
 

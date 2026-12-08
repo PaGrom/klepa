@@ -5,12 +5,30 @@ speaks the Mac's language (English, Russian, Ukrainian or Serbian; English for a
 question: Klepa answers each person in the language they write in.
 
 ```bash
-uv sync --extra setup
-uv run python -m klepa_core setup
+curl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance family
 ```
 
-The one-command install (`install.sh`, which also installs Python, Homebrew's programs and Core itself) comes next;
-until then run setup from a clone.
+`install.sh` gets everything setup needs and then starts it; run again, it goes on where it stopped:
+
+```mermaid
+flowchart TD
+    A["install.sh --instance family"] --> B{"macOS? the name valid?"}
+    B -- no --> X["stops, saying why; nothing written"]
+    B -- yes --> K{"installed already?<br/>(its Core agent exists)"}
+    K -- "yes, this version" --> R
+    K -- "yes, another version" --> X2["stops: choose another name, or upgrade it"]
+    K -- no --> U["uv 0.10.2: downloaded once, checked against its pinned SHA-256<br/>(~/Library/Application Support/Klepa/uv/)"]
+    U --> T["klepa-&lt;version&gt;.tar.gz from the release,<br/>checked against the release's SHA256SUMS (or --source FILE)"]
+    T --> P["this Klepa's own Python 3.13 and venv<br/>(~/Library/Application Support/Klepa/family/)"]
+    P --> D["the locked dependencies, by hash (uv.lock), then Core's wheel,<br/>built by hash-pinned build tools (build-requirements.txt)"]
+    D --> S{"a terminal?"}
+    S -- "yes (also under curl | bash, by /dev/tty)" --> R["klepa_core setup --instance family"]
+    S -- no --> H["prints the setup command to run"]
+```
+
+Nothing is written outside `~/Library/Application Support/Klepa/` and a temporary folder that is removed; no `sudo`,
+and the shell's own files are not touched. From a clone, for development: `uv sync --extra setup`, then
+`uv run python -m klepa_core setup`.
 
 ## What it asks
 
