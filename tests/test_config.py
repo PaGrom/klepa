@@ -415,3 +415,49 @@ def test_anthropic_is_the_default_provider(make_config, short_dir):
     )
     assert cfg.host is not None
     assert cfg.host.provider == "anthropic"
+
+
+def _hosted(make_config, short_dir, model='model = "openai/gpt-x-1"\n'):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "openai"\n{model}'
+        'egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
+    )
+    return make_config(text=BASE_CONFIG + section)
+
+
+def test_a_config_knows_its_file(make_config):
+    cfg = make_config()
+    assert cfg.source is not None
+    assert cfg.source.name == "config.toml"
+
+
+def test_the_owners_pick_replaces_the_model_and_keeps_the_rest(make_config, short_dir):
+    from klepa_core.config import load_config, set_model
+
+    cfg = _hosted(make_config, short_dir)
+    before = cfg.source.read_text()
+    cfg.source.chmod(0o600)
+    set_model(cfg.source, "openai/gpt-x-2")
+    after = cfg.source.read_text()
+    assert after == before.replace('"openai/gpt-x-1"', '"openai/gpt-x-2"')
+    assert load_config(cfg.source).host.model == "openai/gpt-x-2"
+    assert cfg.source.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_pick_goes_into_a_host_without_a_model(make_config, short_dir):
+    from klepa_core.config import load_config, set_model
+
+    cfg = _hosted(make_config, short_dir, model="")
+    set_model(cfg.source, "openai/gpt-x-2")
+    assert load_config(cfg.source).host.model == "openai/gpt-x-2"
+
+
+@pytest.mark.parametrize("model", ["anthropic/claude-x", "openai/GPT X", 'openai/x"\nprovider = "anthropic'])
+def test_a_pick_the_config_would_refuse_changes_nothing(make_config, short_dir, model):
+    from klepa_core.config import set_model
+
+    cfg = _hosted(make_config, short_dir)
+    before = cfg.source.read_text()
+    with pytest.raises(ConfigError):
+        set_model(cfg.source, model)
+    assert cfg.source.read_text() == before

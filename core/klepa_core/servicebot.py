@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .aio import sleep_or_stop, until_stopped
-from .config import Config
+from .config import Config, ConfigError
 from .db import owner_service_chat, transaction
 from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
@@ -29,6 +29,9 @@ from .telegram.client import (
 )
 
 BIND_CODE_BYTES = 16  # 128 bits
+MODEL_GONE_SECONDS = 3600.0  # the offer of the account's models, at most once an hour
+_MODEL_ACTION = "model:"
+_LABEL_CHARS = 64
 
 
 def new_bind_code() -> str:
@@ -106,6 +109,10 @@ class ServiceBot:
         self.clock = clock
         self.supervisor = supervisor  # the Pause and Resume buttons, when a host is set up
         self.on_restore_done: Callable[[], None] | None = None  # set in the HOLD of restore (stage 4c part 4B)
+        # A model the account no longer has: its models as buttons, and the owner's press picks the next one
+        # (2026-12-08). Klepa never picks a model itself.
+        self.models: Callable[[], list[tuple[str, str]]] | None = None
+        self.on_model_chosen: Callable[[str], None] | None = None
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
 
@@ -148,21 +155,83 @@ class ServiceBot:
         text, _ = self.health.line(await self.probe(), env)
         return self._send_with_buttons(key, chat_id, text)
 
-    def _send_with_buttons(self, key: str, chat_id: int, text: str, reply_to: int | None = None) -> bool:
-        buttons = [(secrets.token_hex(16), action) for action in self._actions()]  # 128 bits each
-        row = [
-            {"text": self.cfg.locale.service_text(f"{action}_button"), "callback_data": action_id}
-            for action_id, action in buttons
-        ]
+    def _send_with_buttons(
+        self,
+        key: str,
+        chat_id: int,
+        text: str,
+        reply_to: int | None = None,
+        *,
+        rows: list[list[tuple[str, str]]] | None = None,
+        alert: str | None = None,
+    ) -> bool:
+        """`rows` of (label, action); by default one row of the status actions. With `alert`, its class is marked sent
+        in the same transaction."""
+        if rows is None:
+            rows = [[(self.cfg.locale.service_text(f"{action}_button"), action) for action in self._actions()]]
+        buttons = [[(secrets.token_hex(16), label, action) for label, action in row] for row in rows]  # 128 bits each
+        keyboard = [[{"text": label, "callback_data": action_id} for action_id, label, _ in row] for row in buttons]
         with transaction(self.conn):
-            if not self.outbox.enqueue_text(key, chat_id, text, reply_to, reply_markup={"inline_keyboard": [row]}):
+            if not self.outbox.enqueue_text(key, chat_id, text, reply_to, reply_markup={"inline_keyboard": keyboard}):
                 return False
-            for action_id, action in buttons:
-                self.conn.execute(
-                    "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
-                    (action_id, action, chat_id, key, self.clock() + BUTTON_TTL_SECONDS),
-                )
+            for row in buttons:
+                for action_id, _, action in row:
+                    self.conn.execute(
+                        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (action_id, action, chat_id, key, self.clock() + BUTTON_TTL_SECONDS),
+                    )
+            if alert is not None:
+                self._mark_alert(alert)
         return True
+
+    def _mark_alert(self, name: str) -> None:
+        self.conn.execute(
+            "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "
+            "ON CONFLICT(class) DO UPDATE SET last_sent_at=excluded.last_sent_at",
+            (name, self.clock()),
+        )
+
+    async def offer_models(self, current: str) -> bool:
+        """The account no longer has `current`: the models it offers now, one button each, at most once an hour. True
+        when the offer was queued."""
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None:
+            return False
+        row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class='host_model_gone'").fetchone()
+        if row is not None and self.clock() - float(row["last_sent_at"]) < MODEL_GONE_SECONDS:
+            return False
+        offered = await asyncio.to_thread(self.models) if self.models is not None else []
+        key = f"alert:host_model_gone:{secrets.token_hex(8)}"
+        self.events.log("alert_queued", {"alert": "host_model_gone", "offered": len(offered)})
+        if not offered:
+            text = self.cfg.locale.service_text("model_gone_unlisted", model=current)
+            with transaction(self.conn):
+                self._mark_alert("host_model_gone")
+                return self.outbox.enqueue_text(key, chat_id, text)
+        rows = [[(name[:_LABEL_CHARS], _MODEL_ACTION + model)] for model, name in offered]
+        text = self.cfg.locale.service_text("model_gone", model=current)
+        return self._send_with_buttons(key, chat_id, text, rows=rows, alert="host_model_gone")
+
+    def _pick_model(self, action_id: str, outbound_key: str, chat_id: int, model: str) -> None:
+        """One pick per offer: the offer's other buttons are spent with it."""
+        self.conn.execute(
+            "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL", (utc_now_iso(), outbound_key)
+        )
+        self.events.log("model_picked", {"model": model})
+        try:
+            if self.on_model_chosen is None:
+                raise ConfigError("nothing takes the pick")
+            self.on_model_chosen(model)
+        except (ConfigError, OSError) as exc:
+            self.events.log("model_pick_failed", {"error": type(exc).__name__})
+            self.outbox.enqueue_text(
+                f"model_kept:{action_id}", chat_id, self.cfg.locale.service_text("model_switch_failed", model=model)
+            )
+            return
+        self.outbox.enqueue_text(
+            f"model_switching:{action_id}", chat_id, self.cfg.locale.service_text("model_switching", model=model)
+        )
 
     def send_restore_report(self, key: str, text: str) -> bool:
         """The report of a restore, with the button that leaves its HOLD. Idempotent by key."""
@@ -204,7 +273,7 @@ class ServiceBot:
         sender = callback.get("from") or {}
         action_id = str(callback.get("data") or "")
         valid = False
-        action = "status"
+        action, outbound_key = "status", ""
         if self._is_owner(chat, sender):
             row = self.conn.execute("SELECT * FROM button_action WHERE id=?", (action_id,)).fetchone()
             if (
@@ -218,10 +287,12 @@ class ServiceBot:
                     "UPDATE button_action SET used_at=? WHERE id=? AND used_at IS NULL", (utc_now_iso(), action_id)
                 )
                 valid = claimed.rowcount == 1
-                action = str(row["action"])
+                action, outbound_key = str(row["action"]), str(row["outbound_key"])
         else:
             self._rejected(sender)
-        if valid and action == "restore_done" and self.on_restore_done is not None:
+        if valid and action.startswith(_MODEL_ACTION):
+            self._pick_model(action_id, outbound_key, int(chat["id"]), action.removeprefix(_MODEL_ACTION))
+        elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")
             )

@@ -285,3 +285,38 @@ async def test_the_status_line_probes_the_mac_off_the_event_loop(setup, service_
     assert await bot.send_status("status:probe")
     assert threads
     assert threading.get_ident() not in threads
+
+
+OFFERED = [("openai/gpt-x-1", "X 1"), ("openai/gpt-x-2", "X 2")]
+
+
+async def test_a_gone_model_offers_the_accounts_models_and_the_owners_press_picks_one(running, service_tg, service_api):
+    """The owner picks the next model (2026-12-08): Klepa never picks one itself."""
+    bot, outbox, _, _ = running
+    chosen: list[str] = []
+    bot.models, bot.on_model_chosen = (lambda: OFFERED), chosen.append
+    assert await bot.offer_models("openai/gpt-old")
+    assert not await bot.offer_models("openai/gpt-old")  # once an hour
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    assert "openai/gpt-old" in offer["params"]["text"]
+    rows = offer["params"]["reply_markup"]["inline_keyboard"]
+    assert [[button["text"] for button in row] for row in rows] == [["X 1"], ["X 2"]]
+    service_tg.press(MEMBER, offer["message"], rows[1][0]["callback_data"])  # not the owner: nothing
+    service_tg.press(OWNER, offer["message"], rows[1][0]["callback_data"])
+    service_tg.press(OWNER, offer["message"], rows[0][0]["callback_data"])  # one pick per offer
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert chosen == ["openai/gpt-x-2"]
+    assert "openai/gpt-x-2" in service_tg.sent[-1]["params"]["text"]
+    assert [answer.get("text") for answer in service_tg.answered] == [EXPIRED, None, EXPIRED]
+
+
+async def test_a_gone_model_without_the_accounts_list_says_how_to_pick_by_hand(running, service_tg):
+    bot, outbox, _, _ = running
+    bot.models, bot.on_model_chosen = (lambda: []), (lambda model: None)
+    assert await bot.offer_models("openai/gpt-old")
+    await outbox.send_due()
+    sent = service_tg.sent[-1]["params"]
+    assert "host models" in sent["text"]
+    assert "reply_markup" not in sent or not sent["reply_markup"]

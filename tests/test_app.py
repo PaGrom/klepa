@@ -404,3 +404,34 @@ async def test_the_journal_is_mirrored_while_snapshot_copies_fail(tmp_path):
     await backups.copy()
     assert mirrored == [1]
     assert alerts.raised == ["snapshot_failed", "ok"]
+
+
+def test_the_owners_model_pick_is_written_and_core_starts_again_with_it(make_config, short_dir):
+    from klepa_core.config import load_config
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
+        'egress_allow = ["api.anthropic.com:443"]\n'
+    )
+    cfg = make_config(text=BASE_CONFIG + section)
+    stop = asyncio.Event()
+    pick = app.ModelPick(cfg, stop)
+    pick("anthropic/claude-x-2")
+    assert load_config(cfg.source).host.model == "anthropic/claude-x-2"
+    assert stop.is_set()
+    assert pick.picked
+
+
+def test_a_pick_of_another_providers_model_keeps_core_running(make_config, short_dir):
+    import pytest
+
+    from klepa_core.config import ConfigError
+
+    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
+    cfg = make_config(text=BASE_CONFIG + section)
+    stop = asyncio.Event()
+    pick = app.ModelPick(cfg, stop)
+    with pytest.raises(ConfigError):
+        pick("openai/gpt-x-1")
+    assert not stop.is_set()
+    assert not pick.picked

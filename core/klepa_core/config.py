@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import json
+import os
 import re
 import stat
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from datetime import time as time_of_day
@@ -122,6 +125,7 @@ class Config:
     bot_api: str = "cloud"
     bot_api_port: int = 8081
     instance: str | None = None  # one of several Klepas on this Mac; None: the unnamed install (instance.py)
+    source: Path | None = None  # the file it was read from: the owner's pick of a model is written back into it
 
     @property
     def botapi_dir(self) -> Path:
@@ -481,7 +485,45 @@ def load_config(path: Path) -> Config:
         quiet_hours=(quiet[0], quiet[1]),
         reminders_for_others=for_others,
         week_summary_when_empty=week_when_empty,
+        source=Path(path),
     )
+
+
+_TABLE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
+_MODEL_LINE = re.compile(r"^\s*model\s*=")
+
+
+def set_model(path: Path, model: str) -> None:
+    """The owner's pick from the account's models, written as host.model; the rest of the file stays as it was. A
+    model the config would refuse (another provider's, a malformed id) changes nothing: the file is replaced only by
+    one that loads."""
+    if not _MODEL.fullmatch(model):
+        raise ConfigError("host.model must be an Anthropic or a ChatGPT model: 'anthropic/<id>' or 'openai/<id>'")
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    entry = f"model = {json.dumps(model)}\n"
+    table, header, replaced = None, None, False
+    for i, line in enumerate(lines):
+        found = _TABLE.match(line)
+        if found:
+            table = found.group(1).strip()
+            header = i if table == "host" else header
+        elif table == "host" and _MODEL_LINE.match(line):
+            lines[i], replaced = entry, True
+            break
+    if not replaced:
+        if header is None:
+            raise ConfigError("the config has no [host] section")
+        lines.insert(header + 1, entry)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, stat.S_IMODE(path.stat().st_mode))
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write("".join(lines))
+        load_config(Path(tmp))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _read_secret(path: Path, what: str) -> str:
