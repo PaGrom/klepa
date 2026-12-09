@@ -29,6 +29,8 @@ from ..processing.jobs import KINDS, job_kind
 from .peers import Peers
 from .served import (
     BEGINNING_CHARS,
+    FORWARD_BEGIN,
+    FORWARD_END,
     LOOSE_SECONDS,
     RECORDINGS,
     TRANSCRIPT_CHARS,
@@ -639,7 +641,8 @@ class HostQueue:
             if member is None:
                 return None
             parts = [row, *self.conn.execute("SELECT * FROM host_message WHERE joined_to=? ORDER BY id", (row["id"],))]
-            texts = [part for part in (self._text(part, member) for part in parts) if part is not None]
+            closed = len(parts) > 1  # in a burst every forward is closed by a mark
+            texts = [part for part in (self._text(part, member, closed) for part in parts) if part is not None]
             if not texts:
                 return None
             name, text = member.name, "\n\n".join(texts)
@@ -652,8 +655,9 @@ class HostQueue:
             "text": text,
         }
 
-    def _text(self, row: sqlite3.Row, member: Member) -> str | None:
-        """One text as the model gets it: marked when forwarded, after the chain it replies to."""
+    def _text(self, row: sqlite3.Row, member: Member, closed: bool = False) -> str | None:
+        """One text as the model gets it: marked when forwarded (between Core's marks within a burst), after the
+        chain it replies to."""
         if row["source_update_id"] is None:
             return None
         update = self.journal.get(int(row["source_update_id"])) or {}
@@ -665,7 +669,8 @@ class HostQueue:
         if not isinstance(original, str):
             return None
         text = clean(original)  # no text a person writes or forwards can hold a mark of Core's
-        text = f"{FORWARDED_MARK}\n{text}" if row["forwarded"] else text
+        if row["forwarded"]:
+            text = f"{FORWARD_BEGIN}\n{text}\n{FORWARD_END}" if closed else f"{FORWARDED_MARK}\n{text}"
         return self._with_chain(int(row["chat_id"]), update.get("message") or {}, member, text)
 
     def _with_chain(self, chat_id: int, message: dict[str, Any], member: Member, text: str) -> str:

@@ -987,8 +987,9 @@ A text is built from the inbound journal when the host polls, so no message text
 **A burst is one message** (`host/queue.py`; the owner, 2026-12-09). A comment sent with forwarded messages reaches
 Core as several texts at the same moment. Core holds a member's text for `BURST_SECONDS` (1 s) while more may follow.
 It serves the texts of one chat and sender that came within 1 s of each other as one message: the first text's
-`message_id`, and the parts in order, each as it is served alone (a forwarded part with its mark, a reply with its
-chain), with a blank line between them. A text joins only if Telegram dated it within a second of the one before, so a
+`message_id`, and the parts in order, each as it is served alone (a reply with its chain), with a blank line between
+them. A forwarded part is between Core's marks `⟦forwarded message⟧` and `⟦end of forwarded message⟧`, which no text
+can forge, so a forward's own blank lines never pass for the person's words after it. A text joins only if Telegram dated it within a second of the one before, so a
 backlog written apart and fetched at once after a stop stays separate. The other parts get `host_message.joined_to`
 (schema 28) and are never issued on their own; they are answered with the message they joined. Files never join: an
 album keeps its own path. The instruction tells the model that the person's words say what to do and the forwards
@@ -1004,7 +1005,7 @@ sequenceDiagram
     P->>Q: forwarded (12)
     Note over Q: held while the newest is < 1 s old
     G->>Q: getUpdates (re-checked every 0.5 s)
-    Q->>G: one message 10: «remind me» + [forwarded] 11 + [forwarded] 12
+    Q->>G: one message 10: «remind me» + ⟦forwarded⟧ 11 ⟦end⟧ + ⟦forwarded⟧ 12 ⟦end⟧
     Note over Q: 11 and 12: joined_to = 10
     G->>Q: sendMessage: one answer, asking when
 ```

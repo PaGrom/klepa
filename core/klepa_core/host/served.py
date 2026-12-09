@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from ..names import sanitize_original_name
 
 OPEN, CLOSE = "⟦", "⟧"
+# A forward inside a burst (a comment with forwards, one message): its end is marked, so its own blank lines never
+# pass for the person's words after it (the final review's I1, 2026-12-09).
+FORWARD_BEGIN, FORWARD_END = f"{OPEN}forwarded message{CLOSE}", f"{OPEN}end of forwarded message{CLOSE}"
 LOOSE_SECONDS = 600.0  # photos the person sent alone this soon before a photo sent alone are named to the model
 MAX_TEXT_CHARS = 12_000  # of all the files' texts in one message: some four thousand tokens
 TRANSCRIPT_CHARS = 8_000  # of one recording: about ten minutes of speech
