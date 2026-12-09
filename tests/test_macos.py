@@ -121,6 +121,7 @@ def test_uninstall_restart_and_status(tmp_path):
     macos.uninstall(instance=None, agents_dir=tmp_path, run=run, uid=501)
     macos.restart(instance=None, run=run, uid=501)
     assert run.calls == [
+        ["launchctl", "bootout", "gui/501/klepa.upgrade"],  # an upgrade left loaded never runs against a removal
         ["launchctl", "bootout", "gui/501/klepa.watchdog"],
         ["launchctl", "bootout", "gui/501/klepa.core"],
         ["launchctl", "kickstart", "-k", "gui/501/klepa.core"],
@@ -173,8 +174,10 @@ def test_the_gateway_is_unloaded_with_core(monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(macos, "_run", lambda argv: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0))
     assert cli.main(["service", "uninstall"]) == 0
-    assert [call[:2] for call in calls] == [["launchctl", "bootout"]] * 3
-    assert [call[2].rsplit("/", 1)[1] for call in calls] == ["klepa.watchdog", "klepa.core", "klepa.gateway"]
+    assert [call[:2] for call in calls] == [["launchctl", "bootout"]] * 4
+    assert [call[2].rsplit("/", 1)[1] for call in calls] == [
+        "klepa.upgrade", "klepa.watchdog", "klepa.core", "klepa.gateway",
+    ]  # fmt: skip
 
 
 def test_no_test_touches_the_real_launch_agents_folder(tmp_path):
@@ -235,7 +238,9 @@ def test_uninstall_named_leaves_legacy_plist(tmp_path):
     macos.uninstall(instance="family", agents_dir=tmp_path, run=run, uid=501)
     assert (tmp_path / "klepa.core.plist").exists()
     assert not (tmp_path / "klepa.family.core.plist").exists()
-    assert [call[-1] for call in run.calls] == ["gui/501/klepa.family.watchdog", "gui/501/klepa.family.core"]
+    assert [call[-1] for call in run.calls] == [
+        "gui/501/klepa.family.upgrade", "gui/501/klepa.family.watchdog", "gui/501/klepa.family.core",
+    ]  # fmt: skip
 
 
 def test_service_status_with_config_names_instance(make_config, install, monkeypatch, capsys):

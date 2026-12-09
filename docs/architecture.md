@@ -749,9 +749,15 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
   now» waits for the next version.
 - **The press.** «Upgrade» writes and loads a one-shot launchd agent, `klepa[.<name>].upgrade`. It runs `klepa_core
-  upgrade --config C --to X` from Core's own python, and its output goes to `logs/upgrade.out.log`. The job outlives
-  Core, which it stops and replaces.
-- **Pressed late.** A press for a version that is installed already starts nothing.
+  upgrade --config C --to X --report` from Core's own python, and its output goes to `logs/upgrade.out.log`. Its plist
+  is in `data_dir/launchd/`, never in LaunchAgents: launchd would run it again at every login, a failed upgrade too.
+  The job outlives Core, which it stops and replaces. With `--report`, a failure before anything changed is told as
+  well, for example the download or the lock.
+- **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
+  one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
+- **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
+  "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
+  Upgrading) is the way then, or the next release.
 
 At the Mac, `klepa-core upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).

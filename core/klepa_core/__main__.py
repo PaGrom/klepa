@@ -117,6 +117,7 @@ def _parser() -> argparse.ArgumentParser:
     which.add_argument("--instance", help="the Klepa of this name; its config is the one its agent runs")
     upgrade_run.add_argument("--to", help="a release version, such as 0.3.0; the latest when left out")
     upgrade_run.add_argument("--venv", type=Path, help="the new version's venv, built already (install.sh)")
+    upgrade_run.add_argument("--report", action="store_true", help="tell the owner also a failure to start (the job)")
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -202,11 +203,16 @@ def _service(action: str, config: Path | None) -> int:
 def _upgrade(args: argparse.Namespace) -> int:
     from . import upgrade  # it imports the app: only for this command
 
+    cfg: Config | None = None
     try:
         config_path = args.config or upgrade.core_config(instance.validate(args.instance))
-        outcome = upgrade.upgrade(load_config(config_path), config_path, to=args.to, venv=args.venv)
+        cfg = load_config(config_path)
+        outcome = upgrade.upgrade(cfg, config_path, to=args.to, venv=args.venv)
     except (upgrade.UpgradeError, ValueError) as exc:
         print(f"klepa-core: {exc}", file=sys.stderr)
+        if args.report and cfg is not None:
+            log = cfg.data_dir / "logs" / upgrade.LOG_NAME
+            upgrade.tell_owner(cfg, "upgrade_not_done", version=args.to or "?", log=log)
         return 2
     print(f"klepa-core: {outcome.value}")
     return 0 if outcome in (upgrade.Outcome.UPGRADED, upgrade.Outcome.CURRENT) else 1

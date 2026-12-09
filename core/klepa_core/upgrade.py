@@ -268,6 +268,12 @@ class _Owner:
             self.steps("the owner could not be told: sendMessage failed")
 
 
+def tell_owner(cfg: Config, key: str, **values: object) -> None:
+    """For the job the owner's press started: what went wrong before the upgrade could tell them itself."""
+    steps = _Steps(cfg, lambda line: None, time.time)
+    _Owner(cfg, _send, steps).tell(key, **values)
+
+
 @contextlib.contextmanager
 def _held(path: Path) -> Iterator[None]:
     try:

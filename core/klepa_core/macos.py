@@ -135,7 +135,8 @@ def _load(
 def uninstall(
     *, instance: str | None, agents_dir: Path | None = None, run: Runner | None = None, uid: int | None = None
 ) -> None:
-    # the watchdog first, so it never reports Core's removal as an outage
+    # an upgrade first (it would start Core again), then the watchdog, so it never reports Core's removal as an outage
+    _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{label(instance, 'upgrade')}"])
     for name in (label(instance, "watchdog"), label(instance, "core")):
         _runner(run)(["launchctl", "bootout", f"{_target(uid)}/{name}"])
         (_agents(agents_dir) / f"{name}.plist").unlink(missing_ok=True)

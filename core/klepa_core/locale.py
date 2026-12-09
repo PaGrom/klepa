@@ -202,6 +202,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "upgrade_later": (),
     "upgrade_not_started": ("version",),
     "upgrade_current": ("version",),
+    "upgrade_running": (),
     "upgrade_done": ("version",),
     "upgrade_not_done": ("version", "log"),
     "upgrade_rolled_back": ("version", "previous", "since", "log"),

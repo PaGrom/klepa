@@ -29,6 +29,7 @@ from .telegram.client import (
     TooManyRequests,
     Unauthorized,
 )
+from .upgrade_job import UpgradeRunning
 
 BIND_CODE_BYTES = 16  # 128 bits
 RELEASE_BUTTON_TTL_SECONDS = 14 * 24 * 3600.0  # a release offer waits two weeks for the owner
@@ -253,15 +254,18 @@ class ServiceBot:
         if chat_id is None:
             return False
         locale = self.cfg.locale
-        text = locale.service_text("release_offer", version=release.version, notes=release.notes, url=release.url)
+        notes = f"{release.notes}\n" if release.notes else ""
+        text = locale.service_text("release_offer", version=release.version, notes=notes, url=release.url)
         row = [
             (locale.service_text("upgrade_button"), _UPGRADE_ACTION + release.version),
             (locale.service_text("upgrade_later_button"), _LATER_ACTION + release.version),
         ]
-        self.events.log("release_offered", {"version": release.version})
-        return self._send_with_buttons(
+        queued = self._send_with_buttons(
             offered, chat_id, text, rows=[row], alert=offered, ttl=RELEASE_BUTTON_TTL_SECONDS
         )
+        if queued:
+            self.events.log("release_offered", {"version": release.version})
+        return queued
 
     async def check_releases(self, day: str, *, latest: Callable[[], Release | None] = releases.latest) -> None:
         """The daily look at GitHub's latest release; a failure waits for the next day."""
@@ -273,11 +277,17 @@ class ServiceBot:
         if release is not None:
             self.offer_release(release)
 
-    def _answer_release(self, action: str, action_id: str, outbound_key: str, chat_id: int) -> None:
-        """One answer per offer: its other button is spent with it."""
+    async def _answer_release(self, action: str, action_id: str, outbound_key: str, chat_id: int) -> None:
+        """One answer per offer: its other button is spent with it, and an upgrade spends every offer, so no second
+        press starts a second job."""
         self.conn.execute(
             "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL", (utc_now_iso(), outbound_key)
         )
+        if action.startswith(_UPGRADE_ACTION):
+            self.conn.execute(
+                "UPDATE button_action SET used_at=? WHERE used_at IS NULL AND (action LIKE ? OR action LIKE ?)",
+                (utc_now_iso(), _UPGRADE_ACTION + "%", _LATER_ACTION + "%"),
+            )
         locale = self.cfg.locale
         if action.startswith(_LATER_ACTION):
             self.events.log("release_later", {"version": action.removeprefix(_LATER_ACTION)})
@@ -291,7 +301,10 @@ class ServiceBot:
         try:
             if self.on_upgrade is None:
                 raise ConfigError("nothing starts the upgrade")
-            self.on_upgrade(version)
+            await asyncio.to_thread(self.on_upgrade, version)  # launchctl may take seconds
+        except UpgradeRunning:
+            self.outbox.enqueue_text(f"upgrade_running:{action_id}", chat_id, locale.service_text("upgrade_running"))
+            return
         except Exception as exc:  # the press is answered whatever went wrong
             self.events.log("upgrade_not_started", {"error": type(exc).__name__})
             text = locale.service_text("upgrade_not_started", version=version)
@@ -359,7 +372,7 @@ class ServiceBot:
         else:
             self._rejected(sender)
         if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):
-            self._answer_release(action, action_id, outbound_key, int(chat["id"]))
+            await self._answer_release(action, action_id, outbound_key, int(chat["id"]))
         elif valid and action.startswith(_MODEL_ACTION):
             self._pick_model(action_id, outbound_key, int(chat["id"]), action.removeprefix(_MODEL_ACTION))
         elif valid and action == "restore_done" and self.on_restore_done is not None:

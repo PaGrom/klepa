@@ -4,7 +4,7 @@ import time
 import pytest
 
 from helpers import MEMBER, OWNER, STRANGER, host_peers, wait_until
-from klepa_core import __version__, db
+from klepa_core import __version__, db, upgrade_job
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.health import Health, Probe
@@ -341,7 +341,7 @@ async def test_a_newer_release_is_offered_once_with_two_buttons(running, service
     await outbox.send_due()
     offer = service_tg.sent[-1]["params"]
     assert offer["text"] == bot.cfg.locale.service_text(
-        "release_offer", version="99.0.0", notes="Faster answers.", url=NEWER.url
+        "release_offer", version="99.0.0", notes="Faster answers.\n", url=NEWER.url
     )
     rows = offer["reply_markup"]["inline_keyboard"]
     loc = bot.cfg.locale
@@ -437,3 +437,47 @@ async def test_the_daily_check_offers_what_github_names(running, service_tg):
     assert len(service_tg.sent) == 1
     kinds = [row[0] for row in bot.conn.execute("SELECT kind FROM event_log")]
     assert "release_check_failed" in kinds
+
+
+async def test_a_press_while_an_upgrade_runs_starts_nothing(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+
+    def busy(version):
+        raise upgrade_job.UpgradeRunning()
+
+    bot.on_upgrade = busy
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_running")
+
+
+async def test_one_upgrade_press_spends_every_release_offer(running, service_tg, service_api):
+    """Offers for two versions may both wait: a press on one retires the other, so it cannot start a second job."""
+    bot, outbox, _, _ = running
+    started: list[str] = []
+    bot.on_upgrade = started.append
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    first = service_tg.sent[-1]
+    bot.offer_release(Release("99.0.1", "u", ""))
+    await outbox.send_due()
+    second = service_tg.sent[-1]
+    service_tg.press(OWNER, first["message"], first["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    service_tg.press(
+        OWNER, second["message"], second["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    )
+    await deliver(service_api, bot)
+    assert started == ["99.0.0"]
+
+
+async def test_a_release_without_notes_reads_well(running, service_tg):
+    bot, outbox, _, _ = running
+    bot.offer_release(Release("99.0.0", "https://x/v99", ""))
+    await outbox.send_due()
+    text = service_tg.sent[-1]["params"]["text"]
+    assert "\n\n" not in text
+    assert ": \n" not in text

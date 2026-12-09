@@ -551,3 +551,17 @@ def test_a_given_venv_without_a_python_stops_nothing(world, tmp_path):
         w.cfg, w.config_path, to=NEW, venv=tmp_path / "nowhere", run=missing, get=w.get, send=w.send, clock=w.clock,
         sleep=w.sleep, agents_dir=w.agents, root=w.root, say=lambda line: None,
     ) is upgrade.Outcome.FAILED_EARLY  # fmt: skip
+
+
+def test_a_failure_before_anything_changed_is_told_when_the_job_asks(world, monkeypatch):
+    """The button promised a report: the job (--report) tells the owner also when the upgrade cannot start."""
+    w = world()
+    monkeypatch.setattr(cli, "load_config", lambda path: w.cfg)
+    told = []
+    monkeypatch.setattr(upgrade, "upgrade", lambda *a, **k: (_ for _ in ()).throw(upgrade.UpgradeError("offline")))
+    monkeypatch.setattr(upgrade, "tell_owner", lambda cfg, key, **values: told.append((key, values)))
+    assert cli.main(["upgrade", "--config", str(w.config_path), "--to", NEW, "--report"]) == 2
+    assert told == [("upgrade_not_done", {"version": NEW, "log": w.cfg.data_dir / "logs" / "upgrade.log"})]
+    told.clear()
+    assert cli.main(["upgrade", "--config", str(w.config_path), "--to", NEW]) == 2  # at the Mac: the terminal says it
+    assert told == []
