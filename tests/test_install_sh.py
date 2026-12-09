@@ -3,6 +3,7 @@
 
 import hashlib
 import os
+import plistlib
 import re
 import subprocess
 import tarfile
@@ -95,15 +96,22 @@ def test_bad_instance_names(home, name):
     assert bash(home, f"valid_instance '{name}'").returncode == 1  # refused, not a missing function (127)
 
 
-def test_an_installed_klepa_is_known_by_its_agent_and_its_venv_by_its_version(home):
+def agent_running(home, name, python):
+    plist = {"Label": f"klepa.{name}.core", "ProgramArguments": [str(python), "-m", "klepa_core", "run"]}
+    (home / "Library" / "LaunchAgents" / f"klepa.{name}.core.plist").write_bytes(plistlib.dumps(plist))
+
+
+def test_an_installed_klepa_is_known_by_its_agent_and_its_version_by_the_agents_python(home):
+    """After an upgrade the agent runs venv-<version>, never `venv`: the version is asked of the python it runs."""
     assert bash(home, "installed family").returncode == 1
     assert bash(home, "installed_version family").stdout == ""
-    (home / "Library" / "LaunchAgents" / "klepa.family.core.plist").write_text("x")
-    assert bash(home, "installed family").returncode == 0
-    venv = home / "Library" / "Application Support" / "Klepa" / "family" / "venv" / "bin"
+    venv = home / "Library" / "Application Support" / "Klepa" / "family" / "venv-0.1.0" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text("#!/bin/bash\necho 0.1.0\n")
     (venv / "python").chmod(0o755)
+    agent_running(home, "family", venv / "python")
+    assert bash(home, "installed family").returncode == 0
+    assert bash(home, "core_python family").stdout.strip() == str(venv / "python")
     assert bash(home, "installed_version family").stdout.strip() == "0.1.0"
 
 
@@ -197,8 +205,10 @@ def test_main_installs_and_runs_setup_for_the_instance(home):
     assert out.returncode == 0, out.stderr
     root = home / "Library" / "Application Support" / "Klepa" / "test"
     calls = (home / "calls").read_text().splitlines()
+    venv = f"{root}/venv-{__version__}"
     assert calls[0].startswith(f"venv /fake/uv {root} /fake/src /")  # and the temporary folder
-    assert calls[1:] == [f"setup {root}/venv/bin/python test"]
+    assert calls[0].endswith(f" {venv}")
+    assert calls[1:] == [f"setup {venv}/bin/python test"]
 
 
 def test_main_defaults_to_family_and_refuses_a_bad_name_or_option(home):
@@ -213,28 +223,69 @@ def test_main_defaults_to_family_and_refuses_a_bad_name_or_option(home):
 
 
 def installed_at(home, name, version):
-    (home / "Library" / "LaunchAgents" / f"klepa.{name}.core.plist").write_text("x")
-    venv = home / "Library" / "Application Support" / "Klepa" / name / "venv" / "bin"
+    venv = home / "Library" / "Application Support" / "Klepa" / name / f"venv-{version}" / "bin"
     venv.mkdir(parents=True)
-    (venv / "python").write_text(f"#!/bin/bash\necho {version}\n")
+    (venv / "python").write_text(
+        f'#!/bin/bash\nif [ "$1" = -c ]; then echo {version}; else echo "python $*" >> "$HOME/calls"; fi\n'
+    )
     (venv / "python").chmod(0o755)
+    agent_running(home, name, venv / "python")
+    return venv / "python"
 
 
 def test_an_installed_klepa_of_this_version_only_goes_on_with_its_setup(home):
     """Never a reinstall under a running Core: the run goes on with setup (done steps say so) and installs nothing."""
-    installed_at(home, "family", __version__)
+    python = installed_at(home, "family", __version__)
     out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
     assert out.returncode == 0, out.stderr
-    root = home / "Library" / "Application Support" / "Klepa" / "family"
-    assert (home / "calls").read_text().splitlines() == [f"setup {root}/venv/bin/python family"]
+    assert (home / "calls").read_text().splitlines() == [f"setup {python} family"]
 
 
-def test_an_installed_klepa_of_another_version_is_left_alone(home):
+def test_an_older_install_is_handed_to_the_upgrade(home):
+    """The new version's venv is built beside the old one, then its own `upgrade` switches, checks and rolls back."""
     installed_at(home, "family", "0.1.0")
+    new = installed_at(home, "other", __version__)  # stands in for the venv make_venv builds
+    venv = home / "Library" / "Application Support" / "Klepa" / "family" / f"venv-{__version__}"
+    venv.parent.mkdir(parents=True, exist_ok=True)
+    new.parent.parent.rename(venv)
+    out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
+    assert out.returncode == 0, out.stderr
+    calls = (home / "calls").read_text().splitlines()
+    assert calls[0].endswith(f" {venv}")
+    assert calls[1:] == [f"python -m klepa_core upgrade --instance family --to {__version__} --venv {venv}"]
+
+
+def test_a_newer_install_is_refused(home):
+    installed_at(home, "family", "99.0.0")
     out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
     assert out.returncode == 1
-    assert "installed already (version 0.1.0)" in out.stderr
+    assert f"is newer (99.0.0) than this installer ({__version__})" in out.stderr
     assert not (home / "calls").exists()
+
+
+def test_an_install_whose_version_cannot_be_told_is_left_alone(home):
+    agent_running(home, "family", home / "gone" / "python")
+    out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
+    assert out.returncode == 1
+    assert "cannot tell" in out.stderr
+    assert not (home / "calls").exists()
+
+
+def test_build_venv_prints_the_python_and_runs_no_setup(home, tmp_path):
+    root = tmp_path / "some root"
+    out = bash(home, MAIN_STUBS + f'main --root "{root}" --build-venv', stubs=MAC)
+    assert out.returncode == 0, out.stderr
+    calls = (home / "calls").read_text().splitlines()
+    assert calls == [calls[0]]
+    assert calls[0].startswith(f"venv /fake/uv {root} /fake/src /")
+    assert calls[0].endswith(f" {root}/venv-{__version__}")
+    assert out.stdout.splitlines()[-1] == f"{root}/venv-{__version__}/bin/python"
+
+
+def test_root_is_only_for_build_venv(home, tmp_path):
+    out = bash(home, MAIN_STUBS + f'main --root "{tmp_path}"', stubs=MAC)
+    assert out.returncode == 1
+    assert "--root goes with --build-venv" in out.stderr
 
 
 def test_the_build_tools_are_pinned_by_hash():
