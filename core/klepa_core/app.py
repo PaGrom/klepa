@@ -703,6 +703,14 @@ def _restore_forget(
     return forget
 
 
+def _gate_of(host: HostParts | None) -> Callable[[], str | None]:
+    """The gateway's gate for the watchdog's brief: what an upgrade waits for. None without a host."""
+    if host is None:
+        return lambda: None
+    supervisor = host.supervisor
+    return lambda: supervisor.state.value
+
+
 def _daily_jobs(
     cfg: Config,
     backups: Backups,
@@ -908,7 +916,7 @@ async def run_service(
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
                     ("week", week.run),
-                    ("beacon", Beacon(cfg, conn, events).run),  # the watchdog's heartbeat and brief
+                    ("beacon", Beacon(cfg, conn, events, host_state=_gate_of(host)).run),  # heartbeat and brief
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]

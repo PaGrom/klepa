@@ -9,7 +9,7 @@ import stat
 
 import pytest
 
-from klepa_core import db
+from klepa_core import __version__, db
 from klepa_core.beacon import Beacon
 from klepa_core.events import EventLog
 from klepa_core.watchdog import ALERT_KEYS, BRIEF_NAME
@@ -46,6 +46,8 @@ def test_the_brief_holds_what_the_watchdog_needs_and_never_the_token(beacon):
         "token_file": str(cfg.service_token_file),
         "api_root": cfg.service_api_root,
         "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
+        "core_version": __version__,
+        "host": None,
     }
 
 
@@ -95,3 +97,24 @@ async def test_a_brief_write_that_fails_is_logged_and_the_loop_goes_on(beacon):
     assert rounds[0] == 3
     kinds = [row["kind"] for row in conn.execute("SELECT kind FROM event_log WHERE kind='beacon_failed'")]
     assert kinds == ["beacon_failed"]
+
+
+def test_the_brief_names_cores_version_and_the_gate(make_config):
+    """An upgrade waits for these: the new version, and its gateway RUNNING (the installer design, section 6)."""
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    Beacon(cfg, conn, EventLog(conn), host_state=lambda: "RUNNING").write()
+    brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
+    assert brief["core_version"] == __version__
+    assert brief["host"] == "RUNNING"
+
+
+def test_the_brief_without_a_host_has_no_gate(make_config):
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    Beacon(cfg, conn, EventLog(conn)).write()
+    assert json.loads((cfg.data_dir / BRIEF_NAME).read_text())["host"] is None
