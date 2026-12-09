@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import plistlib
 import sqlite3
 import subprocess
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -43,9 +45,9 @@ def test_versions_are_read_from_each_python():
         return subprocess.CompletedProcess(argv, 0, stdout="0.3.0\n", stderr="")
 
     assert upgrade.installed_version(upgrade.Path("/v/bin/python"), run) == "0.3.0"
-    assert upgrade.pinned_openclaw(upgrade.Path("/v/bin/python"), run) == "0.3.0"
+    assert upgrade.runtime_pins(upgrade.Path("/v/bin/python"), run) == "0.3.0"
     assert all(argv[:2] == ["/v/bin/python", "-I"] for argv in seen)
-    assert "OPENCLAW_VERSION" in seen[1][-1]
+    assert all(pin in seen[1][-1] for pin in ("NODE_VERSION", "OPENCLAW_VERSION", "lock_tag()"))
 
 
 def test_a_python_that_cannot_answer_is_an_error():
@@ -187,8 +189,13 @@ OLD, NEW = "0.2.0", "0.3.0"
 
 
 class World:
-    def __init__(self, cfg, tmp_path, *, gate=True, new_version=NEW, pins=("2026.10.33", "2026.10.33"), fail=()):
+    def __init__(
+        self, cfg, tmp_path, *, gate=True, new_version=NEW, pins=("2026.10.33", "2026.10.33"), fail=(), slow=0.0,
+        raises=None,
+    ):  # fmt: skip
         self.cfg, self.gate, self.new_version, self.pins, self.fail = cfg, gate, new_version, pins, set(fail)
+        self.slow, self.raises = slow, raises  # seconds a host install takes; (words in argv, exception) to raise
+        self.pending = None  # a gate the new Core passes only after the first poll
         self.root = tmp_path / "Klepa"
         self.agents = tmp_path / "agents"
         self.agents.mkdir()
@@ -227,11 +234,20 @@ class World:
 
     def sleep(self, seconds):
         self.now[0] += seconds
+        if self.pending is not None:
+            write_private_json(self.cfg.data_dir / BRIEF_NAME, {**self.pending, "beat_at": self.now[0]})
+            self.pending = None
 
     def __call__(self, argv, **kwargs):
         argv = [str(part) for part in argv]
         self.calls.append(argv)
         code, out = 0, ""
+        if self.raises is not None and self.raises[0] in " ".join(argv):
+            raise self.raises[1]
+        if argv[:2] == ["launchctl", "print"]:  # an agent booted out is no longer loaded
+            return subprocess.CompletedProcess(argv, 113, stdout="", stderr="not found")
+        if argv[1:5] == ["-m", "klepa_core", "host", "install"]:
+            self.now[0] += self.slow
         if argv[0] == "/bin/bash":
             self.new_py.parent.mkdir(parents=True)
             out = f"{self.new_py}\n"
@@ -247,7 +263,10 @@ class World:
                 _make_db(self.cfg.core_db_path, "migrated").close()
                 brief = json.loads((self.cfg.data_dir / BRIEF_NAME).read_text())
                 brief.update(core_version=NEW, beat_at=self.now[0] + 1, host="RUNNING")
-                write_private_json(self.cfg.data_dir / BRIEF_NAME, brief)
+                if self.slow:
+                    self.pending = brief
+                else:
+                    write_private_json(self.cfg.data_dir / BRIEF_NAME, brief)
             elif new:
                 _make_db(self.cfg.core_db_path, "migrated").close()
         if any(word in " ".join(argv) for word in self.fail):
@@ -263,8 +282,10 @@ class World:
     def kinds(self):
         kinds = []
         for argv in self.calls:
-            if argv[0] == "launchctl":
-                kinds.append(f"{argv[1]} {argv[2].rsplit('.', 1)[-1]}")
+            if argv[:2] == ["launchctl", "bootout"]:
+                kinds.append(f"bootout {argv[2].rsplit('.', 1)[-1]}")
+            elif argv[:2] == ["launchctl", "bootstrap"]:
+                kinds.append(f"bootstrap {Path(argv[3]).stem.rsplit('.', 1)[-1]}")
             elif argv[0] == "/bin/bash":
                 kinds.append("build")
             elif argv[1:3] == ["-m", "klepa_core"]:
@@ -330,12 +351,25 @@ def test_a_changed_openclaw_pin_runs_host_install_with_each_side_and_keeps_the_h
     state = w.cfg.host_dir / "state"
     state.mkdir(parents=True)
     (state / "state.version").write_text("2026.10.33\n")
+    (w.cfg.host_dir / "state.version").write_text("2026.10.33\n")
+    real = w.__call__
+
+    def migrating(argv, **kwargs):  # the new host install's Doctor makes the state ready for the new OpenClaw
+        if "host" in [str(a) for a in argv] and str(argv[0]) == str(w.new_py):
+            (w.cfg.host_dir / "state.version").write_text("2026.12.1\n")
+        return real(argv, **kwargs)
+
+    w.go = functools.partial(
+        upgrade.upgrade, w.cfg, w.config_path, run=migrating, get=w.get, send=w.send, clock=w.clock, sleep=w.sleep,
+        agents_dir=w.agents, root=w.root, say=lambda line: None,
+    )  # fmt: skip
     assert w.go() is upgrade.Outcome.ROLLED_BACK
     assert w.kinds() == [
-        "build", "bootout watchdog", "bootout core", "new host install", "new service install",
-        "bootout watchdog", "bootout core", "old host install", "old service install",
+        "build", "bootout watchdog", "bootout core", "bootout gateway", "new host install", "new service install",
+        "bootout watchdog", "bootout core", "bootout gateway", "old host install", "old service install",
     ]  # fmt: skip
     assert (state / "state.version").read_text() == "2026.10.33\n"
+    assert (w.cfg.host_dir / "state.version").read_text() == "2026.10.33\n"
 
 
 def test_without_its_own_gateway_the_pin_is_not_asked(world):
@@ -416,3 +450,104 @@ def test_the_cli_finds_the_config_from_the_instances_agent(world, monkeypatch):
     monkeypatch.setattr(cli, "load_config", lambda path: w.cfg)
     assert cli.main(["upgrade", "--instance", "family", "--to", NEW]) == 0
     assert seen == {"config_path": w.config_path, "to": NEW, "venv": None}
+
+
+def test_any_runtime_pin_runs_host_install(world):
+    """The runtime's folder is keyed by Node, OpenClaw and the lockfile: a change of any one needs host install."""
+    w = world(own_gateway=True, pins=("24.22.3 2026.10.33 aaaa", "24.22.3 2026.10.33 bbbb"))
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert "new host install" in w.kinds()
+
+
+def test_a_slow_host_install_does_not_eat_the_gates_ten_minutes(world):
+    w = world(own_gateway=True, pins=("a", "b"), slow=900.0)
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
+@pytest.mark.parametrize(
+    "raises",
+    [
+        (f"venv-{NEW}/bin/python -m klepa_core service install", subprocess.TimeoutExpired("x", 600)),
+        (f"venv-{NEW}/bin/python -m klepa_core service install", KeyboardInterrupt()),
+    ],
+)
+def test_a_step_that_raises_after_the_stop_still_puts_the_old_version_back(world, raises):
+    w = world(raises=raises)
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert w.kinds()[-1] == "old service install"
+    assert _tables(w.cfg.core_db_path) == {"t"}
+    assert len(w.sent) == 1
+
+
+def test_a_copy_that_fails_starts_the_old_version_again(world, monkeypatch):
+    w = world()
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(upgrade, "copy_aside", full)
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert w.kinds() == [
+        "build", "bootout watchdog", "bootout core", "bootout watchdog", "bootout core", "old service install",
+    ]  # fmt: skip
+
+
+def test_a_rollback_that_raises_asks_for_help(world):
+    w = world(gate=False, raises=("venv/bin/python -m klepa_core service install", OSError("gone")))
+    assert w.go() is upgrade.Outcome.STUCK
+    ((_, _, text),) = w.sent
+    assert text == w.cfg.locale.service_text("upgrade_stuck", version=NEW, log=w.cfg.data_dir / "logs" / "upgrade.log")
+
+
+def test_the_own_bot_api_servers_agent_moves_with_the_venv_and_back(world):
+    w = world(gate=False)
+    plist = {"Label": "klepa.botapi", "ProgramArguments": [str(w.old_py), "-m", "klepa_core", "botapi", "serve"]}
+    if w.cfg.instance:
+        plist["Label"] = f"klepa.{w.cfg.instance}.botapi"
+    path = w.agents / f"{plist['Label']}.plist"
+    path.write_bytes(plistlib.dumps(plist))
+    seen = []
+    real = w.__call__
+
+    def watching(argv, **kwargs):
+        if argv[:2] == ["launchctl", "bootstrap"] and argv[-1] == str(path):
+            seen.append(plistlib.loads(path.read_bytes())["ProgramArguments"][0])
+        return real(argv, **kwargs)
+
+    assert upgrade.upgrade(
+        w.cfg, w.config_path, run=watching, get=w.get, send=w.send, clock=w.clock, sleep=w.sleep, agents_dir=w.agents,
+        root=w.root, say=lambda line: None,
+    ) is upgrade.Outcome.ROLLED_BACK  # fmt: skip
+    assert seen == [str(w.new_py), str(w.old_py)]
+
+
+def test_a_version_written_with_a_v_is_the_same_version(world):
+    w = world()
+    assert w.go(to=f"v{NEW}") is upgrade.Outcome.UPGRADED
+    assert w.new_py.parent.is_dir()
+
+
+def test_a_release_that_cannot_be_reached_stops_nothing(world):
+    w = world()
+
+    def offline(url):
+        raise OSError("no network")
+
+    with pytest.raises(upgrade.UpgradeError, match="no network"):
+        upgrade.upgrade(w.cfg, w.config_path, run=w, get=offline, send=w.send, clock=w.clock, sleep=w.sleep,
+                        agents_dir=w.agents, root=w.root, say=lambda line: None)  # fmt: skip
+    assert not any(argv[0] == "launchctl" for argv in w.calls)
+
+
+def test_a_given_venv_without_a_python_stops_nothing(world, tmp_path):
+    w = world()
+
+    def missing(argv, **kwargs):
+        if str(argv[0]).startswith(str(tmp_path / "nowhere")):
+            raise FileNotFoundError(argv[0])
+        return w(argv, **kwargs)
+
+    assert upgrade.upgrade(
+        w.cfg, w.config_path, to=NEW, venv=tmp_path / "nowhere", run=missing, get=w.get, send=w.send, clock=w.clock,
+        sleep=w.sleep, agents_dir=w.agents, root=w.root, say=lambda line: None,
+    ) is upgrade.Outcome.FAILED_EARLY  # fmt: skip

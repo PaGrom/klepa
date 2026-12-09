@@ -14,9 +14,11 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
@@ -28,8 +30,9 @@ from zoneinfo import ZoneInfo
 from . import releases
 from .app import AlreadyRunning, acquire_lock
 from .config import Config, ConfigError, read_service_token
-from .instance import label, program_root
+from .instance import Part, label, program_root
 from .keys import ensure_private_dir
+from .macos import _load
 from .watchdog import BRIEF_NAME, _send, note_planned_restart
 
 GATE_SECONDS = 600.0  # the new Core passes its start gate within ten minutes, or is rolled back
@@ -40,6 +43,7 @@ KEEP_ASIDE = 2
 # matches, since instance names have no dots.
 VENV = re.compile(r"venv(-\d+\.\d+\.\d+)?")
 HOST_STATE = "host-state"
+STATE_VERSION = "state.version"  # host/runtime.py keeps it in the host folder
 LOCK_NAME = "upgrade.lock"
 LOG_NAME = "upgrade.log"
 BUILD_SECONDS = 1800.0  # Python, the locked dependencies and Core's wheel; a slow line takes long
@@ -73,7 +77,10 @@ def core_config(instance: str | None, agents_dir: Path | None = None) -> Path:
 
 
 def _ask(python: Path, code: str, run: Runner, what: str) -> str:
-    result = run([str(python), "-I", "-c", code], timeout=120)
+    try:
+        result = run([str(python), "-I", "-c", code], timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UpgradeError(f"{python} cannot tell its {what}: {exc}") from None
     answer = result.stdout.strip() if result.returncode == 0 else ""
     if not answer:
         raise UpgradeError(f"{python} cannot tell its {what}: {result.stderr.strip()[-300:]}")
@@ -84,9 +91,13 @@ def installed_version(python: Path, run: Runner) -> str:
     return _ask(python, "import klepa_core; print(klepa_core.__version__)", run, "Klepa version")
 
 
-def pinned_openclaw(python: Path, run: Runner) -> str:
-    code = "from klepa_core.host.runtime import OPENCLAW_VERSION; print(OPENCLAW_VERSION)"
-    return _ask(python, code, run, "pinned OpenClaw")
+def runtime_pins(python: Path, run: Runner) -> str:
+    """What the gateway's runtime folder is keyed by: Node, OpenClaw and the lockfile that ships with Core."""
+    code = (
+        "from klepa_core.host.runtime import NODE_VERSION, OPENCLAW_VERSION, lock_tag; "
+        "print(NODE_VERSION, OPENCLAW_VERSION, lock_tag())"
+    )
+    return _ask(python, code, run, "pinned runtime")
 
 
 def gate_passed(brief: Mapping[str, Any] | None, version: str, since: float, has_host: bool) -> bool:
@@ -116,11 +127,15 @@ def wait_for_gate(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     timeout: float = GATE_SECONDS,
+    started: float | None = None,
 ) -> bool:
+    """`since`: the switch, which the new brief must be newer than; `started`: when the new Core was started, from
+    which its ten minutes count (a host install before it may take longer)."""
+    begin = since if started is None else started
     while True:
         if gate_passed(_read_brief(data_dir), version, since, has_host):
             return True
-        if clock() - since >= timeout:
+        if clock() - begin >= timeout:
             return False
         sleep(GATE_POLL_SECONDS)
 
@@ -150,6 +165,8 @@ def copy_aside(
     state = cfg.host_dir / "state"
     if with_host_state and state.is_dir():
         shutil.copytree(state, aside / HOST_STATE, symlinks=True)
+        if (cfg.host_dir / STATE_VERSION).exists():  # which OpenClaw the state was made ready for
+            shutil.copy2(cfg.host_dir / STATE_VERSION, aside / STATE_VERSION)
     return aside
 
 
@@ -161,12 +178,19 @@ def restore_aside(cfg: Config, aside: Path) -> None:
             continue
         for suffix in ("-wal", "-shm"):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
-        shutil.copy2(copy, path)
+        part = path.with_name(f".{path.name}.restoring")
+        shutil.copy2(copy, part)
+        os.replace(part, path)  # a run killed midway leaves the database whole, old or new
     state = aside / HOST_STATE
     if state.is_dir():
         target = cfg.host_dir / "state"
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(state, target, symlinks=True)
+        version = cfg.host_dir / STATE_VERSION
+        if (aside / STATE_VERSION).exists():
+            shutil.copy2(aside / STATE_VERSION, version)
+        else:
+            version.unlink(missing_ok=True)
 
 
 def prune(root: Path, data_dir: Path, keep: Sequence[Path]) -> list[Path]:
@@ -267,19 +291,6 @@ def _download_installer(version: str, work: Path, get: Callable[[str], bytes]) -
     return path
 
 
-def _wait_stopped(cfg: Config, clock: Callable[[], float], sleep: Callable[[float], None]) -> bool:
-    """Core is gone once its lock is free."""
-    started = clock()
-    while True:
-        try:
-            os.close(acquire_lock(cfg.data_dir / "core.lock"))
-            return True
-        except AlreadyRunning:
-            if clock() - started >= STOP_SECONDS:
-                return False
-            sleep(1.0)
-
-
 def upgrade(
     cfg: Config,
     config_path: Path,
@@ -303,9 +314,13 @@ def upgrade(
         root = root or program_root(cfg.instance)
         old_py = core_python(cfg.instance, agents_dir)
         current = installed_version(old_py, run)
-        if to is None:
-            latest = releases.latest(get=get)
-            to = current if latest is None else latest.version
+        try:
+            if to is None:
+                latest = releases.latest(get=get)
+                to = current if latest is None else latest.version
+            to = "{}.{}.{}".format(*releases.parse_version(to))
+        except (OSError, ValueError) as exc:
+            raise UpgradeError(f"which release to install cannot be told: {exc}") from None
         if not releases.newer(to, current):
             steps(f"Klepa {current} is installed; {to} is not newer")
             return Outcome.CURRENT
@@ -314,93 +329,182 @@ def upgrade(
         new_py = (venv or root / f"venv-{to}") / "bin" / "python"
         if venv is None:
             with tempfile.TemporaryDirectory(prefix="klepa-upgrade-") as work:
-                script = _download_installer(to, Path(work), get)
+                try:
+                    script = _download_installer(to, Path(work), get)
+                except (OSError, ValueError) as exc:
+                    raise UpgradeError(f"the release {to} cannot be downloaded: {exc}") from None
                 steps(f"building {new_py.parent.parent} with the release's install.sh")
-                built = run(["/bin/bash", str(script), "--root", str(root), "--build-venv"], timeout=BUILD_SECONDS)
+                try:
+                    built = run(["/bin/bash", str(script), "--root", str(root), "--build-venv"], timeout=BUILD_SECONDS)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    built = subprocess.CompletedProcess([], 1, "", str(exc))
             if not steps.ran("install.sh --build-venv", built):
                 owner.tell("upgrade_not_done", version=to, log=steps.path)
                 return Outcome.FAILED_EARLY
         try:
             ready = installed_version(new_py, run)
+            own_gateway = cfg.host is not None and cfg.host.gateway == "launchd"
+            pins_changed = own_gateway and runtime_pins(new_py, run) != runtime_pins(old_py, run)
         except UpgradeError as exc:
-            ready = str(exc)
+            ready, pins_changed = str(exc), False
         if ready != to:
             steps(f"the new venv is not Klepa {to}: {ready}")
             owner.tell("upgrade_not_done", version=to, log=steps.path)
             return Outcome.FAILED_EARLY
-        own_gateway = cfg.host is not None and cfg.host.gateway == "launchd"
-        pin_changed = own_gateway and pinned_openclaw(new_py, run) != pinned_openclaw(old_py, run)
-        return _switch(cfg, config_path, steps, owner, run, clock, sleep, uid,
-                       old_py=old_py, new_py=new_py, current=current, to=to, pin_changed=pin_changed,
-                       root=root)  # fmt: skip
+        switch = _Switch(cfg, config_path, steps, owner, run, clock, sleep, uid, agents_dir,
+                         old_py=old_py, new_py=new_py, current=current, to=to, pins_changed=pins_changed,
+                         root=root)  # fmt: skip
+        with _signals_held():
+            return switch.go()
 
 
-def _stop(cfg: Config, run: Runner, uid: int | None) -> None:
-    target = f"gui/{os.getuid() if uid is None else uid}"
-    for part in ("watchdog", "core"):  # the watchdog first: Core's stop is no outage
-        run(["launchctl", "bootout", f"{target}/{label(cfg.instance, part)}"])
-    note_planned_restart(cfg.data_dir)
+@contextlib.contextmanager
+def _signals_held() -> Iterator[None]:
+    """A closed terminal or Ctrl-C must not stop an upgrade between stopping Core and starting one again."""
+    held = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = {sig: signal.signal(sig, signal.SIG_IGN) for sig in held}
+    try:
+        yield
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
 
 
-def _start(python: Path, config_path: Path, run: Runner, steps: _Steps, *, host: bool) -> bool:
-    base = [str(python), "-m", "klepa_core"]
-    if host and not steps.ran(
-        f"{python} host install", run([*base, "host", "install", "--config", str(config_path)], timeout=BUILD_SECONDS)
-    ):
+class _Switch:
+    """From stopping Core to a Core running again: the new version, or the old one put back."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        config_path: Path,
+        steps: _Steps,
+        owner: _Owner,
+        run: Runner,
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+        uid: int | None,
+        agents_dir: Path | None,
+        *,
+        old_py: Path,
+        new_py: Path,
+        current: str,
+        to: str,
+        pins_changed: bool,
+        root: Path,
+    ) -> None:
+        self.cfg, self.config_path, self.steps, self.owner, self.run = cfg, config_path, steps, owner, run
+        self.clock, self.sleep, self.uid, self.agents_dir = clock, sleep, uid, agents_dir
+        self.target = f"gui/{os.getuid() if uid is None else uid}"
+        self.old_py, self.new_py, self.current, self.to, self.pins_changed, self.root = (
+            old_py, new_py, current, to, pins_changed, root,
+        )  # fmt: skip
+
+    def go(self) -> Outcome:
+        steps, cfg = self.steps, self.cfg
+        steps("stopping Core")
+        stopped_at = self.clock()
+        aside: Path | None = None
+        try:
+            if not self._stop():
+                steps("Core did not stop; starting it again as it was")
+                if not self._start(self.old_py):
+                    return self._stuck()
+                self.owner.tell("upgrade_not_done", version=self.to, log=steps.path)
+                return Outcome.FAILED_EARLY
+            aside = copy_aside(cfg, self.current, with_host_state=self.pins_changed, clock=self.clock)
+            steps(f"databases copied aside into {aside}")
+            since = self.clock()
+            if self._start(self.new_py):
+                steps(f"waiting up to {int(GATE_SECONDS)} s for Klepa {self.to} to pass its start gate")
+                if wait_for_gate(cfg.data_dir, self.to, since, cfg.host is not None, clock=self.clock,
+                                 sleep=self.sleep, started=self.clock()):  # fmt: skip
+                    steps(f"Klepa {self.to} passed its start gate")
+                    self.owner.tell("upgrade_done", version=self.to)
+                    keep = [self.new_py.parent.parent, self.old_py.parent.parent]
+                    for path in prune(self.root, cfg.data_dir, keep=keep):
+                        steps(f"removed {path}")
+                    return Outcome.UPGRADED
+                steps(f"Klepa {self.to} did not pass its start gate")
+        except BaseException as exc:  # anything at all: Core must not stay down
+            steps(f"the upgrade stopped: {type(exc).__name__}: {exc}")
+        return self._roll_back(aside, stopped_at)
+
+    def _roll_back(self, aside: Path | None, stopped_at: float) -> Outcome:
+        steps = self.steps
+        steps(f"rolling back to {self.current}")
+        try:
+            if not self._stop():
+                steps("the new Core did not stop")
+                return self._stuck()
+            if aside is not None:
+                restore_aside(self.cfg, aside)
+            if not self._start(self.old_py):
+                return self._stuck()
+        except BaseException as exc:
+            steps(f"the rollback stopped: {type(exc).__name__}: {exc}")
+            return self._stuck()
+        local = datetime.fromtimestamp(stopped_at, ZoneInfo(self.cfg.timezone)).strftime("%H:%M")
+        self.owner.tell("upgrade_rolled_back", version=self.to, previous=self.current, since=local, log=steps.path)
+        return Outcome.ROLLED_BACK
+
+    def _stuck(self) -> Outcome:
+        self.owner.tell("upgrade_stuck", version=self.to, log=self.steps.path)
+        return Outcome.STUCK
+
+    def _stop(self) -> bool:
+        """The watchdog first (Core's stop is no outage), then Core; with new runtime pins also the gateway, whose
+        state is copied and may be migrated. True once all of them are gone."""
+        parts: list[Part] = ["watchdog", "core", "gateway"] if self.pins_changed else ["watchdog", "core"]
+        for part in parts:
+            self.run(["launchctl", "bootout", f"{self.target}/{label(self.cfg.instance, part)}"])
+        note_planned_restart(self.cfg.data_dir)
+        started = self.clock()
+        while True:
+            gateway_gone = not self.pins_changed or self._unloaded(label(self.cfg.instance, "gateway"))
+            if gateway_gone and _lock_free(self.cfg):
+                return True
+            if self.clock() - started >= STOP_SECONDS:
+                return False
+            self.sleep(1.0)
+
+    def _unloaded(self, name: str) -> bool:
+        return self.run(["launchctl", "print", f"{self.target}/{name}"]).returncode != 0
+
+    def _start(self, python: Path) -> bool:
+        base = [str(python), "-m", "klepa_core"]
+        config = str(self.config_path)
+        if self.pins_changed and not self.steps.ran(
+            f"{python} host install", self.run([*base, "host", "install", "--config", config], timeout=BUILD_SECONDS)
+        ):
+            return False
+        service = [*base, "service", "install", "--config", config, "--python", str(python)]
+        if not self.steps.ran(f"{python} service install", self.run(service, timeout=600.0)):
+            return False
+        self._move_botapi(python)
+        return True
+
+    def _move_botapi(self, python: Path) -> None:
+        """The own Bot API server's agent runs a venv's python too: it moves with Core."""
+        agents = self.agents_dir or Path.home() / "Library" / "LaunchAgents"
+        name = label(self.cfg.instance, "botapi")
+        path = agents / f"{name}.plist"
+        if not path.exists():
+            return
+        agent = plistlib.loads(path.read_bytes())
+        if agent["ProgramArguments"][0] == str(python):
+            return
+        agent["ProgramArguments"][0] = str(python)
+        _load(self.run, agents, name, agent, self.uid, self.sleep)
+        self.steps(f"the Bot API server's agent now runs {python}")
+
+
+def _lock_free(cfg: Config) -> bool:
+    """Core is gone once its lock is free."""
+    try:
+        os.close(acquire_lock(cfg.data_dir / "core.lock"))
+    except AlreadyRunning:
         return False
-    service = [*base, "service", "install", "--config", str(config_path), "--python", str(python)]
-    return steps.ran(f"{python} service install", run(service, timeout=600.0))
-
-
-def _switch(
-    cfg: Config,
-    config_path: Path,
-    steps: _Steps,
-    owner: _Owner,
-    run: Runner,
-    clock: Callable[[], float],
-    sleep: Callable[[float], None],
-    uid: int | None,
-    *,
-    old_py: Path,
-    new_py: Path,
-    current: str,
-    to: str,
-    pin_changed: bool,
-    root: Path,
-) -> Outcome:
-    steps("stopping Core")
-    stopped_at = clock()
-    _stop(cfg, run, uid)
-    if not _wait_stopped(cfg, clock, sleep):
-        steps("Core did not stop; starting it again as it was")
-        if not _start(old_py, config_path, run, steps, host=False):
-            owner.tell("upgrade_stuck", version=to, log=steps.path)
-            return Outcome.STUCK
-        owner.tell("upgrade_not_done", version=to, log=steps.path)
-        return Outcome.FAILED_EARLY
-    aside = copy_aside(cfg, current, with_host_state=pin_changed, clock=clock)
-    steps(f"databases copied aside into {aside}")
-    since = clock()
-    if _start(new_py, config_path, run, steps, host=pin_changed):
-        steps(f"waiting up to {int(GATE_SECONDS)} s for Klepa {to} to pass its start gate")
-        if wait_for_gate(cfg.data_dir, to, since, cfg.host is not None, clock=clock, sleep=sleep):
-            steps(f"Klepa {to} passed its start gate")
-            owner.tell("upgrade_done", version=to)
-            for path in prune(root, cfg.data_dir, keep=[new_py.parent.parent, old_py.parent.parent]):
-                steps(f"removed {path}")
-            return Outcome.UPGRADED
-        steps(f"Klepa {to} did not pass its start gate")
-    steps(f"rolling back to {current}")
-    _stop(cfg, run, uid)
-    if not _wait_stopped(cfg, clock, sleep):
-        steps("the new Core did not stop")
-        owner.tell("upgrade_stuck", version=to, log=steps.path)
-        return Outcome.STUCK
-    restore_aside(cfg, aside)
-    if not _start(old_py, config_path, run, steps, host=pin_changed):
-        owner.tell("upgrade_stuck", version=to, log=steps.path)
-        return Outcome.STUCK
-    local = datetime.fromtimestamp(stopped_at, ZoneInfo(cfg.timezone)).strftime("%H:%M")
-    owner.tell("upgrade_rolled_back", version=to, previous=current, since=local, log=steps.path)
-    return Outcome.ROLLED_BACK
+    return True

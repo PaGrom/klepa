@@ -751,9 +751,15 @@ installed Klepa to a newer release (the installer design, section 6).
 - **Switching.**
   1. Core and its watchdog are stopped. Core's lock being free shows it has stopped.
   2. `core.db` and the inbound journal are copied aside with SQLite's backup into `before-upgrade-<from>-<when>/`.
-  3. When the pinned OpenClaw changes, the gateway's state is copied aside too, and `host install` runs with the new
-     venv.
-  4. `service install --python <new>` points both agents at the new venv.
+  3. When the runtime pins change, the gateway's state is copied aside too, with `state.version`, and the gateway is
+     stopped before the copy. The pins are Node, OpenClaw and the lockfile's tag, which key the runtime's folder.
+     `host install` then runs with the new venv.
+  4. `service install --python <new>` points Core and its watchdog at the new venv. The own Bot API server's agent,
+     if there is one, follows.
+- **Timing.** The ten minutes count from the new Core's start, so a slow `host install` does not use them up.
+- **Failures.** A step that raises after Core was stopped rolls back. The causes covered include a timeout, a full
+  disk, Ctrl-C and a closed terminal (SIGINT, SIGHUP and SIGTERM are ignored during the switch). A rollback that fails
+  too tells the owner that help is needed at the Mac (`upgrade_stuck`).
 - **The gate.** The upgrade waits up to ten minutes for the new Core's brief to carry the new `core_version`, a
   heartbeat after the switch, and the gateway `RUNNING`. A brief the old Core left never passes.
 - **Rollback.** A gate that does not pass puts the copies back, then the old venv's agents. The `-wal`/`-shm` files

@@ -67,7 +67,7 @@ installed_version() { # the Klepa version Core's agent runs, or nothing
     local python
     python=$(core_python "$1")
     [ -n "$python" ] || return 0
-    "$python" -c 'import klepa_core; print(klepa_core.__version__)' </dev/null 2>/dev/null || true
+    "$python" -I -c 'import klepa_core; print(klepa_core.__version__)' </dev/null 2>/dev/null || true
 }
 
 older() { # a b: version a comes before version b

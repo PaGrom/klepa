@@ -226,7 +226,8 @@ def installed_at(home, name, version):
     venv = home / "Library" / "Application Support" / "Klepa" / name / f"venv-{version}" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text(
-        f'#!/bin/bash\nif [ "$1" = -c ]; then echo {version}; else echo "python $*" >> "$HOME/calls"; fi\n'
+        # only an isolated ask (-I) is answered: a folder holding klepa_core must not answer for the agent's venv
+        f'#!/bin/bash\nif [ "$1 $2" = "-I -c" ]; then echo {version}; else echo "python $*" >> "$HOME/calls"; fi\n'
     )
     (venv / "python").chmod(0o755)
     agent_running(home, name, venv / "python")
