@@ -82,6 +82,7 @@ Another Klepa on the same Mac (a test one, say) is another `--instance` name. Ev
 
 ## Upgrading
 
+When a new version is out, the service bot says so once, with «Upgrade» and «Not now». The press is all it takes.
 At the Mac, either command upgrades the Klepa named `family` to the latest release:
 
 ```bash
