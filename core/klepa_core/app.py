@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, restore
+from . import botapi, db, restore, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -456,6 +456,17 @@ class ModelPick:
         self.stop.set()
 
 
+def _start_upgrade(cfg: Config) -> Callable[[str], None]:
+    """The owner's press on a new release: the upgrade runs as a launchd job of its own, since it restarts Core."""
+
+    def start(version: str) -> None:
+        if cfg.source is None:
+            raise ConfigError("the config's file is unknown")
+        upgrade_job.start(cfg, cfg.source, version)
+
+    return start
+
+
 def _offer_models_when_gone(
     cfg: Config, supervisor: Supervisor, bot: ServiceBot, pick: ModelPick, events: EventLog
 ) -> None:
@@ -725,6 +736,8 @@ def _daily_jobs(
         jobs.append(DailyJob("snapshot", cfg.snapshot_at, backups.daily))
     if cfg.daily_line_at is not None and service_bot is not None:
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
+    if cfg.release_check_at is not None and service_bot is not None:
+        jobs.append(DailyJob("release_check", cfg.release_check_at, service_bot.check_releases))
     own = cfg.host is not None and cfg.host.gateway == "launchd"  # Core's own gateway (#93), with or without a reader
     if own and host is not None and conn is not None:
         pruner = sessions.SessionPruner(
@@ -807,6 +820,7 @@ async def run_service(
                     service_bot = ServiceBot(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
+                    service_bot.on_upgrade = _start_upgrade(cfg)
                 model_pick = ModelPick(cfg, stop)
                 if service_bot is not None and supervisor is not None and cfg.host is not None:
                     _offer_models_when_gone(cfg, supervisor, service_bot, model_pick, events)

@@ -743,8 +743,24 @@ sequenceDiagram
 
 ### Upgrade
 
-Code: `klepa_core/upgrade.py`, `releases.py`. `klepa-core upgrade (--config C | --instance NAME) [--to X]` moves an
-installed Klepa to a newer release (the installer design, section 6).
+Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
+- **The offer.** Once a day, at `schedule.release_check_at`, the service bot reads GitHub's latest release. Drafts and
+  pre-releases are skipped. A version newer than Core's is offered once, with «Upgrade» and «Not now» buttons that
+  stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
+  now» waits for the next version.
+- **The press.** «Upgrade» writes and loads a one-shot launchd agent, `klepa[.<name>].upgrade`. It runs `klepa_core
+  upgrade --config C --to X --report` from Core's own python, and its output goes to `logs/upgrade.out.log`. Its plist
+  is in `data_dir/launchd/`, never in LaunchAgents: launchd would run it again at every login, a failed upgrade too.
+  The job outlives Core, which it stops and replaces. With `--report`, a failure before anything changed is told as
+  well, for example the download or the lock.
+- **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
+  one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
+- **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
+  "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
+  Upgrading) is the way then, or the next release.
+
+At the Mac, `klepa-core upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
+a newer release (the installer design, section 6).
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
   matches the release's `SHA256SUMS`.
@@ -774,12 +790,18 @@ installed Klepa to a newer release (the installer design, section 6).
 
 ```mermaid
 sequenceDiagram
+    participant S as service bot (Core)
     participant U as upgrade (old venv, or install.sh's new one)
     participant GH as GitHub release
     participant L as launchd
     participant C as Core (new venv)
     participant O as owner (service bot)
-    U->>GH: latest release, install.sh + SHA256SUMS of vX
+    S->>GH: daily: releases/latest
+    S->>O: «Klepa X is out» [Upgrade] [Not now]
+    O->>S: Upgrade
+    S->>L: load klepa.upgrade (one-shot job)
+    L->>U: klepa_core upgrade --to X
+    U->>GH: install.sh + SHA256SUMS of vX
     U->>U: install.sh --root R --build-venv → R/venv-X
     U->>L: bootout watchdog, core (wait for core.lock)
     U->>U: copy core.db, inbound.db (+ host state if OpenClaw changed) aside

@@ -4,14 +4,21 @@ import time
 import pytest
 
 from helpers import MEMBER, OWNER, STRANGER, host_peers, wait_until
-from klepa_core import db
+from klepa_core import __version__, db, upgrade_job
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.health import Health, Probe
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.supervisor import GatewayState, Supervisor
 from klepa_core.journal import InboundJournal
-from klepa_core.servicebot import BUTTON_TTL_SECONDS, ServiceBot, bind_owner_chat, new_bind_code
+from klepa_core.releases import Release
+from klepa_core.servicebot import (
+    BUTTON_TTL_SECONDS,
+    RELEASE_BUTTON_TTL_SECONDS,
+    ServiceBot,
+    bind_owner_chat,
+    new_bind_code,
+)
 
 
 @pytest.fixture
@@ -320,3 +327,157 @@ async def test_a_gone_model_without_the_accounts_list_says_how_to_pick_by_hand(r
     sent = service_tg.sent[-1]["params"]
     assert "host models" in sent["text"]
     assert "reply_markup" not in sent or not sent["reply_markup"]
+
+
+# A new release (the installer design, section 6): one offer per version, the press starts the upgrade outside Core.
+
+NEWER = Release("99.0.0", "https://github.com/PaGrom/klepa/releases/tag/v99.0.0", "Faster answers.")
+
+
+async def test_a_newer_release_is_offered_once_with_two_buttons(running, service_tg):
+    bot, outbox, _, now = running
+    assert bot.offer_release(NEWER)
+    assert not bot.offer_release(NEWER)  # once per version
+    await outbox.send_due()
+    offer = service_tg.sent[-1]["params"]
+    assert offer["text"] == bot.cfg.locale.service_text(
+        "release_offer", version="99.0.0", notes="Faster answers.\n", url=NEWER.url
+    )
+    rows = offer["reply_markup"]["inline_keyboard"]
+    loc = bot.cfg.locale
+    assert [[b["text"] for b in row] for row in rows] == [
+        [loc.service_text("upgrade_button"), loc.service_text("upgrade_later_button")]
+    ]
+    expires = bot.conn.execute("SELECT MIN(expires_at) FROM button_action").fetchone()[0]
+    assert expires == pytest.approx(now[0] + RELEASE_BUTTON_TTL_SECONDS)
+
+
+def test_the_same_or_an_older_release_is_not_offered(running):
+    bot, _, _, _ = running
+    assert not bot.offer_release(Release(__version__, "u", ""))
+    assert not bot.offer_release(Release("0.0.1", "u", ""))
+
+
+async def test_upgrade_press_starts_the_job_and_says_so(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+    started: list[str] = []
+    bot.on_upgrade = started.append
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    rows = offer["params"]["reply_markup"]["inline_keyboard"]
+    service_tg.press(MEMBER, offer["message"], rows[0][0]["callback_data"])
+    service_tg.press(OWNER, offer["message"], rows[0][0]["callback_data"])
+    service_tg.press(OWNER, offer["message"], rows[0][1]["callback_data"])  # the offer's other button is spent too
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert started == ["99.0.0"]
+    assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_starting", version="99.0.0")
+    assert [answer.get("text") for answer in service_tg.answered] == [EXPIRED, None, EXPIRED]
+
+
+async def test_later_press_waits_for_the_next_release(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+    started: list[str] = []
+    bot.on_upgrade = started.append
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][1]["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert started == []
+    assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_later")
+    assert not bot.offer_release(NEWER)
+    assert bot.offer_release(Release("99.0.1", "u", "Fixes."))
+
+
+async def test_a_job_that_cannot_start_is_reported(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+
+    def broken(version):
+        raise OSError("launchctl refused")
+
+    bot.on_upgrade = broken
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_not_started", version="99.0.0")
+
+
+async def test_an_offer_pressed_after_the_version_is_installed_does_nothing(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+    started: list[str] = []
+    bot.on_upgrade = started.append
+    stale = Release("99.0.0", "u", "")
+    bot.offer_release(stale)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    bot.version = "99.0.0"  # upgraded at the Mac meanwhile
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert started == []
+    assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_current", version="99.0.0")
+
+
+async def test_the_daily_check_offers_what_github_names(running, service_tg):
+    bot, outbox, _, _ = running
+    await bot.check_releases("2026-12-10", latest=lambda: NEWER)
+    await bot.check_releases("2026-12-11", latest=lambda: None)
+
+    def offline():
+        raise OSError("no network")
+
+    await bot.check_releases("2026-12-12", latest=offline)
+    await outbox.send_due()
+    assert len(service_tg.sent) == 1
+    kinds = [row[0] for row in bot.conn.execute("SELECT kind FROM event_log")]
+    assert "release_check_failed" in kinds
+
+
+async def test_a_press_while_an_upgrade_runs_starts_nothing(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+
+    def busy(version):
+        raise upgrade_job.UpgradeRunning()
+
+    bot.on_upgrade = busy
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_running")
+
+
+async def test_one_upgrade_press_spends_every_release_offer(running, service_tg, service_api):
+    """Offers for two versions may both wait: a press on one retires the other, so it cannot start a second job."""
+    bot, outbox, _, _ = running
+    started: list[str] = []
+    bot.on_upgrade = started.append
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    first = service_tg.sent[-1]
+    bot.offer_release(Release("99.0.1", "u", ""))
+    await outbox.send_due()
+    second = service_tg.sent[-1]
+    service_tg.press(OWNER, first["message"], first["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    service_tg.press(
+        OWNER, second["message"], second["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    )
+    await deliver(service_api, bot)
+    assert started == ["99.0.0"]
+
+
+async def test_a_release_without_notes_reads_well(running, service_tg):
+    bot, outbox, _, _ = running
+    bot.offer_release(Release("99.0.0", "https://x/v99", ""))
+    await outbox.send_due()
+    text = service_tg.sent[-1]["params"]["text"]
+    assert "\n\n" not in text
+    assert ": \n" not in text

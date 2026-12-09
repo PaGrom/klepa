@@ -262,3 +262,20 @@ def test_a_failed_reading_goes_through_the_real_jobs_and_alerts(scene):
     texts = [row[0] for row in conn.execute("SELECT payload FROM outbound WHERE bot = 'service'")]
     assert any(step in text for text in texts)
     assert left(conn) == 0
+
+
+def test_the_release_check_is_a_daily_job_with_a_service_bot(scene):
+    import dataclasses
+    from datetime import time
+    from types import SimpleNamespace
+
+    from klepa_core.app import _daily_jobs
+
+    cfg, conn, _, _ = scene
+    cfg = dataclasses.replace(cfg, release_check_at=time(10, 30))
+    backups = SimpleNamespace(daily=None)
+    bot = SimpleNamespace(send_daily_line=None, check_releases=object())
+    jobs = {job.name: job for job in _daily_jobs(cfg, backups, bot, None, conn)}
+    assert jobs["release_check"].at == time(10, 30)
+    assert jobs["release_check"].run is bot.check_releases
+    assert "release_check" not in {job.name for job in _daily_jobs(cfg, backups, None, None, conn)}

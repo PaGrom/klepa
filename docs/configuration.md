@@ -96,6 +96,7 @@ While the bot is on the own server:
 | `snapshot_at` | `"03:30"` | Local time (`HH:MM`) of the daily signed snapshot of `core.db`. `"off"` disables it. |
 | `full_path_at` | `"03:50"` | Local time of the daily full path: a test file saved, read, found and deleted in the service space `test`. `"off"` disables it. Needs processing. |
 | `daily_line_at` | `"09:00"` | Local time of the service bot's daily line. `"off"` disables it. The line needs the service bot. |
+| `release_check_at` | `"10:30"` | Local time of the daily look for a newer Klepa release on GitHub (a plain GET of the public releases API; nothing about the install is sent). A newer one is offered once, with «Upgrade» and «Not now». `"off"` disables it. Needs the service bot. |
 
 ## `[service_bot]`
 

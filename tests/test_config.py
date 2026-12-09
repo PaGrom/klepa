@@ -461,3 +461,14 @@ def test_a_pick_the_config_would_refuse_changes_nothing(make_config, short_dir, 
     with pytest.raises(ConfigError):
         set_model(cfg.source, model)
     assert cfg.source.read_text() == before
+
+
+def test_release_check_at_defaults_and_parses(make_config):
+    """Once a day Core asks GitHub for the latest release (the installer design, section 6); "off" turns it off."""
+    from datetime import time
+
+    assert make_config().release_check_at is None  # the tests' config has it off
+    cfg = make_config(text=BASE_CONFIG.replace('release_check_at = "off"\n', ""))
+    assert cfg.release_check_at == time(10, 30)
+    with pytest.raises(ConfigError, match=r"schedule\.release_check_at"):
+        make_config(text=BASE_CONFIG.replace('release_check_at = "off"', 'release_check_at = "soon"'))

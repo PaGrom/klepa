@@ -112,6 +112,7 @@ class Config:
     snapshot_at: time_of_day | None
     full_path_at: time_of_day | None  # stage 4c: the daily full path in the `test` space; None: off
     daily_line_at: time_of_day | None
+    release_check_at: time_of_day | None  # the daily look for a newer release (installer design, section 6)
     poll_timeout_seconds: int
     private_keywords: tuple[str, ...]
     host: HostConfig | None = None
@@ -432,6 +433,10 @@ def load_config(path: Path) -> Config:
         daily_line_at = parse_time_of_day(str(schedule.get("daily_line_at", "09:00")))
     except ValueError as exc:
         raise ConfigError(f"schedule.daily_line_at: {exc}") from None
+    try:
+        release_check_at = parse_time_of_day(str(schedule.get("release_check_at", "10:30")))
+    except ValueError as exc:
+        raise ConfigError(f"schedule.release_check_at: {exc}") from None
 
     reminders = raw.get("reminders", {})
     try:
@@ -477,6 +482,7 @@ def load_config(path: Path) -> Config:
         snapshot_at=snapshot_at,
         full_path_at=full_path_at,
         daily_line_at=daily_line_at,
+        release_check_at=release_check_at,
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", private_keywords_of_all(locale))),
         host=_host(raw.get("host"), data_dir, name),

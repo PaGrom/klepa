@@ -452,3 +452,13 @@ def test_a_missing_model_is_wired_to_the_account_list_and_the_owners_pick(make_c
     assert bot.models() == [("anthropic/claude-x-2", "Claude X 2")]
     assert bot.on_model_chosen is pick
     assert callable(supervisor.on_model_gone)
+
+
+def test_the_owners_press_on_a_release_starts_the_upgrade_job_for_this_config(make_config, monkeypatch):
+    from klepa_core import app, upgrade_job
+
+    cfg = make_config()
+    started = []
+    monkeypatch.setattr(upgrade_job, "start", lambda cfg, path, version: started.append((path, version)))
+    app._start_upgrade(cfg)("0.4.0")
+    assert started == [(cfg.source, "0.4.0")]
