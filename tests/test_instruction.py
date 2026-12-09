@@ -167,3 +167,12 @@ def test_the_person_writing_is_you_even_where_data_names_them():
     for code in ("en", "ru", "sr", "uk"):
         answers = instruction(code).split("## Answers", 1)[1].split("##", 1)[0]
         assert "the person writing as you, even where data names them" in answers
+
+
+def test_a_comment_with_forwards_is_one_request():
+    """The owner (2026-12-09): the person's words say what to do, the forwards what it is about."""
+    from klepa_core.host.instruction import instruction
+
+    text = instruction("en")
+    assert "one request" in text
+    assert "the forwards say what it is about" in text

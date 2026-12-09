@@ -979,10 +979,35 @@ sequenceDiagram
 **What the host gets** (`host/queue.py`, `host/served.py`, `host/peers.py`):
 - members' messages, each chat strictly in order, and only while the host is RUNNING with a heartbeat at most 15 seconds old;
 - Core's own update numbering, which never goes back, even after a restore;
-- the fields `message_id`, `from`, `chat`, `date` and `text` only. A forwarded message is marked; a reply is served with the chain it replies to (below);
+- the fields `message_id`, `from`, `chat`, `date` and `text` only. A forwarded message is marked; a reply is served with the chain it replies to; texts sent together are one message (below);
 - people by **stand-ins**, never by their Telegram ids: each member's id for the host is derived from the adapter's key and the member's person id, the same on every start, and Core turns it back at the gatekeeper. The gateway's allow-list (`channels.telegram.allowFrom`) holds the stand-ins too, and `host allowed` prints them for a gateway somebody else runs. A new adapter key changes every stand-in. The gateway puts the ids it is given into every prompt it sends the model provider (see [Security model](#security-model)).
 
 A text is built from the inbound journal when the host polls, so no message text lands in `core.db`; to know which message a turn answers, Core keeps the SHA-256 and the length of each served text in memory only. **An attachment** reaches the host as text once it is read (spec 6.1 item 4): a batch of attachments is one message, from its first file's, with the person's caption and then, for each file, a mark naming it and its record id, and what Core read from it, ending with a mark of its own. A transcript comes whole up to 8,000 characters, a document's beginning up to 3,000, and the whole message keeps to 12,000; the mark says how the model reads the rest with `get`. A file that could not be read, is not read, or waits for what the owner installs says so in its mark. The brackets that make a mark (`⟦…⟧`) and their look-alikes (`〚…〛`) are taken out of everything a file or a person wrote: in an attachment's message, in a text message, forwarded or not, and in what `search`, `get` and `send_original` return. A file's name in a mark is one line of at most 80 characters, whatever breaks a line in it, with its quotes replaced. So no text can close a mark, open one or fake a field of one. The delimiters of OpenClaw's runtime-context block (below) are taken out of the same texts. When the batch's images made or joined a draft of a document, a last mark names the draft and its pages (Delivery, below). A document the space had already is in the batch too, with this sending's caption and `kept since <date>` in its mark (#62); a sending, not a record, is given to the host once. **The chat's order:** an attachment waits for its reading, and the chat's later messages wait behind it, so a voice note asking for something and then "cancel" cannot reach the host the other way round; a file whose kind waits for a program does not hold its chat. While an attachment waits for a second try at its download, the chat's later updates wait for it in the journal, in order, and its batch stays open, so an album stays one message. A text whose last pages are blank comes whole. Commands and other updates never reach the host.
+
+**A burst is one message** (`host/queue.py`; the owner, 2026-12-09). A comment sent with forwarded messages reaches
+Core as several texts at the same moment. Core holds a member's text for `BURST_SECONDS` (1 s) while more may follow.
+It serves the texts of one chat and sender that came within 1 s of each other as one message: the first text's
+`message_id`, and the parts in order, each as it is served alone (a forwarded part with its mark, a reply with its
+chain), with a blank line between them. A text joins only if Telegram dated it within a second of the one before, so a
+backlog written apart and fetched at once after a stop stays separate. The other parts get `host_message.joined_to`
+(schema 28) and are never issued on their own; they are answered with the message they joined. Files never join: an
+album keeps its own path. The instruction tells the model that the person's words say what to do and the forwards
+what it is about. The `remind` tool asks *when*, by day, for a thing without a time of its own.
+
+```mermaid
+sequenceDiagram
+    participant P as person (Telegram)
+    participant Q as host queue (Core)
+    participant G as gateway
+    P->>Q: «remind me» (10)
+    P->>Q: forwarded (11)
+    P->>Q: forwarded (12)
+    Note over Q: held while the newest is < 1 s old
+    G->>Q: getUpdates (re-checked every 0.5 s)
+    Q->>G: one message 10: «remind me» + [forwarded] 11 + [forwarded] 12
+    Note over Q: 11 and 12: joined_to = 10
+    G->>Q: sendMessage: one answer, asking when
+```
 
 **Replies** (`host/replies.py`; the owner, 2026-12-02; spec 4.5). A person who replies to a message in Telegram, by text or with files, is served with the chain above it. The chain comes first, oldest link first, between Core's marks, which say it is context for the message and never the request. The person's own text follows. Telegram gives one level; Core walks the rest through its own records, each link naming the one it replies to. Each link is looked up in this order:
 

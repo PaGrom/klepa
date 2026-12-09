@@ -429,3 +429,16 @@ def test_a_reminder_for_both_after_a_record_keeps_its_fact_through_the_button(bo
     assert box[0].reminders.pressed(button, "owner")
     row = box[0].conn.execute("SELECT fact_key, fact_version FROM reminder").fetchone()
     assert (row["fact_key"], row["fact_version"]) == (fact.removeprefix("fact:"), 1)
+
+
+def test_a_thing_without_a_time_of_its_own_is_asked_by_day():
+    """The owner (2026-12-09): "remind me" with forwards about checking a bank account is a when, not an at what
+    time. The rule sits on the fields the model fills."""
+    from klepa_core.host.tools import TOOLS
+
+    [remind] = [tool for tool in TOOLS if tool.name == "remind"]
+    spec = remind.spec()
+    fields = spec["inputSchema"]["properties"]
+    assert "has a time of its own" in fields["time"]["description"]
+    assert "never ask for an hour" in fields["date"]["description"]
+    assert "Tonight / Tomorrow / At the weekend" in fields["date"]["description"]
