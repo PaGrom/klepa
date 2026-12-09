@@ -719,9 +719,10 @@ refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version
 `Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
 release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: nothing in `~/.local/bin`) and venv, installs `uv
 export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
-and runs `setup` on `/dev/tty`. A name whose Core agent exists is never reinstalled under it: with this version in
-its venv only setup runs again (it goes on, or says it is done); another version stops the run (upgrading is its own
-command). `get_uv` and `get_source` set variables instead of printing: in `$(...)` bash 3.2 drops `-e`. Its functions are
+and runs `setup` on `/dev/tty`. Each version gets its own venv, `<instance>/venv-<version>`. A name whose Core agent
+exists is never reinstalled under it. The installed version is asked of the python that agent runs. With this
+version, only setup runs again: it goes on, or says it is done. An older version is upgraded (see Upgrade below). A
+newer version stops the run. `get_uv` and `get_source` set variables instead of printing: in `$(...)` bash 3.2 drops `-e`. Its functions are
 tested by sourcing the script (`tests/test_install_sh.py`).
 
 ```mermaid
@@ -735,8 +736,57 @@ sequenceDiagram
     I->>GH: install.sh (latest), then its own v0.2.0's tarball and SHA256SUMS
     I->>K: uv/0.10.2/uv (pinned SHA-256)
     I->>I: tarball SHA-256 == SHA256SUMS?
-    I->>K: family/python, family/venv (locked deps, Core)
+    I->>K: family/python, family/venv-0.2.0 (locked deps, Core)
     I->>I: klepa_core setup --instance family (on /dev/tty)
+    Note over I,K: installed already, older: build family/venv-0.3.0,<br/>then venv-0.3.0's klepa_core upgrade --venv
+```
+
+### Upgrade
+
+Code: `klepa_core/upgrade.py`, `releases.py`. `klepa-core upgrade (--config C | --instance NAME) [--to X]` moves an
+installed Klepa to a newer release (the installer design, section 6).
+- **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
+  --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
+  matches the release's `SHA256SUMS`.
+- **Switching.**
+  1. Core and its watchdog are stopped. Core's lock being free shows it has stopped.
+  2. `core.db` and the inbound journal are copied aside with SQLite's backup into `before-upgrade-<from>-<when>/`.
+  3. When the pinned OpenClaw changes, the gateway's state is copied aside too, and `host install` runs with the new
+     venv.
+  4. `service install --python <new>` points both agents at the new venv.
+- **The gate.** The upgrade waits up to ten minutes for the new Core's brief to carry the new `core_version`, a
+  heartbeat after the switch, and the gateway `RUNNING`. A brief the old Core left never passes.
+- **Rollback.** A gate that does not pass puts the copies back, then the old venv's agents. The `-wal`/`-shm` files
+  are removed first, because the new Core may have migrated the schema. Messages that came in meanwhile may be lost,
+  and the owner is told so.
+- **The report.** The upgrade tells the owner the outcome with the service bot's `sendMessage`, as the watchdog does,
+  because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
+- **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
+  `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
+  instance's folder never matches.
+- **Concurrency.** `upgrade.lock` refuses a second upgrade.
+
+```mermaid
+sequenceDiagram
+    participant U as upgrade (old venv, or install.sh's new one)
+    participant GH as GitHub release
+    participant L as launchd
+    participant C as Core (new venv)
+    participant O as owner (service bot)
+    U->>GH: latest release, install.sh + SHA256SUMS of vX
+    U->>U: install.sh --root R --build-venv → R/venv-X
+    U->>L: bootout watchdog, core (wait for core.lock)
+    U->>U: copy core.db, inbound.db (+ host state if OpenClaw changed) aside
+    U->>L: venv-X python: [host install], service install
+    L->>C: start
+    C-->>U: brief: core_version X, beat, host RUNNING
+    alt gate passed within 10 min
+        U->>O: upgrade_done
+        U->>U: prune old venvs and copies
+    else no gate
+        U->>L: bootout; copies back; old venv: [host install], service install
+        U->>O: upgrade_rolled_back (version, since when, log)
+    end
 ```
 
 ### The setup run

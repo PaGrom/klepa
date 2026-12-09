@@ -121,3 +121,10 @@ the agent host too. There is no OCR.
 3. **Configure it:** add a `[processing]` section with `whisper_model` ([configuration](configuration.md#processing))
    and restart Core. If something is missing, the service bot says what; the files wait and are read after a restart
    that has it.
+
+## Upgrading
+
+A Klepa installed by hand upgrades like any other:
+`"$KLEPA_HOME/venv/bin/python" -m klepa_core upgrade --config ~/KlepaData-test/config.toml`.
+The new version gets a venv of its own (`$KLEPA_HOME/venv-<version>`). The `venv` from before stays until the upgrade
+after next. See [the README](../README.md#upgrading).

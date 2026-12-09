@@ -69,8 +69,9 @@ It installs a pinned uv (`~/Library/Application Support/Klepa/uv/`, shared by ev
 Klepa's own Python and Core under `~/Library/Application Support/Klepa/family/`, checks the downloads against their
 SHA-256, and starts the setup run: the bots' tokens, who is in the family, the model
 (Claude or ChatGPT), reading voice messages and files, a paper copy of the signing key. It ends with Klepa running.
-No `sudo`; a run that stopped goes on when you start it again, and on a Klepa that is installed already it only
-goes on with the setup run, never reinstalling under it. See [docs/setup.md](docs/setup.md).
+No `sudo`; a run that stopped goes on when you start it again. On a Klepa of this version that is installed already
+it only goes on with the setup run, never reinstalling under it; on an older one it upgrades it (below). See
+[docs/setup.md](docs/setup.md).
 
 The careful way: download `install.sh` and `klepa-<version>.tar.gz` from the
 [latest release](https://github.com/PaGrom/klepa/releases/latest), compare their SHA-256 with the release notes, read
@@ -78,6 +79,28 @@ the script, then run `bash install.sh --instance family --source klepa-<version>
 
 Another Klepa on the same Mac (a test one, say) is another `--instance` name. Every step by hand:
 [docs/manual-install.md](docs/manual-install.md).
+
+## Upgrading
+
+At the Mac, either command upgrades the Klepa named `family` to the latest release:
+
+```bash
+curl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance family
+```
+
+```bash
+"$HOME/Library/Application Support/Klepa/family/venv-<version>/bin/python" -m klepa_core upgrade --instance family
+```
+
+What it does:
+1. Puts the new version in a venv of its own, beside the one that runs.
+2. Stops Klepa for a moment and copies its databases aside.
+3. Starts the new version.
+4. Waits up to ten minutes for it to pass its start gate.
+5. If it does not pass, puts the old version and the copies back.
+
+The service bot tells you how it went, and every step is in `logs/upgrade.log` in the data folder.
+[docs/architecture.md](docs/architecture.md#upgrade) has the details.
 
 ## Restoring from a snapshot
 
