@@ -16,7 +16,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import botapi, db, macos, restore, setup
+from . import botapi, db, instance, macos, restore, setup
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
 from .config import Config, ConfigError, load_config, read_service_token
 from .host import install as host
@@ -111,6 +111,12 @@ def _parser() -> argparse.ArgumentParser:
     setup_run.add_argument("--model", choices=("claude", "chatgpt"))
     setup_run.add_argument("--model-id", help="one of the models the account offers (setup lists them), as provider/id")
     setup_run.add_argument("--reading", action=argparse.BooleanOptionalAction, default=None)
+    upgrade_run = commands.add_parser("upgrade")  # the installer design, section 6: at the Mac, or Core's job
+    which = upgrade_run.add_mutually_exclusive_group(required=True)
+    which.add_argument("--config", type=Path)
+    which.add_argument("--instance", help="the Klepa of this name; its config is the one its agent runs")
+    upgrade_run.add_argument("--to", help="a release version, such as 0.3.0; the latest when left out")
+    upgrade_run.add_argument("--venv", type=Path, help="the new version's venv, built already (install.sh)")
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -191,6 +197,19 @@ def _service(action: str, config: Path | None) -> int:
     else:
         print(f"{who}: {macos.status(instance=name)}")
     return 0
+
+
+def _upgrade(args: argparse.Namespace) -> int:
+    from . import upgrade  # it imports the app: only for this command
+
+    try:
+        config_path = args.config or upgrade.core_config(instance.validate(args.instance))
+        outcome = upgrade.upgrade(load_config(config_path), config_path, to=args.to, venv=args.venv)
+    except (upgrade.UpgradeError, ValueError) as exc:
+        print(f"klepa-core: {exc}", file=sys.stderr)
+        return 2
+    print(f"klepa-core: {outcome.value}")
+    return 0 if outcome in (upgrade.Outcome.UPGRADED, upgrade.Outcome.CURRENT) else 1
 
 
 def _keys(cfg: Config, action: str) -> int:
@@ -284,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
             return setup.run(args)
         if args.command == "service" and args.action != "install":
             return _service(args.action, args.config)
+        if args.command == "upgrade":
+            return _upgrade(args)
         cfg = load_config(args.config)
         if args.command == "init":
             init_layout(cfg)

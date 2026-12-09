@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import os
 import plistlib
 import sqlite3
 import subprocess
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from helpers import BASE_CONFIG, with_host
+from klepa_core import __main__ as cli
 from klepa_core import __version__, macos, upgrade
+from klepa_core.app import acquire_lock
 from klepa_core.watchdog import BRIEF_NAME, write_private_json
 
 SINCE = 1_800_000_000.0
@@ -171,3 +179,240 @@ def test_prune_keeps_the_two_venvs_in_use_and_never_an_instances_folder(tmp_path
     assert sorted(p.name for p in root.iterdir()) == ["family", "python", "venv-0.1.0", "venv-0.3.0", "venv-0.4.0",
                                                       "venv-x"]  # fmt: skip
     assert len(list(data.iterdir())) == 2
+
+
+# The whole upgrade, against a fake Mac: launchctl, the pythons of each venv, install.sh and GitHub.
+
+OLD, NEW = "0.2.0", "0.3.0"
+
+
+class World:
+    def __init__(self, cfg, tmp_path, *, gate=True, new_version=NEW, pins=("2026.10.33", "2026.10.33"), fail=()):
+        self.cfg, self.gate, self.new_version, self.pins, self.fail = cfg, gate, new_version, pins, set(fail)
+        self.root = tmp_path / "Klepa"
+        self.agents = tmp_path / "agents"
+        self.agents.mkdir()
+        self.old_py = self.root / "venv" / "bin" / "python"
+        self.new_py = self.root / f"venv-{NEW}" / "bin" / "python"
+        self.config_path = tmp_path / "config.toml"
+        plist = macos.plist_for(self.config_path, self.old_py, tmp_path / "logs", cfg.instance)
+        (self.agents / f"{upgrade.label(cfg.instance, 'core')}.plist").write_bytes(plistlib.dumps(plist))
+        self.old_py.parent.mkdir(parents=True)
+        self.calls: list[list[str]] = []
+        self.sent: list[tuple[str, int, str]] = []
+        self.now = [SINCE]
+        script = b"#!/bin/bash\necho install.sh\n"
+        self.files = {
+            "install.sh": script,
+            "SHA256SUMS": f"{hashlib.sha256(script).hexdigest()}  install.sh\n".encode(),
+        }
+        write_private_json(
+            cfg.data_dir / BRIEF_NAME,
+            {"version": 1, "beat_at": SINCE - 10, "chat_id": 4242, "api_root": "https://api.test",
+             "core_version": OLD, "host": "RUNNING"},
+        )  # fmt: skip
+        _make_db(cfg.core_db_path, "t").close()
+
+    def get(self, url):
+        if url == upgrade.releases.LATEST_URL:
+            return json.dumps({"tag_name": f"v{NEW}", "html_url": "u", "body": ""}).encode()
+        return self.files[url.rsplit("/", 1)[1]]
+
+    def send(self, url, chat_id, text):
+        self.sent.append((url, chat_id, text))
+        return True
+
+    def clock(self):
+        return self.now[0]
+
+    def sleep(self, seconds):
+        self.now[0] += seconds
+
+    def __call__(self, argv, **kwargs):
+        argv = [str(part) for part in argv]
+        self.calls.append(argv)
+        code, out = 0, ""
+        if argv[0] == "/bin/bash":
+            self.new_py.parent.mkdir(parents=True)
+            out = f"{self.new_py}\n"
+        elif argv[1:3] == ["-I", "-c"]:
+            new = argv[0] == str(self.new_py)
+            if "OPENCLAW_VERSION" in argv[3]:
+                out = self.pins[1] if new else self.pins[0]
+            else:
+                out = self.new_version if new else OLD
+        elif argv[1:5] == ["-m", "klepa_core", "service", "install"]:
+            new = argv[0] == str(self.new_py)
+            if new and self.gate:
+                _make_db(self.cfg.core_db_path, "migrated").close()
+                brief = json.loads((self.cfg.data_dir / BRIEF_NAME).read_text())
+                brief.update(core_version=NEW, beat_at=self.now[0] + 1, host="RUNNING")
+                write_private_json(self.cfg.data_dir / BRIEF_NAME, brief)
+            elif new:
+                _make_db(self.cfg.core_db_path, "migrated").close()
+        if any(word in " ".join(argv) for word in self.fail):
+            code = 1
+        return subprocess.CompletedProcess(argv, code, stdout=out, stderr="boom" if code else "")
+
+    def go(self, **kwargs):
+        return upgrade.upgrade(
+            self.cfg, self.config_path, run=self, get=self.get, send=self.send, clock=self.clock, sleep=self.sleep,
+            agents_dir=self.agents, root=self.root, say=lambda line: None, **kwargs,
+        )  # fmt: skip
+
+    def kinds(self):
+        kinds = []
+        for argv in self.calls:
+            if argv[0] == "launchctl":
+                kinds.append(f"{argv[1]} {argv[2].rsplit('.', 1)[-1]}")
+            elif argv[0] == "/bin/bash":
+                kinds.append("build")
+            elif argv[1:3] == ["-m", "klepa_core"]:
+                kinds.append(f"{'new' if argv[0] == str(self.new_py) else 'old'} {argv[3]} {argv[4]}")
+        return kinds
+
+
+@pytest.fixture
+def world(make_config, tmp_path, short_dir):
+    token = tmp_path / "service.token"
+    token.write_text("999:SERVICE-SECRET\n")
+    token.chmod(0o600)
+
+    def make(*, own_gateway=False, **kwargs):
+        text = with_host(BASE_CONFIG, short_dir / "a.sock", 1, 2, gateway="launchd") if own_gateway else None
+        cfg = dataclasses.replace(make_config(text=text), service_token_file=token)
+        return World(cfg, tmp_path, **kwargs)
+
+    return make
+
+
+def test_an_upgrade_switches_the_agents_to_the_new_venv_after_the_databases_are_aside(world):
+    w = world()
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert w.kinds() == ["build", "bootout watchdog", "bootout core", "new service install"]
+    build = next(argv for argv in w.calls if argv[0] == "/bin/bash")
+    assert build[2:] == ["--root", str(w.root), "--build-venv"]
+    service = next(argv for argv in w.calls if "service" in argv)
+    assert service[-2:] == ["--python", str(w.new_py)]
+    assert [path.name for path in w.cfg.data_dir.glob("before-upgrade-*")] == [f"before-upgrade-{OLD}-20270115T080000Z"]
+    assert _tables(w.cfg.core_db_path) == {"t", "migrated"}
+    ((url, chat, text),) = w.sent
+    assert url == "https://api.test/bot999:SERVICE-SECRET/sendMessage"
+    assert chat == 4242
+    assert text == w.cfg.locale.service_text("upgrade_done", version=NEW)
+    assert (w.root / "venv").is_dir()  # the version before stays, for going back by hand
+
+
+def test_a_gate_that_never_passes_puts_the_old_venv_and_the_databases_back(world):
+    w = world(gate=False)
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert w.kinds() == [
+        "build", "bootout watchdog", "bootout core", "new service install",
+        "bootout watchdog", "bootout core", "old service install",
+    ]  # fmt: skip
+    assert w.now[0] - SINCE >= upgrade.GATE_SECONDS
+    assert _tables(w.cfg.core_db_path) == {"t"}
+    ((_, _, text),) = w.sent
+    since = datetime.fromtimestamp(SINCE, ZoneInfo(w.cfg.timezone)).strftime("%H:%M")
+    log = w.cfg.data_dir / "logs" / "upgrade.log"
+    assert text == w.cfg.locale.service_text("upgrade_rolled_back", version=NEW, previous=OLD, since=since, log=log)
+
+
+def test_a_service_install_that_fails_is_rolled_back_at_once(world):
+    w = world(fail={f"venv-{NEW}/bin/python -m klepa_core service install"})
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert w.kinds()[-1] == "old service install"
+    assert w.now[0] == SINCE  # no waiting for a gate that cannot pass
+
+
+def test_a_changed_openclaw_pin_runs_host_install_with_each_side_and_keeps_the_host_state(world):
+    w = world(own_gateway=True, gate=False, pins=("2026.10.33", "2026.12.1"))
+    state = w.cfg.host_dir / "state"
+    state.mkdir(parents=True)
+    (state / "state.version").write_text("2026.10.33\n")
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert w.kinds() == [
+        "build", "bootout watchdog", "bootout core", "new host install", "new service install",
+        "bootout watchdog", "bootout core", "old host install", "old service install",
+    ]  # fmt: skip
+    assert (state / "state.version").read_text() == "2026.10.33\n"
+
+
+def test_without_its_own_gateway_the_pin_is_not_asked(world):
+    w = world(pins=("2026.10.33", "2026.12.1"))
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert not any("OPENCLAW_VERSION" in argv[-1] for argv in w.calls)
+
+
+def test_a_rollback_that_fails_too_asks_for_help(world):
+    w = world(gate=False, fail={"venv/bin/python -m klepa_core service install"})
+    assert w.go() is upgrade.Outcome.STUCK
+    (_, _, text), = w.sent  # fmt: skip
+    assert text == w.cfg.locale.service_text("upgrade_stuck", version=NEW, log=w.cfg.data_dir / "logs" / "upgrade.log")
+
+
+def test_a_venv_that_reports_another_version_stops_nothing(world):
+    w = world(new_version="0.2.9")
+    assert w.go() is upgrade.Outcome.FAILED_EARLY
+    assert not any(argv[0] == "launchctl" for argv in w.calls)
+    (_, _, text), = w.sent  # fmt: skip
+    assert text == w.cfg.locale.service_text(
+        "upgrade_not_done", version=NEW, log=w.cfg.data_dir / "logs" / "upgrade.log"
+    )
+
+
+def test_nothing_newer_changes_nothing(world):
+    w = world()
+    assert w.go(to=OLD) is upgrade.Outcome.CURRENT
+    assert w.go(to="0.1.0") is upgrade.Outcome.CURRENT
+    assert w.kinds() == []
+    assert w.sent == []
+
+
+def test_a_built_venv_is_taken_as_it_is(world):
+    w = world()
+    w.new_py.parent.mkdir(parents=True)
+    assert w.go(to=NEW, venv=w.new_py.parent.parent) is upgrade.Outcome.UPGRADED
+    assert "build" not in w.kinds()
+
+
+def test_install_sh_with_a_wrong_hash_is_never_run(world):
+    w = world()
+    w.files["install.sh"] = b"#!/bin/bash\nrm -rf ~\n"
+    with pytest.raises(upgrade.UpgradeError, match="SHA-256"):
+        w.go()
+    assert not any(argv[0] == "/bin/bash" for argv in w.calls)
+
+
+def test_a_second_upgrade_is_refused_while_one_holds_the_lock(world):
+    w = world()
+    held = acquire_lock(w.cfg.data_dir / upgrade.LOCK_NAME)
+    try:
+        with pytest.raises(upgrade.UpgradeError, match="running already"):
+            w.go()
+    finally:
+        os.close(held)
+    assert w.calls == []
+
+
+def test_the_steps_go_into_the_upgrade_log(world):
+    w = world()
+    w.go()
+    log = (w.cfg.data_dir / "logs" / "upgrade.log").read_text()
+    assert f"{OLD} -> {NEW}" in log
+    assert "SERVICE-SECRET" not in log
+
+
+def test_the_cli_finds_the_config_from_the_instances_agent(world, monkeypatch):
+    w = world()
+    seen = {}
+
+    def fake(cfg, config_path, **kwargs):
+        seen.update(config_path=config_path, **kwargs)
+        return upgrade.Outcome.CURRENT
+
+    monkeypatch.setattr(upgrade, "upgrade", fake)
+    monkeypatch.setattr(upgrade, "core_config", lambda instance, agents_dir=None: w.config_path)
+    monkeypatch.setattr(cli, "load_config", lambda path: w.cfg)
+    assert cli.main(["upgrade", "--instance", "family", "--to", NEW]) == 0
+    assert seen == {"config_path": w.config_path, "to": NEW, "venv": None}
