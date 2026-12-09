@@ -10,6 +10,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from . import __version__, releases
 from .aio import sleep_or_stop, until_stopped
 from .config import Config, ConfigError
 from .db import owner_service_chat, transaction
@@ -17,6 +18,7 @@ from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
 from .health import Health, Probe
 from .host.supervisor import GatewayState, Supervisor
+from .releases import Release, newer
 from .telegram.client import (
     Ambiguous,
     BadRequest,
@@ -29,8 +31,11 @@ from .telegram.client import (
 )
 
 BIND_CODE_BYTES = 16  # 128 bits
+RELEASE_BUTTON_TTL_SECONDS = 14 * 24 * 3600.0  # a release offer waits two weeks for the owner
 MODEL_GONE_SECONDS = 3600.0  # the offer of the account's models, at most once an hour
 _MODEL_ACTION = "model:"
+_UPGRADE_ACTION = "upgrade:"
+_LATER_ACTION = "upgrade_later:"
 _LABEL_CHARS = 64
 
 
@@ -113,6 +118,9 @@ class ServiceBot:
         # (2026-12-08). Klepa never picks a model itself.
         self.models: Callable[[], list[tuple[str, str]]] | None = None
         self.on_model_chosen: Callable[[str], None] | None = None
+        # A newer release (the installer design, section 6): offered once, and the owner's press starts the upgrade.
+        self.on_upgrade: Callable[[str], None] | None = None
+        self.version = __version__
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
 
@@ -164,6 +172,7 @@ class ServiceBot:
         *,
         rows: list[list[tuple[str, str]]] | None = None,
         alert: str | None = None,
+        ttl: float = BUTTON_TTL_SECONDS,
     ) -> bool:
         """`rows` of (label, action); by default one row of the status actions. With `alert`, its class is marked sent
         in the same transaction."""
@@ -179,7 +188,7 @@ class ServiceBot:
                     self.conn.execute(
                         "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
                         "VALUES (?, ?, ?, ?, ?)",
-                        (action_id, action, chat_id, key, self.clock() + BUTTON_TTL_SECONDS),
+                        (action_id, action, chat_id, key, self.clock() + ttl),
                     )
             if alert is not None:
                 self._mark_alert(alert)
@@ -232,6 +241,65 @@ class ServiceBot:
         self.outbox.enqueue_text(
             f"model_switching:{action_id}", chat_id, self.cfg.locale.service_text("model_switching", model=model)
         )
+
+    def offer_release(self, release: Release) -> bool:
+        """A release newer than this Core, offered once per version with «upgrade» and «not now». True when queued."""
+        if not newer(release.version, self.version):
+            return False
+        offered = f"release_offer:{release.version}"
+        if self.conn.execute("SELECT 1 FROM alert_state WHERE class=?", (offered,)).fetchone() is not None:
+            return False
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None:
+            return False
+        locale = self.cfg.locale
+        text = locale.service_text("release_offer", version=release.version, notes=release.notes, url=release.url)
+        row = [
+            (locale.service_text("upgrade_button"), _UPGRADE_ACTION + release.version),
+            (locale.service_text("upgrade_later_button"), _LATER_ACTION + release.version),
+        ]
+        self.events.log("release_offered", {"version": release.version})
+        return self._send_with_buttons(
+            offered, chat_id, text, rows=[row], alert=offered, ttl=RELEASE_BUTTON_TTL_SECONDS
+        )
+
+    async def check_releases(self, day: str, *, latest: Callable[[], Release | None] = releases.latest) -> None:
+        """The daily look at GitHub's latest release; a failure waits for the next day."""
+        try:
+            release = await asyncio.to_thread(latest)
+        except Exception as exc:  # the network, GitHub, its answer: none of it may stop the scheduler
+            self.events.log("release_check_failed", {"error": type(exc).__name__})
+            return
+        if release is not None:
+            self.offer_release(release)
+
+    def _answer_release(self, action: str, action_id: str, outbound_key: str, chat_id: int) -> None:
+        """One answer per offer: its other button is spent with it."""
+        self.conn.execute(
+            "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL", (utc_now_iso(), outbound_key)
+        )
+        locale = self.cfg.locale
+        if action.startswith(_LATER_ACTION):
+            self.events.log("release_later", {"version": action.removeprefix(_LATER_ACTION)})
+            self.outbox.enqueue_text(f"upgrade_later:{action_id}", chat_id, locale.service_text("upgrade_later"))
+            return
+        version = action.removeprefix(_UPGRADE_ACTION)
+        if not newer(version, self.version):
+            text = locale.service_text("upgrade_current", version=self.version)
+            self.outbox.enqueue_text(f"upgrade_current:{action_id}", chat_id, text)
+            return
+        try:
+            if self.on_upgrade is None:
+                raise ConfigError("nothing starts the upgrade")
+            self.on_upgrade(version)
+        except Exception as exc:  # the press is answered whatever went wrong
+            self.events.log("upgrade_not_started", {"error": type(exc).__name__})
+            text = locale.service_text("upgrade_not_started", version=version)
+            self.outbox.enqueue_text(f"upgrade_not_started:{action_id}", chat_id, text)
+            return
+        self.events.log("upgrade_started", {"version": version})
+        text = locale.service_text("upgrade_starting", version=version)
+        self.outbox.enqueue_text(f"upgrade_starting:{action_id}", chat_id, text)
 
     def send_restore_report(self, key: str, text: str) -> bool:
         """The report of a restore, with the button that leaves its HOLD. Idempotent by key."""
@@ -290,7 +358,9 @@ class ServiceBot:
                 action, outbound_key = str(row["action"]), str(row["outbound_key"])
         else:
             self._rejected(sender)
-        if valid and action.startswith(_MODEL_ACTION):
+        if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):
+            self._answer_release(action, action_id, outbound_key, int(chat["id"]))
+        elif valid and action.startswith(_MODEL_ACTION):
             self._pick_model(action_id, outbound_key, int(chat["id"]), action.removeprefix(_MODEL_ACTION))
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(

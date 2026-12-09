@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 PROGRAMS_HOME = Path.home() / "Library" / "Application Support" / "Klepa"
-Part = Literal["core", "watchdog", "gateway", "botapi"]
+Part = Literal["core", "watchdog", "gateway", "botapi", "upgrade"]
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
 # A legacy install keeps its programs right in PROGRAMS_HOME: an instance named like one of them would share it.
 RESERVED = frozenset({"openclaw", "botapi", "tessdata", "python", "venv", "models", "uv"})
