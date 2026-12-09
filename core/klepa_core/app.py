@@ -43,7 +43,7 @@ from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
-from .host.queue import HostQueue
+from .host.queue import BURST_SECONDS, HostQueue
 from .host.reader import Reader, session_key
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
@@ -369,7 +369,7 @@ def _host(
     members = cfg.members_by_telegram_id()
     probe = probe_peer(key)
     peers = Peers(key, members, probe, reference.reader_spaces(cfg))  # each space's reader too (stage 2c-2)
-    queue = HostQueue(conn, journal, members, peers, readable=readable)
+    queue = HostQueue(conn, journal, members, peers, readable=readable, burst_seconds=BURST_SECONDS)
     turns = TurnRegistry(conn, queue)
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, key)

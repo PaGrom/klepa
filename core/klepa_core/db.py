@@ -785,6 +785,10 @@ SCHEMA_V26 = (
 # so its files are cleaned against these
 SCHEMA_V27 = ("ALTER TABLE merged_record ADD COLUMN kept_sha256 TEXT",)
 
+# A burst (a comment and its forwards, the owner 2026-12-09): a text joined to the first text of its burst is served
+# within that message and never on its own.
+SCHEMA_V28 = ("ALTER TABLE host_message ADD COLUMN joined_to INTEGER REFERENCES host_message(id)",)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -961,6 +965,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (27)")
         current = 27
+    if current < 28:
+        with transaction(conn):
+            for statement in SCHEMA_V28:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (28)")
+        current = 28
     return current
 
 

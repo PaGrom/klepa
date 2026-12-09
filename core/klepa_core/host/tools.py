@@ -1550,8 +1550,16 @@ TOOLS = (
                 "description": "What to remind of, as an action in their language, with an emoji if it fits: "
                 "'water the flowers 🌱', 'write to the landlord about the flat 🏠'. Core sends 'Reminder: <text>'",
             },
-            "date": {"type": "string"},
-            "time": {"type": "string"},
+            "date": {
+                "type": "string",
+                "description": "No day given: ask when, once, with offer_answers by day (Tonight / Tomorrow / At "
+                "the weekend, or what fits); never ask for an hour the thing does not have",
+            },
+            "time": {
+                "type": "string",
+                "description": "Only when the thing has a time of its own or the person named one (an appointment, a "
+                "call, a medicine); else part, or the date alone",
+            },
             "part": {"type": "string", "enum": ["morning", "day", "evening"]},
             "repeat": {"type": "object"},
             "for": {"type": "string"},

@@ -19,24 +19,25 @@ class OwnMessages:
         self.journal = journal
 
     def text(self, chat_id: int, message_id: int, telegram_id: int) -> str | None:
-        """The person's own words in that message of the chat, or None when it is not theirs to give."""
-        row = self.conn.execute(
-            "SELECT id, kind, source_update_id FROM host_message WHERE chat_id = ? AND message_id = ? "
-            "AND sender_id = ? AND forwarded = 0",
+        """The person's own words in that message of the chat, or None when it is not theirs to give. A burst served
+        as one message (a comment with forwards) gives the texts of it the person wrote."""
+        carrier = self.conn.execute(
+            "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
             (chat_id, message_id, telegram_id),
         ).fetchone()
-        if row is None:
+        if carrier is None:
             return None
-        if row["kind"] == "text":
-            if row["source_update_id"] is None:
-                return None
-            update = self.journal.get(int(row["source_update_id"])) or {}
-            text = (update.get("message") or {}).get("text")
-            if "callback_query" in update:  # a quick answer pressed: the person's message is the button's text
-                from .answers import answer_text
-
-                text = answer_text(self.conn, update["callback_query"])
-            return text if isinstance(text, str) else None
+        rows = self.conn.execute(
+            "SELECT id, kind, source_update_id FROM host_message WHERE (id = ? OR joined_to = ?) AND sender_id = ? "
+            "AND forwarded = 0 ORDER BY id",
+            (carrier["id"], carrier["id"], telegram_id),
+        ).fetchall()
+        if not rows:
+            return None
+        if all(row["kind"] == "text" for row in rows):
+            texts = [text for text in (self._typed(row) for row in rows) if text is not None]
+            return "\n\n".join(texts) if texts else None
+        row = rows[0]
         if row["kind"] != "attachment":
             return None
         items = self.conn.execute(
@@ -51,6 +52,17 @@ class OwnMessages:
             "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (items[0]["id"],)
         ).fetchall()
         return "\n".join(str(page[0]) for page in pages) if pages else None
+
+    def _typed(self, row: sqlite3.Row) -> str | None:
+        if row["source_update_id"] is None:
+            return None
+        update = self.journal.get(int(row["source_update_id"])) or {}
+        text = (update.get("message") or {}).get("text")
+        if "callback_query" in update:  # a quick answer pressed: the person's message is the button's text
+            from .answers import answer_text
+
+            text = answer_text(self.conn, update["callback_query"])
+        return text if isinstance(text, str) else None
 
 
 def session_start(conn: sqlite3.Connection, person: str) -> float:

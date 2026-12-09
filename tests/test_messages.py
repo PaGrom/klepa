@@ -77,3 +77,30 @@ def test_the_session_starts_when_it_was_last_forgotten(own):
     assert session_start(conn, "owner") == 0.0
     conn.execute("INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', '1800000000.5')")
     assert session_start(conn, "owner") == 1_800_000_000.5
+
+
+def burst_of(core_db, parts):
+    """A burst served as one message: its turn names the first part's message id."""
+    from helpers import Clock
+
+    cfg, conn, journal = core_db
+    clock = Clock()
+    queue = HostQueue(
+        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock, burst_seconds=1.0
+    )
+    for update_id, (message_id, text, forwarded) in enumerate(parts, start=1):
+        said(queue, journal, update_id, OWNER, message_id, text, forwarded=forwarded)
+    clock.advance(1.1)
+    [update] = queue.serve(None, 100, lambda *_: True)
+    return OwnMessages(conn, journal), update["message"]["message_id"]
+
+
+def test_a_burst_gives_only_the_persons_own_words(core_db):
+    messages, turn = burst_of(core_db, [(10, "remind me", False), (11, "can I pay there?", True)])
+    assert messages.text(OWNER, turn, OWNER) == "remind me"
+
+
+def test_own_words_joined_after_forwards_are_still_theirs(core_db):
+    messages, turn = burst_of(core_db, [(10, "can I pay there?", True), (11, "remind me", False)])
+    assert turn == 10
+    assert messages.text(OWNER, turn, OWNER) == "remind me"
