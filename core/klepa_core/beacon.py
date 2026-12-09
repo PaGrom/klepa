@@ -2,8 +2,8 @@
 
 Every 30 s Core writes the heartbeat together with what the watchdog needs to tell the owner: the service chat, the
 path of the service bot's token file (never the token), the Bot API root and the alert texts in the family's
-language. It runs as a side loop, so a stalled event loop stops the heartbeat too. The last brief stays valid while
-Core cannot start.
+language; and for an upgrade, Core's version and the gateway's gate. It runs as a side loop, so a stalled event loop
+stops the heartbeat too. The last brief stays valid while Core cannot start.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 
+from . import __version__
 from .aio import sleep_or_stop
 from .config import Config
 from .db import owner_service_chat
@@ -31,12 +32,14 @@ class Beacon:
         *,
         clock: Callable[[], float] = time.time,
         beat_seconds: float = BEAT_SECONDS,
+        host_state: Callable[[], str | None] = lambda: None,
     ) -> None:
         self.cfg = cfg
         self.conn = conn
         self.events = events
         self.clock = clock
         self.beat_seconds = beat_seconds
+        self.host_state = host_state  # the gateway's gate, which an upgrade waits for (installer design, section 6)
         self._failing = False
 
     def write(self) -> None:
@@ -51,6 +54,8 @@ class Beacon:
                 "token_file": None if token_file is None else str(token_file),
                 "api_root": cfg.service_api_root,
                 "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
+                "core_version": __version__,
+                "host": self.host_state(),
             },
         )
 
