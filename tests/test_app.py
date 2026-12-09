@@ -218,6 +218,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         assert host is not None
         assert host.tools.readable() == frozenset({"pdf"})
         assert host.queue.replies is not None  # a reply is served with its chain (the owner, 2026-12-02)
+        assert host.queue.burst_seconds == 1.0  # a comment and its forwards are one message (the owner, 2026-12-09)
     finally:
         journal.close()
         conn.close()

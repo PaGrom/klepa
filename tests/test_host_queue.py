@@ -26,17 +26,17 @@ def setup(core_db):
     return queue, journal, conn, clock
 
 
-def enqueue(queue, journal, update_id, sender, message_id, text="hello", **extra):
+def enqueue(queue, journal, update_id, sender, message_id, text="hello", date=1_700_000_000, **extra):
     message = {
         "message_id": message_id,
-        "date": 1_700_000_000,
+        "date": date,
         "chat": {"id": sender, "type": "private"},
         "from": {"id": sender, "is_bot": False, "first_name": "Someone"},
         "text": text,
         **extra,
     }
     journal.append_batch([{"update_id": update_id, "message": message}], "t")
-    return queue.enqueue(update_id, sender, message_id, sender, 1_700_000_000, forwarded="forward_origin" in extra)
+    return queue.enqueue(update_id, sender, message_id, sender, date, forwarded="forward_origin" in extra)
 
 
 def test_serves_a_fixed_set_of_fields(setup):
@@ -555,3 +555,101 @@ def test_nothing_but_probes_is_served_while_sessions_wait_for_their_forget(setup
     assert queue.serve(update["update_id"] + 1, 100, everything) == []
     held[0] = False
     assert [u["message"]["text"] for u in queue.serve(update["update_id"] + 1, 100, everything)] == ["a"]
+
+
+# ---- a burst: a comment and its forwards (the owner, 2026-12-09) ---------------------------------------------------
+@pytest.fixture
+def burst(core_db):
+    cfg, conn, journal = core_db
+    clock = Clock()
+    queue = HostQueue(
+        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER), clock=clock, burst_seconds=1.0
+    )
+    return queue, journal, conn, clock
+
+
+HIDDEN = {"forward_origin": {"type": "hidden_user"}}
+
+
+def test_a_comment_and_its_forwards_are_one_message(burst):
+    queue, journal, _, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="remind")
+    enqueue(queue, journal, 2, OWNER, 11, text="can I pay there?", **HIDDEN)
+    enqueue(queue, journal, 3, OWNER, 12, text="I will look", **HIDDEN)
+    assert queue.serve(None, 100, everything) == []  # the burst may go on
+    clock.advance(1.1)
+    [update] = queue.serve(None, 100, everything)
+    assert update["message"]["message_id"] == 10
+    assert update["message"]["text"] == (
+        f"remind\n\n{FORWARDED_MARK}\ncan I pay there?\n\n{FORWARDED_MARK}\nI will look"
+    )
+    assert served_texts(queue) == []
+
+
+def test_texts_more_than_a_second_apart_are_two_messages(burst):
+    queue, journal, _, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="a")
+    clock.advance(2)
+    enqueue(queue, journal, 2, OWNER, 11, text="b")
+    assert [u["message"]["text"] for u in queue.serve(None, 100, everything)] == ["a"]
+    clock.advance(1.1)
+    assert served_texts(queue) == [(HOST_OWNER, "b")]
+
+
+def test_a_backlog_written_apart_is_not_joined(burst):
+    """Texts that reach Core together after it was down were written minutes apart: Telegram's dates tell."""
+    queue, journal, _, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="a", date=1_700_000_000)
+    enqueue(queue, journal, 2, OWNER, 11, text="b", date=1_700_000_060)
+    clock.advance(1.1)
+    assert served_texts(queue) == [(HOST_OWNER, "a"), (HOST_OWNER, "b")]
+
+
+def test_another_chat_is_not_joined_and_does_not_wait(burst):
+    queue, journal, _, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="a")
+    enqueue(queue, journal, 2, MEMBER, 20, text="b")
+    enqueue(queue, journal, 3, OWNER, 11, text="c")
+    clock.advance(1.1)
+    assert sorted(served_texts(queue)) == sorted([(HOST_OWNER, "a\n\nc"), (HOST_MEMBER, "b")])
+
+
+def test_a_joined_part_is_answered_with_its_carrier(burst):
+    queue, journal, _, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="a")
+    enqueue(queue, journal, 2, OWNER, 11, text="b")
+    clock.advance(1.1)
+    queue.serve(None, 100, everything)
+    queue.mark_answered(OWNER)
+    assert queue.unanswered(OWNER) == []
+    assert queue.waiting_chats() == []
+    assert served_texts(queue) == []
+
+
+def test_a_held_burst_is_served_once_joined_after_a_restart(burst, core_db):
+    queue, journal, _, clock = burst
+    cfg, conn, _ = core_db
+    enqueue(queue, journal, 1, OWNER, 10, text="a")
+    enqueue(queue, journal, 2, OWNER, 11, text="b")
+    again = HostQueue(
+        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER), clock=clock, burst_seconds=1.0
+    )
+    clock.advance(1.1)
+    assert served_texts(again) == [(HOST_OWNER, "a\n\nb")]
+    assert served_texts(again) == []
+
+
+def test_a_part_without_its_journal_entry_is_left_out(burst):
+    queue, journal, _, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="a")
+    queue.enqueue(2, OWNER, 11, OWNER, 1_700_000_000)  # no journal entry
+    enqueue(queue, journal, 3, OWNER, 12, text="c")
+    clock.advance(1.1)
+    assert served_texts(queue) == [(HOST_OWNER, "a\n\nc")]
+    assert queue.waiting_chats() == []
+
+
+def test_core_holds_a_burst_for_a_second():
+    from klepa_core.host.queue import BURST_SECONDS
+
+    assert BURST_SECONDS == 1.0

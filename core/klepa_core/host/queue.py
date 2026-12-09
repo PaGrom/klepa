@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
 
 MAX_UPDATES = 100
+BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
 ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
 NOTICE_EVERY_SECONDS = 600.0  # a fixed notice goes to a chat at most once per ten minutes (spec 4.6)
 PROBE_NAME = "Klepa probe"
@@ -99,8 +100,10 @@ class HostQueue:
         *,
         readable: Callable[[], Collection[str]] = lambda: KINDS,
         clock: Callable[[], float] = time.time,
+        burst_seconds: float = 0.0,
     ) -> None:
         self.conn = conn
+        self.burst_seconds = burst_seconds  # the app holds texts BURST_SECONDS; 0 serves each at once
         self.journal = journal
         self.members = members
         self.peers = peers  # the host knows people by stand-ins, never by their Telegram ids
@@ -305,16 +308,23 @@ class HostQueue:
                     self._keep_digest(int(row["id"]), message)
                     updates.append({"update_id": int(row["update_id"]), "message": message})
             behind: set[int] = set()  # chats whose oldest waiting message is not served now: the rest wait behind it
+            joined: set[int] = set()  # texts this serving joined to the first of their burst
             for row in self._waiting():
                 if len(updates) >= limit:
                     break
+                if int(row["id"]) in joined:
+                    continue
                 chat_id = int(row["chat_id"])
                 if chat_id in behind or not self.ready(row) or not may_serve(int(row["id"]), str(row["kind"])):
                     behind.add(chat_id)
                     continue
+                if row["kind"] == "text":
+                    joined.update(self._join_burst(row))
                 message = self._message(row)
                 if message is None:  # its journal entry is gone: never leave the chat waiting on it
-                    self.conn.execute("UPDATE host_message SET answered_at=? WHERE id=?", (now, row["id"]))
+                    self.conn.execute(
+                        "UPDATE host_message SET answered_at=? WHERE id=? OR joined_to=?", (now, row["id"], row["id"])
+                    )
                     continue
                 update_id = self._next_update_id(now)
                 self.conn.execute(
@@ -336,12 +346,46 @@ class HostQueue:
     def _waiting(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE u.update_id IS NULL AND m.answered_at IS NULL ORDER BY m.id"
+            "WHERE u.update_id IS NULL AND m.answered_at IS NULL AND m.joined_to IS NULL ORDER BY m.id"
         ).fetchall()
 
+    def _burst_after(self, row: sqlite3.Row) -> list[sqlite3.Row]:
+        """The waiting texts of the chat that follow this one with no gap over the burst, both as Core got them and
+        as Telegram dates them (a backlog after a stop reaches Core at once but was written apart): same sender,
+        nothing else of the chat between them."""
+        parts: list[sqlite3.Row] = []
+        last, sent = float(row["created_at"]), int(row["date"])
+        for later in self.conn.execute(
+            "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.chat_id = ? AND m.id > ? AND u.update_id IS NULL AND m.answered_at IS NULL "
+            "AND m.joined_to IS NULL ORDER BY m.id",
+            (row["chat_id"], row["id"]),
+        ):
+            if later["kind"] != "text" or later["sender_id"] != row["sender_id"]:
+                break
+            if float(later["created_at"]) - last > self.burst_seconds or int(later["date"]) - sent > 1:
+                break  # Telegram dates in whole seconds: one second apart may still be the same moment
+            parts.append(later)
+            last, sent = float(later["created_at"]), int(later["date"])
+        return parts
+
+    def _join_burst(self, row: sqlite3.Row) -> list[int]:
+        if self.burst_seconds <= 0:
+            return []
+        ids = [int(part["id"]) for part in self._burst_after(row)]
+        self.conn.executemany("UPDATE host_message SET joined_to=? WHERE id=?", [(row["id"], i) for i in ids])
+        return ids
+
     def ready(self, row: sqlite3.Row) -> bool:
-        """An attachment is ready once its reading ended and, while Core makes drafts of documents, it was looked at
-        for one: the model is told of the draft its photos make (spec 6.1 item 4)."""
+        """A text waits while its burst may go on: its newest part is younger than the burst. An attachment is ready
+        once its reading ended and, while Core makes drafts of documents, it was looked at for one: the model is told
+        of the draft its photos make (spec 6.1 item 4)."""
+        if row["kind"] == "text":
+            if self.burst_seconds <= 0:
+                return True
+            parts = self._burst_after(row)
+            newest = float((parts[-1] if parts else row)["created_at"])
+            return self.clock() - newest > self.burst_seconds
         if row["kind"] != "attachment":
             return True
         return self.read_ended(row) and (not self.drafts or bool(row["draft_checked"]))
@@ -591,19 +635,14 @@ class HostQueue:
                         space=str(item[1]),
                     )
         else:
-            update = self.journal.get(int(row["source_update_id"])) or {}
-            original = (update.get("message") or {}).get("text")
-            if "callback_query" in update:  # a quick answer pressed: the person's message with its text
-                from .answers import answer_text
-
-                original = answer_text(self.conn, update["callback_query"])
             member = self.members.get(sender_id)
-            if not isinstance(original, str) or member is None:
+            if member is None:
                 return None
-            name = member.name
-            text = clean(original)  # no text a person writes or forwards can hold a mark of Core's
-            text = f"{FORWARDED_MARK}\n{text}" if row["forwarded"] else text
-            text = self._with_chain(int(row["chat_id"]), update.get("message") or {}, member, text)
+            parts = [row, *self.conn.execute("SELECT * FROM host_message WHERE joined_to=? ORDER BY id", (row["id"],))]
+            texts = [part for part in (self._text(part, member) for part in parts) if part is not None]
+            if not texts:
+                return None
+            name, text = member.name, "\n\n".join(texts)
         person = {"id": host_id, "is_bot": False, "first_name": name}
         return {
             "message_id": int(row["message_id"]),
@@ -612,6 +651,22 @@ class HostQueue:
             "date": int(row["date"]),
             "text": text,
         }
+
+    def _text(self, row: sqlite3.Row, member: Member) -> str | None:
+        """One text as the model gets it: marked when forwarded, after the chain it replies to."""
+        if row["source_update_id"] is None:
+            return None
+        update = self.journal.get(int(row["source_update_id"])) or {}
+        original = (update.get("message") or {}).get("text")
+        if "callback_query" in update:  # a quick answer pressed: the person's message with its text
+            from .answers import answer_text
+
+            original = answer_text(self.conn, update["callback_query"])
+        if not isinstance(original, str):
+            return None
+        text = clean(original)  # no text a person writes or forwards can hold a mark of Core's
+        text = f"{FORWARDED_MARK}\n{text}" if row["forwarded"] else text
+        return self._with_chain(int(row["chat_id"]), update.get("message") or {}, member, text)
 
     def _with_chain(self, chat_id: int, message: dict[str, Any], member: Member, text: str) -> str:
         """The served text after the chain the message replies to, if any; the chain's records go into the log of
@@ -710,7 +765,7 @@ class HostQueue:
         rows = self.conn.execute(
             "SELECT DISTINCT m.chat_id FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
             "WHERE u.update_id IS NULL AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL "
-            "ORDER BY m.chat_id"
+            "AND m.joined_to IS NULL ORDER BY m.chat_id"
         ).fetchall()
         return [int(row[0]) for row in rows]
 

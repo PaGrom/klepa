@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import time
 
 import aiohttp
 import pytest
@@ -283,9 +284,9 @@ async def test_a_silent_adapter_puts_the_host_on_hold_and_it_comes_back(host_cfg
         await wait_until(lambda: HOLD in sent_texts(fake_tg), timeout=5)
         await wait_until(lambda: any("has been silent" in text for text in alerts(service_tg)))
         s.adapter.beating = True
-        await wait_until(lambda: "hello?" in s.host.texts(), timeout=5)
+        await wait_until(lambda: "are you there?\n\nhello?" in s.host.texts(), timeout=5)
     assert sent_texts(fake_tg).count(HOLD) == 1  # once per ten minutes per chat
-    assert s.host.texts()[-2:] == ["are you there?", "hello?"]
+    assert s.host.texts()[-1] == "are you there?\n\nhello?"  # sent together: one message (the owner, 2026-12-09)
 
 
 async def test_a_gateway_restart_is_quiet_and_the_waiting_turn_registers(host_cfg, fake_tg, service_tg):
@@ -380,8 +381,8 @@ async def test_while_core_is_down_the_host_gets_nothing_and_then_the_backlog_com
         await asyncio.wait_for(s.core, 10)
         assert loop.time() - started < 5
         assert query(host_cfg, "SELECT kind FROM event_log ORDER BY id DESC LIMIT 1")[0]["kind"] == "core_stopped"
-        fake_tg.add_text(OWNER, "one")
-        fake_tg.add_text(OWNER, "two")
+        fake_tg.add_text(OWNER, "one", date=int(time.time()) - 60)  # written apart: two messages, though they
+        fake_tg.add_text(OWNER, "two")  # reach Core together
         await asyncio.sleep(0.5)
         assert "one" not in s.host.texts()  # nobody serves the host while Core is down
         s.core, s.stop = start_core(host_cfg)
