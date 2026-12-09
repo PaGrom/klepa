@@ -778,11 +778,13 @@ async def test_a_pause_during_a_repair_wins(make):
 async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make):
     """Final review I1: host login holds OpenClaw's state; a missing token needs the owner, not a restart."""
     control = FakeControl(managed=True)
-    supervisor, _, _ = make(control=control, timing=repairing())
+    # A repair 0.5 s after the stop: time to mark the login busy first, also on a slow CI runner (a 50 ms delay let
+    # the repair start before the login was marked, 2026-12-09).
+    supervisor, _, _ = make(control=control, timing=repairing(repair_delay=0.5))
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
         control.login = "busy"
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.8)  # past the repair's delay: the busy login held it off
         assert control.starts == 1
         control.login = None
         await wait_until(lambda: control.starts == 2)
