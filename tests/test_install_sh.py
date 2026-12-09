@@ -332,3 +332,12 @@ def test_the_release_publishes_what_install_sh_downloads():
     assert '"$base/$name.tar.gz"' in text
     assert '"$base/SHA256SUMS"' in text
     assert 'name="klepa-$KLEPA_VERSION"' in text
+
+
+def test_the_agents_python_is_read_without_macos_tools(home):
+    """The agent's plist is read with awk and sed (CI runs these tests on Linux too); XML escapes are undone."""
+    python = home / "a & <b>" / "venv-0.1.0" / "bin" / "python"
+    agent_running(home, "family", python)
+    out = bash(home, "core_python family")
+    assert out.stdout.strip() == str(python)
+    assert "PlistBuddy" not in SCRIPT.read_text()

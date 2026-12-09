@@ -59,8 +59,12 @@ installed() { # Core's launchd agent for this name exists
 }
 
 core_python() { # the python Core's agent runs: the venv of the version installed now
-    /usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$HOME/Library/LaunchAgents/klepa.$1.core.plist" \
-        2>/dev/null || true
+    # The agent is the XML plistlib writes: the first <string> after <key>ProgramArguments</key>
+    local plist="$HOME/Library/LaunchAgents/klepa.$1.core.plist"
+    [ -f "$plist" ] || return 0
+    awk '/<key>ProgramArguments<\/key>/ { found = 1; next }
+        found && /<string>/ { sub(/.*<string>/, ""); sub(/<\/string>.*/, ""); print; exit }' "$plist" |
+        sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g'
 }
 
 installed_version() { # the Klepa version Core's agent runs, or nothing
