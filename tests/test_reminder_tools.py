@@ -583,15 +583,24 @@ def test_every_nested_object_names_its_fields():
     assert loose == []
 
 
-def test_a_bare_today_whose_time_passed_is_asked_about_not_moved_a_month_on(box):
-    """Seen live: 'today' at 21:13 for a monthly thing: 09:00 had passed. Core says why, so the model asks for a time
-    today or another day; a repeating rule never slips to its next month unasked."""
+def test_today_whose_time_passed_comes_at_the_next_part_of_the_day(box):
+    """The owner, 2026-12-11: "today" means today. The day's 09:00 passed at 10:00: it comes at 13:00, never refused."""
+    turn(box, OWNER, "run-1", "remind me today", 10)
+    box[0].reminders.clock = lambda: NOW + 3600  # 10:00 local
+    answer = call(box, "remind", {"text": "call the vet", "date": "2027-01-15"})
+    assert answer["status"] == "set"
+    row = box[0].conn.execute("SELECT start_date, at_time, exact FROM reminder").fetchone()
+    assert tuple(row) == ("2027-01-15", "13:00", 0)
+
+
+def test_today_late_in_the_evening_comes_within_half_an_hour_and_repeats_then(box):
+    """Seen live, 2026-12-11: "today" at 21:13 for a monthly pill was refused, since 09:00 had passed. Every part of
+    the day has passed: it comes within half an hour, on the quarter, and the month's repeats keep that time."""
     turn(box, OWNER, "run-1", "remind me to give the cat its pill, today, every month", 10)
-    late = NOW + 13 * 3600  # 22:00 local
-    box[0].reminders.clock = lambda: late
-    with pytest.raises(ToolRefused, match="today's 09:00 has passed"):
-        call(box, "remind", {"text": "cat pill", "date": "2027-01-15"})
-    with pytest.raises(ToolRefused, match="today's 19:00 has passed"):
-        call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "part": "evening",
-                             "repeat": {"kind": "monthly", "day": 15}})  # fmt: skip
-    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+    box[0].reminders.clock = lambda: NOW + 12 * 3600 + 13 * 60  # 21:13 local
+    answer = call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15},
+                                  "comes_again": {"every": "day", "until_done": True}})  # fmt: skip
+    assert answer["status"] == "set"
+    row = box[0].conn.execute("SELECT start_date, at_time, next_due FROM reminder").fetchone()
+    assert (row["start_date"], row["at_time"]) == ("2027-01-15", "21:45")
+    assert row["next_due"] == NOW + 12 * 3600 + 45 * 60  # today, not next month

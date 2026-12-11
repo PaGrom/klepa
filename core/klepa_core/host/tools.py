@@ -795,6 +795,19 @@ def _when(params: dict[str, Any]) -> tuple[date, time_of_day, bool]:
     return day, DEFAULT_TIME, False
 
 
+def _soon(now: datetime) -> tuple[date, time_of_day]:
+    """A flexible time today that has passed: the next part of the day, or, all of them passed, within half an hour,
+    on the quarter. A repeat keeps that time."""
+    later = sorted(part for part in FLEXIBLE.values() if part > now.time())
+    if later:
+        return now.date(), later[0]
+    moment = (now + timedelta(minutes=SOON_MINUTES)).replace(second=0, microsecond=0)
+    moment += timedelta(minutes=-moment.minute % 15)
+    if moment.date() != now.date():  # just before midnight: in a minute, still today where it can be
+        moment = (now + timedelta(minutes=1)).replace(second=0, microsecond=0)
+    return moment.date(), moment.time()
+
+
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
     everyone = list(box.reminders.members) if box.reminders is not None else [caller.person_id]
     if who == "me":
@@ -825,8 +838,8 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     day, at, exact = _when(params)
     now = reminders.zone_now()
     if not exact and day == now.date() and at <= now.time():
-        # seen live, 2026-12-11: "today" at 21:13; a repeating rule would have slipped to its next month unasked
-        raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set another day")
+        # "today" means today (the owner, 2026-12-11: said at 21:13, it fell on the passed 09:00 and was refused)
+        day, at = _soon(now)
     try:
         rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
     except ValueError as exc:
@@ -1445,6 +1458,8 @@ def _refresh_derived(conn: sqlite3.Connection, source: sqlite3.Row, text: str, m
         if indexed is not None:  # the latest version keeps its rows (its name's at least); _build cleared the older
             reindex_page(conn, pdf["id"], page, text)
 
+
+SOON_MINUTES = 30  # "today" with every part of the day passed: within half an hour (the owner, 2026-12-11)
 
 # Every object a tool takes names its fields: on the ChatGPT route the gateway closes one that does not and refuses
 # every field in it (seen live, 2026-12-11: no repeating reminder could be set).
