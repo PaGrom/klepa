@@ -1,6 +1,6 @@
 [project]
 name = "klepa-engine"
-version = "0.3.2"
+version = "0.3.3"
 description = "Family second-brain engine for agent hosts: a Telegram gatekeeper that stores documents durably and keeps personal spaces private."
 readme = "README.md"
 license = "MIT"
