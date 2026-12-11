@@ -113,10 +113,10 @@ async def test_a_text_after_a_voice_note_reaches_the_host_after_it(cfg, fake_tg)
         await running(cfg)
         fake_tg.add_voice(OWNER, b"PAUSE the code is 4512")
         fake_tg.add_text(OWNER, "what did I say?")
-        await wait_until(lambda: len(host_texts(s)) == 2, timeout=20)
-        first, second = host_texts(s)
-        assert "transcript: PAUSE the code is 4512" in first
-        assert second == "what did I say?"
+        await wait_until(lambda: len(host_texts(s)) == 1, timeout=20)
+        [both] = host_texts(s)  # sent together: one message, the text after the voice note (#198)
+        assert "transcript: PAUSE the code is 4512" in both
+        assert both.endswith("\n\nwhat did I say?")
 
 
 async def test_cancel_by_the_button_stops_the_reading_and_core_edits_its_answer(cfg, fake_tg):
@@ -166,10 +166,10 @@ async def test_a_text_after_a_voice_note_whose_download_is_retried_waits_for_it(
         fake_tg.fail("getFile", status=500, description="Internal Server Error")
         fake_tg.add_voice(OWNER, b"remind me tomorrow")
         fake_tg.add_text(OWNER, "cancel that")
-        await wait_until(lambda: len(host_texts(s)) == 2, timeout=30)
-        first, second = host_texts(s)
-        assert "transcript: remind me tomorrow" in first
-        assert second == "cancel that"
+        await wait_until(lambda: len(host_texts(s)) == 1, timeout=30)
+        [both] = host_texts(s)  # the text waits for the retried download and goes with it (#198)
+        assert "transcript: remind me tomorrow" in both
+        assert both.endswith("\n\ncancel that")
 
 
 async def test_one_persons_long_scan_does_not_hold_another_persons_voice_note(cfg, fake_tg):
@@ -181,10 +181,10 @@ async def test_one_persons_long_scan_does_not_hold_another_persons_voice_note(cf
         await wait_until(lambda: scan_states(cfg) == ["running"], timeout=10)
         fake_tg.add_voice(MEMBER, b"PAUSE what is for dinner")
         fake_tg.add_text(MEMBER, "and tomorrow?")
-        await wait_until(lambda: len(host_texts(s)) == 2, timeout=20)
-        first, second = host_texts(s)
-        assert "transcript: PAUSE what is for dinner" in first
-        assert second == "and tomorrow?"
+        await wait_until(lambda: len(host_texts(s)) == 1, timeout=20)
+        [both] = host_texts(s)
+        assert "transcript: PAUSE what is for dinner" in both
+        assert both.endswith("\n\nand tomorrow?")
         assert scan_states(cfg) == ["running"]
 
 
@@ -196,10 +196,10 @@ async def test_a_forwarded_cancel_is_someone_elses_word_and_cancels_nothing(cfg,
         fake_tg.add_voice(OWNER, b"PAUSE remind me tomorrow")
         origin = {"type": "hidden_user", "sender_user_name": "Someone", "date": 1_700_000_000}
         fake_tg.add_text(OWNER, "cancel", forward_origin=origin)
-        await wait_until(lambda: len(host_texts(s)) == 2, timeout=20)
-        first, second = host_texts(s)
-        assert "transcript: PAUSE remind me tomorrow" in first
-        assert second.endswith("cancel")
+        await wait_until(lambda: len(host_texts(s)) == 1, timeout=20)
+        [both] = host_texts(s)
+        assert "transcript: PAUSE remind me tomorrow" in both
+        assert both.endswith("cancel\n\u27e6end of forwarded message\u27e7")
         assert not sent(fake_tg, CANCELLED)
         assert not sent(fake_tg, CANCELLED_VOICE)
 

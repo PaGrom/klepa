@@ -176,3 +176,23 @@ def test_a_comment_with_forwards_is_one_request():
     text = instruction("en")
     assert "one request" in text
     assert "the forwards say what it is about" in text
+
+
+def test_klepa_holds_to_the_records_against_a_persons_word():
+    """#197: the person said a confirmation was sent; the files Klepa had just read held none. Klepa agreed,
+    apologised and remembered the claim."""
+    from klepa_core.host.instruction import instruction
+
+    text = instruction("en")
+    assert "check with the tools, say what the records show" in text
+    assert "never agree against them" in text
+    assert "never remember a claim about what was sent or kept that the records contradict" in text
+
+
+def test_a_real_change_against_the_records_is_still_asked_about():
+    """Review of #197: a new address against an old passport is a change, not a mistake: ask which is right."""
+    from klepa_core.host.instruction import instruction
+
+    text = instruction("en")
+    assert "On a conflict, ask which is right" in text
+    assert "never remember a claim the records contradict" not in text

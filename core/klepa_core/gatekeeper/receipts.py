@@ -42,8 +42,28 @@ class ReceiptBatcher:
         self.locale = locale
         self.host = host  # set: a batch is a message for the host, and no receipt comes first
         self._batches: dict[int, _Batch] = {}
+        self._loading: dict[
+            int, set[int]
+        ] = {}  # the updates downloading, by chat (#198: a text sent with a file waits)
+        if host is not None:
+            host.files_open = self.open
+
+    def open(self, chat_id: int) -> bool:
+        """A file of this chat is being downloaded or its batch is not yet a message."""
+        batch = self._batches.get(chat_id)
+        return bool(self._loading.get(chat_id)) or (batch is not None and bool(batch.items))
+
+    def _loaded(self, chat_id: int, update_id: int | None) -> None:
+        loading = self._loading.get(chat_id, set())
+        if update_id is None:
+            loading.clear()  # a caller that does not say which: the chat is not loading any more
+        else:
+            loading.discard(update_id)
+        if not loading:
+            self._loading.pop(chat_id, None)
 
     def add(self, chat_id: int, update_id: int, message_id: int, kind: str, evidence_id: str) -> None:
+        self._loaded(chat_id, update_id)
         batch = self._batches.setdefault(chat_id, _Batch())
         known = next((item for item in batch.items if item[1] == message_id), None)
         if known is not None:
@@ -56,15 +76,17 @@ class ReceiptBatcher:
             batch.timer.cancel()
         batch.timer = asyncio.get_running_loop().call_later(self.window, self.flush, chat_id)
 
-    def hold(self, chat_id: int) -> None:
-        """An attachment of this chat is being downloaded: keep its batch open."""
+    def hold(self, chat_id: int, update_id: int | None = None) -> None:
+        """An attachment of this chat is being downloaded: keep its batch open. A retry holds the same update."""
+        self._loading.setdefault(chat_id, set()).add(-1 if update_id is None else update_id)
         batch = self._batches.get(chat_id)
         if batch is not None and batch.timer is not None:
             batch.timer.cancel()
             batch.timer = None
 
-    def release(self, chat_id: int) -> None:
+    def release(self, chat_id: int, update_id: int | None = None) -> None:
         """A download ended without a new item: re-arm the timer for what the batch already has."""
+        self._loaded(chat_id, update_id)
         batch = self._batches.get(chat_id)
         if batch is not None and batch.items and batch.timer is None:
             batch.timer = asyncio.get_running_loop().call_later(self.window, self.flush, chat_id)
@@ -109,3 +131,4 @@ class ReceiptBatcher:
             if batch.timer is not None:
                 batch.timer.cancel()
         self._batches.clear()
+        self._loading.clear()
