@@ -1175,6 +1175,37 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing
 
 
+async def test_a_repeating_reminder_with_its_cadence_passes_the_gateway(stand_args, fake_model):
+    """Seen live, 2026-12-11: the gateway refused a monthly reminder that comes again daily ("repeat.kind: schema is
+    false"), so Klepa could set no repeating reminder. Nested objects pass the gateway's checks and reach Core."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    day = (datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(days=2)).date()
+    answers = []
+
+    def script(request):
+        if "cat" in request.human and not request.tool_results:
+            return fakemodel.Call(
+                "klepa__remind",
+                {"text": "give the cat its pill", "date": day.isoformat(), "part": "evening",
+                 "repeat": {"kind": "monthly", "day": day.day},
+                 "comes_again": {"every": "day", "until_done": True}},
+            )  # fmt: skip
+        answers.extend(request.tool_results)
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with live_stand(*stand_args, model=fake_model) as live:
+        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+        live.telegram.add_text(MEMBER, "remind me to give the cat its pill every month")
+        await wait_until(lambda: "OK" in live.sent(), timeout=90)
+        assert any('"set"' in result for result in answers), answers
+        [row] = query(live.cfg, "SELECT rule, again_every, again_times FROM reminder")
+        assert json.loads(row["rule"])["kind"] == "monthly"
+        assert (row["again_every"], row["again_times"]) == ("day", None)
+
+
 async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model):
     """Stage 5: the owner asks Klepa to remember how to handle bills; the model proposes it with Core's signed tool,
     and the card with its buttons comes under the answer, since the owner approves the shared space's workflows."""

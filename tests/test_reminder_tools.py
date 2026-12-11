@@ -553,3 +553,45 @@ def test_never_on_a_repeating_occurrence_answers_that_it_stopped(box):
     box[0].reminders.clock = lambda: NOW + 3600
     box[0].reminders.fire_due()
     assert call(box, "comes_again", {"id": 1, "every": "never"})["applies"] == "now: it comes no more"
+
+
+# ---- what the gateway lets through (seen live, 2026-12-11) ----------------------------------------------------------
+def test_every_nested_object_names_its_fields():
+    """On the ChatGPT route the gateway closes an object whose fields are not named (normalizeOpenAIStrictCompatSchema
+    makes it {properties: {}, additionalProperties: false}) and refuses every field in it: no repeating reminder could
+    be set. Each object a tool takes names its fields, or says what any key maps to."""
+    from klepa_core.host.tools import TOOLS
+
+    def objects(schema, path):
+        if not isinstance(schema, dict):
+            return
+        if schema.get("type") == "object":
+            yield path, schema
+        for key, value in schema.get("properties", {}).items():
+            yield from objects(value, f"{path}.{key}")
+        if isinstance(schema.get("items"), dict):
+            yield from objects(schema["items"], f"{path}[]")
+
+    loose = [
+        path
+        for tool in TOOLS
+        for path, schema in objects(tool.spec()["inputSchema"], tool.name)
+        if path != tool.name  # a tool that takes nothing is an empty object, rightly closed
+        and not schema.get("properties")
+        and not isinstance(schema.get("additionalProperties"), dict)
+    ]
+    assert loose == []
+
+
+def test_a_bare_today_whose_time_passed_is_asked_about_not_moved_a_month_on(box):
+    """Seen live: 'today' at 21:13 for a monthly thing: 09:00 had passed. Core says why, so the model asks for a time
+    today or another day; a repeating rule never slips to its next month unasked."""
+    turn(box, OWNER, "run-1", "remind me to give the cat its pill, today, every month", 10)
+    late = NOW + 13 * 3600  # 22:00 local
+    box[0].reminders.clock = lambda: late
+    with pytest.raises(ToolRefused, match="today's 09:00 has passed"):
+        call(box, "remind", {"text": "cat pill", "date": "2027-01-15"})
+    with pytest.raises(ToolRefused, match="today's 19:00 has passed"):
+        call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "part": "evening",
+                             "repeat": {"kind": "monthly", "day": 15}})  # fmt: skip
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0

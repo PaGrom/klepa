@@ -31,10 +31,12 @@ from ..merge import reindex, resolve
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
+from ..recurrence import KINDS as REPEAT_KINDS
 from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..week import Week, WeekRefused
+from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
 from .served import clean
@@ -821,6 +823,10 @@ def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
 def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders_of(box)
     day, at, exact = _when(params)
+    now = reminders.zone_now()
+    if not exact and day == now.date() and at <= now.time():
+        # seen live, 2026-12-11: "today" at 21:13; a repeating rule would have slipped to its next month unasked
+        raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set another day")
     try:
         rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
     except ValueError as exc:
@@ -1440,6 +1446,35 @@ def _refresh_derived(conn: sqlite3.Connection, source: sqlite3.Row, text: str, m
             reindex_page(conn, pdf["id"], page, text)
 
 
+# Every object a tool takes names its fields: on the ChatGPT route the gateway closes one that does not and refuses
+# every field in it (seen live, 2026-12-11: no repeating reminder could be set).
+REPEAT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": [kind for kind in REPEAT_KINDS if kind != "once"]},
+        "every": {"type": "integer"},
+        "weekdays": {"type": "array", "items": {"type": "integer"}},
+        "day": {"type": "integer"},
+        "month": {"type": "integer"},
+    },
+    "required": ["kind"],
+    "additionalProperties": False,
+}
+STEP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(STEP_KINDS)},
+        "text": {"type": "string"},
+        "to": {"type": "string"},
+        "before_days": {"type": "integer"},
+        "on": {"type": "string"},
+        "queries": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["kind"],
+    "additionalProperties": False,
+}
+FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type": "string"}}
+
 TOOLS = (
     Tool(
         "search",
@@ -1613,7 +1648,7 @@ TOOLS = (
                 "call, a medicine); else part, or the date alone",
             },
             "part": {"type": "string", "enum": ["morning", "day", "evening"]},
-            "repeat": {"type": "object"},
+            "repeat": REPEAT_SCHEMA,
             "for": {"type": "string"},
             "private": {"type": "boolean"},
             "night": {"type": "boolean"},
@@ -1625,6 +1660,12 @@ TOOLS = (
             },
             "comes_again": {
                 "type": "object",
+                "properties": {
+                    "every": {"type": "string", "enum": list(EVERY)},
+                    "times": {"type": "integer"},
+                    "until_done": {"type": "boolean"},
+                },
+                "additionalProperties": False,
                 "description": "While nobody marked it done it comes again {every: hour|day (at its own time), "
                 "times: a number, 3 if left out, or until_done: true}; left out: hourly, 3 times. Choose "
                 "by the person's reminding habit and how urgent the thing is (the oven: hourly; a bill or a pill for "
@@ -1658,10 +1699,10 @@ TOOLS = (
             "name": {"type": "string", "description": "Their words"},
             "trigger": {"type": "string", "enum": ["document", "request"]},
             "describe": {"type": "string", "description": "When it applies, one line: 'a utility bill'"},
-            "steps": {"type": "array", "items": {"type": "object"}},
+            "steps": {"type": "array", "items": STEP_SCHEMA},
             "private": {"type": "boolean", "description": "Only for the person, approved by them"},
             "record": {"type": "string"},
-            "fills": {"type": "object"},
+            "fills": FILLS_SCHEMA,
         },
         ("action",),
         _workflows,
@@ -1669,7 +1710,7 @@ TOOLS = (
     Tool(
         "offer_workflow",
         "The record is one of the listed workflows: Core offers it to the person who sent it, with a button.",
-        {"workflow": {"type": "integer"}, "fills": {"type": "object", "description": "The fill-ins, from the record"}},
+        {"workflow": {"type": "integer"}, "fills": FILLS_SCHEMA | {"description": "The fill-ins, from the record"}},
         ("workflow",),
         _offer_workflow,
     ),

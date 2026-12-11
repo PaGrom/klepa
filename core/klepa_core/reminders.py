@@ -882,6 +882,10 @@ class Reminders:
         member = self.members.get(person)
         return member.name if member is not None else person
 
+    def zone_now(self) -> datetime:
+        """Now, in the family's zone."""
+        return self._now()
+
     def _now(self) -> datetime:
         return self._local(self.clock())
 
