@@ -352,7 +352,7 @@ def test_a_daily_change_brings_back_an_occurrence_whose_repeats_ran_out(setup): 
     hours = [(2027, 1, 15, h, 0, 2) for h in (11, 12, 13)]
     assert repeats_at(reminders, conn, clock, hours) == hours
     at(clock, 2027, 1, 15, 15, 0)
-    assert reminders.set_again("owner", created.id, "day", None) is True
+    assert reminders.set_again("owner", created.id, "day", None) == "now"
     moments = [(2027, 1, 16, 10, 0, 2), (2027, 1, 17, 10, 0, 2)]
     assert repeats_at(reminders, conn, clock, moments) == moments
 
@@ -375,7 +375,7 @@ def test_a_change_for_a_one_off_marked_done_is_refused(setup):  # noqa: F811
 def test_a_change_for_a_reminder_with_nothing_open_applies_from_its_next_time(setup):  # noqa: F811
     reminders, *_ = setup
     created = make(reminders, rule=Rule("daily"))
-    assert reminders.set_again("owner", created.id, "day", None) is False
+    assert reminders.set_again("owner", created.id, "day", None) == "next time"
 
 
 def test_a_late_first_send_is_not_followed_by_a_repeat_minutes_later(setup):  # noqa: F811
@@ -396,3 +396,38 @@ def test_times_must_be_a_number_not_a_yes(setup):  # noqa: F811
     reminders, *_ = setup
     with pytest.raises(ReminderRefused):
         cadenced(reminders, every="day", times=True)
+
+
+def test_fewer_times_while_it_repeats_stops_it_and_says_so(setup):  # noqa: F811
+    """Re-review of #200: 'only twice' after two repeats of a one-off stops it, never refused as done."""
+    reminders, conn, clock, _ = setup
+    created = make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    hours = [(2027, 1, 15, h, 0, 2) for h in (11, 12)]
+    assert repeats_at(reminders, conn, clock, hours) == hours
+    at(clock, 2027, 1, 15, 12, 30)
+    assert reminders.set_again("owner", created.id, "hour", 2) == "stopped"
+    assert repeats_at(reminders, conn, clock, [(2027, 1, 15, 13, 0, 2)]) == []
+    assert conn.execute("SELECT again_times FROM reminder").fetchone()[0] == 2
+
+
+def test_never_while_it_repeats_says_it_stopped(setup):  # noqa: F811
+    reminders, _conn, clock, _ = setup
+    created = make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    assert reminders.set_again("owner", created.id, "never", None) == "stopped"
+
+
+def test_a_missed_one_off_is_refused_as_missed(setup):  # noqa: F811
+    import pytest
+
+    from klepa_core.reminders import ReminderRefused
+
+    reminders, _conn, clock, _ = setup
+    created = make(reminders)
+    at(clock, 2027, 1, 17, 10, 0)  # the Mac slept two days: it was missed
+    reminders.fire_due()
+    with pytest.raises(ReminderRefused, match="missed"):
+        reminders.set_again("owner", created.id, "day", None)

@@ -892,7 +892,9 @@ def _comes_again(value: object) -> tuple[str, int | None]:
     if not isinstance(value, dict):
         raise ToolRefused("comes_again: {every: hour|day, times}")
     every = value.get("every", "hour")
-    times = None if value.get("until_done") is True else _times(value.get("times", MAX_REPEATS))
+    if value.get("until_done") is True and value.get("times") not in (None, "until_done"):
+        raise ToolRefused("comes_again: times or until_done, not both")
+    times = None if value.get("until_done") is True else _times(value.get("times"))
     if every not in EVERY:
         raise ToolRefused("comes_again: every is hour or day")
     if times is not None and (not isinstance(times, int) or isinstance(times, bool) or times < 1):
@@ -901,8 +903,11 @@ def _comes_again(value: object) -> tuple[str, int | None]:
 
 
 def _times(value: object) -> Any:
-    """A number of times, or until_done: no number (the review of #200: until done only when said)."""
-    return None if value in ("until_done", None) else value
+    """A number of times, or until_done: no number; none given is three (the review of #200: until done only when
+    said)."""
+    if value == "until_done":
+        return None
+    return MAX_REPEATS if value is None else value
 
 
 def _set_comes_again(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -912,14 +917,16 @@ def _set_comes_again(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
         times = None
     else:
         every, times = _comes_again(
-            {"every": every, "times": params.get("times", MAX_REPEATS), "until_done": params.get("until_done")}
+            {"every": every, "times": params.get("times"), "until_done": params.get("until_done")}
         )
     try:
-        waiting = reminders.set_again(caller.person_id, int(params["id"]), every, times)
+        meaning = reminders.set_again(caller.person_id, int(params["id"]), every, times)
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     again = None if every == "never" else {"every": every, "times": times}
-    applies = "now: the last one comes again" if waiting else "from its next time"
+    applies = {"now": "now: the last one comes again", "stopped": "now: it comes no more"}.get(
+        meaning, "from its next time"
+    )
     return {"status": "changed", "comes_again": again, "applies": applies, "say": SAID_DONE}
 
 

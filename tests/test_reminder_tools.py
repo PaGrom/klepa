@@ -533,3 +533,23 @@ def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
     assert reminder == []  # a one-off that came is no longer listed as to come
     answer = call(box, "comes_again", {"id": 1, "every": "day", "until_done": True})
     assert answer["applies"] == "now: the last one comes again"
+
+
+def test_times_left_empty_is_three_and_both_at_once_is_refused(box):
+    """Re-review of #200: until done only when said; times and until_done together are a contradiction."""
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "a", "date": "2027-01-16", "comes_again": {"every": "day", "times": None}})
+    assert again_of(box[0].conn) == [(1, "day", 3)]
+    with pytest.raises(ToolRefused, match="not both"):
+        call(box, "remind", {"text": "b", "date": "2027-01-16",
+                             "comes_again": {"every": "day", "times": 5, "until_done": True}})  # fmt: skip
+    with pytest.raises(ToolRefused, match="not both"):
+        call(box, "comes_again", {"id": 1, "every": "day", "times": 5, "until_done": True})
+
+
+def test_never_on_a_repeating_occurrence_answers_that_it_stopped(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "bank", "date": "2027-01-15", "time": "09:30"})
+    box[0].reminders.clock = lambda: NOW + 3600
+    box[0].reminders.fire_due()
+    assert call(box, "comes_again", {"id": 1, "every": "never"})["applies"] == "now: it comes no more"

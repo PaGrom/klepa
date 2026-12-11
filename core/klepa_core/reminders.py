@@ -228,11 +228,12 @@ class Reminders:
             )
         return items
 
-    def set_again(self, person: str, reminder: int, every: str, times: int | None) -> bool:
+    def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
         """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
         times or until done, or never. Its latest occurrence nobody marked done takes the new way at once, even one
-        whose repeats had run out; True when such an occurrence now waits to come again. One that came, with no next
-        time, and was marked done is refused: nothing would change."""
+        whose repeats had run out. What it means now: "now" (that occurrence comes again), "stopped" (it comes no
+        more), "next time" (nothing of it is open: the reminder's next time takes it). A one-off with nothing open,
+        marked done or missed, is refused with why: nothing would change."""
         if every != "never":
             _check_again(every, times)
         row = self._own(person, reminder)
@@ -250,21 +251,31 @@ class Reminders:
                 "ORDER BY due_at DESC, id DESC LIMIT 1",
                 (row["id"],),
             ).fetchone()
-            waiting = False
-            open_ = latest is not None and latest["done_at"] is None and latest["state"] == "sent"
-            if open_ and latest["version"] == row["version"]:
+            open_ = (
+                latest is not None
+                and latest["done_at"] is None
+                and latest["state"] == "sent"
+                and latest["version"] == row["version"]
+            )
+            if open_:
                 sent = int(latest["repeats"])
                 over = every == "never" or (times is not None and sent >= times)
                 after = None if over else self._again_at(every, float(latest["due_at"]), now)
                 if after is not None and row["next_due"] is not None and after >= float(row["next_due"]):
                     after = None  # its next occurrence comes first and ends it
                 self.conn.execute("UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (after, latest["id"]))
-                waiting = after is not None
-            if not waiting and row["next_due"] is None and every != "never":
-                raise ReminderRefused("it came and was done: nothing comes again, set it anew")
+                meaning = "now" if after is not None else "stopped" if over else "next time"
+            elif row["next_due"] is not None:
+                meaning = "next time"
+            elif latest is not None and latest["done_at"] is not None:
+                raise ReminderRefused("it came and was marked done: nothing comes again, set it anew")
+            elif latest is not None and latest["state"] == "missed":
+                raise ReminderRefused("it was missed while the Mac slept: set it anew")
+            else:
+                raise ReminderRefused("nothing of it comes again: set it anew")
         self.events.log("reminder_again_set", {"reminder": int(row["id"]), "every": every})
         self.wake.set()
-        return waiting
+        return meaning
 
     def _again_at(self, every: str, due_at: float, now: datetime) -> float:
         """When an occurrence due at due_at comes again: an hour from now, or at the occurrence's own local time on a
