@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
 
 MAX_UPDATES = 100
+FILE_WAIT_SECONDS = 60.0  # the most a text waits for a file its chat is downloading, whatever goes wrong (#198)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
 ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
 NOTICE_EVERY_SECONDS = 600.0  # a fixed notice goes to a chat at most once per ten minutes (spec 4.6)
@@ -106,6 +107,9 @@ class HostQueue:
     ) -> None:
         self.conn = conn
         self.burst_seconds = burst_seconds  # the app holds texts BURST_SECONDS; 0 serves each at once
+        # A file of the chat is downloading or its batch is open: a text sent with it waits for it (#198). The
+        # receipt batcher sets it.
+        self.files_open: Callable[[int], bool] = lambda chat_id: False
         self.journal = journal
         self.members = members
         self.peers = peers  # the host knows people by stand-ins, never by their Telegram ids
@@ -320,7 +324,21 @@ class HostQueue:
                 if chat_id in behind or not self.ready(row) or not may_serve(int(row["id"]), str(row["kind"])):
                     behind.add(chat_id)
                     continue
-                if row["kind"] == "text":
+                if row["kind"] == "text" and self.burst_seconds > 0:
+                    with_file = self._file_of_burst(row)
+                    if with_file is not None:  # sent with a file: one message, carried by the file's (#198)
+                        attachment, before = with_file
+                        if not self.ready(attachment) or not may_serve(int(attachment["id"]), "attachment"):
+                            behind.add(chat_id)
+                            continue
+                        self._join(attachment, before)
+                        joined.update(int(part["id"]) for part in before)
+                        joined.add(int(attachment["id"]))
+                        row = attachment
+                    elif self.files_open(chat_id) and now - float(row["created_at"]) < FILE_WAIT_SECONDS:
+                        behind.add(chat_id)  # a file of the chat is still coming: it may be sent with this text
+                        continue
+                if row["kind"] in ("text", "attachment"):
                     joined.update(self._join_burst(row))
                 message = self._message(row)
                 if message is None:  # its journal entry is gone: never leave the chat waiting on it
@@ -374,20 +392,40 @@ class HostQueue:
     def _join_burst(self, row: sqlite3.Row) -> list[int]:
         if self.burst_seconds <= 0:
             return []
-        ids = [int(part["id"]) for part in self._burst_after(row)]
-        self.conn.executemany("UPDATE host_message SET joined_to=? WHERE id=?", [(row["id"], i) for i in ids])
-        return ids
+        parts = self._burst_after(row)
+        self._join(row, parts)
+        return [int(part["id"]) for part in parts]
+
+    def _join(self, carrier: sqlite3.Row, parts: Sequence[sqlite3.Row]) -> None:
+        self.conn.executemany(
+            "UPDATE host_message SET joined_to=? WHERE id=?", [(carrier["id"], part["id"]) for part in parts]
+        )
+
+    def _file_of_burst(self, row: sqlite3.Row) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
+        """The file message the text's burst was sent with, if one follows it in the chat within a second (#198)."""
+        texts = [row, *self._burst_after(row)]
+        last = texts[-1]
+        after = self.conn.execute(
+            "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.chat_id = ? AND m.id > ? AND u.update_id IS NULL AND m.answered_at IS NULL "
+            "AND m.joined_to IS NULL ORDER BY m.id LIMIT 1",
+            (row["chat_id"], last["id"]),
+        ).fetchone()
+        if after is None or after["kind"] != "attachment" or after["sender_id"] != row["sender_id"]:
+            return None
+        if abs(int(after["date"]) - int(last["date"])) > 1:
+            return None
+        return after, texts
 
     def ready(self, row: sqlite3.Row) -> bool:
         """A text waits while its burst may go on: its newest part is younger than the burst. An attachment is ready
         once its reading ended and, while Core makes drafts of documents, it was looked at for one: the model is told
         of the draft its photos make (spec 6.1 item 4)."""
-        if row["kind"] == "text":
-            if self.burst_seconds <= 0:
-                return True
-            parts = self._burst_after(row)
+        if row["kind"] in ("text", "attachment") and self.burst_seconds > 0:
+            parts = self._burst_after(row)  # texts sent right after it may still come
             newest = float((parts[-1] if parts else row)["created_at"])
-            return self.clock() - newest > self.burst_seconds
+            if self.clock() - newest <= self.burst_seconds:
+                return False
         if row["kind"] != "attachment":
             return True
         return self.read_ended(row) and (not self.drafts or bool(row["draft_checked"]))
@@ -614,6 +652,7 @@ class HostQueue:
             if member is None:
                 return None
             name, text = member.name, self._attachment_text(row)
+            joined = list(self.conn.execute("SELECT * FROM host_message WHERE joined_to=? ORDER BY id", (row["id"],)))
             first = self.conn.execute(
                 "SELECT COALESCE(a.update_id, e.update_id) FROM host_message_item i "
                 "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
@@ -622,6 +661,10 @@ class HostQueue:
             ).fetchone()
             update = None if first is None else self.journal.get(int(first[0]))
             text = self._with_chain(int(row["chat_id"]), (update or {}).get("message") or {}, member, text)
+            if joined:  # texts sent with the files, in their place (#198)
+                before = [self._text(part, member, True) for part in joined if part["id"] < row["id"]]
+                after = [self._text(part, member, True) for part in joined if part["id"] > row["id"]]
+                text = "\n\n".join(part for part in (*before, text, *after) if part is not None)
             if self.knowledge is not None:
                 for item in self.conn.execute(
                     "SELECT e.id, e.space_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "

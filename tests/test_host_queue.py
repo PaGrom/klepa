@@ -682,3 +682,81 @@ def test_the_instruction_says_what_the_forward_marks_mean():
     assert FORWARD_BEGIN.strip("\u27e6\u27e7") in text
     assert FORWARD_END.strip("\u27e6\u27e7") in text
     assert "no text can forge" in text
+
+
+# ---- a text sent together with a file (#198) ----------------------------------------------------------------------
+def read(conn, record_id="ev1", text="paid 5482"):
+    conn.execute("UPDATE job SET state='done', pages=1 WHERE evidence_id=?", (record_id,))
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES (?, 1, ?, 't', 1)",
+        (record_id, text),
+    )
+
+
+def a_pdf(conn, message_id, *, tags=()):
+    record(
+        conn, "ev1", chat_id=OWNER, message_id=message_id, kind="file", name="r.pdf", mime="application/pdf", tags=tags
+    )
+    job_of(conn, "ev1", "pdf", "running")
+
+
+def test_a_comment_sent_before_a_file_goes_with_it(burst):
+    """The text exists at once, the file's message only after its download: the text waits for it."""
+    queue, journal, conn, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="sorry, I did not send it")
+    a_pdf(conn, 11)
+    queue.enqueue_attachment(OWNER, [(2, 11, "ev1")])
+    clock.advance(1.1)
+    assert served_texts(queue) == []  # the file is still read
+    read(conn)
+    [update] = queue.serve(None, 100, everything)
+    assert update["message"]["message_id"] == 11
+    assert update["message"]["text"].startswith("sorry, I did not send it\n\n")
+    assert update["message"]["text"].endswith("paid 5482\n⟦end of the PDF «r.pdf»⟧")
+    assert served_texts(queue) == []
+    assert queue.waiting_chats() == []
+
+
+def test_a_text_waits_while_its_chat_has_a_file_downloading(burst):
+    queue, journal, _, clock = burst
+    downloading = {OWNER}
+    queue.files_open = lambda chat_id: chat_id in downloading
+    enqueue(queue, journal, 1, OWNER, 10, text="here it is")
+    clock.advance(1.1)
+    assert served_texts(queue) == []
+    downloading.clear()  # the download failed: no file comes
+    assert served_texts(queue) == [(HOST_OWNER, "here it is")]
+
+
+def test_a_text_sent_right_after_a_file_goes_with_it(burst):
+    queue, journal, conn, clock = burst
+    a_pdf(conn, 10)
+    queue.enqueue_attachment(OWNER, [(1, 10, "ev1")])
+    enqueue(queue, journal, 2, OWNER, 11, text="is this the one?")
+    read(conn)
+    clock.advance(1.1)
+    [(_, text)] = served_texts(queue)
+    assert text.endswith("⟦end of the PDF «r.pdf»⟧\n\nis this the one?")
+
+
+def test_a_text_written_apart_from_a_file_is_its_own_message(burst):
+    queue, journal, conn, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="hello", date=1_699_999_000)
+    a_pdf(conn, 11)
+    queue.enqueue_attachment(OWNER, [(2, 11, "ev1")])
+    clock.advance(1.1)
+    assert served_texts(queue) == [(HOST_OWNER, "hello")]
+    read(conn)
+    [(_, text)] = served_texts(queue)
+    assert text.startswith("⟦PDF")
+
+
+def test_a_text_waits_for_a_coming_file_a_minute_at_most(burst):
+    """Whatever goes wrong with the download, the text is not held for ever."""
+    queue, journal, _, clock = burst
+    queue.files_open = lambda chat_id: True
+    enqueue(queue, journal, 1, OWNER, 10, text="here it is")
+    clock.advance(59)
+    assert served_texts(queue) == []
+    clock.advance(2)
+    assert served_texts(queue) == [(HOST_OWNER, "here it is")]

@@ -991,9 +991,16 @@ It serves the texts of one chat and sender that came within 1 s of each other as
 them. A forwarded part is between Core's marks `⟦forwarded message⟧` and `⟦end of forwarded message⟧`, which no text
 can forge, so a forward's own blank lines never pass for the person's words after it. A text joins only if Telegram dated it within a second of the one before, so a
 backlog written apart and fetched at once after a stop stays separate. The other parts get `host_message.joined_to`
-(schema 28) and are never issued on their own; they are answered with the message they joined. Files never join: an
-album keeps its own path. The instruction tells the model that the person's words say what to do and the forwards
-what it is about. The `remind` tool asks *when*, by day, for a thing without a time of its own.
+(schema 28) and are never issued on their own; they are answered with the message they joined.
+
+**Texts sent with a file** (#198). A file's message exists only once the file is downloaded and its batch closes, so
+a text sent with it would go first. A text therefore waits while its chat has a file downloading or a batch open
+(`ReceiptBatcher.open`, by update id, so a retried download counts once), for 60 seconds at most
+(`FILE_WAIT_SECONDS`). Texts within a second of the file, before or after it, join the file's message: it carries the
+turn once its files are read, with the texts in their place by order. The instruction tells the model that the person's words say what to do and the forwards
+what it is about. The `remind` tool asks *when*, by day, for a thing without a time of its own. When the person's
+words go against the records (a file they say they sent is not there), the model checks, says what the records show
+and asks for what is missing; it never remembers a claim the records contradict (#197).
 
 ```mermaid
 sequenceDiagram
@@ -1008,6 +1015,17 @@ sequenceDiagram
     Q->>G: one message 10: «remind me» + ⟦forwarded⟧ 11 ⟦end⟧ + ⟦forwarded⟧ 12 ⟦end⟧
     Note over Q: 11 and 12: joined_to = 10
     G->>Q: sendMessage: one answer, asking when
+```
+
+```mermaid
+flowchart LR
+    t[text] --> open{a file of the chat<br/>downloading or batched?}
+    open -- yes, under 60 s --> wait[wait]
+    open -- no --> next{next waiting message:<br/>a file within 1 s?}
+    next -- yes --> read{its files read?}
+    read -- no --> wait
+    read -- yes --> one[one message: the file's,<br/>texts in their place]
+    next -- no --> alone[the text burst alone]
 ```
 
 **Replies** (`host/replies.py`; the owner, 2026-12-02; spec 4.5). A person who replies to a message in Telegram, by text or with files, is served with the chain above it. The chain comes first, oldest link first, between Core's marks, which say it is context for the message and never the request. The person's own text follows. Telegram gives one level; Core walks the rest through its own records, each link naming the one it replies to. Each link is looked up in this order:

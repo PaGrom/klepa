@@ -100,3 +100,34 @@ async def test_with_a_host_a_batch_is_one_message_for_it_and_no_receipt(core_db)
     items = conn.execute("SELECT evidence_id FROM host_message_item ORDER BY position").fetchall()
     assert [row[0] for row in items] == ["ev1", "ev2"]  # in the order they were sent
     assert journal.pending() == []
+
+
+async def test_the_batcher_knows_a_chat_whose_file_is_coming(tmp_path):
+    """#198: a text sent with a file waits while the file is downloaded or its batch is open."""
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    journal = InboundJournal(tmp_path / "inbound.db")
+    journal.append_batch([{"update_id": 5}], "t")
+    batcher = ReceiptBatcher(Outbox(conn, None, EventLog(conn)), journal, window_seconds=10, locale=EN)
+    assert not batcher.open(1)
+    batcher.hold(1, 5)  # the first file's download starts: no batch yet
+    batcher.hold(1, 5)  # a retry of the same file
+    assert batcher.open(1)
+    batcher.add(1, 5, 50, "file", "ev1")
+    assert batcher.open(1)  # its batch is not a message yet
+    batcher.flush(1)
+    assert not batcher.open(1)
+    batcher.hold(1, 6)
+    batcher.release(1, 6)  # the download failed
+    assert not batcher.open(1)
+
+
+async def test_the_host_queue_asks_the_batcher_about_coming_files(core_db):
+    cfg, conn, journal = core_db
+    from helpers import host_peers
+    from klepa_core.host.queue import HostQueue
+
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    batcher = ReceiptBatcher(Outbox(conn, None, EventLog(conn)), journal, window_seconds=10, locale=EN, host=queue)
+    batcher.hold(7)
+    assert queue.files_open(7)

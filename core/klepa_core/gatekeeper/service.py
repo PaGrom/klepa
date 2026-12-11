@@ -262,7 +262,7 @@ class Gatekeeper:
         if att.file_size is not None and att.file_size > limit:
             self._too_large(update_id, c, space_id)
             return
-        self.batcher.hold(c.chat_id)  # a slow download must not split an album into two receipts
+        self.batcher.hold(c.chat_id, update_id)  # a slow download must not split an album into two receipts
         source: Path | None = None
         data = b""
         try:
@@ -280,7 +280,7 @@ class Gatekeeper:
             else:
                 data = await self.api.download(info["file_path"], self.cfg.max_file_bytes)
         except BadRequest as exc:
-            self.batcher.release(c.chat_id)
+            self.batcher.release(c.chat_id, update_id)
             if "too big" in exc.description.lower():
                 self._too_large(update_id, c, space_id)
                 return
@@ -312,7 +312,7 @@ class Gatekeeper:
         first = arrival["update_id"] if arrival is not None else row["update_id"]
         if first != update_id and self.journal.state(first) == "done":
             # The same message came again under a new update_id after its receipt was queued.
-            self.batcher.release(c.chat_id)
+            self.batcher.release(c.chat_id, update_id)
             self.journal.mark(update_id, "done", "repeat")
             return
         self.batcher.add(c.chat_id, update_id, c.message_id, att.kind, row["id"])
@@ -337,7 +337,7 @@ class Gatekeeper:
         assert c.chat_id is not None
         assert c.message_id is not None
         self._settled(update_id)
-        self.batcher.release(c.chat_id)  # the file will not come: the batch closes on what it has
+        self.batcher.release(c.chat_id, update_id)  # the file will not come: the batch closes on what it has
         self.events.log("attachment_failed", {"update_id": update_id, "reason": reason})
         self.outbox.enqueue_text(
             f"failed:{c.chat_id}:{c.message_id}", c.chat_id, self.cfg.locale.text("failed"), reply_to=c.message_id

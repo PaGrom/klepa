@@ -104,3 +104,33 @@ def test_own_words_joined_after_forwards_are_still_theirs(core_db):
     messages, turn = burst_of(core_db, [(10, "can I pay there?", True), (11, "remind me", False)])
     assert turn == 10
     assert messages.text(OWNER, turn, OWNER) == "remind me"
+
+
+def test_own_words_sent_with_a_file_are_theirs(core_db):
+    from helpers import Clock, job_of, record
+
+    cfg, conn, journal = core_db
+    clock = Clock()
+    queue = HostQueue(
+        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock, burst_seconds=1.0
+    )
+    journal.append_batch(
+        [{"update_id": 1, "message": {"message_id": 10, "chat": {"id": OWNER}, "date": 1_700_000_000, "text": "mine"}}],
+        "t",
+    )
+    queue.enqueue(1, OWNER, 10, OWNER, 1_700_000_000)
+    record(
+        conn,
+        "ev1",
+        chat_id=OWNER,
+        message_id=11,
+        kind="file",
+        name="r.pdf",
+        mime="application/pdf",
+        tags=("forwarded",),
+    )
+    job_of(conn, "ev1", "pdf", "done", "text")
+    queue.enqueue_attachment(OWNER, [(2, 11, "ev1")])
+    clock.advance(1.1)
+    [update] = queue.serve(None, 100, lambda *_: True)
+    assert OwnMessages(conn, journal).text(OWNER, update["message"]["message_id"], OWNER) == "mine"
