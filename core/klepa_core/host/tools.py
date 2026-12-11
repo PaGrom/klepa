@@ -755,8 +755,8 @@ ONE_AT_A_TIME = (
 
 # ---- reminders (stage 4a) -------------------------------------------------------------------------------------------
 SAID_SET = (
-    "Set. Confirm it in your own words, warmly, as the person's friend: what you will remind of and when, from `when`; "
-    "Core adds nothing"
+    "Set. Confirm it in your own words, warmly, as the person's friend: what you will remind of and when, from `when` "
+    "(and `then`); Core adds nothing. Only what Core set comes: never promise a reminder it did not set"
 )
 SAID_DONE = "Done. Say it in your own words; Core adds nothing"
 ASK_NIGHT = (
@@ -813,10 +813,13 @@ def _soon(now: datetime, quiet: tuple[time_of_day, time_of_day], zone: ZoneInfo)
         moment += timedelta(minutes=-moment.minute % 15)  # past midnight late at night: still tonight
     if not in_quiet_hours(moment, quiet, zone):
         return moment, False
+    if in_quiet_hours(now, quiet, zone):
+        return moment, True
     edge = place(now.date(), quiet[0], zone) - timedelta(minutes=QUIET_MARGIN_MINUTES)
-    if now < edge and not in_quiet_hours(now, quiet, zone):
+    if now < edge:
         return edge, False
-    return moment, True
+    soon = (now + timedelta(minutes=1)).replace(second=0, microsecond=0)  # just before them (seen live at 22:56)
+    return soon, in_quiet_hours(soon, quiet, zone)
 
 
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
@@ -861,7 +864,7 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             day, at, exact = soon.date(), soon.time(), night
         elif rule.kind != "once" and exact and slip is not None and slip > 7:
             raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
-        elif rule.kind != "once" and not exact and "part" not in params and slip is not None and slip > 1 and not night:
+        elif rule.kind != "once" and not exact and slip is not None and slip > 1 and not night:
             first_at = soon  # its first time today; the rule keeps its own time (the review's I1)
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))

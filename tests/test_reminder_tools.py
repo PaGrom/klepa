@@ -632,6 +632,33 @@ def test_a_monthly_thing_first_today_comes_today_and_then_monthly_at_its_time(bo
     assert rows(box)[0][4] == local(9, days=31)  # then the 15th of February at 09:00
 
 
+def test_a_monthly_thing_said_with_a_part_of_the_day_comes_today_too(box):
+    """Seen live, 2026-12-11 22:56: the model passed "evening" for a monthly pill said at night, and it started a
+    month on: a part of the day says when in the day, never that today is skipped."""
+    turn(box, OWNER, "run-1", "remind me to give the cat its pill every month", 10)
+    at_local(box, 21, 13)
+    call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "part": "evening",
+                         "repeat": {"kind": "monthly", "day": 15}})  # fmt: skip
+    assert rows(box) == [("monthly", "19:00", 0, 0, local(21, 45), local(21, 45))]
+
+
+def test_just_before_the_quiet_hours_today_comes_in_a_minute(box):
+    """Seen live: at 22:56, five minutes before the quiet hours, the first-today was dropped; it comes in a minute."""
+    turn(box, OWNER, "run-1", "remind me today and every month", 10)
+    at_local(box, 22, 56)
+    call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15}})
+    call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})
+    assert rows(box) == [("monthly", "09:00", 0, 0, local(22, 57), local(22, 57)),
+                         ("once", "22:57", 0, 0, local(22, 57), None)]  # fmt: skip
+
+
+def test_the_model_is_told_never_to_promise_a_reminder_core_did_not_set(box):
+    """Seen live: "today's date has passed, I remind you now", in words, with no reminder and no buttons."""
+    turn(box, OWNER, "run-1", "remind me", 10)
+    answer = call(box, "remind", {"text": "x", "date": "2027-01-16"})
+    assert "never promise" in answer["say"]
+
+
 def test_moving_a_repeat_whose_first_is_today_drops_today(box):
     """A new time is a new start: the first-today moment goes with the old one."""
     turn(box, OWNER, "run-1", "remind me today, every month", 10)
