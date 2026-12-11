@@ -14,7 +14,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
@@ -248,7 +248,7 @@ class ToolBox:
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
-        return [tool.spec() for tool in self.tools.values()]
+        return specs(self.tools.values())
 
     def call(self, name: str, arguments: dict[str, Any]) -> Any:
         tool = self.tools.get(name)
@@ -1868,3 +1868,8 @@ TOOLS = (
         removes=lambda params: not params.get("undo", False),
     ),
 )
+
+
+def specs(tools: Iterable[Tool] = TOOLS) -> list[dict[str, Any]]:
+    """The tools as the gateway lists them (/v1/tools), and as its restart digest holds them (#212)."""
+    return [tool.spec() for tool in {tool.name: tool for tool in tools}.values()]

@@ -5,10 +5,11 @@ never starts the gateway by itself at login, only Core does. KeepAlive brings it
 leaves it down, and Core notices (the spike report, points 32 to 35). Stopping is only ever `launchctl bootout`.
 
 Before every start Core writes the gateway's config from the reference table and the adapter it ships. After every
-load it keeps a digest of what the gateway was started with: config, adapter and plist. A running gateway whose
-digest matches the files is left running, so a restart of Core alone does not restart the gateway, and the start gate
-proves it again. Files that changed since, whoever wrote them (`host install` too), are validated by OpenClaw and
-reloaded.
+load it keeps a digest of what the gateway was started with: config, adapter, plist and Core's tools, which the
+gateway lists once, at its own start (#212). A running gateway whose digest matches is left running, so a restart
+of Core alone does not restart the gateway, and the start gate proves it again. Files that changed since, whoever
+wrote them (`host install` too), are validated by OpenClaw and reloaded, and a Core whose tools changed starts a new
+gateway.
 """
 
 from __future__ import annotations
@@ -231,9 +232,9 @@ def _message(line: str) -> str:
 
 def _core_tools() -> bytes:
     """Core's tools as the gateway lists them."""
-    from .tools import TOOLS
+    from .tools import specs
 
-    return json.dumps([tool.spec() for tool in TOOLS], sort_keys=True).encode()
+    return json.dumps(specs(), sort_keys=True).encode()
 
 
 class LaunchdGateway:
