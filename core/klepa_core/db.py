@@ -794,6 +794,9 @@ SCHEMA_V29 = (
     "ALTER TABLE reminder ADD COLUMN again_times INTEGER DEFAULT 3 CHECK (again_times IS NULL OR again_times > 0)",
 )
 
+# "today" means today (the owner, 2026-12-11): a repeat's one first moment today, before its rule's own
+SCHEMA_V30 = ("ALTER TABLE reminder ADD COLUMN first_at REAL",)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -982,6 +985,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (29)")
         current = 29
+    if current < 30:
+        with transaction(conn):
+            for statement in SCHEMA_V30:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (30)")
+        current = 30
     return current
 
 

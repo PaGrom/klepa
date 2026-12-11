@@ -15,7 +15,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
@@ -151,7 +151,16 @@ class Week:
                 continue
             rule = Rule.from_json(row["rule"])
             at = time_of_day.fromisoformat(row["at_time"])
-            for moment in occurrences(rule, date.fromisoformat(row["start_date"]), at, self.zone, after, until):
+            moments = [
+                moment
+                for moment in occurrences(rule, date.fromisoformat(row["start_date"]), at, self.zone, after, until)
+                if moment.timestamp() > float(row["created_at"])  # a time passed when it was set never comes
+            ]
+            if row["first_at"] is not None:  # a repeat's first time today ("today" means today, 2026-12-11)
+                first = datetime.fromtimestamp(float(row["first_at"]), UTC).astimezone(self.zone)
+                if after < first <= until:
+                    moments = sorted([first, *moments])
+            for moment in moments:
                 local = moment.astimezone(self.zone)
                 found.append(
                     WeekItem(

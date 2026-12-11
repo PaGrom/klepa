@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from ..db import transaction
 from ..deadlines import Deadlines, OfferRefused
@@ -30,11 +31,13 @@ from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, 
 from ..merge import reindex, resolve
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
-from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
+from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule, in_quiet_hours, next_occurrence, place
+from ..recurrence import KINDS as REPEAT_KINDS
 from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..week import Week, WeekRefused
+from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
 from .served import clean
@@ -758,7 +761,7 @@ SAID_SET = (
 SAID_DONE = "Done. Say it in your own words; Core adds nothing"
 ASK_NIGHT = (
     "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
-    "all the same or at another time; if they say yes, call again with night: true"
+    "all the same or at another time; if they say yes, call again with the date and time from when, and night: true"
 )
 SAME_SET = (
     "Not set: the same is already set, at `when`. Asked again, it is most likely a change of time: ask whether to "
@@ -793,6 +796,29 @@ def _when(params: dict[str, Any]) -> tuple[date, time_of_day, bool]:
     return day, DEFAULT_TIME, False
 
 
+def _first_day(rule: Rule, day: date, at: time_of_day, zone: ZoneInfo) -> date | None:
+    """The rule's first day from `day` on, whatever the time: today only when today is one of its days."""
+    first = next_occurrence(rule, day, at, zone, place(day, time_of_day(0), zone) - timedelta(microseconds=1))
+    return None if first is None else first.date()
+
+
+def _soon(now: datetime, quiet: tuple[time_of_day, time_of_day], zone: ZoneInfo) -> tuple[datetime, bool]:
+    """A flexible time today that has passed: the next part of the day, or, all of them passed, within half an hour,
+    on the quarter; before the quiet hours begin, if they begin later today. Whether it falls in the quiet hours."""
+    later = sorted(part for part in FLEXIBLE.values() if part > now.time())
+    if later:
+        moment = place(now.date(), later[0], zone)
+    else:
+        moment = (now + timedelta(minutes=SOON_MINUTES)).replace(second=0, microsecond=0)
+        moment += timedelta(minutes=-moment.minute % 15)  # past midnight late at night: still tonight
+    if not in_quiet_hours(moment, quiet, zone):
+        return moment, False
+    edge = place(now.date(), quiet[0], zone) - timedelta(minutes=QUIET_MARGIN_MINUTES)
+    if now < edge and not in_quiet_hours(now, quiet, zone):
+        return edge, False
+    return moment, True
+
+
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
     everyone = list(box.reminders.members) if box.reminders is not None else [caller.person_id]
     if who == "me":
@@ -825,6 +851,18 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
+    now, first_at = reminders.zone_now(), None
+    if day == now.date() and at <= now.time() and _first_day(rule, day, at, reminders.zone) == day:
+        # "today" means today (the owner, 2026-12-11: said at 21:13, it fell on the passed 09:00 and was refused)
+        following = next_occurrence(rule, day, at, reminders.zone, now)
+        slip = None if following is None else (following.date() - day).days
+        soon, night = _soon(now, reminders.quiet, reminders.zone)
+        if rule.kind == "once" and not exact:  # in the quiet hours, the night question as ever (the review's I2)
+            day, at, exact = soon.date(), soon.time(), night
+        elif rule.kind != "once" and exact and slip is not None and slip > 7:
+            raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
+        elif rule.kind != "once" and not exact and "part" not in params and slip is not None and slip > 1 and not night:
+            first_at = soon  # its first time today; the rule keeps its own time (the review's I1)
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
     fact = _deadline_fact(box, caller, params.get("fact"))
@@ -851,7 +889,8 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if any(person != caller.person_id for person in recipients) and _saw_a_record(box, caller):
         payload = {"recipients": recipients, "text": text, "rule": rule.to_json(), "start": day.isoformat(),
                    "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night_ok, "private": private,
-                   "run_id": caller.run_id, "first": first.isoformat(),
+                   "run_id": caller.run_id, "first": (first_at or first).isoformat(),
+                   "first_at": None if first_at is None else first_at.isoformat(),
                    "until_done": bool(params.get("until_done", True)), "fact": fact,
                    "again_every": every, "again_times": times}  # fmt: skip
         reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload)
@@ -873,6 +912,7 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             fact=fact,
             again_every=every,
             again_times=times,
+            first_at=first_at,
         )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
@@ -880,8 +920,11 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         box.deadlines.bind_new(created.id)
     when = reminders.moment(created.first)
     again = {"every": every, "times": times} if params.get("until_done", True) else None
-    return {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients),
-            "comes_again": again, "say": SAID_SET}  # fmt: skip
+    answer = {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients),
+              "comes_again": again, "say": SAID_SET}  # fmt: skip
+    if created.first != first:  # its first time today, then the rule's: the model says both
+        answer["then"] = reminders.moment(first)
+    return answer
 
 
 def _comes_again(value: object) -> tuple[str, int | None]:
@@ -1440,6 +1483,38 @@ def _refresh_derived(conn: sqlite3.Connection, source: sqlite3.Row, text: str, m
             reindex_page(conn, pdf["id"], page, text)
 
 
+QUIET_MARGIN_MINUTES = 5  # before the quiet hours, so a late tick does not hold it until the morning (review's M4)
+SOON_MINUTES = 30  # "today" with every part of the day passed: within half an hour (the owner, 2026-12-11)
+
+# Every object a tool takes names its fields: on the ChatGPT route the gateway closes one that does not and refuses
+# every field in it (seen live, 2026-12-11: no repeating reminder could be set).
+REPEAT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": [kind for kind in REPEAT_KINDS if kind != "once"]},
+        "every": {"type": "integer"},
+        "weekdays": {"type": "array", "items": {"type": "integer"}},
+        "day": {"type": "integer"},
+        "month": {"type": "integer"},
+    },
+    "required": ["kind"],
+    "additionalProperties": False,
+}
+STEP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(STEP_KINDS)},
+        "text": {"type": "string"},
+        "to": {"type": "string"},
+        "before_days": {"type": "integer"},
+        "on": {"type": "string"},
+        "queries": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["kind"],
+    "additionalProperties": False,
+}
+FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type": "string"}}
+
 TOOLS = (
     Tool(
         "search",
@@ -1613,7 +1688,7 @@ TOOLS = (
                 "call, a medicine); else part, or the date alone",
             },
             "part": {"type": "string", "enum": ["morning", "day", "evening"]},
-            "repeat": {"type": "object"},
+            "repeat": REPEAT_SCHEMA,
             "for": {"type": "string"},
             "private": {"type": "boolean"},
             "night": {"type": "boolean"},
@@ -1625,6 +1700,12 @@ TOOLS = (
             },
             "comes_again": {
                 "type": "object",
+                "properties": {
+                    "every": {"type": "string", "enum": list(EVERY)},
+                    "times": {"type": "integer"},
+                    "until_done": {"type": "boolean"},
+                },
+                "additionalProperties": False,
                 "description": "While nobody marked it done it comes again {every: hour|day (at its own time), "
                 "times: a number, 3 if left out, or until_done: true}; left out: hourly, 3 times. Choose "
                 "by the person's reminding habit and how urgent the thing is (the oven: hourly; a bill or a pill for "
@@ -1658,10 +1739,10 @@ TOOLS = (
             "name": {"type": "string", "description": "Their words"},
             "trigger": {"type": "string", "enum": ["document", "request"]},
             "describe": {"type": "string", "description": "When it applies, one line: 'a utility bill'"},
-            "steps": {"type": "array", "items": {"type": "object"}},
+            "steps": {"type": "array", "items": STEP_SCHEMA},
             "private": {"type": "boolean", "description": "Only for the person, approved by them"},
             "record": {"type": "string"},
-            "fills": {"type": "object"},
+            "fills": FILLS_SCHEMA,
         },
         ("action",),
         _workflows,
@@ -1669,7 +1750,7 @@ TOOLS = (
     Tool(
         "offer_workflow",
         "The record is one of the listed workflows: Core offers it to the person who sent it, with a button.",
-        {"workflow": {"type": "integer"}, "fills": {"type": "object", "description": "The fill-ins, from the record"}},
+        {"workflow": {"type": "integer"}, "fills": FILLS_SCHEMA | {"description": "The fill-ins, from the record"}},
         ("workflow",),
         _offer_workflow,
     ),
