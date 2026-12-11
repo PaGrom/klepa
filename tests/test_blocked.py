@@ -20,5 +20,5 @@ def test_marking_is_new_once_and_clearing_is_new_once(make_config):
 def test_schema_25_has_the_blocked_chats(make_config):
     cfg = make_config()
     conn = db.connect(cfg.core_db_path)
-    assert db.migrate(conn) == 28
+    assert db.migrate(conn) == 29
     assert conn.execute("SELECT COUNT(*) FROM blocked_chat").fetchone()[0] == 0
