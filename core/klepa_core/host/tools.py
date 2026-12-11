@@ -761,7 +761,7 @@ SAID_SET = (
 SAID_DONE = "Done. Say it in your own words; Core adds nothing"
 ASK_NIGHT = (
     "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
-    "all the same or at another time; if they say yes, call again with night: true"
+    "all the same or at another time; if they say yes, call again with the date and time from when, and night: true"
 )
 SAME_SET = (
     "Not set: the same is already set, at `when`. Asked again, it is most likely a change of time: ask whether to "
@@ -858,9 +858,6 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         slip = None if following is None else (following.date() - day).days
         soon, night = _soon(now, reminders.quiet, reminders.zone)
         if rule.kind == "once" and not exact:  # in the quiet hours, the night question as ever (the review's I2)
-            asked = reminders.night_asked(caller.person_id, caller.chat_id)
-            if night and params.get("night") and asked is not None and now < asked < soon + timedelta(hours=1):
-                soon = asked  # the person's yes is to the moment asked about (the review's C1)
             day, at, exact = soon.date(), soon.time(), night
         elif rule.kind != "once" and exact and slip is not None and slip > 7:
             raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")

@@ -598,15 +598,19 @@ def test_today_in_the_quiet_hours_asks_about_the_night_as_ever(box):
 
 
 def test_today_in_the_quiet_hours_is_set_on_the_persons_yes(box):
-    """The review's C1 (third round): the moment asked about stays the moment set, though the clock moved on."""
+    """The review's C1 (third round) and I1 (fourth): the yes sets the very moment asked about, by the date and time
+    the answer named, though the clock moved on, past midnight too."""
     turn(box, OWNER, "run-1", "remind me today", 10)
-    at_local(box, 23, 20)
-    asked = call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})["when"]
+    at_local(box, 23, 50)
+    answer = call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})
+    assert "date and time from when" in answer["say"]
+    asked = answer["when"]
+    assert (asked["date"], asked["time"]) == ("2027-01-16", "00:30")
     turn(box, OWNER, "run-2", "yes, at night", 11)
-    at_local(box, 23, 23)
-    answer = call(box, "remind", {"text": "lock the door", "date": "2027-01-15", "night": True}, run_id="run-2")
-    assert (answer["status"], answer["when"]) == ("set", asked)
-    assert [row[1:4] for row in rows(box)] == [(asked["time"], 1, 1)]
+    at_local(box, 24, 5)  # 00:05, the next day
+    again = {"text": "lock the door", "date": asked["date"], "time": asked["time"], "night": True}
+    assert call(box, "remind", again, run_id="run-2")["status"] == "set"
+    assert [row[1:4] for row in rows(box)] == [("00:30", 1, 1)]
 
 
 def test_a_monthly_thing_first_today_comes_today_and_then_monthly_at_its_time(box):

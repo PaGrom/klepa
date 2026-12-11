@@ -425,12 +425,6 @@ class Reminders:
         if message_id is not None:
             self._night_asked[(person, chat_id)] = (moment.isoformat(), message_id)
 
-    def night_asked(self, person: str, chat_id: int) -> datetime | None:
-        """The moment the person is being asked about at night, if any (the review's C1: "today" in the quiet hours
-        keeps the moment asked about, though the clock moved on)."""
-        asked = self._night_asked.get((person, chat_id))
-        return None if asked is None else datetime.fromisoformat(asked[0])
-
     def night_answered(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> bool:
         """The person's own later message answers the question about this very moment: only then is the night allowed,
         and once."""
