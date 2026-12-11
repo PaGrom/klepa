@@ -585,7 +585,7 @@ def test_today_late_in_the_evening_comes_before_the_quiet_hours(box):
     call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})
     at_local(box, 22, 50)
     call(box, "remind", {"text": "feed the fish", "date": "2027-01-15"})
-    assert rows(box) == [("once", "21:45", 0, 0, local(21, 45), None), ("once", "22:59", 0, 0, local(22, 59), None)]
+    assert rows(box) == [("once", "21:45", 0, 0, local(21, 45), None), ("once", "22:55", 0, 0, local(22, 55), None)]
 
 
 def test_today_in_the_quiet_hours_asks_about_the_night_as_ever(box):
@@ -595,6 +595,18 @@ def test_today_in_the_quiet_hours_asks_about_the_night_as_ever(box):
     answer = call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})
     assert (answer["status"], answer["reason"]) == ("not_set", "quiet hours")
     assert rows(box) == []
+
+
+def test_today_in_the_quiet_hours_is_set_on_the_persons_yes(box):
+    """The review's C1 (third round): the moment asked about stays the moment set, though the clock moved on."""
+    turn(box, OWNER, "run-1", "remind me today", 10)
+    at_local(box, 23, 20)
+    asked = call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})["when"]
+    turn(box, OWNER, "run-2", "yes, at night", 11)
+    at_local(box, 23, 23)
+    answer = call(box, "remind", {"text": "lock the door", "date": "2027-01-15", "night": True}, run_id="run-2")
+    assert (answer["status"], answer["when"]) == ("set", asked)
+    assert [row[1:4] for row in rows(box)] == [(asked["time"], 1, 1)]
 
 
 def test_a_monthly_thing_first_today_comes_today_and_then_monthly_at_its_time(box):

@@ -810,12 +810,10 @@ def _soon(now: datetime, quiet: tuple[time_of_day, time_of_day], zone: ZoneInfo)
         moment = place(now.date(), later[0], zone)
     else:
         moment = (now + timedelta(minutes=SOON_MINUTES)).replace(second=0, microsecond=0)
-        moment += timedelta(minutes=-moment.minute % 15)
-        if moment.date() != now.date():  # just before midnight: in a minute, still today where it can be
-            moment = (now + timedelta(minutes=1)).replace(second=0, microsecond=0)
+        moment += timedelta(minutes=-moment.minute % 15)  # past midnight late at night: still tonight
     if not in_quiet_hours(moment, quiet, zone):
         return moment, False
-    edge = place(now.date(), quiet[0], zone) - timedelta(minutes=1)
+    edge = place(now.date(), quiet[0], zone) - timedelta(minutes=QUIET_MARGIN_MINUTES)
     if now < edge and not in_quiet_hours(now, quiet, zone):
         return edge, False
     return moment, True
@@ -860,6 +858,9 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         slip = None if following is None else (following.date() - day).days
         soon, night = _soon(now, reminders.quiet, reminders.zone)
         if rule.kind == "once" and not exact:  # in the quiet hours, the night question as ever (the review's I2)
+            asked = reminders.night_asked(caller.person_id, caller.chat_id)
+            if night and params.get("night") and asked is not None and now < asked < soon + timedelta(hours=1):
+                soon = asked  # the person's yes is to the moment asked about (the review's C1)
             day, at, exact = soon.date(), soon.time(), night
         elif rule.kind != "once" and exact and slip is not None and slip > 7:
             raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
@@ -1485,6 +1486,7 @@ def _refresh_derived(conn: sqlite3.Connection, source: sqlite3.Row, text: str, m
             reindex_page(conn, pdf["id"], page, text)
 
 
+QUIET_MARGIN_MINUTES = 5  # before the quiet hours, so a late tick does not hold it until the morning (review's M4)
 SOON_MINUTES = 30  # "today" with every part of the day passed: within half an hour (the owner, 2026-12-11)
 
 # Every object a tool takes names its fields: on the ChatGPT route the gateway closes one that does not and refuses

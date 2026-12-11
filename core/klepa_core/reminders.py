@@ -145,7 +145,8 @@ class Reminders:
         now = self._now()
         if first_at is not None and now < first_at < first:
             first = first_at
-        else:
+        elif first_at is not None:  # a press after tonight's moment: the rule's own first (the review's M2)
+            self.events.log("reminder_first_today_passed", {"first": first.isoformat()})
             first_at = None
         space = "shared" if len(people) > 1 or not private else f"personal:{creator}"
         with transaction(self.conn):
@@ -423,6 +424,12 @@ class Reminders:
         """The model was told to ask the person about a time in their quiet hours, in the turn for this message."""
         if message_id is not None:
             self._night_asked[(person, chat_id)] = (moment.isoformat(), message_id)
+
+    def night_asked(self, person: str, chat_id: int) -> datetime | None:
+        """The moment the person is being asked about at night, if any (the review's C1: "today" in the quiet hours
+        keeps the moment asked about, though the clock moved on)."""
+        asked = self._night_asked.get((person, chat_id))
+        return None if asked is None else datetime.fromisoformat(asked[0])
 
     def night_answered(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> bool:
         """The person's own later message answers the question about this very moment: only then is the night allowed,

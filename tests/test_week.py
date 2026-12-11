@@ -625,3 +625,14 @@ def test_without_turns_a_running_summary_goes_as_the_template(wk):
     running(wk, summary)
     assert wk.send_pending() == 1
     assert summaries(wk.conn)[0][2] == "sent"
+
+
+def test_a_repeats_first_time_today_is_in_the_week(wk):
+    """The review's I1 (third round): the week shows a repeat's first-today moment (first_at), never the passed time
+    of its first day that will not come."""
+    monthly = reminder(wk.conn, "cat pill", rule={"kind": "monthly", "day": 13}, start="2027-01-13", at="09:00")
+    tonight = datetime(2027, 1, 13, 21, 45, tzinfo=ZONE)
+    wk.conn.execute("UPDATE reminder SET first_at = ?, created_at = ? WHERE id = ?",
+                    (tonight.timestamp(), tonight.timestamp() - 1800, monthly))  # fmt: skip
+    items = wk.items("owner", MONDAY, SUNDAY, left=False)
+    assert [(item.id, item.time) for item in items] == [(f"r{monthly}@2027-01-13", "21:45")]
