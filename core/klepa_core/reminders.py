@@ -136,17 +136,24 @@ class Reminders:
         fact: tuple[str, int] | None = None,
         again_every: str = "hour",
         again_times: int | None = MAX_REPEATS,
+        first_at: datetime | None = None,
     ) -> Created:
+        """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11)."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(creator, people, text, rule, start, at, exact, night_ok)
         now = self._now()
+        if first_at is not None and now < first_at < first:
+            first = first_at
+        else:
+            first_at = None
         space = "shared" if len(people) > 1 or not private else f"personal:{creator}"
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
                 "night_ok, state, created_at, fired_until, next_due, run_id, until_done, fact_key, fact_version, "
-                "again_every, again_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "again_every, again_times, first_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     space,
                     creator,
@@ -166,32 +173,13 @@ class Reminders:
                     None if fact is None else fact[1],
                     again_every,
                     again_times,
+                    None if first_at is None else first_at.timestamp(),
                 ),
             )
         reminder = int(cursor.lastrowid or 0)
         self.events.log("reminder_set", {"reminder": reminder, "recipients": len(people)})
         self.wake.set()
         return Created(reminder, first)
-
-    def today_too(
-        self,
-        creator: str,
-        recipients: Sequence[str],
-        text: str,
-        today: tuple[date, time_of_day],
-        private: bool,
-        run_id: str | None,
-        until_done: bool,
-        again_every: str,
-        again_times: int | None,
-    ) -> Created:
-        """A repeat whose first day is today and whose time today has passed comes today as well, as a one-off of its
-        own (the owner, 2026-12-11: "today" means today), quiet hours or not: asked today, it comes today."""
-        return self.create(
-            creator=creator, recipients=recipients, text=text, rule=Rule("once"), start=today[0], at=today[1],
-            exact=True, night_ok=True, private=private, run_id=run_id, until_done=until_done,
-            again_every=again_every, again_times=again_times,
-        )  # fmt: skip
 
     def prepare(
         self,
@@ -331,6 +319,8 @@ class Reminders:
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
         first = next_occurrence(rule, start, at, self.zone, now)
+        if row["first_at"] is not None and now.timestamp() < float(row["first_at"]):  # its first today, to come
+            first = self._local(float(row["first_at"]))
         if first is None:
             raise ReminderRefused("its time has passed: set it anew")
         with transaction(self.conn):
@@ -385,7 +375,8 @@ class Reminders:
         with transaction(self.conn):
             self.conn.execute(
                 "UPDATE reminder SET start_date = ?, at_time = ?, rule = ?, exact = ?, version = version + 1, "
-                "fired_until = ?, next_due = ?, state = 'active', night_ok = MAX(night_ok, ?) WHERE id = ?",
+                "fired_until = ?, next_due = ?, state = 'active', night_ok = MAX(night_ok, ?), first_at = NULL "
+                "WHERE id = ?",
                 (
                     start.isoformat(),
                     when.strftime("%H:%M"),
@@ -556,6 +547,7 @@ class Reminders:
                 fact=None if payload.get("fact") is None else (str(payload["fact"][0]), int(payload["fact"][1])),
                 again_every=str(payload.get("again_every", "hour")),
                 again_times=payload.get("again_times", MAX_REPEATS),
+                first_at=None if not payload.get("first_at") else datetime.fromisoformat(payload["first_at"]),
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
@@ -563,18 +555,6 @@ class Reminders:
                 f"reminder_not_set:{action_id}", int(pending["chat_id"]), self.locale.text("reminder_not_set")
             )
             return True
-        if payload.get("today"):
-            day, at = payload["today"]
-            try:
-                once = self.today_too(
-                    person, payload["recipients"], payload["text"],
-                    (date.fromisoformat(day), time_of_day.fromisoformat(at)), payload["private"],
-                    payload.get("run_id"), bool(payload.get("until_done", True)),
-                    str(payload.get("again_every", "hour")), payload.get("again_times", MAX_REPEATS),
-                )  # fmt: skip
-                created = Created(created.id, min(created.first, once.first))
-            except ReminderRefused:  # pressed after today's time: the repeat stands
-                self.events.log("reminder_today_passed_at_press", {"reminder": created.id})
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(
             when=self.when(created.first), who=self.who(person, payload["recipients"])
@@ -614,6 +594,12 @@ class Reminders:
         after = self._local(float(row["fired_until"]))  # what fired at that moment is not due again (the review's M1)
         due = [moment for moment in occurrences(rule, start, at, self.zone, after, now) if moment <= now]
         following = next_occurrence(rule, start, at, self.zone, now)
+        if row["first_at"] is not None:  # a repeat's first moment today, before its rule's own (2026-12-11)
+            first_at = self._local(float(row["first_at"]))
+            if after < first_at <= now:
+                due = sorted([*due, first_at])
+            elif first_at > now and (following is None or first_at < following):
+                following = first_at
         if not due:
             self._advance(int(row["id"]), now, following)
             return 0
