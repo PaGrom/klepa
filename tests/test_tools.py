@@ -726,3 +726,31 @@ def test_a_file_too_large_without_an_id_has_nothing_to_send(box):
     box.conn.execute("UPDATE evidence SET file_id = NULL WHERE id = 'ev-1'")
     with pytest.raises(ToolRefused, match="no file to send"):
         box.call("send_original", signed("send_original", {"id": "ev-1"}, call_id="c1"))
+
+
+# ---- what the gateway lets through (seen live, 2026-12-11) ----------------------------------------------------------
+def test_every_nested_object_names_its_fields():
+    """On the ChatGPT route the gateway closes an object whose fields are not named (normalizeOpenAIStrictCompatSchema
+    makes it {properties: {}, additionalProperties: false}) and refuses every field in it: no repeating reminder could
+    be set. Each object a tool takes names its fields, or says what any key maps to."""
+    from klepa_core.host.tools import TOOLS
+
+    def objects(schema, path):
+        if not isinstance(schema, dict):
+            return
+        if schema.get("type") == "object":
+            yield path, schema
+        for key, value in schema.get("properties", {}).items():
+            yield from objects(value, f"{path}.{key}")
+        if isinstance(schema.get("items"), dict):
+            yield from objects(schema["items"], f"{path}[]")
+
+    loose = [
+        path
+        for tool in TOOLS
+        for path, schema in objects(tool.spec()["inputSchema"], tool.name)
+        if path != tool.name  # a tool that takes nothing is an empty object, rightly closed
+        and not schema.get("properties")
+        and not isinstance(schema.get("additionalProperties"), dict)
+    ]
+    assert loose == []

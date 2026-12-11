@@ -173,6 +173,26 @@ class Reminders:
         self.wake.set()
         return Created(reminder, first)
 
+    def today_too(
+        self,
+        creator: str,
+        recipients: Sequence[str],
+        text: str,
+        today: tuple[date, time_of_day],
+        private: bool,
+        run_id: str | None,
+        until_done: bool,
+        again_every: str,
+        again_times: int | None,
+    ) -> Created:
+        """A repeat whose first day is today and whose time today has passed comes today as well, as a one-off of its
+        own (the owner, 2026-12-11: "today" means today), quiet hours or not: asked today, it comes today."""
+        return self.create(
+            creator=creator, recipients=recipients, text=text, rule=Rule("once"), start=today[0], at=today[1],
+            exact=True, night_ok=True, private=private, run_id=run_id, until_done=until_done,
+            again_every=again_every, again_times=again_times,
+        )  # fmt: skip
+
     def prepare(
         self,
         creator: str,
@@ -543,6 +563,18 @@ class Reminders:
                 f"reminder_not_set:{action_id}", int(pending["chat_id"]), self.locale.text("reminder_not_set")
             )
             return True
+        if payload.get("today"):
+            day, at = payload["today"]
+            try:
+                once = self.today_too(
+                    person, payload["recipients"], payload["text"],
+                    (date.fromisoformat(day), time_of_day.fromisoformat(at)), payload["private"],
+                    payload.get("run_id"), bool(payload.get("until_done", True)),
+                    str(payload.get("again_every", "hour")), payload.get("again_times", MAX_REPEATS),
+                )  # fmt: skip
+                created = Created(created.id, min(created.first, once.first))
+            except ReminderRefused:  # pressed after today's time: the repeat stands
+                self.events.log("reminder_today_passed_at_press", {"reminder": created.id})
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(
             when=self.when(created.first), who=self.who(person, payload["recipients"])

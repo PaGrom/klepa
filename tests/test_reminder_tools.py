@@ -555,52 +555,91 @@ def test_never_on_a_repeating_occurrence_answers_that_it_stopped(box):
     assert call(box, "comes_again", {"id": 1, "every": "never"})["applies"] == "now: it comes no more"
 
 
-# ---- what the gateway lets through (seen live, 2026-12-11) ----------------------------------------------------------
-def test_every_nested_object_names_its_fields():
-    """On the ChatGPT route the gateway closes an object whose fields are not named (normalizeOpenAIStrictCompatSchema
-    makes it {properties: {}, additionalProperties: false}) and refuses every field in it: no repeating reminder could
-    be set. Each object a tool takes names its fields, or says what any key maps to."""
-    from klepa_core.host.tools import TOOLS
+def at_local(box, hour, minute=0):
+    box[0].reminders.clock = lambda: NOW + (hour - 9) * 3600 + minute * 60  # NOW is 09:00 local, a Friday
 
-    def objects(schema, path):
-        if not isinstance(schema, dict):
-            return
-        if schema.get("type") == "object":
-            yield path, schema
-        for key, value in schema.get("properties", {}).items():
-            yield from objects(value, f"{path}.{key}")
-        if isinstance(schema.get("items"), dict):
-            yield from objects(schema["items"], f"{path}[]")
 
-    loose = [
-        path
-        for tool in TOOLS
-        for path, schema in objects(tool.spec()["inputSchema"], tool.name)
-        if path != tool.name  # a tool that takes nothing is an empty object, rightly closed
-        and not schema.get("properties")
-        and not isinstance(schema.get("additionalProperties"), dict)
-    ]
-    assert loose == []
+def rows(box):
+    return [tuple(row) for row in box[0].conn.execute(
+        "SELECT json_extract(rule, '$.kind'), start_date, at_time, exact, night_ok, next_due FROM reminder ORDER BY id"
+    )]  # fmt: skip
 
 
 def test_today_whose_time_passed_comes_at_the_next_part_of_the_day(box):
     """The owner, 2026-12-11: "today" means today. The day's 09:00 passed at 10:00: it comes at 13:00, never refused."""
     turn(box, OWNER, "run-1", "remind me today", 10)
-    box[0].reminders.clock = lambda: NOW + 3600  # 10:00 local
-    answer = call(box, "remind", {"text": "call the vet", "date": "2027-01-15"})
-    assert answer["status"] == "set"
-    row = box[0].conn.execute("SELECT start_date, at_time, exact FROM reminder").fetchone()
-    assert tuple(row) == ("2027-01-15", "13:00", 0)
+    at_local(box, 10)
+    assert call(box, "remind", {"text": "call the vet", "date": "2027-01-15"})["status"] == "set"
+    assert rows(box) == [("once", "2027-01-15", "13:00", 1, 1, NOW + 4 * 3600)]
 
 
-def test_today_late_in_the_evening_comes_within_half_an_hour_and_repeats_then(box):
-    """Seen live, 2026-12-11: "today" at 21:13 for a monthly pill was refused, since 09:00 had passed. Every part of
-    the day has passed: it comes within half an hour, on the quarter, and the month's repeats keep that time."""
+def test_today_late_at_night_comes_within_half_an_hour_quiet_hours_or_not(box):
+    """Every part of the day passed: within half an hour, on the quarter; asked today, it comes today, even in the
+    quiet hours (the review's M4: a flexible one there would wait for the morning)."""
+    turn(box, OWNER, "run-1", "remind me today", 10)
+    at_local(box, 22, 50)
+    call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})
+    assert rows(box) == [("once", "2027-01-15", "23:30", 1, 1, NOW + 14 * 3600 + 30 * 60)]
+
+
+def test_a_monthly_thing_first_today_comes_today_and_then_monthly_at_its_time(box):
+    """Seen live, 2026-12-11: "today" at 21:13 for a monthly pill was refused, since 09:00 had passed. It comes
+    today within half an hour, and the month's repeats keep their own time (the review's I1)."""
     turn(box, OWNER, "run-1", "remind me to give the cat its pill, today, every month", 10)
-    box[0].reminders.clock = lambda: NOW + 12 * 3600 + 13 * 60  # 21:13 local
+    at_local(box, 21, 13)
     answer = call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15},
                                   "comes_again": {"every": "day", "until_done": True}})  # fmt: skip
     assert answer["status"] == "set"
-    row = box[0].conn.execute("SELECT start_date, at_time, next_due FROM reminder").fetchone()
-    assert (row["start_date"], row["at_time"]) == ("2027-01-15", "21:45")
-    assert row["next_due"] == NOW + 12 * 3600 + 45 * 60  # today, not next month
+    assert (answer["today"]["date"], answer["today"]["time"]) == ("2027-01-15", "21:45")
+    assert answer["when"]["date"] == "2027-02-15"
+    february = box[0].conn.execute("SELECT next_due FROM reminder WHERE id = ?", (answer["id"],)).fetchone()[0]
+    assert rows(box) == [
+        ("monthly", "2027-01-15", "09:00", 0, 0, february),
+        ("once", "2027-01-15", "21:45", 1, 1, NOW + 12 * 3600 + 45 * 60),
+    ]
+    assert february == NOW + 31 * 86400
+    again = box[0].conn.execute("SELECT again_every, again_times FROM reminder").fetchall()
+    assert [tuple(row) for row in again] == [("day", None), ("day", None)]
+
+
+def test_a_repeat_whose_first_day_is_not_today_starts_as_before(box):
+    """The review's I1: "every Monday morning" or "on the 1st" said on Friday evening start on their own day."""
+    turn(box, OWNER, "run-1", "remind me every monday morning and on the first", 10)
+    at_local(box, 21)
+    call(box, "remind", {"text": "trash", "date": "2027-01-15", "part": "morning",
+                         "repeat": {"kind": "weekly", "weekdays": [0]}})  # fmt: skip
+    call(box, "remind", {"text": "rent", "date": "2027-01-15", "repeat": {"kind": "monthly", "day": 1}})
+    assert [(kind, at) for kind, _, at, *_ in rows(box)] == [("weekly", "09:00"), ("monthly", "09:00")]
+
+
+def test_every_morning_said_in_the_evening_starts_tomorrow_morning(box):
+    """The review's I1: a daily thing slips a day, as it always did; its time never becomes the evening's."""
+    turn(box, OWNER, "run-1", "remind me every morning", 10)
+    at_local(box, 21)
+    call(box, "remind", {"text": "pill", "date": "2027-01-15", "part": "morning", "repeat": {"kind": "daily"}})
+    assert rows(box) == [("daily", "2027-01-15", "09:00", 0, 0, NOW + 86400)]
+
+
+def test_a_repeat_at_an_exact_time_today_that_passed_is_asked_about(box):
+    """The review's I2: "monthly, today at 08:00" at 10:00 slipped to the next month unasked."""
+    turn(box, OWNER, "run-1", "remind me monthly from today at 8", 10)
+    at_local(box, 10)
+    with pytest.raises(ToolRefused, match="today's 08:00 has passed"):
+        call(box, "remind", {"text": "x", "date": "2027-01-15", "time": "08:00",
+                             "repeat": {"kind": "monthly", "day": 15}})  # fmt: skip
+    assert rows(box) == []
+
+
+def test_today_too_is_set_at_the_persons_press(box):
+    """The repeat that waits for the person's button brings its today with it."""
+    turn(box, OWNER, "run-1", "remind Member monthly from today", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay monthly.")
+    call(box, "get", {"id": "ev-letter"})
+    at_local(box, 21, 13)
+    answer = call(box, "remind", {"text": "pay", "date": "2027-01-15", "for": "member",
+                                  "repeat": {"kind": "monthly", "day": 15}})  # fmt: skip
+    assert answer["status"] == "waits_for_the_persons_button"
+    box[0].reminders.say_unsaid(older_than=0)
+    assert box[0].reminders.pressed(box[0].conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+    assert [(kind, at) for kind, _, at, *_ in rows(box)] == [("monthly", "09:00"), ("once", "21:45")]

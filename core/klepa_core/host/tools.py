@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from ..db import transaction
 from ..deadlines import Deadlines, OfferRefused
@@ -30,7 +31,7 @@ from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, 
 from ..merge import reindex, resolve
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
-from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule
+from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule, next_occurrence, place
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders
 from ..search import find, reindex_page
@@ -795,6 +796,12 @@ def _when(params: dict[str, Any]) -> tuple[date, time_of_day, bool]:
     return day, DEFAULT_TIME, False
 
 
+def _first_day(rule: Rule, day: date, at: time_of_day, zone: ZoneInfo) -> date | None:
+    """The rule's first day from `day` on, whatever the time: today only when today is one of its days."""
+    first = next_occurrence(rule, day, at, zone, place(day, time_of_day(0), zone) - timedelta(microseconds=1))
+    return None if first is None else first.date()
+
+
 def _soon(now: datetime) -> tuple[date, time_of_day]:
     """A flexible time today that has passed: the next part of the day, or, all of them passed, within half an hour,
     on the quarter. A repeat keeps that time."""
@@ -836,21 +843,27 @@ def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
 def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders_of(box)
     day, at, exact = _when(params)
-    now = reminders.zone_now()
-    if not exact and day == now.date() and at <= now.time():
-        # "today" means today (the owner, 2026-12-11: said at 21:13, it fell on the passed 09:00 and was refused)
-        day, at = _soon(now)
     try:
         rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
+    now, today, night_ok = reminders.zone_now(), None, False
+    if day == now.date() and at <= now.time() and _first_day(rule, day, at, reminders.zone) == day:
+        # "today" means today (the owner, 2026-12-11: said at 21:13, it fell on the passed 09:00 and was refused)
+        if exact and rule.kind != "once":
+            raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
+        if not exact and rule.kind == "once":  # asked today, it comes today, quiet hours or not
+            day, at = _soon(now)
+            exact = night_ok = True
+        elif not exact and "part" not in params and rule.kind not in ("daily", "days"):
+            today = _soon(now)  # a one-off today; the repeat keeps its own time (the review's I1)
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
     fact = _deadline_fact(box, caller, params.get("fact"))
     every, times = _comes_again(params.get("comes_again"))
-    night_ok, quiet = False, False
+    quiet = False
     try:  # every check the press would make, made now (the final review's I5)
-        first = reminders.prepare(caller.person_id, recipients, text, rule, day, at, exact, False)
+        first = reminders.prepare(caller.person_id, recipients, text, rule, day, at, exact, night_ok)
     except QuietHours as exc:
         first, quiet = exc.moment, True
     except ReminderRefused as exc:
@@ -872,7 +885,8 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                    "at": at.strftime("%H:%M"), "exact": exact, "night_ok": night_ok, "private": private,
                    "run_id": caller.run_id, "first": first.isoformat(),
                    "until_done": bool(params.get("until_done", True)), "fact": fact,
-                   "again_every": every, "again_times": times}  # fmt: skip
+                   "again_every": every, "again_times": times,
+                   "today": None if today is None else [today[0].isoformat(), today[1].strftime("%H:%M")]}  # fmt: skip
         reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload)
         say = "Not set: Core adds its button under your answer for the person to press; never say it is set"
         return {"status": "waits_for_the_persons_button", "say": say}
@@ -899,8 +913,13 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         box.deadlines.bind_new(created.id)
     when = reminders.moment(created.first)
     again = {"every": every, "times": times} if params.get("until_done", True) else None
-    return {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients),
-            "comes_again": again, "say": SAID_SET}  # fmt: skip
+    answer = {"status": "set", "id": created.id, "when": when, "for": reminders.names(recipients),
+              "comes_again": again, "say": SAID_SET}  # fmt: skip
+    if today is not None:
+        once = reminders.today_too(caller.person_id, recipients, text, today, private, caller.run_id,
+                                   bool(params.get("until_done", True)), every, times)  # fmt: skip
+        answer |= {"today": reminders.moment(once.first), "today_id": once.id}
+    return answer
 
 
 def _comes_again(value: object) -> tuple[str, int | None]:
