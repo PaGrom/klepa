@@ -175,7 +175,7 @@ def test_a_new_occurrence_ends_the_repeats_of_the_one_before(setup):  # noqa: F8
     assert rows[1]["next_repeat_at"] is not None
 
 
-# ---- the cadence the person chose (#200) ------------------------------------------------------------------------------
+# ---- the cadence the person chose (#200) ----------------------------------------------------------------------------
 def cadenced(reminders, *, every, times, when=time(10), rule=None):
     return reminders.create(
         creator="owner",
