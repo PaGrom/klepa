@@ -442,3 +442,114 @@ def test_a_thing_without_a_time_of_its_own_is_asked_by_day():
     assert "has a time of its own" in fields["time"]["description"]
     assert "never ask for an hour" in fields["date"]["description"]
     assert "Tonight / Tomorrow / At the weekend" in fields["date"]["description"]
+
+
+# ---- how a reminder comes again (#200) ------------------------------------------------------------------------------
+def again_of(conn):
+    return [tuple(row) for row in conn.execute("SELECT until_done, again_every, again_times FROM reminder ORDER BY id")]
+
+
+def test_remind_takes_how_it_comes_again(box):
+    """The owner, 2026-12-11: a thing that is not urgent comes once a day until one of us answers."""
+    turn(box, OWNER, "run-1", "remind me to give the dog its pill", 10)
+    answer = call(box, "remind", {"text": "dog pill", "date": "2027-01-16",
+                                  "comes_again": {"every": "day", "until_done": True}})  # fmt: skip
+    assert answer["comes_again"] == {"every": "day", "times": None}
+    call(box, "remind", {"text": "oven", "date": "2027-01-15", "time": "18:00",
+                         "comes_again": {"every": "hour", "times": 2}})  # fmt: skip
+    call(box, "remind", {"text": "bins", "date": "2027-01-15", "time": "19:00"})
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "20:00", "comes_again": {"every": "day"}})
+    # no times: three, as without comes_again; until done only when said (the review of #200)
+    assert again_of(box[0].conn) == [(1, "day", None), (1, "hour", 2), (1, "hour", 3), (1, "day", 3)]
+
+
+def test_a_way_of_coming_again_that_makes_no_sense_is_refused(box):
+    turn(box, OWNER, "run-1", "remind me", 10)
+    with pytest.raises(ToolRefused, match="every"):
+        call(box, "remind", {"text": "x", "date": "2027-01-16", "comes_again": {"every": "weekly"}})
+    with pytest.raises(ToolRefused, match="times"):
+        call(box, "remind", {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": 0}})
+    with pytest.raises(ToolRefused, match="times"):
+        call(box, "remind", {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": True}})
+
+
+def test_how_a_set_reminder_comes_again_changes_and_the_answer_says_so(box):
+    """'The same for the bank ones': Klepa changes reminders already set, and says only what Core changed."""
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "bank", "date": "2027-01-20", "time": "10:00"})
+    reminder = call(box, "reminders", {})["reminders"][0]
+    assert reminder["again"] == {"every": "hour", "times": 3}
+    answer = call(box, "comes_again", {"id": reminder["id"], "every": "day", "until_done": True})
+    assert answer["status"] == "changed"
+    assert answer["comes_again"] == {"every": "day", "times": None}
+    assert answer["applies"] == "from its next time"  # nothing of it came yet: no promise of a repeat now
+    assert call(box, "reminders", {})["reminders"][0]["again"] == {"every": "day", "times": None}
+    assert call(box, "comes_again", {"id": reminder["id"], "every": "never"})["comes_again"] is None
+    assert again_of(box[0].conn)[0][0] == 0
+
+
+def test_another_persons_reminder_is_not_theirs_to_change(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "mine", "date": "2027-01-20", "time": "10:00"})
+    reminder = call(box, "reminders", {})["reminders"][0]["id"]
+    turn(box, MEMBER, "run-2", "make it daily", 20)
+    with pytest.raises(ToolRefused):
+        call(box, "comes_again", {"id": reminder, "every": "day"}, run_id="run-2")
+
+
+def test_the_button_for_another_keeps_how_it_comes_again(box):
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member",
+                         "comes_again": {"every": "day", "times": "until_done"}})  # fmt: skip
+    box[0].reminders.say_unsaid(older_than=0)
+    conn = box[0].conn
+    assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+    assert again_of(conn) == [(1, "day", None)]
+
+
+def test_the_model_is_told_to_follow_the_habit_and_ask_when_unclear():
+    """The owner, 2026-12-11: Klepa must ask when it is unclear; that is what learning is for."""
+    from klepa_core.host.tools import TOOLS
+
+    tools = {tool.name: tool for tool in TOOLS}
+    remind = json.dumps(tools["remind"].properties)
+    assert "reminding habit" in remind
+    assert "ask once" in remind
+    assert "learn_habit" in remind
+    assert "comes_again" in tools
+    assert "how often and how long" in tools["learn_habit"].description
+
+
+def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "bank", "date": "2027-01-15", "time": "09:30"})
+    reminders = box[0].reminders
+    reminders.clock = lambda: NOW + 3600  # 10:00: it came at 09:30
+    reminders.fire_due()
+    reminder = call(box, "reminders", {})["reminders"]
+    assert reminder == []  # a one-off that came is no longer listed as to come
+    answer = call(box, "comes_again", {"id": 1, "every": "day", "until_done": True})
+    assert answer["applies"] == "now: the last one comes again"
+
+
+def test_times_left_empty_is_three_and_both_at_once_is_refused(box):
+    """Re-review of #200: until done only when said; times and until_done together are a contradiction."""
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "a", "date": "2027-01-16", "comes_again": {"every": "day", "times": None}})
+    assert again_of(box[0].conn) == [(1, "day", 3)]
+    with pytest.raises(ToolRefused, match="not both"):
+        call(box, "remind", {"text": "b", "date": "2027-01-16",
+                             "comes_again": {"every": "day", "times": 5, "until_done": True}})  # fmt: skip
+    with pytest.raises(ToolRefused, match="not both"):
+        call(box, "comes_again", {"id": 1, "every": "day", "times": 5, "until_done": True})
+
+
+def test_never_on_a_repeating_occurrence_answers_that_it_stopped(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "bank", "date": "2027-01-15", "time": "09:30"})
+    box[0].reminders.clock = lambda: NOW + 3600
+    box[0].reminders.fire_due()
+    assert call(box, "comes_again", {"id": 1, "every": "never"})["applies"] == "now: it comes no more"

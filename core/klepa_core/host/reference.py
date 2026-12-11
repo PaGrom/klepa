@@ -61,6 +61,7 @@ FIXED: dict[str, Any] = {
     "tools.codeMode": False,
     "tools.alsoAllow": [
         "klepa__cancel_reminder",
+        "klepa__comes_again",
         "klepa__forget",
         "klepa__get",
         "klepa__label_record",
@@ -87,6 +88,7 @@ FIXED: dict[str, Any] = {
     # never through /tools/invoke
     "gateway.tools.deny": [
         "klepa__cancel_reminder",
+        "klepa__comes_again",
         "klepa__forget",
         "klepa__get",
         "klepa__label_record",

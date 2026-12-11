@@ -68,6 +68,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
             "tools.alsoAllow",
             [
                 "klepa__cancel_reminder",
+                "klepa__comes_again",
                 "klepa__forget",
                 "klepa__get",
                 "klepa__label_record",
@@ -96,6 +97,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
             "gateway.tools.deny",
             [
                 "klepa__cancel_reminder",
+                "klepa__comes_again",
                 "klepa__forget",
                 "klepa__get",
                 "klepa__label_record",

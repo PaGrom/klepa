@@ -24,7 +24,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -47,13 +47,21 @@ LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it i
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
 REPEAT_SECONDS = 3600.0
-MAX_REPEATS = 3
+MAX_REPEATS = 3  # the default; the person may choose another number, or none: until done (#200)
+EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for what is not urgent)
 DONE = "reminder_done:"
 LATER = "reminder_later:"
 
 
 class ReminderRefused(Exception):
     """A reminder Core cannot keep, and why, for the model to tell the person."""
+
+
+def _check_again(every: str, times: int | None) -> None:
+    if every not in EVERY:
+        raise ReminderRefused("again: every is hour or day")
+    if times is not None and (not isinstance(times, int) or isinstance(times, bool) or times < 1):
+        raise ReminderRefused("again: times is a number from 1, or none for until done")
 
 
 class QuietHours(ReminderRefused):
@@ -126,7 +134,10 @@ class Reminders:
         run_id: str | None,
         until_done: bool = True,
         fact: tuple[str, int] | None = None,
+        again_every: str = "hour",
+        again_times: int | None = MAX_REPEATS,
     ) -> Created:
+        _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(creator, people, text, rule, start, at, exact, night_ok)
         now = self._now()
@@ -134,8 +145,8 @@ class Reminders:
         with transaction(self.conn):
             cursor = self.conn.execute(
                 "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
-                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, fact_key, fact_version) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)",
+                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, fact_key, fact_version, "
+                "again_every, again_times) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     space,
                     creator,
@@ -153,6 +164,8 @@ class Reminders:
                     int(until_done),
                     None if fact is None else fact[0],
                     None if fact is None else fact[1],
+                    again_every,
+                    again_times,
                 ),
             )
         reminder = int(cursor.lastrowid or 0)
@@ -210,9 +223,70 @@ class Reminders:
                     "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
                     "for": [self.members[p].name for p in json.loads(row["recipients"]) if p in self.members],
                     "from": self._name(str(row["created_by"])),
+                    "again": {"every": row["again_every"], "times": row["again_times"]} if row["until_done"] else None,
                 }
             )
         return items
+
+    def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
+        """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
+        times or until done, or never. Its latest occurrence nobody marked done takes the new way at once, even one
+        whose repeats had run out. What it means now: "now" (that occurrence comes again), "stopped" (it comes no
+        more), "next time" (nothing of it is open: the reminder's next time takes it). A one-off with nothing open,
+        marked done or missed, is refused with why: nothing would change."""
+        if every != "never":
+            _check_again(every, times)
+        row = self._own(person, reminder)
+        now = self._now()
+        with transaction(self.conn):
+            if every == "never":
+                self.conn.execute("UPDATE reminder SET until_done = 0 WHERE id = ?", (row["id"],))
+            else:
+                self.conn.execute(
+                    "UPDATE reminder SET until_done = 1, again_every = ?, again_times = ? WHERE id = ?",
+                    (every, times, row["id"]),
+                )
+            latest = self.conn.execute(
+                "SELECT id, repeats, due_at, done_at, state, version FROM reminder_firing WHERE reminder_id = ? "
+                "ORDER BY due_at DESC, id DESC LIMIT 1",
+                (row["id"],),
+            ).fetchone()
+            open_ = (
+                latest is not None
+                and latest["done_at"] is None
+                and latest["state"] == "sent"
+                and latest["version"] == row["version"]
+            )
+            if open_:
+                sent = int(latest["repeats"])
+                over = every == "never" or (times is not None and sent >= times)
+                after = None if over else self._again_at(every, float(latest["due_at"]), now)
+                if after is not None and row["next_due"] is not None and after >= float(row["next_due"]):
+                    after = None  # its next occurrence comes first and ends it
+                self.conn.execute("UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (after, latest["id"]))
+                meaning = "now" if after is not None else "stopped" if over else "next time"
+            elif row["next_due"] is not None:
+                meaning = "next time"
+            elif latest is not None and latest["done_at"] is not None:
+                raise ReminderRefused("it came and was marked done: nothing comes again, set it anew")
+            elif latest is not None and latest["state"] == "missed":
+                raise ReminderRefused("it was missed while the Mac slept: set it anew")
+            else:
+                raise ReminderRefused("nothing of it comes again: set it anew")
+        self.events.log("reminder_again_set", {"reminder": int(row["id"]), "every": every})
+        self.wake.set()
+        return meaning
+
+    def _again_at(self, every: str, due_at: float, now: datetime) -> float:
+        """When an occurrence due at due_at comes again: an hour from now, or at the occurrence's own local time on a
+        later day (never later each day, and across a clock change) at least half a day ahead, so a late first send is
+        not followed by a repeat minutes later and a repeat put off by an hour does not skip a day."""
+        if every == "hour":
+            return now.timestamp() + REPEAT_SECONDS
+        moment = self._local(due_at) + timedelta(days=1)
+        while moment - now < timedelta(hours=12):
+            moment += timedelta(days=1)
+        return moment.astimezone(UTC).timestamp()
 
     def cancel(self, person: str, reminder: int) -> None:
         row = self._own(person, reminder)
@@ -460,6 +534,8 @@ class Reminders:
                 run_id=payload.get("run_id"),
                 until_done=bool(payload.get("until_done", True)),
                 fact=None if payload.get("fact") is None else (str(payload["fact"][0]), int(payload["fact"][1])),
+                again_every=str(payload.get("again_every", "hour")),
+                again_times=payload.get("again_times", MAX_REPEATS),
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
@@ -543,7 +619,7 @@ class Reminders:
                 if row["until_done"]:
                     self.conn.execute(
                         "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",
-                        (now.timestamp() + REPEAT_SECONDS, fired_id),
+                        (self._again_at(row["again_every"], latest.timestamp(), now), fired_id),
                     )
             self._advance(int(row["id"]), now, following)
         if fired and state == "missed":
@@ -552,11 +628,11 @@ class Reminders:
 
     # ---- until done (stage 4b, part 1) ------------------------------------------------------------------------------
     def repeat_due(self) -> int:
-        """Occurrences nobody marked done come again, an hour on, at most three times, never in quiet hours; how many
-        came again."""
+        """Occurrences nobody marked done come again, hourly or daily at their own time, as many times as the reminder
+        says or until done (#200), never in quiet hours; how many came again."""
         now = self._now()
         rows = self.conn.execute(
-            "SELECT f.id AS firing, f.repeats, f.version AS fired, r.* FROM reminder_firing f "
+            "SELECT f.id AS firing, f.repeats, f.version AS fired, f.due_at AS fired_due, r.* FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
             "WHERE f.next_repeat_at IS NOT NULL AND f.next_repeat_at <= ? AND f.done_at IS NULL",
             (now.timestamp(),),
@@ -576,14 +652,17 @@ class Reminders:
                 )
                 continue
             n = int(row["repeats"]) + 1
+            times = row["again_times"]
+            # never again (until_done 0): a repeat the person put off with ⏰ comes once, and that is all
+            more = bool(row["until_done"]) and (times is None or n < int(times))
             with transaction(self.conn):
                 for person in json.loads(row["recipients"]):
                     if person in self.members:
                         self._mark_message(firing, n - 1, person, None)
-                        self._send(firing, n, person, self._text(row, person, 0, 0), True, later=n < MAX_REPEATS)
+                        self._send(firing, n, person, self._text(row, person, 0, 0), True, later=more)
+                after = self._again_at(row["again_every"], float(row["fired_due"]), now) if more else None
                 self.conn.execute(
-                    "UPDATE reminder_firing SET repeats = ?, next_repeat_at = ? WHERE id = ?",
-                    (n, now.timestamp() + REPEAT_SECONDS if n < MAX_REPEATS else None, firing),
+                    "UPDATE reminder_firing SET repeats = ?, next_repeat_at = ? WHERE id = ?", (n, after, firing)
                 )
             repeated += 1
         return repeated

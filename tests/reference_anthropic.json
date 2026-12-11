@@ -135,6 +135,7 @@
   "tools": {
    "deny": [
     "klepa__cancel_reminder",
+    "klepa__comes_again",
     "klepa__forget",
     "klepa__get",
     "klepa__label_record",
@@ -365,6 +366,7 @@
  "tools": {
   "alsoAllow": [
    "klepa__cancel_reminder",
+   "klepa__comes_again",
    "klepa__forget",
    "klepa__get",
    "klepa__label_record",

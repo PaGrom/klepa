@@ -378,6 +378,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
             refused = await response.json()
     assert sorted(tool["name"] for tool in listed["tools"]) == [
         "cancel_reminder",
+        "comes_again",
         "forget",
         "get",
         "label_record",
