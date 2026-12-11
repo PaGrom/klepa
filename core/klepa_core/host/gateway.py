@@ -229,6 +229,13 @@ def _message(line: str) -> str:
     return " ".join(value for key, value in sorted(record.items()) if key.isdigit() and isinstance(value, str))
 
 
+def _core_tools() -> bytes:
+    """Core's tools as the gateway lists them."""
+    from .tools import TOOLS
+
+    return json.dumps([tool.spec() for tool in TOOLS], sort_keys=True).encode()
+
+
 class LaunchdGateway:
     """Core's GatewayControl for its own gateway."""
 
@@ -257,6 +264,9 @@ class LaunchdGateway:
         self.retry_seconds = 1.0  # right after a bootout launchd may still be tearing the old agent down
         self.validate = validate or (lambda: rt.validate_config(runtime, layout))
         self.model_access = model_access or (lambda: rt.model_token_stored(runtime, layout, provider_of(reference)))
+        # the gateway reads Core's tools once, at its own start: a Core whose tools changed needs a new gateway (seen
+        # live, 2026-12-11: after an upgrade it refused every call by a tool's old fields)
+        self.tools: Callable[[], bytes] = _core_tools
 
     @property
     def plist_path(self) -> Path:
@@ -270,6 +280,7 @@ class LaunchdGateway:
     def _digest(self, plist: bytes) -> str:
         parts = [self.layout.config_path.read_bytes(), plist]
         parts += [(self.runtime.adapter_dir / name).read_bytes() for name in rt.ADAPTER_FILES]
+        parts.append(self.tools())
         digest = hashlib.sha256()
         for part in parts:
             digest.update(hashlib.sha256(part).digest())

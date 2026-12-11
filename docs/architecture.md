@@ -146,7 +146,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 ├─ host/                      0700, out of Time Machine and snapshots: Core's own gateway (with a host)
 │  ├─ openclaw.json           the reference config Core writes; OpenClaw may not change it
 │  ├─ gateway.token           0600: the gateway's own auth token, a secret like those in keys/
-│  ├─ applied.sha256          the digest of the config, adapter and plist Core last loaded
+│  ├─ applied.sha256          the digest of the config, adapter, plist and Core's tools Core last loaded
 │  ├─ state/                  OpenClaw's state: sessions, the model's token (auth store)
 │  ├─ state.version           the OpenClaw the state was last made ready for (Upgrade, below)
 │  ├─ workspace/  home/       the agent's workspace and the gateway's own HOME
@@ -1223,7 +1223,7 @@ sequenceDiagram
     participant G as gateway + adapter
     participant M as model provider
     C->>C: OpenClaw installed? state ready for it? files written, validated if they changed
-    alt a gateway already runs exactly these files
+    alt a gateway already runs exactly these files and Core's tools
         C->>C: kept running
     else
         C->>L: bootout (if loaded), then: model token stored?
@@ -1250,6 +1250,8 @@ sequenceDiagram
         C->>C: RUNNING, one alert: people get Core's apology until the provider answers
     end
 ```
+
+**Core's tools restart the gateway too** (seen live, 2026-12-11). The gateway asks the adapter's MCP server for Core's tools once, at its own start, and validates every call against that list. An upgrade that changed a tool's fields but no gateway file left the old gateway running, and it refused every call by the old fields. The digest in `applied.sha256` therefore also covers Core's tool list (each tool's name, description and schema), so a Core whose tools changed starts a new gateway.
 - **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 30 seconds, the gateway ready, and two probes. The probes are synthetic messages from a peer that no member has. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and the host must then write the block to the probe's chat: the turn ended there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. A gateway that replaces a killed one holds the probe chat for about a minute while the dead process's lease on its interrupted send runs out, so the first probe of such a gateway waits up to 150 seconds; a first start waits 60.
 - **HOLD.** Three minutes without a heartbeat, or the owner's Pause. The host gets no new messages, its sends are held, turns are blocked, and people get a fixed reply at most once per ten minutes per chat. Core keeps receiving files. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
