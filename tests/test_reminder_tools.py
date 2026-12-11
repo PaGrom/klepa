@@ -652,6 +652,17 @@ def test_just_before_the_quiet_hours_today_comes_in_a_minute(box):
                          ("once", "22:57", 0, 0, local(22, 57), None)]  # fmt: skip
 
 
+def test_in_the_last_minute_before_the_quiet_hours(box):
+    """The review's I1 (sixth round): at 22:59:10 a one-off asks about a time still ahead, not 23:00 in 50 seconds,
+    and a monthly thing comes at once, before the quiet hours, not a month on."""
+    turn(box, OWNER, "run-1", "remind me today and every month", 10)
+    box[0].reminders.clock = lambda: local(22, 59) + 10
+    answer = call(box, "remind", {"text": "lock the door", "date": "2027-01-15"})
+    assert (answer["status"], answer["when"]["time"]) == ("not_set", "23:30")
+    call(box, "remind", {"text": "cat pill", "date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15}})
+    assert rows(box) == [("monthly", "09:00", 0, 0, local(22, 59) + 20, local(22, 59) + 20)]
+
+
 def test_the_model_is_told_never_to_promise_a_reminder_core_did_not_set(box):
     """Seen live: "today's date has passed, I remind you now", in words, with no reminder and no buttons."""
     turn(box, OWNER, "run-1", "remind me", 10)

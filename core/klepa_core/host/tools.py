@@ -818,8 +818,10 @@ def _soon(now: datetime, quiet: tuple[time_of_day, time_of_day], zone: ZoneInfo)
     edge = place(now.date(), quiet[0], zone) - timedelta(minutes=QUIET_MARGIN_MINUTES)
     if now < edge:
         return edge, False
-    soon = (now + timedelta(minutes=1)).replace(second=0, microsecond=0)  # just before them (seen live at 22:56)
-    return soon, in_quiet_hours(soon, quiet, zone)
+    soon = (now + timedelta(seconds=90)).replace(second=0, microsecond=0)  # just before them (seen live at 22:56):
+    if not in_quiet_hours(soon, quiet, zone):  # the next minute at least half a minute ahead
+        return soon, False
+    return moment, True  # their last minute: a time still ahead to ask about (the review's I1, sixth round)
 
 
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
@@ -864,8 +866,11 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             day, at, exact = soon.date(), soon.time(), night
         elif rule.kind != "once" and exact and slip is not None and slip > 7:
             raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
-        elif rule.kind != "once" and not exact and slip is not None and slip > 1 and not night:
-            first_at = soon  # its first time today; the rule keeps its own time (the review's I1)
+        elif rule.kind != "once" and not exact and slip is not None and slip > 1:
+            if not night:
+                first_at = soon  # its first time today; the rule keeps its own time (the review's I1)
+            elif not in_quiet_hours(now, reminders.quiet, reminders.zone):
+                first_at = now + timedelta(seconds=FIRST_AT_ONCE_SECONDS)  # the quiet hours' last minute: at once
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
     fact = _deadline_fact(box, caller, params.get("fact"))
@@ -1486,6 +1491,7 @@ def _refresh_derived(conn: sqlite3.Connection, source: sqlite3.Row, text: str, m
             reindex_page(conn, pdf["id"], page, text)
 
 
+FIRST_AT_ONCE_SECONDS = 10  # a repeat's first-today in the last minute before the quiet hours
 QUIET_MARGIN_MINUTES = 5  # before the quiet hours, so a late tick does not hold it until the morning (review's M4)
 SOON_MINUTES = 30  # "today" with every part of the day passed: within half an hour (the owner, 2026-12-11)
 
