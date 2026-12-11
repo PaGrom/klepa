@@ -1176,8 +1176,9 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
 
 
 async def test_a_repeating_reminder_with_its_cadence_passes_the_gateway(stand_args, fake_model):
-    """Seen live, 2026-12-11: the gateway refused a monthly reminder that comes again daily ("repeat.kind: schema is
-    false"), so Klepa could set no repeating reminder. Nested objects pass the gateway's checks and reach Core."""
+    """Seen live, 2026-12-11: on the ChatGPT route the gateway refused a monthly reminder that comes again daily
+    ("repeat.kind: schema is false"). The fake model's route never closed those objects, so this does not reproduce it
+    (test_every_nested_object_names_its_fields guards that); it checks the named fields reach Core whole."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
