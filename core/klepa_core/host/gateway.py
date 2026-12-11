@@ -5,10 +5,11 @@ never starts the gateway by itself at login, only Core does. KeepAlive brings it
 leaves it down, and Core notices (the spike report, points 32 to 35). Stopping is only ever `launchctl bootout`.
 
 Before every start Core writes the gateway's config from the reference table and the adapter it ships. After every
-load it keeps a digest of what the gateway was started with: config, adapter and plist. A running gateway whose
-digest matches the files is left running, so a restart of Core alone does not restart the gateway, and the start gate
-proves it again. Files that changed since, whoever wrote them (`host install` too), are validated by OpenClaw and
-reloaded.
+load it keeps a digest of what the gateway was started with: config, adapter, plist and Core's tools, which the
+gateway lists once, at its own start (#212). A running gateway whose digest matches is left running, so a restart
+of Core alone does not restart the gateway, and the start gate proves it again. Files that changed since, whoever
+wrote them (`host install` too), are validated by OpenClaw and reloaded, and a Core whose tools changed starts a new
+gateway.
 """
 
 from __future__ import annotations
@@ -229,6 +230,13 @@ def _message(line: str) -> str:
     return " ".join(value for key, value in sorted(record.items()) if key.isdigit() and isinstance(value, str))
 
 
+def _core_tools() -> bytes:
+    """Core's tools as the gateway lists them."""
+    from .tools import specs
+
+    return json.dumps(specs(), sort_keys=True).encode()
+
+
 class LaunchdGateway:
     """Core's GatewayControl for its own gateway."""
 
@@ -257,6 +265,9 @@ class LaunchdGateway:
         self.retry_seconds = 1.0  # right after a bootout launchd may still be tearing the old agent down
         self.validate = validate or (lambda: rt.validate_config(runtime, layout))
         self.model_access = model_access or (lambda: rt.model_token_stored(runtime, layout, provider_of(reference)))
+        # the gateway reads Core's tools once, at its own start: a Core whose tools changed needs a new gateway (seen
+        # live, 2026-12-11: after an upgrade it refused every call by a tool's old fields)
+        self.tools: Callable[[], bytes] = _core_tools
 
     @property
     def plist_path(self) -> Path:
@@ -270,6 +281,7 @@ class LaunchdGateway:
     def _digest(self, plist: bytes) -> str:
         parts = [self.layout.config_path.read_bytes(), plist]
         parts += [(self.runtime.adapter_dir / name).read_bytes() for name in rt.ADAPTER_FILES]
+        parts.append(self.tools())
         digest = hashlib.sha256()
         for part in parts:
             digest.update(hashlib.sha256(part).digest())

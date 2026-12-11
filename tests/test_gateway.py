@@ -180,6 +180,29 @@ async def test_a_running_gateway_with_current_files_is_left_alone(setup):
     assert launchd.verbs() == ["bootstrap", "bootout", "bootstrap", "bootout", "bootstrap"]
 
 
+async def test_a_core_whose_tools_changed_restarts_the_gateway(setup):
+    """Seen live, 2026-12-11: after an upgrade that changed a tool's fields, the gateway kept the tool list it read at
+    its own start and refused every call by the old fields. Core's tools are part of what the gateway runs."""
+    launchd = FakeLaunchd()
+    tools = [b'[{"name": "remind"}]']
+    gateway = control(setup, launchd)
+    gateway.tools = lambda: tools[0]
+    assert await gateway.start() is None
+    assert await gateway.start() is None
+    assert launchd.verbs() == ["bootstrap"]
+    tools[0] = b'[{"name": "remind", "inputSchema": {}}]'  # a new Core with a tool changed
+    assert await gateway.start() is None
+    assert launchd.verbs() == ["bootstrap", "bootout", "bootstrap"]
+
+
+def test_the_gateways_digest_holds_cores_own_tools(setup):
+    """What /v1/tools serves and what the digest holds come from one list (the review's M3)."""
+    from klepa_core.host.tools import TOOLS, specs
+
+    assert json.loads(control(setup, FakeLaunchd()).tools()) == specs()
+    assert [tool["name"] for tool in specs()] == [tool.name for tool in TOOLS]
+
+
 async def test_files_changed_behind_cores_back_are_loaded_at_the_next_start(setup):
     """`host install` rewrites the gateway's files while it runs; the next start of Core must load them, not keep
     the old gateway, whose heartbeat would fail the new checks."""
