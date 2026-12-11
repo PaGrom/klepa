@@ -134,3 +134,46 @@ def test_own_words_sent_with_a_file_are_theirs(core_db):
     clock.advance(1.1)
     [update] = queue.serve(None, 100, lambda *_: True)
     assert OwnMessages(conn, journal).text(OWNER, update["message"]["message_id"], OWNER) == "mine"
+
+
+def sent_with(core_db, *, kind, mime, job, page, text_first):
+    """A typed text and the person's own file sent within a second, served as one message (#198)."""
+    from helpers import Clock, job_of
+
+    cfg, conn, journal = core_db
+    clock = Clock()
+    queue = HostQueue(
+        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock, burst_seconds=1.0
+    )
+    text_id, file_id = (10, 11) if text_first else (11, 10)
+    if not text_first:
+        record(conn, "ev1", chat_id=OWNER, message_id=file_id, kind=kind, mime=mime)
+        job_of(conn, "ev1", job, "done", page)
+        queue.enqueue_attachment(OWNER, [(2, file_id, "ev1")])
+    journal.append_batch(
+        [
+            {
+                "update_id": 1,
+                "message": {"message_id": text_id, "chat": {"id": OWNER}, "date": 1_700_000_000, "text": "mine"},
+            }
+        ],
+        "t",
+    )
+    queue.enqueue(1, OWNER, text_id, OWNER, 1_700_000_000)
+    if text_first:
+        record(conn, "ev1", chat_id=OWNER, message_id=file_id, kind=kind, mime=mime)
+        job_of(conn, "ev1", job, "done", page)
+        queue.enqueue_attachment(OWNER, [(2, file_id, "ev1")])
+    clock.advance(1.1)
+    [update] = queue.serve(None, 100, lambda *_: True)
+    return OwnMessages(conn, journal).text(OWNER, update["message"]["message_id"], OWNER)
+
+
+def test_own_words_with_the_persons_own_photo_are_theirs(core_db):
+    """Review of #198: "remember the code" with a photo of one's own must stay a source."""
+    assert sent_with(core_db, kind="photo", mime="image/jpeg", job="image", page="a photo", text_first=True) == "mine"
+
+
+def test_a_voice_note_and_words_typed_after_it_are_both_theirs(core_db):
+    said_aloud = sent_with(core_db, kind="voice", mime="audio/ogg", job="voice", page="spoken", text_first=False)
+    assert said_aloud == "spoken\n\nmine"

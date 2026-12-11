@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
 
 MAX_UPDATES = 100
-FILE_WAIT_SECONDS = 60.0  # the most a text waits for a file its chat is downloading, whatever goes wrong (#198)
+FILE_WAIT_SECONDS = 60.0  # the most a text waits for a file sent with it, downloaded and read (#198)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
 ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
 NOTICE_EVERY_SECONDS = 600.0  # a fixed notice goes to a chat at most once per ten minutes (spec 4.6)
@@ -326,6 +326,9 @@ class HostQueue:
                     continue
                 if row["kind"] == "text" and self.burst_seconds > 0:
                     with_file = self._file_of_burst(row)
+                    too_long = now - float(row["created_at"]) >= FILE_WAIT_SECONDS
+                    if with_file is not None and too_long and not self.ready(with_file[0]):
+                        with_file = None  # read for too long: the words go on their own
                     if with_file is not None:  # sent with a file: one message, carried by the file's (#198)
                         attachment, before = with_file
                         if not self.ready(attachment) or not may_serve(int(attachment["id"]), "attachment"):
@@ -418,7 +421,8 @@ class HostQueue:
         return after, texts
 
     def ready(self, row: sqlite3.Row) -> bool:
-        """A text waits while its burst may go on: its newest part is younger than the burst. An attachment is ready
+        """A text or an attachment waits while texts sent right after it may still come: the newest of them is younger
+        than the burst (#198: words typed after a file go with it). An attachment is then ready
         once its reading ended and, while Core makes drafts of documents, it was looked at for one: the model is told
         of the draft its photos make (spec 6.1 item 4)."""
         if row["kind"] in ("text", "attachment") and self.burst_seconds > 0:

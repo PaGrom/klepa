@@ -760,3 +760,18 @@ def test_a_text_waits_for_a_coming_file_a_minute_at_most(burst):
     assert served_texts(queue) == []
     clock.advance(2)
     assert served_texts(queue) == [(HOST_OWNER, "here it is")]
+
+
+def test_a_text_waits_for_a_long_reading_a_minute_at_most(burst):
+    """Review of #198: a long scan or a voice note read for minutes does not keep the words sent with it waiting."""
+    queue, journal, conn, clock = burst
+    enqueue(queue, journal, 1, OWNER, 10, text="here is the scan")
+    a_pdf(conn, 11)
+    queue.enqueue_attachment(OWNER, [(2, 11, "ev1")])
+    clock.advance(59)
+    assert served_texts(queue) == []
+    clock.advance(2)
+    assert served_texts(queue) == [(HOST_OWNER, "here is the scan")]
+    read(conn)
+    *_, update = queue.serve(None, 100, everything)  # the text, not confirmed yet, comes again before it
+    assert update["message"]["text"].startswith("⟦PDF")

@@ -20,7 +20,7 @@ class OwnMessages:
 
     def text(self, chat_id: int, message_id: int, telegram_id: int) -> str | None:
         """The person's own words in that message of the chat, or None when it is not theirs to give. A burst served
-        as one message (a comment with forwards) gives the texts of it the person wrote."""
+        as one message (a comment with forwards, words sent with a file) gives what of it the person wrote or said."""
         carrier = self.conn.execute(
             "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
             (chat_id, message_id, telegram_id),
@@ -32,12 +32,12 @@ class OwnMessages:
             "AND forwarded = 0 ORDER BY id",
             (carrier["id"], carrier["id"], telegram_id),
         ).fetchall()
-        if not rows:
-            return None
-        if all(row["kind"] == "text" for row in rows):
-            texts = [text for text in (self._typed(row) for row in rows) if text is not None]
-            return "\n\n".join(texts) if texts else None
-        row = rows[0]
+        # Each part of the message in its order: a typed text, or the person's own voice note; a file gives none.
+        words = [self._typed(row) if row["kind"] == "text" else self._spoken(row) for row in rows]
+        said = [part for part in words if part is not None]
+        return "\n\n".join(said) if said else None
+
+    def _spoken(self, row: sqlite3.Row) -> str | None:
         if row["kind"] != "attachment":
             return None
         items = self.conn.execute(

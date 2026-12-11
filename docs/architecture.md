@@ -995,12 +995,15 @@ backlog written apart and fetched at once after a stop stays separate. The other
 
 **Texts sent with a file** (#198). A file's message exists only once the file is downloaded and its batch closes, so
 a text sent with it would go first. A text therefore waits while its chat has a file downloading or a batch open
-(`ReceiptBatcher.open`, by update id, so a retried download counts once), for 60 seconds at most
-(`FILE_WAIT_SECONDS`). Texts within a second of the file, before or after it, join the file's message: it carries the
-turn once its files are read, with the texts in their place by order. The instruction tells the model that the person's words say what to do and the forwards
-what it is about. The `remind` tool asks *when*, by day, for a thing without a time of its own. When the person's
-words go against the records (a file they say they sent is not there), the model checks, says what the records show
-and asks for what is missing; it never remembers a claim the records contradict (#197).
+(`ReceiptBatcher.open`, by update id, so a retried download counts once). Texts within a second of the file, before
+or after it, join the file's message: it carries the turn once its files are read, with the texts in their place by
+order. A text waits for its file, downloaded and read, 60 seconds at most (`FILE_WAIT_SECONDS`); after that it goes on
+its own and the file follows when read. Own words in such a message (typed, or the person's own voice note) stay
+theirs for memory, a file's text never. The instruction tells the model that the person's words say what to do and the forwards
+what it is about. The `remind` tool asks *when*, by day, for a thing without a time of its own. When the person
+says a thing was sent or kept and the records do not show it (a file they say they sent is not there), the model
+checks, says what the records show and asks for what is missing; it never remembers such a claim (#197). A change of
+a fact (a new address against an old document) is still a conflict to ask about.
 
 ```mermaid
 sequenceDiagram
@@ -1021,9 +1024,11 @@ sequenceDiagram
 flowchart LR
     t[text] --> open{a file of the chat<br/>downloading or batched?}
     open -- yes, under 60 s --> wait[wait]
+    open -- yes, 60 s passed --> alone
     open -- no --> next{next waiting message:<br/>a file within 1 s?}
     next -- yes --> read{its files read?}
-    read -- no --> wait
+    read -- no, under 60 s --> wait
+    read -- no, 60 s passed --> alone
     read -- yes --> one[one message: the file's,<br/>texts in their place]
     next -- no --> alone[the text burst alone]
 ```
