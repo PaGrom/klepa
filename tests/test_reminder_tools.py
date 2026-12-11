@@ -452,12 +452,15 @@ def again_of(conn):
 def test_remind_takes_how_it_comes_again(box):
     """The owner, 2026-12-11: a thing that is not urgent comes once a day until one of us answers."""
     turn(box, OWNER, "run-1", "remind me to give the dog its pill", 10)
-    answer = call(box, "remind", {"text": "dog pill", "date": "2027-01-16", "comes_again": {"every": "day"}})
+    answer = call(box, "remind", {"text": "dog pill", "date": "2027-01-16",
+                                  "comes_again": {"every": "day", "until_done": True}})  # fmt: skip
     assert answer["comes_again"] == {"every": "day", "times": None}
     call(box, "remind", {"text": "oven", "date": "2027-01-15", "time": "18:00",
                          "comes_again": {"every": "hour", "times": 2}})  # fmt: skip
     call(box, "remind", {"text": "bins", "date": "2027-01-15", "time": "19:00"})
-    assert again_of(box[0].conn) == [(1, "day", None), (1, "hour", 2), (1, "hour", 3)]
+    call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "20:00", "comes_again": {"every": "day"}})
+    # no times: three, as without comes_again; until done only when said (the review of #200)
+    assert again_of(box[0].conn) == [(1, "day", None), (1, "hour", 2), (1, "hour", 3), (1, "day", 3)]
 
 
 def test_a_way_of_coming_again_that_makes_no_sense_is_refused(box):
@@ -466,6 +469,8 @@ def test_a_way_of_coming_again_that_makes_no_sense_is_refused(box):
         call(box, "remind", {"text": "x", "date": "2027-01-16", "comes_again": {"every": "weekly"}})
     with pytest.raises(ToolRefused, match="times"):
         call(box, "remind", {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": 0}})
+    with pytest.raises(ToolRefused, match="times"):
+        call(box, "remind", {"text": "x", "date": "2027-01-16", "comes_again": {"every": "day", "times": True}})
 
 
 def test_how_a_set_reminder_comes_again_changes_and_the_answer_says_so(box):
@@ -474,9 +479,10 @@ def test_how_a_set_reminder_comes_again_changes_and_the_answer_says_so(box):
     call(box, "remind", {"text": "bank", "date": "2027-01-20", "time": "10:00"})
     reminder = call(box, "reminders", {})["reminders"][0]
     assert reminder["again"] == {"every": "hour", "times": 3}
-    answer = call(box, "comes_again", {"id": reminder["id"], "every": "day"})
+    answer = call(box, "comes_again", {"id": reminder["id"], "every": "day", "until_done": True})
     assert answer["status"] == "changed"
     assert answer["comes_again"] == {"every": "day", "times": None}
+    assert answer["applies"] == "from its next time"  # nothing of it came yet: no promise of a repeat now
     assert call(box, "reminders", {})["reminders"][0]["again"] == {"every": "day", "times": None}
     assert call(box, "comes_again", {"id": reminder["id"], "every": "never"})["comes_again"] is None
     assert again_of(box[0].conn)[0][0] == 0
@@ -497,7 +503,7 @@ def test_the_button_for_another_keeps_how_it_comes_again(box):
     read_as(box[0].conn, "ev-letter", "Pay by Friday.")
     call(box, "get", {"id": "ev-letter"})
     call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member",
-                         "comes_again": {"every": "day"}})  # fmt: skip
+                         "comes_again": {"every": "day", "times": "until_done"}})  # fmt: skip
     box[0].reminders.say_unsaid(older_than=0)
     conn = box[0].conn
     assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
@@ -515,3 +521,15 @@ def test_the_model_is_told_to_follow_the_habit_and_ask_when_unclear():
     assert "learn_habit" in remind
     assert "comes_again" in tools
     assert "how often and how long" in tools["learn_habit"].description
+
+
+def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
+    turn(box, OWNER, "run-1", "remind", 10)
+    call(box, "remind", {"text": "bank", "date": "2027-01-15", "time": "09:30"})
+    reminders = box[0].reminders
+    reminders.clock = lambda: NOW + 3600  # 10:00: it came at 09:30
+    reminders.fire_due()
+    reminder = call(box, "reminders", {})["reminders"]
+    assert reminder == []  # a one-off that came is no longer listed as to come
+    answer = call(box, "comes_again", {"id": 1, "every": "day", "until_done": True})
+    assert answer["applies"] == "now: the last one comes again"

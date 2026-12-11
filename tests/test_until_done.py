@@ -314,3 +314,85 @@ def test_reminders_lists_the_cadence(setup):  # noqa: F811
         "give the dog its pill": {"every": "day", "times": None},
         "call grandma": None,
     }
+
+
+# ---- review of #200 --------------------------------------------------------------------------------------------------
+def test_later_on_a_daily_reminder_does_not_skip_a_day(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    cadenced(reminders, every="day", times=None)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    at(clock, 2027, 1, 15, 10, 5)
+    assert reminders.marked(button(conn, "reminder:1:owner", "reminder_later:"), "owner")
+    moments = [(2027, 1, 15, 11, 5, 2), (2027, 1, 16, 10, 0, 2), (2027, 1, 17, 10, 0, 2)]
+    assert repeats_at(reminders, conn, clock, moments) == moments
+
+
+def test_after_never_a_later_press_comes_once_and_stops(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    created = cadenced(reminders, every="day", times=None)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    reminders.set_again("owner", created.id, "never", None)
+    at(clock, 2027, 1, 15, 10, 5)
+    assert reminders.marked(button(conn, "reminder:1:owner", "reminder_later:"), "owner")
+    moments = [(2027, 1, 15, 11, 5, 2), (2027, 1, 16, 10, 0, 2), (2027, 1, 17, 10, 0, 2)]
+    assert repeats_at(reminders, conn, clock, moments) == moments[:1]
+    assert messages(conn)[-1][3] == ["✅ Done"]
+
+
+def test_a_daily_change_brings_back_an_occurrence_whose_repeats_ran_out(setup):  # noqa: F811
+    """The pill's three hourly repeats went unanswered; 'make it daily until done' must not be an empty promise."""
+    reminders, conn, clock, _ = setup
+    created = make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    hours = [(2027, 1, 15, h, 0, 2) for h in (11, 12, 13)]
+    assert repeats_at(reminders, conn, clock, hours) == hours
+    at(clock, 2027, 1, 15, 15, 0)
+    assert reminders.set_again("owner", created.id, "day", None) is True
+    moments = [(2027, 1, 16, 10, 0, 2), (2027, 1, 17, 10, 0, 2)]
+    assert repeats_at(reminders, conn, clock, moments) == moments
+
+
+def test_a_change_for_a_one_off_marked_done_is_refused(setup):  # noqa: F811
+    import pytest
+
+    from klepa_core.reminders import ReminderRefused
+
+    reminders, conn, clock, _ = setup
+    created = make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "owner")
+    with pytest.raises(ReminderRefused, match="done"):
+        reminders.set_again("owner", created.id, "day", None)
+
+
+def test_a_change_for_a_reminder_with_nothing_open_applies_from_its_next_time(setup):  # noqa: F811
+    reminders, *_ = setup
+    created = make(reminders, rule=Rule("daily"))
+    assert reminders.set_again("owner", created.id, "day", None) is False
+
+
+def test_a_late_first_send_is_not_followed_by_a_repeat_minutes_later(setup):  # noqa: F811
+    """The Mac slept through 10:00 and woke at 09:40 the next day: the repeat waits for the day after."""
+    reminders, conn, clock, _ = setup
+    cadenced(reminders, every="day", times=None)
+    at(clock, 2027, 1, 16, 9, 40)
+    reminders.fire_due()
+    moments = [(2027, 1, 16, 10, 0, 2), (2027, 1, 17, 10, 0, 2)]
+    assert repeats_at(reminders, conn, clock, moments) == moments[1:]
+
+
+def test_times_must_be_a_number_not_a_yes(setup):  # noqa: F811
+    import pytest
+
+    from klepa_core.reminders import ReminderRefused
+
+    reminders, *_ = setup
+    with pytest.raises(ReminderRefused):
+        cadenced(reminders, every="day", times=True)

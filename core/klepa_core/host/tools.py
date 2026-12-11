@@ -892,12 +892,17 @@ def _comes_again(value: object) -> tuple[str, int | None]:
     if not isinstance(value, dict):
         raise ToolRefused("comes_again: {every: hour|day, times}")
     every = value.get("every", "hour")
-    times = value.get("times")
+    times = None if value.get("until_done") is True else _times(value.get("times", MAX_REPEATS))
     if every not in EVERY:
         raise ToolRefused("comes_again: every is hour or day")
     if times is not None and (not isinstance(times, int) or isinstance(times, bool) or times < 1):
         raise ToolRefused("comes_again: times is a number from 1, or none for until done")
     return str(every), times
+
+
+def _times(value: object) -> Any:
+    """A number of times, or until_done: no number (the review of #200: until done only when said)."""
+    return None if value in ("until_done", None) else value
 
 
 def _set_comes_again(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -906,13 +911,16 @@ def _set_comes_again(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
     if every == "never":
         times = None
     else:
-        every, times = _comes_again({"every": every, "times": params.get("times")})
+        every, times = _comes_again(
+            {"every": every, "times": params.get("times", MAX_REPEATS), "until_done": params.get("until_done")}
+        )
     try:
-        reminders.set_again(caller.person_id, int(params["id"]), every, times)
+        waiting = reminders.set_again(caller.person_id, int(params["id"]), every, times)
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     again = None if every == "never" else {"every": every, "times": times}
-    return {"status": "changed", "comes_again": again, "say": SAID_DONE}
+    applies = "now: the last one comes again" if waiting else "from its next time"
+    return {"status": "changed", "comes_again": again, "applies": applies, "say": SAID_DONE}
 
 
 def _deadline_fact(box: ToolBox, caller: Caller, ident: object) -> tuple[str, int] | None:
@@ -1611,7 +1619,7 @@ TOOLS = (
             "comes_again": {
                 "type": "object",
                 "description": "While nobody marked it done it comes again {every: hour|day (at its own time), "
-                "times: a number, or leave it out for until done}; leave comes_again out for hourly, 3 times. Choose "
+                "times: a number, 3 if left out, or until_done: true}; left out: hourly, 3 times. Choose "
                 "by the person's reminding habit and how urgent the thing is (the oven: hourly; a bill or a pill for "
                 "the dog: daily). No habit fits and the urgency is not plain: ask once with offer_answers, then "
                 "learn_habit their answer, so next time you know. Never say it comes again otherwise than this sets",
@@ -1729,12 +1737,13 @@ TOOLS = (
     Tool(
         "comes_again",
         "Change how a set reminder comes again while nobody marked it done: every hour or day (at its own time), "
-        "times or leave it out for until done; never: it does not come again. For 'the same for the others' change "
-        "each, then say what the answers say.",
+        "times a number (3 if left out) or until_done; never: it does not come again. For 'the same for the others' "
+        "change each, then say what the answers say (applies: now, or from its next time).",
         {
             "id": {"type": "integer"},
             "every": {"type": "string", "enum": ["hour", "day", "never"]},
             "times": {"type": "integer"},
+            "until_done": {"type": "boolean"},
         },
         ("id", "every"),
         _set_comes_again,
