@@ -352,9 +352,51 @@ class Reminders:
         at: time_of_day | None,
         exact: bool | None = None,
         night_ok: bool = False,
+        first_at: datetime | None = None,
     ) -> tuple[datetime, int]:
         """The reminder on a new date (and time, kept when none is given): a weekly, monthly or yearly rule takes the
-        new date as its anchor (the final review's I3). The new moment, and the reminder's new version."""
+        new date as its anchor (the final review's I3). A first-today moment ahead of the rule's first comes first
+        (#217). The new moment, and the reminder's new version."""
+        row = self._own(person, reminder)
+        rule, when, precise = self.planned(person, reminder, start, at, exact)
+        now = self._now()
+        first = next_occurrence(rule, start, when, self.zone, now)
+        if first is None:
+            raise ReminderRefused("that time has passed")
+        if precise and not (night_ok or row["night_ok"]) and in_quiet_hours(first, self.quiet, self.zone):
+            raise QuietHours(first)
+        if first_at is not None and not now < first_at < first:
+            self.events.log("reminder_first_today_passed", {"reminder": int(row["id"])})
+            first_at = None
+        if first_at is not None:
+            first = first_at
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE reminder SET start_date = ?, at_time = ?, rule = ?, exact = ?, version = version + 1, "
+                "fired_until = ?, next_due = ?, state = 'active', night_ok = MAX(night_ok, ?), first_at = ? "
+                "WHERE id = ?",
+                (
+                    start.isoformat(),
+                    when.strftime("%H:%M"),
+                    rule.to_json(),
+                    int(precise),
+                    now.timestamp(),
+                    first.timestamp(),
+                    int(night_ok),
+                    None if first_at is None else first_at.timestamp(),
+                    row["id"],
+                ),
+            )
+            self._withdraw(int(row["id"]))
+        self.events.log("reminder_moved", {"reminder": int(row["id"])})
+        self.wake.set()
+        return first, int(row["version"]) + 1
+
+    def planned(
+        self, person: str, reminder: int, start: date, at: time_of_day | None, exact: bool | None
+    ) -> tuple[Rule, time_of_day, bool]:
+        """What a move would make of the person's reminder: its rule anchored on the new date, its time and whether
+        that is exact (kept when none is given)."""
         row = self._own(person, reminder)
         rule = Rule.from_json(row["rule"])
         if rule.kind == "weekly":
@@ -366,33 +408,7 @@ class Reminders:
         elif rule.kind == "yearly":
             rule = Rule("yearly", day=start.day, month=start.month)
         when = time_of_day.fromisoformat(row["at_time"]) if at is None else at
-        precise = bool(row["exact"]) if exact is None else exact
-        now = self._now()
-        first = next_occurrence(rule, start, when, self.zone, now)
-        if first is None:
-            raise ReminderRefused("that time has passed")
-        if precise and not (night_ok or row["night_ok"]) and in_quiet_hours(first, self.quiet, self.zone):
-            raise QuietHours(first)
-        with transaction(self.conn):
-            self.conn.execute(
-                "UPDATE reminder SET start_date = ?, at_time = ?, rule = ?, exact = ?, version = version + 1, "
-                "fired_until = ?, next_due = ?, state = 'active', night_ok = MAX(night_ok, ?), first_at = NULL "
-                "WHERE id = ?",
-                (
-                    start.isoformat(),
-                    when.strftime("%H:%M"),
-                    rule.to_json(),
-                    int(precise),
-                    now.timestamp(),
-                    first.timestamp(),
-                    int(night_ok),
-                    row["id"],
-                ),
-            )
-            self._withdraw(int(row["id"]))
-        self.events.log("reminder_moved", {"reminder": int(row["id"])})
-        self.wake.set()
-        return first, int(row["version"]) + 1
+        return rule, when, bool(row["exact"]) if exact is None else exact
 
     # ---- Core's own words to the person -----------------------------------------------------------------------------
     def when(self, moment: datetime) -> str:

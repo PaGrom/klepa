@@ -824,6 +824,30 @@ def _soon(now: datetime, quiet: tuple[time_of_day, time_of_day], zone: ZoneInfo)
     return moment, True  # their last minute: a time still ahead to ask about (the review's I1, sixth round)
 
 
+def _today(
+    reminders: Reminders, rule: Rule, day: date, at: time_of_day, exact: bool
+) -> tuple[date, time_of_day, bool, datetime | None]:
+    """A reminder set or moved onto today whose time has passed: "today" means today (the owner, 2026-12-11: said at
+    21:13, it fell on the passed 09:00 and was refused; #217: a move slipped a whole month). The day, time and
+    exactness to use, and a repeat's first time today, if any."""
+    now = reminders.zone_now()
+    if not (day == now.date() and at <= now.time() and _first_day(rule, day, at, reminders.zone) == day):
+        return day, at, exact, None
+    following = next_occurrence(rule, day, at, reminders.zone, now)
+    slip = None if following is None else (following.date() - day).days
+    soon, night = _soon(now, reminders.quiet, reminders.zone)
+    if rule.kind == "once" and not exact:  # in the quiet hours, the night question as ever (the review's I2)
+        return soon.date(), soon.time(), night, None
+    if rule.kind != "once" and exact and slip is not None and slip > 7:
+        raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
+    if rule.kind != "once" and not exact and slip is not None and slip > 1:
+        if not night:
+            return day, at, exact, soon  # its first time today; the rule keeps its own time (the review's I1)
+        if not in_quiet_hours(now, reminders.quiet, reminders.zone):
+            return day, at, exact, now + timedelta(seconds=FIRST_AT_ONCE_SECONDS)  # the quiet hours' last minute
+    return day, at, exact, None
+
+
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
     everyone = list(box.reminders.members) if box.reminders is not None else [caller.person_id]
     if who == "me":
@@ -856,21 +880,7 @@ def _remind(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
-    now, first_at = reminders.zone_now(), None
-    if day == now.date() and at <= now.time() and _first_day(rule, day, at, reminders.zone) == day:
-        # "today" means today (the owner, 2026-12-11: said at 21:13, it fell on the passed 09:00 and was refused)
-        following = next_occurrence(rule, day, at, reminders.zone, now)
-        slip = None if following is None else (following.date() - day).days
-        soon, night = _soon(now, reminders.quiet, reminders.zone)
-        if rule.kind == "once" and not exact:  # in the quiet hours, the night question as ever (the review's I2)
-            day, at, exact = soon.date(), soon.time(), night
-        elif rule.kind != "once" and exact and slip is not None and slip > 7:
-            raise ToolRefused(f"today's {at:%H:%M} has passed: ask the person what time today, or set it from its next")
-        elif rule.kind != "once" and not exact and slip is not None and slip > 1:
-            if not night:
-                first_at = soon  # its first time today; the rule keeps its own time (the review's I1)
-            elif not in_quiet_hours(now, reminders.quiet, reminders.zone):
-                first_at = now + timedelta(seconds=FIRST_AT_ONCE_SECONDS)  # the quiet hours' last minute: at once
+    day, at, exact, first_at = _today(reminders, rule, day, at, exact)
     recipients = _recipients(box, caller, str(params.get("for", "me")))
     text, private = str(params["text"]), bool(params.get("private", False))
     fact = _deadline_fact(box, caller, params.get("fact"))
@@ -1024,17 +1034,24 @@ def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     keep = "time" not in params and "part" not in params  # only a date: the time stays (the final review's I4)
     reminder = int(params["id"])
     try:
-        first, _ = reminders.move(caller.person_id, reminder, day, None if keep else at, None if keep else exact)
-    except QuietHours as quiet:
-        if not _night(reminders, caller, quiet.moment, bool(params.get("night", False))):
-            return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(quiet.moment),
-                    "say": ASK_NIGHT}  # fmt: skip
-        first, _ = reminders.move(
-            caller.person_id, reminder, day, None if keep else at, None if keep else exact, night_ok=True
+        rule, at, exact = reminders.planned(
+            caller.person_id, reminder, day, None if keep else at, None if keep else exact
         )
+        day, at, exact, first_at = _today(reminders, rule, day, at, exact)
+        try:
+            first, _ = reminders.move(caller.person_id, reminder, day, at, exact, first_at=first_at)
+        except QuietHours as quiet:
+            if not _night(reminders, caller, quiet.moment, bool(params.get("night", False))):
+                return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(quiet.moment),
+                        "say": ASK_NIGHT}  # fmt: skip
+            first, _ = reminders.move(caller.person_id, reminder, day, at, exact, night_ok=True, first_at=first_at)
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    return {"status": "moved", "when": reminders.moment(first), "say": SAID_DONE}
+    answer = {"status": "moved", "when": reminders.moment(first), "say": SAID_DONE}
+    following = next_occurrence(rule, day, at, reminders.zone, reminders.zone_now())
+    if first_at is not None and first == first_at and following is not None:
+        answer["then"] = reminders.moment(following)  # its first time today, then the rule's: the model says both
+    return answer
 
 
 def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1820,7 +1837,9 @@ TOOLS = (
     ),
     Tool(
         "move_reminder",
-        "Move a reminder.",
+        "Move a reminder to a new date (and time). A repeating one takes the new date as its day: monthly on that "
+        "day, weekly on that weekday. For one more time besides a repeat (this month's not done yet), set a once "
+        "reminder with remind instead; the repeat stays as it is.",
         {
             "id": {"type": "integer"},
             "date": {"type": "string"},
