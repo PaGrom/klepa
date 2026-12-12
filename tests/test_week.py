@@ -636,3 +636,15 @@ def test_a_repeats_first_time_today_is_in_the_week(wk):
                     (tonight.timestamp(), tonight.timestamp() - 1800, monthly))  # fmt: skip
     items = wk.items("owner", MONDAY, SUNDAY, left=False)
     assert [(item.id, item.time) for item in items] == [(f"r{monthly}@2027-01-13", "21:45")]
+
+
+def test_a_repeat_moved_onto_today_shows_only_its_first_time_today(wk):
+    """The review of #217: a move keeps created_at, so the re-anchored rule's passed time today showed beside the
+    first-today moment, under the same id."""
+    monthly = reminder(wk.conn, "cat pill", rule={"kind": "monthly", "day": 13}, start="2027-01-13", at="09:00")
+    later = datetime(2027, 1, 13, 13, 0, tzinfo=ZONE)
+    days_before = datetime(2027, 1, 8, 9, 0, tzinfo=ZONE).timestamp()
+    wk.conn.execute("UPDATE reminder SET first_at = ?, created_at = ? WHERE id = ?",
+                    (later.timestamp(), days_before, monthly))  # fmt: skip
+    items = wk.items("owner", MONDAY, SUNDAY, left=False)
+    assert [(item.id, item.time) for item in items] == [(f"r{monthly}@2027-01-13", "13:00")]

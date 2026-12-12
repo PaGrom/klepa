@@ -679,6 +679,47 @@ def test_moving_a_repeat_whose_first_is_today_drops_today(box):
     assert rows(box) == [("monthly", "20:00", 1, 0, local(20, days=31), None)]
 
 
+def test_moving_a_repeat_onto_today_after_its_part_comes_today(box):
+    """#217, seen live at 09:16: a monthly thing moved to today's morning slipped a whole month, silently."""
+    turn(box, OWNER, "run-1", "remind me every month on the 11th", 10)
+    answer = call(box, "remind", {"text": "cat pill", "date": "2027-02-11", "time": "19:00",
+                                  "repeat": {"kind": "monthly", "day": 11}})  # fmt: skip
+    at_local(box, 9, 16)
+    moved = call(box, "move_reminder", {"id": answer["id"], "date": "2027-01-15", "part": "morning"})
+    assert (moved["status"], moved["when"]["date"], moved["when"]["time"]) == ("moved", "2027-01-15", "13:00")
+    assert moved["then"]["date"] == "2027-02-15"
+    assert rows(box) == [("monthly", "09:00", 0, 0, local(13), local(13))]
+
+
+def test_moving_onto_today_at_a_passed_exact_time_is_refused_with_what_to_do(box):
+    """#217: an exact time today that has passed is asked about, never slipped a month."""
+    turn(box, OWNER, "run-1", "remind me every month on the 11th", 10)
+    answer = call(box, "remind", {"text": "cat pill", "date": "2027-02-11", "time": "19:00",
+                                  "repeat": {"kind": "monthly", "day": 11}})  # fmt: skip
+    at_local(box, 9, 16)
+    with pytest.raises(ToolRefused, match="ask the person"):
+        call(box, "move_reminder", {"id": answer["id"], "date": "2027-01-15", "time": "08:00"})
+    assert rows(box) == [("monthly", "19:00", 1, 0, local(19, days=27), None)]
+
+
+def test_moving_a_one_off_onto_today_keeping_its_passed_time_comes_today(box):
+    """#217: only a date, the one-off's own flexible time passed today: the next part of the day, as remind does."""
+    turn(box, OWNER, "run-1", "remind me tomorrow", 10)
+    answer = call(box, "remind", {"text": "call the vet", "date": "2027-01-16"})
+    at_local(box, 10)
+    assert call(box, "move_reminder", {"id": answer["id"], "date": "2027-01-15"})["when"]["time"] == "13:00"
+    assert rows(box) == [("once", "13:00", 0, 0, local(13), None)]
+
+
+def test_the_move_tool_sends_one_extra_time_to_remind(box):
+    """#217: "not given this month yet" is one more time besides the repeat, not a new day for it."""
+    from klepa_core.host.tools import TOOLS
+
+    description = next(tool for tool in TOOLS if tool.name == "move_reminder").description
+    assert "remind" in description
+    assert "once" in description
+
+
 def test_every_three_days_from_today_comes_today_too(box):
     """The review's I7: "every 3 days, starting today" at 21:00 waited three days."""
     turn(box, OWNER, "run-1", "water the cactus every 3 days from today", 10)

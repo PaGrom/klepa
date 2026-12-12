@@ -158,6 +158,8 @@ class Week:
             ]
             if row["first_at"] is not None:  # a repeat's first time today ("today" means today, 2026-12-11)
                 first = datetime.fromtimestamp(float(row["first_at"]), UTC).astimezone(self.zone)
+                # its day is its own: the rule's passed time there never comes, even when a move kept created_at
+                moments = [moment for moment in moments if moment.astimezone(self.zone).date() != first.date()]
                 if after < first <= until:
                     moments = sorted([first, *moments])
             for moment in moments:
