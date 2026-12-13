@@ -6,10 +6,30 @@ Error messages never include the request URL, because the URL carries the bot to
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
+
+if TYPE_CHECKING:
+    from ..topics import Topics
+
+# the methods that put a message (or a chat action) in a chat: in topic mode each goes into a topic
+THREADED = frozenset(
+    {
+        "sendMessage",
+        "sendDocument",
+        "sendPhoto",
+        "sendChatAction",
+        "sendVoice",
+        "sendAudio",
+        "sendVideo",
+        "sendAnimation",
+        "copyMessage",
+        "forwardMessage",
+    }
+)
 
 
 class TelegramError(Exception):
@@ -63,10 +83,36 @@ class BotApi:
         self._base = api_root.rstrip("/")
         self.local_dir = local_dir  # an own Bot API server's folder (2026-12-05): files are taken from its disk
         self._token = token
+        self.topics: Topics | None = None  # the family bot's tabs (docs/architecture.md: Topics); never the service bot
 
     async def call(
         self, method: str, params: dict[str, Any], *, timeout: float, form: aiohttp.FormData | None = None
     ) -> Any:
+        if form is None and method in THREADED:
+            return await self._in_topic(
+                params.get("chat_id"),
+                params.get("message_thread_id"),
+                lambda thread: self._post(
+                    method, params if thread is None else {**params, "message_thread_id": thread}, timeout, None
+                ),
+            )
+        return await self._post(method, params, timeout, form)
+
+    async def _in_topic(self, chat_id: object, explicit: object, send: Callable[[int | None], Awaitable[Any]]) -> Any:
+        """Send into the chat's topic: an explicit one as it is; otherwise the chat's own, made again once when
+        Telegram says it is gone. Without topics, or when none can be made, the send goes without one."""
+        if self.topics is None or explicit is not None or not isinstance(chat_id, int):
+            return await send(explicit if isinstance(explicit, int) else None)
+        thread = await self.topics.thread(chat_id)
+        try:
+            return await send(thread)
+        except BadRequest as exc:
+            if thread is None or "thread not found" not in exc.description.lower():
+                raise
+            self.topics.forget(chat_id, thread)
+            return await send(await self.topics.thread(chat_id))
+
+    async def _post(self, method: str, params: dict[str, Any], timeout: float, form: aiohttp.FormData | None) -> Any:
         url = f"{self._base}/bot{self._token}/{method}"
         body: dict[str, Any] = {"json": params} if form is None else {"data": form}
         try:
@@ -151,8 +197,11 @@ class BotApi:
         reply_markup: dict[str, Any] | None = None,
         *,
         parse_mode: str | None = None,
+        thread: int | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+        if thread is not None:  # a tab Core chose itself; otherwise the chat's own (docs/architecture.md: Topics)
+            params["message_thread_id"] = thread
         if parse_mode is not None:
             params["parse_mode"] = parse_mode
         if reply_to_message_id is not None:
@@ -181,15 +230,23 @@ class BotApi:
         caption: str | None = None,
     ) -> dict[str, Any]:
         """Upload these bytes as a document named `filename`: the person gets back the name the file came with."""
-        form = aiohttp.FormData(quote_fields=False)  # the name as UTF-8: percent-encoding would reach the person
-        form.add_field("chat_id", str(chat_id))
-        if reply_to_message_id is not None:
-            reply = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
-            form.add_field("reply_parameters", json.dumps(reply))
-        if caption is not None:
-            form.add_field("caption", caption)
-        form.add_field("document", data, filename=filename.replace('"', "'"), content_type=mime)
-        result = await self.call("sendDocument", {}, timeout=upload_seconds(len(data)), form=form)
+
+        def build(thread: int | None) -> aiohttp.FormData:  # a form is spent once sent: a retry builds it again
+            form = aiohttp.FormData(quote_fields=False)  # the name as UTF-8: percent-encoding would reach the person
+            form.add_field("chat_id", str(chat_id))
+            if thread is not None:
+                form.add_field("message_thread_id", str(thread))
+            if reply_to_message_id is not None:
+                reply = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
+                form.add_field("reply_parameters", json.dumps(reply))
+            if caption is not None:
+                form.add_field("caption", caption)
+            form.add_field("document", data, filename=filename.replace('"', "'"), content_type=mime)
+            return form
+
+        result = await self._in_topic(
+            chat_id, None, lambda thread: self._post("sendDocument", {}, upload_seconds(len(data)), build(thread))
+        )
         if not isinstance(result, dict):
             raise Ambiguous("sendDocument: unexpected result")
         return result
@@ -203,16 +260,24 @@ class BotApi:
         reply_markup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Upload a picture Core drew (a draft's sheet), with its caption and buttons."""
-        form = aiohttp.FormData(quote_fields=False)
-        form.add_field("chat_id", str(chat_id))
-        form.add_field("caption", caption)
-        if reply_to_message_id is not None:
-            reply = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
-            form.add_field("reply_parameters", json.dumps(reply))
-        if reply_markup is not None:
-            form.add_field("reply_markup", json.dumps(reply_markup))
-        form.add_field("photo", data, filename="sheet.jpg", content_type="image/jpeg")
-        result = await self.call("sendPhoto", {}, timeout=upload_seconds(len(data)), form=form)
+
+        def build(thread: int | None) -> aiohttp.FormData:
+            form = aiohttp.FormData(quote_fields=False)
+            form.add_field("chat_id", str(chat_id))
+            if thread is not None:
+                form.add_field("message_thread_id", str(thread))
+            form.add_field("caption", caption)
+            if reply_to_message_id is not None:
+                reply = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
+                form.add_field("reply_parameters", json.dumps(reply))
+            if reply_markup is not None:
+                form.add_field("reply_markup", json.dumps(reply_markup))
+            form.add_field("photo", data, filename="sheet.jpg", content_type="image/jpeg")
+            return form
+
+        result = await self._in_topic(
+            chat_id, None, lambda thread: self._post("sendPhoto", {}, upload_seconds(len(data)), build(thread))
+        )
         if not isinstance(result, dict):
             raise Ambiguous("sendPhoto: unexpected result")
         return result

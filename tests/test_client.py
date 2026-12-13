@@ -153,13 +153,13 @@ async def test_buttons_come_off_a_message_and_a_press_may_be_answered_with_a_dia
 async def test_an_upload_has_time_for_its_size(fake_tg, api, monkeypatch):
     """The final review's M4: a 50 MB PDF on a slow home line must not time out at two minutes and end UNKNOWN."""
     seen = []
-    call = api.call
+    post = api._post
 
-    async def timed(method, params, *, timeout, form=None):
+    async def timed(method, params, timeout, form):
         seen.append((method, timeout))
-        return await call(method, params, timeout=timeout, form=form)
+        return await post(method, params, timeout, form)
 
-    monkeypatch.setattr(api, "call", timed)
+    monkeypatch.setattr(api, "_post", timed)
     await api.send_document(OWNER, b"x" * 5_000_000, "big.pdf", "application/pdf")
     await api.send_photo(OWNER, b"x" * 1_000_000, "pages: 2")
     assert seen == [("sendDocument", 170.0), ("sendPhoto", 130.0)]  # two minutes, and a second per 100 KB

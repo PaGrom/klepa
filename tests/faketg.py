@@ -41,6 +41,7 @@ class FakeTelegram:
         self.has_topics_enabled = False
         self.settings: list[dict[str, Any]] = []
         self.created_topics: list[tuple[int, str]] = []
+        self.actions: list[dict[str, Any]] = []  # sendChatAction calls
         self.topics: dict[int, int] = {}  # thread id -> chat
         self._next_thread_id = 5000
         self.failures: dict[str, list[dict[str, Any]]] = {}
@@ -234,6 +235,7 @@ class FakeTelegram:
             "editMessageText": self._edit_message,
             "getMe": self._get_me,
             "setMySettings": self._set_my_settings,
+            "sendChatAction": self._chat_action,
             "createForumTopic": self._create_topic,
             "deleteForumTopic": self._delete_topic,
         }.get(method)
@@ -305,6 +307,10 @@ class FakeTelegram:
             "username": self.username,
             "has_topics_enabled": self.topics_allowed and self.has_topics_enabled,
         }
+
+    async def _chat_action(self, params: dict[str, Any]) -> bool:
+        self.actions.append(params)
+        return True
 
     async def _set_my_settings(self, params: dict[str, Any]) -> bool:
         self.settings.append(params)

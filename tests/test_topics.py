@@ -7,7 +7,7 @@ from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN
 from klepa_core import db
 from klepa_core.events import EventLog
 from klepa_core.journal import InboundJournal
-from klepa_core.telegram.client import BotApi
+from klepa_core.telegram.client import BadRequest, BotApi
 from klepa_core.topics import CHAT, Topics
 
 NAMES = {CHAT: "Klepa tab"}
@@ -94,3 +94,58 @@ async def test_topic_ids_live_in_the_journal_file(fake_tg, topics_for, tmp_path)
     assert await again.start() is True
     assert again.purpose_of(OWNER, thread) == CHAT
     assert await again.thread(OWNER) == thread
+
+
+async def family(fake_tg, topics_for):
+    """A family BotApi in topic mode: every send asks its Topics for the chat's tab."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    topics.api.topics = topics
+    return topics.api, topics
+
+
+async def test_family_sends_go_into_the_chats_topic(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    await api.send_message(OWNER, "hello")
+    await api.send_document(OWNER, b"%PDF-1", "a.pdf", "application/pdf")
+    await api.send_chat_action(OWNER, "typing")
+    thread = await topics.thread(OWNER)
+    assert fake_tg.sent[-1]["params"]["message_thread_id"] == thread
+    assert int(fake_tg.documents[-1]["params"]["message_thread_id"]) == thread
+    assert fake_tg.actions[-1]["message_thread_id"] == thread
+
+
+async def test_an_explicit_thread_wins(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    other = await topics.thread(MEMBER)
+    fake_tg.topics[other] = OWNER  # a tab of the owner's chat Core was told to use
+    await api.send_message(OWNER, "here", thread=other)
+    assert fake_tg.sent[-1]["params"]["message_thread_id"] == other
+
+
+async def test_a_deleted_topic_is_made_again_once(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    first = await topics.thread(OWNER)
+    fake_tg.topics.pop(first)  # deleted in Telegram
+    await api.send_message(OWNER, "again")
+    second = fake_tg.sent[-1]["params"]["message_thread_id"]
+    assert second != first
+    assert topics.purpose_of(OWNER, second) == CHAT
+    fake_tg.fail("sendMessage", status=400, description="Bad Request: message thread not found", times=2)
+    with pytest.raises(BadRequest):
+        await api.send_message(OWNER, "refused twice")
+    assert fake_tg.calls.count("sendMessage") == 2 + 2  # two sends before, then exactly one retry
+
+
+async def test_a_topic_that_cannot_be_made_sends_without_a_thread(fake_tg, topics_for):
+    api, _ = await family(fake_tg, topics_for)
+    fake_tg.fail("createForumTopic", status=403, description="Forbidden: bot was blocked by the user")
+    await api.send_message(OWNER, "no tab")
+    assert "message_thread_id" not in fake_tg.sent[-1]["params"]
+
+
+async def test_a_bot_without_topics_sends_as_before(fake_tg, api):
+    fake_tg.topics_allowed = True
+    await api.send_message(OWNER, "plain")
+    assert "message_thread_id" not in fake_tg.sent[-1]["params"]
