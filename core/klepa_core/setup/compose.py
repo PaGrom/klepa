@@ -39,7 +39,9 @@ def render(answers: dict[str, Any]) -> str:
         f"api_root = {_value(answers.get('api_root', 'https://api.telegram.org'))}",
         f"bot_api_port = {ports['bot_api_port']}",
     ]
-    if answers.get("service_token_file"):
+    if answers.get("service_in_family"):  # one bot: the family bot's System tab
+        lines += ["", "[service_bot]", "in_family = true"]
+    elif answers.get("service_token_file"):
         lines += ["", "[service_bot]", f"token_file = {_value(answers['service_token_file'])}"]
         if answers.get("service_api_root"):
             lines.append(f"api_root = {_value(answers['service_api_root'])}")

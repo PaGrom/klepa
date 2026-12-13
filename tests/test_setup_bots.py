@@ -240,7 +240,9 @@ def test_composed_config_carries_the_host_when_given(tmp_path, short_dir, monkey
 
 
 async def test_service_bot_step_binds_the_owners_chat(fake_tg, service_tg, ctx_for, tmp_path) -> None:
-    ctx, _ = ctx_for({"bind_service_bot": True}, {"service_token": SERVICE_TOKEN}, api_root=fake_tg.url)
+    ctx, _ = ctx_for(
+        {"bind_service_bot": True, "service_mode": "separate"}, {"service_token": SERVICE_TOKEN}, api_root=fake_tg.url
+    )
     ctx.service_api_root = service_tg.url
     _folders(ctx, tmp_path)
     token_file = tmp_path / "data" / "keys" / "family-bot.token"
@@ -261,12 +263,57 @@ async def test_service_bot_step_binds_the_owners_chat(fake_tg, service_tg, ctx_f
 
 
 async def test_service_bot_must_not_be_the_family_bot(fake_tg, ctx_for, tmp_path) -> None:
-    ctx, _ = ctx_for(secrets={"service_token": TEST_TOKEN}, api_root=fake_tg.url)
+    ctx, _ = ctx_for({"service_mode": "separate"}, secrets={"service_token": TEST_TOKEN}, api_root=fake_tg.url)
     _folders(ctx, tmp_path)
     ctx.progress.set_answer("token_file", str(tmp_path / "t"))
     (tmp_path / "t").write_text(TEST_TOKEN)
     with pytest.raises(steps.StepFailed):
         await asyncio.to_thread(steps.service_bot, ctx)
+
+
+def _family_ready(ctx, tmp_path) -> None:
+    _folders(ctx, tmp_path)
+    token_file = tmp_path / "data" / "keys" / "family-bot.token"
+    token_file.parent.mkdir(mode=0o700, exist_ok=True)
+    token_file.write_text(TEST_TOKEN)
+    token_file.chmod(0o600)
+    ctx.progress.set_answer("token_file", str(token_file))
+    ctx.progress.set_answer("members", [{"person_id": "owner", "telegram_id": 42, "name": "Pat", "role": "owner"}])
+    ctx.progress.set_answer(
+        "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091}
+    )
+
+
+async def test_service_step_one_bot_writes_in_family(fake_tg, ctx_for, tmp_path) -> None:
+    """One bot (the owner, 2026-12-13): no second token, no bind code; the price is said."""
+    ctx, asker = ctx_for({}, {}, api_root=fake_tg.url)  # the default is one bot
+    _family_ready(ctx, tmp_path)
+    await asyncio.to_thread(steps.service_bot, ctx)
+    cfg = load_config(Path(ctx.progress.answers["config"]))
+    assert cfg.service_in_family
+    assert ctx.texts.get("service_mode_price") in asker.said
+    assert ctx.texts.get("service_in_family") in asker.said
+
+
+async def test_service_step_switches_modes_cleanly(fake_tg, service_tg, ctx_for, tmp_path) -> None:
+    ctx, _ = ctx_for(
+        {"bind_service_bot": True, "service_mode": "separate"}, {"service_token": SERVICE_TOKEN}, api_root=fake_tg.url
+    )
+    ctx.service_api_root = service_tg.url
+    _family_ready(ctx, tmp_path)
+    service_tg.add_text(42, "/start BINDCODE")
+    await asyncio.to_thread(steps.service_bot, ctx)
+    ctx.ask.answers["service_mode"] = "family"  # setup again, the other answer
+    await asyncio.to_thread(steps.service_bot, ctx)
+    cfg = load_config(Path(ctx.progress.answers["config"]))
+    assert cfg.service_in_family
+    assert cfg.service_token_file == cfg.token_file
+    ctx.ask.answers["service_mode"] = "separate"  # and back
+    service_tg.add_text(42, "/start BINDCODE")
+    await asyncio.to_thread(steps.service_bot, ctx)
+    cfg = load_config(Path(ctx.progress.answers["config"]))
+    assert not cfg.service_in_family
+    assert cfg.service_token_file != cfg.token_file
 
 
 def test_every_language_has_every_setup_text() -> None:

@@ -111,6 +111,7 @@ def _parser() -> argparse.ArgumentParser:
     setup_run.add_argument("--model", choices=("claude", "chatgpt"))
     setup_run.add_argument("--model-id", help="one of the models the account offers (setup lists them), as provider/id")
     setup_run.add_argument("--reading", action=argparse.BooleanOptionalAction, default=None)
+    setup_run.add_argument("--service-bot", choices=("family", "separate"), help="family: one bot, with a System tab")
     upgrade_run = commands.add_parser("upgrade")  # the installer design, section 6: at the Mac, or Core's job
     which = upgrade_run.add_mutually_exclusive_group(required=True)
     which.add_argument("--config", type=Path)

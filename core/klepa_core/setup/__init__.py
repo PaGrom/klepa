@@ -102,6 +102,7 @@ def run(args: argparse.Namespace) -> int:
             "model": args.model,
             "model_id": args.model_id,
             "reading": args.reading,
+            "service_mode": args.service_bot,
         }.items()
         if value is not None
     }

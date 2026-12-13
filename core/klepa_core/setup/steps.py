@@ -319,6 +319,16 @@ def members(ctx: Context) -> None:
 
 
 def service_bot(ctx: Context) -> None:
+    """One bot or two (the owner, 2026-12-13): with one, the service part lives in the family bot's System tab."""
+    ctx.say("service_mode_price")
+    mode = ctx.ask.choose("service_mode", ("family", "separate"), "family")
+    if mode == "family":
+        ctx.progress.set_answer("service_in_family", True)
+        ctx.progress.set_answer("service_token_file", None)
+        ctx.config()  # written now: the config says so even if setup stops here
+        ctx.say("service_in_family")
+        return
+    ctx.progress.set_answer("service_in_family", False)
     token = ctx.ask.secret("service_token").strip()
     if bot_id(token) == bot_id(_family_token(ctx)):
         raise ctx.fail("service_is_family")
