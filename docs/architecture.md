@@ -543,7 +543,11 @@ Code: `klepa_core/topics.py`, `klepa_core/telegram/client.py`, `klepa_core/gatek
 `2026-12-13-klepa-one-bot-design.md` (the owner, 2026-12-13).
 
 Telegram gives a bot's private chats tabs (topics, Bot API 9.3). Every chat with the family bot then shows Telegram's
-own "All" tab and Core's "💬 Klepa" tab (the name comes from the locale).
+own "All" tab and Core's "Klepa" tab. In one-bot mode the owner's chat also has a "System" tab (Service bot and
+health, below).
+- **Names and icons.** The names come from the locale and carry no emoji. Telegram draws an icon before every tab's
+  name, so Core picks it from Telegram's own set (`getForumTopicIconStickers`): 💬 for Klepa, 🤖 for System (the
+  owner, 2026-12-13). If the set cannot be read, or has no such emoji, the tab gets Telegram's default icon.
 
 - **Turned on once.** At its first start with topics, Core calls `setMySettings(has_topics_enabled=true,
   allows_users_to_create_topics=false)` and records that it did. After that it only reads `getMe().has_topics_enabled`:
@@ -558,7 +562,8 @@ own "All" tab and Core's "💬 Klepa" tab (the name comes from the locale).
   in the inbound journal's file, not in `core.db`. A restore brings back a `core.db` up to a day old, and the Bot API
   cannot list a private chat's topics, so ids kept there would be forgotten and every tab made again.
 - **Every send of the family bot goes into the tab.** `BotApi` adds `message_thread_id` to every method that puts
-  something in a chat (`THREADED`), unless the caller chose a tab itself. The service bot's `BotApi` has no topics.
+  something in a chat (`THREADED`), unless the caller chose a tab itself. The service bot's `BotApi` has no topics. In one-bot mode the service outbox
+  shares the family `BotApi` and always names the System tab itself (or, with no tab, none at all).
 - **A tab that is gone.** When Telegram answers "thread not found", the tab is forgotten, made again, and the send
   is repeated once. A second refusal fails the send as any refusal does.
 - **A tab that cannot be made** (a blocked bot, say). The send goes without a tab, so its 403 still reaches the
@@ -568,7 +573,7 @@ own "All" tab and Core's "💬 Klepa" tab (the name comes from the locale).
   - A message outside the tabs ("All", or an app without tabs) goes to the model as before.
   - A message in Core's tab goes to the model.
   - A message in a tab Core does not know is never the model's. Core answers there with a fixed text (`topic_unknown`:
-    this tab is no longer used, write in "💬 Klepa") and logs `unknown_topic`.
+    this tab is no longer used, write in "Klepa") and logs `unknown_topic`.
 
 ```mermaid
 flowchart TD
@@ -587,6 +592,35 @@ flowchart TD
 ## Service bot and health
 
 Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`, `klepa_core/schedule.py`, `klepa_core/app.py`.
+
+**Two modes,** chosen at install (the owner, 2026-12-13):
+- **Two bots** (`[service_bot] token_file`): a second bot, as described below.
+- **One bot** (`[service_bot] in_family = true`): the service part lives in the family bot, in a "System" tab of the
+  owner's chat. Its logic, its texts and its buttons are the same. Only the way in and out changes:
+  - **Out.** The service outbox (`bot='service'`) sends with the family `BotApi` into the System tab, made on the
+    first send. With no tabs (topics off, or refused) the text starts with a mark instead (`service_mark`, "🔧 System · ").
+  - **In.** The family poller hands the service part three kinds of the owner's updates in the owner's chat: a
+    message in the System tab, a reply to one of its messages, and a press of one of its buttons (a `button_action`
+    whose message was sent by the service outbox). They are marked done with the note `service` and never reach the
+    model, the host queue or the quick-answer path. Another member's update never counts, whatever its thread.
+  - **The HOLD of restore.** The poller passes the service part's updates before the HOLD's own answer, so the
+    owner's "Leave the restore" works as with two bots.
+  - **Binding.** None: the owner's chat with the family bot is the service chat.
+  - **The price** (stated at install). A family bot that is broken cannot report itself: a revoked token or another
+    program polling it (`channel_dead`) is noticed but cannot be told. The watchdog has the same limit.
+
+```mermaid
+flowchart TD
+    U[an update of the family bot] --> O{the owner, in the owner's chat?}
+    O -->|no| G[intake as usual]
+    O -->|yes| W{in the System tab, a reply to a service message, or a service button?}
+    W -->|no| G
+    W -->|yes| S[the service part: status, Pause, models, release, restore]
+    S --> B[service outbox] --> T{tabs on?}
+    T -->|yes| ST[System tab]
+    T -->|no| MK[marked message in the chat]
+    G --> M[the model, files, quick answers]
+```
 
 **A narrow channel.** A second bot talks only to the owner's private chat:
 - it is bound once, with a 128-bit code sent from the owner's own account and confirmed in the terminal;
@@ -954,14 +988,17 @@ Core, and `service uninstall` removes it first.
 - It is one stdlib-only file, run by path in isolated mode (`python -I .../watchdog.py`). A Core that cannot even
   import still has a watchdog.
 - It never opens Core's database and never reads updates: Core polls them.
-- It only sends, with the service bot's `sendMessage`.
+- It only sends, with the service bot's `sendMessage` (in one-bot mode, the family bot's, into the System tab).
 
 **The brief.** Every 30 seconds a side loop in Core writes `watchdog_brief.json` (0600, atomically). It holds:
 - the heartbeat;
 - the owner's service chat;
 - the path of the service bot's token file (never the token);
 - the Bot API root;
-- the four alert texts in the family's language.
+- the four alert texts in the family's language;
+- in one-bot mode, the System tab's thread (`thread`), or the mark to put before the text while there is no tab
+  (`mark`). The token file and the root are then the family bot's, the root being the one in use now (the own
+  server or the cloud).
 
 Because it is a side loop, a stalled event loop stops the heartbeat too. The last brief stays valid while Core
 cannot start.
@@ -1747,7 +1784,9 @@ sequenceDiagram
 
 Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatekeeper/service.py`, `BotApi.local_file`; design `2026-12-05-klepa-own-bot-api-server-design.md`; part (b) of #137. It is optional: with `[telegram] bot_api` unset, nothing below happens.
 
-- **What it is.** Telegram's open-source Bot API server, built by `botapi install` at a pinned commit. It runs as the launchd agent `klepa.botapi` in `--local` mode on 127.0.0.1, with the owner's `api_id`/`api_hash` passed in its environment. The service bot stays on the cloud.
+- **What it is.** Telegram's open-source Bot API server, built by `botapi install` at a pinned commit. It runs as the launchd agent `klepa.botapi` in `--local` mode on 127.0.0.1, with the owner's `api_id`/`api_hash` passed in its environment. The service bot stays on the cloud. In one-bot mode
+the service part goes wherever the family bot goes: its alerts share the own server while it is up, and reach the
+owner through the cloud after the fallback.
 - **Two copies, one room** (the owner, 2026-12-06). Core's store and the documents folder each hold the original, but on one APFS volume the second is a clone (`clonefile(2)`): the same blocks until one side changes, so a 1.7 GB archive takes 1.7 GB, not 3.4. Where the folders are on different volumes, or on another file system, the bytes are copied as before. Either way the copy is checked against the original's sha256.
 - **Files up to 2 GB.** On the own server, `getFile` returns once the server has the whole file on disk, which can take minutes for 2 GB. Its path must be a regular file inside the server's folder. Core copies it into its incoming store in 1 MiB chunks, hashing on the way, then deletes the server's copy. Copying to the documents folder and checking hashes stream too, so no original is ever held whole in memory.
 - **Intake waits.** Intake takes one update at a time, so the wait holds back the rest of the family's incoming messages. The owner accepted that for big files, which are rare. The person hears at once that a big file is downloading (`big_file_downloading`). Sending is a separate loop and goes on meanwhile.
