@@ -3,10 +3,11 @@
 import aiohttp
 import pytest
 
-from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN
+from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query, run_until
 from klepa_core import db
 from klepa_core.events import EventLog
 from klepa_core.journal import InboundJournal
+from klepa_core.locale import load_locale
 from klepa_core.telegram.client import BadRequest, BotApi
 from klepa_core.topics import CHAT, Topics
 
@@ -149,3 +150,74 @@ async def test_a_bot_without_topics_sends_as_before(fake_tg, api):
     fake_tg.topics_allowed = True
     await api.send_message(OWNER, "plain")
     assert "message_thread_id" not in fake_tg.sent[-1]["params"]
+
+
+# ---- Core against the fake: topic mode at start, answers in topics, a tab Core does not know ----------------------
+
+EN_TEXTS = load_locale("en")
+
+
+def replies(fake_tg):
+    return [(item["params"]["text"], item["params"].get("message_thread_id")) for item in fake_tg.sent]
+
+
+async def test_core_turns_topics_on_and_answers_in_the_topic(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    [(owner_chat, name)] = fake_tg.created_topics
+    assert (owner_chat, name) == (OWNER, EN_TEXTS.text("topic_chat"))
+    thread = next(iter(fake_tg.topics))
+    assert replies(fake_tg) == [(EN_TEXTS.text("stage1"), thread)]
+    assert len(fake_tg.settings) == 1
+
+
+async def test_topics_turned_off_by_the_owner_stay_off(fake_tg, make_config):
+    """Review Focus 5: Core turns topics on once; the owner may turn them off for good."""
+    fake_tg.topics_allowed = True
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    fake_tg.has_topics_enabled = False  # off in BotFather
+    fake_tg.add_text(OWNER, "again")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 2)
+    assert len(fake_tg.settings) == 1
+    assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), None)
+
+
+async def test_core_goes_on_when_topic_mode_is_refused(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    fake_tg.fail("setMySettings", status=400, description="Bad Request: method is not available")
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert replies(fake_tg) == [(EN_TEXTS.text("stage1"), None)]
+    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'topics_unavailable'")[0][0] == 1
+
+
+async def test_a_message_in_an_unknown_topic_is_answered_there_and_not_by_the_model(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    fake_tg.topics[999] = OWNER  # a tab of the owner's chat Core forgot
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "secret for the system tab", message_thread_id=999, is_topic_message=True)
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
+    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'unknown_topic'")[0][0] == 1
+
+
+async def test_a_message_in_the_chats_topic_goes_to_the_model(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    pushed: list[int] = []
+
+    def progress():
+        if len(fake_tg.sent) == 1 and not pushed:
+            thread = fake_tg.sent[0]["params"]["message_thread_id"]
+            fake_tg.add_text(OWNER, "in the tab", message_thread_id=thread, is_topic_message=True)
+            pushed.append(thread)
+        return len(fake_tg.sent) == 2
+
+    await run_until(cfg, progress)
+    assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), pushed[0])

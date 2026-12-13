@@ -64,7 +64,8 @@ from .selfcheck import FullPath
 from .servicebot import ServiceBot
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
-from .telegram.client import BotApi
+from .telegram.client import Ambiguous, BotApi, NotSent, TelegramError
+from .topics import CHAT, Topics
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
@@ -262,6 +263,23 @@ async def _check_documents_at_start(documents: DocumentsFolder, alerts: Alerts, 
         if alerts.documents_failed(probe.error or "OSError", probe.code):
             return
         await sleep_or_stop(stop, alerts.documents_grace)
+
+
+async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Alerts, events: EventLog) -> Topics | None:
+    """The family bot's tabs (docs/architecture.md: Topics): turned on once, then read. Without them, or when
+    Telegram refuses, Core sends as before, without tabs."""
+    names = {CHAT: cfg.locale.text("topic_chat")}
+    topics = Topics(journal.conn, api, names, set(cfg.members_by_telegram_id()), events)
+    try:
+        on = await topics.start()
+    except (TelegramError, NotSent, Ambiguous) as exc:
+        events.log("topics_unavailable", {"error": type(exc).__name__})
+        alerts.raise_("topics_unavailable")
+        return None
+    if not on:
+        return None
+    api.topics = topics
+    return topics
 
 
 async def _restore_hold(
@@ -796,6 +814,7 @@ async def run_service(
                     service_outbox.recover()
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
+                topics = await _topics(cfg, journal, api, alerts, events)
                 held = restore.pending_report(conn)
                 if held is not None:  # stage 4c part 4B: after a restore Core holds until the owner leaves it
                     return await _restore_hold(
@@ -851,6 +870,7 @@ async def run_service(
                     jobs=None if processing is None else processing.jobs,
                     attachments=attachments,
                 )
+                gatekeeper.topics = topics
                 full_path = None
                 if processing is not None and cfg.full_path_at is not None:
                     owner = next(member.person_id for member in cfg.members if member.role == "owner")
