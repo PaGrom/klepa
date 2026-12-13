@@ -140,7 +140,7 @@ def test_the_brief_names_the_family_bot_in_one_bot_mode(make_config):
         str(cfg.token_file),
         cfg.api_root,
     )
-    assert (brief["thread"], brief["mark"]) == (77, None)
+    assert (brief["thread"], brief["mark"]) == (77, cfg.locale.service_text("service_mark"))  # for a tab that is gone
     tab[0] = None  # no tab yet, or tabs off: the text carries the mark
     Beacon(cfg, conn, EventLog(conn), thread=lambda: tab[0]).write()
     brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -40,7 +41,8 @@ SLEEP_GAP = 450.0
 SEND_TIMEOUT = 20.0
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
-Sender = Callable[..., bool]  # (url, chat_id, text), and thread= for the family bot's System tab
+# (url, chat_id, text), and thread= for the family bot's System tab: True sent, None refused (a 4xx), False no answer
+Sender = Callable[..., bool | None]
 
 
 @dataclass(frozen=True)
@@ -148,13 +150,16 @@ def _run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
 
 
 def send_to(send: Sender, url: str, chat_id: int, text: str, thread: object, mark: object) -> bool:
-    """Into the System tab when the brief names one (one-bot mode); without it the text carries the mark."""
+    """Into the System tab when the brief names one (one-bot mode); without it, or when the tab is gone (the owner
+    deleted it, #232 M7), into the chat with the mark."""
     if isinstance(thread, int):
-        return send(url, chat_id, text, thread=thread)
-    return send(url, chat_id, (mark if isinstance(mark, str) else "") + text)
+        sent = send(url, chat_id, text, thread=thread)
+        if sent is not None:  # sent, or no answer: a timeout may have delivered it, so the next round tries again
+            return bool(sent)
+    return bool(send(url, chat_id, (mark if isinstance(mark, str) else "") + text))
 
 
-def _send(url: str, chat_id: int, text: str, thread: int | None = None) -> bool:
+def _send(url: str, chat_id: int, text: str, thread: int | None = None) -> bool | None:
     params: dict[str, Any] = {"chat_id": chat_id, "text": text}
     if thread is not None:
         params["message_thread_id"] = thread
@@ -163,6 +168,9 @@ def _send(url: str, chat_id: int, text: str, thread: int | None = None) -> bool:
     try:
         with urllib.request.urlopen(request, timeout=SEND_TIMEOUT) as response:
             return response.status == 200 and json.loads(response.read()).get("ok") is True
+    except urllib.error.HTTPError as exc:
+        _log(f"send refused: HTTP {exc.code}")
+        return None if 400 <= exc.code < 500 and exc.code != 429 else False
     except Exception as exc:  # the url holds the token: never log the exception's text
         _log(f"send failed: {type(exc).__name__}")
         return False

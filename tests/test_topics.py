@@ -344,3 +344,116 @@ async def test_a_deleted_system_tab_is_made_again(fake_tg, topics_for, core_db):
     assert again != gone
     assert replies(fake_tg)[-1] == ("two", again)
     assert [row[0] for row in conn.execute("SELECT state FROM outbound ORDER BY id")] == ["CONFIRMED", "CONFIRMED"]
+
+
+async def test_a_failed_icon_lookup_is_tried_again(fake_tg, topics_for):
+    """#232 M3: one failed lookup does not leave every tab of the run without its icon."""
+    topics = topics_for(fake_tg)
+    topics.names[SERVICE] = "System tab"
+    await topics.start()
+    fake_tg.fail("getForumTopicIconStickers", status=500)
+    await topics.thread(OWNER)
+    await topics.thread(OWNER, SERVICE)
+    assert [icon for _, _, icon in fake_tg.topic_icons] == [None, "c2"]
+
+
+async def test_tabs_get_a_changed_name_and_their_icon_once(fake_tg, topics_for):
+    """#232 M4: tabs made by v0.3.9 ("💬 Klepa", the default icon) get today's name and icon, once."""
+    old = topics_for(fake_tg)
+    old.names[CHAT] = "Old name"
+    await old.start()
+    thread = await old.thread(OWNER)
+    old.conn.execute("DELETE FROM topic_state WHERE key LIKE 'named:%'")  # as v0.3.9 left it: no name recorded
+    renamed = topics_for(fake_tg)
+    await renamed.start()
+    await renamed.renaming  # in the background: the start does not wait for it
+    assert fake_tg.edited_topics == [
+        {"chat_id": OWNER, "message_thread_id": thread, "name": "Klepa tab", "icon_custom_emoji_id": "c1"}
+    ]
+    again = topics_for(fake_tg)
+    await again.start()
+    await again.renaming
+    assert len(fake_tg.edited_topics) == 1  # recorded: never again
+
+
+async def test_a_tab_made_now_is_not_renamed(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    await topics.start()
+    await topics.thread(OWNER)
+    await topics_for(fake_tg).start()
+    assert fake_tg.edited_topics == []
+
+
+async def _unnamed_tab(fake_tg, topics_for, chat=OWNER):
+    old = topics_for(fake_tg)
+    old.names[CHAT] = "Old name"
+    await old.start()
+    thread = await old.thread(chat)
+    old.conn.execute("DELETE FROM topic_state WHERE key LIKE 'named:%'")
+    return old, thread
+
+
+async def test_a_rename_of_a_deleted_tab_forgets_it(fake_tg, topics_for):
+    """The review of #232: Telegram says TOPIC_ID_INVALID; the tab is forgotten, not tried at every start."""
+    _, thread = await _unnamed_tab(fake_tg, topics_for)
+    del fake_tg.topics[thread]
+    renamed = topics_for(fake_tg)
+    await renamed.start()
+    await renamed.renaming
+    assert renamed.stored(OWNER, CHAT) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "description"),
+    [(400, "Bad Request: TOPIC_NOT_MODIFIED"), (403, "Forbidden: bot was blocked by the user")],
+)
+async def test_a_refused_rename_is_not_tried_again(fake_tg, topics_for, status, description):
+    await _unnamed_tab(fake_tg, topics_for)
+    fake_tg.fail("editForumTopic", status=status, description=description)
+    first = topics_for(fake_tg)
+    await first.start()
+    await first.renaming
+    again = topics_for(fake_tg)
+    await again.start()
+    await again.renaming
+    assert fake_tg.edited_topics == []  # the one call was refused, and no second was made
+
+
+async def test_a_rename_without_an_answer_is_tried_again(fake_tg, topics_for):
+    await _unnamed_tab(fake_tg, topics_for)
+    fake_tg.fail("editForumTopic", status=500)
+    first = topics_for(fake_tg)
+    await first.start()
+    await first.renaming
+    again = topics_for(fake_tg)
+    await again.start()
+    await again.renaming
+    assert len(fake_tg.edited_topics) == 1
+
+
+async def test_a_refused_icon_set_is_asked_once(fake_tg, topics_for):
+    """The review of #232: a refusal is kept for the run; only no answer is asked again."""
+    topics = topics_for(fake_tg)
+    topics.names[SERVICE] = "System tab"
+    await topics.start()
+    fake_tg.fail("getForumTopicIconStickers", status=400, description="Bad Request: method not found")
+    await topics.thread(OWNER)
+    await topics.thread(OWNER, SERVICE)
+    assert [icon for _, _, icon in fake_tg.topic_icons] == [None, None]
+
+
+async def test_a_rename_cut_off_at_stop_ends_quietly(fake_tg, topics_for, monkeypatch):
+    """The re-review of #232: Core stopped under it (a closed session); the task ends, logged, not raising."""
+    await _unnamed_tab(fake_tg, topics_for)
+    renamed = topics_for(fake_tg)
+    real = renamed.api.call
+
+    async def closed(method, params, **kw):
+        if method == "editForumTopic":
+            raise RuntimeError("Session is closed")
+        return await real(method, params, **kw)
+
+    monkeypatch.setattr(renamed.api, "call", closed)
+    await renamed.start()
+    await renamed.renaming
+    assert fake_tg.edited_topics == []

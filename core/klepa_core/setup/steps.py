@@ -332,12 +332,15 @@ def service_bot(ctx: Context) -> None:
     default = None if isinstance(ctx.ask, Scripted) else service_mode_default(ctx)
     mode = ctx.ask.choose("service_mode", ("family", "separate"), default)
     if mode == "family":
+        answers = ctx.progress.answers
+        left = None if answers.get("service_in_family") else answers.get("service_token_file")
         ctx.progress.set_answer("service_in_family", True)
         ctx.progress.set_answer("service_token_file", None)
         ctx.config()  # written now: the config says so even if setup stops here
         ctx.say("service_in_family")
+        if left:  # the second bot's token stays on disk, guarded no more: the person decides (#235)
+            ctx.say("service_token_left", path=left)
         return
-    ctx.progress.set_answer("service_in_family", False)
     token = ctx.ask.secret("service_token").strip()
     if bot_id(token) == bot_id(_family_token(ctx)):
         raise ctx.fail("service_is_family")
@@ -346,6 +349,7 @@ def service_bot(ctx: Context) -> None:
     path = Path(ctx.answers["data_dir"]) / "keys" / "service-bot.token"
     _store_secret(path, token)
     ctx.progress.set_answer("service_token_file", str(path))
+    ctx.progress.set_answer("service_in_family", False)  # only now: a refused token leaves one bot as it was (#235)
     cfg = ctx.config()
     init_layout(cfg)
     code = ctx.bind_code()

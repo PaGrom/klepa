@@ -51,7 +51,7 @@ class Beacon:
         if cfg.service_in_family:  # the family bot as it runs now: its own server or the cloud, and its tab
             api_root = botapi.family_root(cfg, self.conn)[0]
             thread = self.thread()
-            mark = None if thread is not None else cfg.locale.service_text("service_mark")
+            mark = cfg.locale.service_text("service_mark")  # without the tab, or when it is gone
         write_private_json(
             cfg.data_dir / BRIEF_NAME,
             {
