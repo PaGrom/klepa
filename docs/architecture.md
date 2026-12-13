@@ -547,8 +547,13 @@ own "All" tab and Core's "💬 Klepa" tab (the name comes from the locale).
 
 - **Turned on once.** At its first start with topics, Core calls `setMySettings(has_topics_enabled=true,
   allows_users_to_create_topics=false)` and records that it did. After that it only reads `getMe().has_topics_enabled`:
-  an owner who turns topics off in BotFather keeps them off. When Telegram refuses, Core sends without tabs and raises
-  `topics_unavailable`.
+  an owner who turns topics off in BotFather keeps them off. A first turn-on that Telegram refuses (an error, or
+  `getMe` still saying off) raises `topics_unavailable`, and Core sends without tabs. A start with no answer (Core
+  came up before the network) is tried again on a send a minute later.
+- **The guard needs no start.** Telling a known tab from an unknown one only reads the stored ids, so it works even
+  while the start waits for the network.
+- **One tab per chat, even at once.** The family outbox, the host's answers and its typing may ask for a new chat's
+  tab at the same moment; a per-chat lock makes it once.
 - **One tab per member chat.** The tab is made (`createForumTopic`) the first time Core sends there. Its id is kept
   in the inbound journal's file, not in `core.db`. A restore brings back a `core.db` up to a day old, and the Bot API
   cannot list a private chat's topics, so ids kept there would be forgotten and every tab made again.

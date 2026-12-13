@@ -36,8 +36,8 @@ class FakeTelegram:
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
         self.calls: list[str] = []
-        # topics in private chats (Bot API 9.3, setMySettings 10.5): off until a test allows them, as on old bots
-        self.topics_allowed = False
+        # topics in private chats (Bot API 9.3, setMySettings 10.5): a test turns this off for a Telegram that refuses
+        self.topics_allowed = True
         self.has_topics_enabled = False
         self.settings: list[dict[str, Any]] = []
         self.created_topics: list[tuple[int, str]] = []

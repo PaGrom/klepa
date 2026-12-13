@@ -64,7 +64,7 @@ from .selfcheck import FullPath
 from .servicebot import ServiceBot
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
-from .telegram.client import Ambiguous, BotApi, NotSent, TelegramError
+from .telegram.client import BotApi
 from .topics import CHAT, Topics
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
@@ -265,19 +265,18 @@ async def _check_documents_at_start(documents: DocumentsFolder, alerts: Alerts, 
         await sleep_or_stop(stop, alerts.documents_grace)
 
 
-async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Alerts, events: EventLog) -> Topics | None:
-    """The family bot's tabs (docs/architecture.md: Topics): turned on once, then read. Without them, or when
-    Telegram refuses, Core sends as before, without tabs."""
+async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Alerts, events: EventLog) -> Topics:
+    """The family bot's tabs (docs/architecture.md: Topics): turned on once, then read. The map is always there, so
+    a message in a tab Core does not know never reaches the model, even when Telegram has not answered yet; a start
+    without an answer is tried again on a later send."""
     names = {CHAT: cfg.locale.text("topic_chat")}
     topics = Topics(journal.conn, api, names, set(cfg.members_by_telegram_id()), events)
-    try:
-        on = await topics.start()
-    except (TelegramError, NotSent, Ambiguous) as exc:
-        events.log("topics_unavailable", {"error": type(exc).__name__})
+
+    def refused(_reason: str) -> None:
         alerts.raise_("topics_unavailable")
-        return None
-    if not on:
-        return None
+
+    topics.on_refused = refused
+    await topics.ensure_started()
     api.topics = topics
     return topics
 

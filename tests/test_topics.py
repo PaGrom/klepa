@@ -1,5 +1,7 @@
 """Topics (docs/architecture.md: Topics): the family bot's private chats have tabs, and Core talks in its own."""
 
+import asyncio
+
 import aiohttp
 import pytest
 
@@ -56,7 +58,8 @@ async def test_a_members_chat_gets_one_topic(fake_tg, topics_for):
 
 
 async def test_no_topic_outside_members_or_with_topics_off(fake_tg, topics_for):
-    topics = topics_for(fake_tg)  # the fake does not allow topics: getMe says they are off
+    fake_tg.topics_allowed = False  # getMe says they are off
+    topics = topics_for(fake_tg)
     assert await topics.start() is False
     assert await topics.thread(OWNER) is None
     fake_tg.topics_allowed = True
@@ -221,3 +224,51 @@ async def test_a_message_in_the_chats_topic_goes_to_the_model(fake_tg, make_conf
 
     await run_until(cfg, progress)
     assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), pushed[0])
+
+
+async def test_two_first_sends_at_once_make_one_tab(fake_tg, topics_for):
+    """The final review's I2: the outbox and the host's typing ask for a new chat's tab at the same moment."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    first, second = await asyncio.gather(topics.thread(OWNER), topics.thread(OWNER))
+    assert first == second
+    assert len(fake_tg.created_topics) == 1
+
+
+async def test_a_start_without_network_is_tried_again_on_the_next_send(fake_tg, topics_for):
+    """The final review's I1: Core started before the network; the tabs come once Telegram answers."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    topics.retry_after = 0.0  # tried again on the very next send
+    fake_tg.fail("setMySettings", drop=True)
+    await topics.ensure_started()
+    assert not topics.enabled
+    assert await topics.thread(OWNER) is not None
+    assert len(fake_tg.settings) == 1
+
+
+async def test_a_first_start_that_telegram_refuses_is_told(fake_tg, topics_for):
+    """setMySettings answered ok, but getMe says the tabs are still off: refused, not the owner's choice."""
+    fake_tg.topics_allowed = False  # Telegram does not turn them on
+    topics = topics_for(fake_tg)
+    told: list[str] = []
+    topics.on_refused = told.append
+    await topics.ensure_started()
+    assert told == ["refused"]
+    fake_tg.has_topics_enabled = False
+    again = topics_for(fake_tg)
+    again.on_refused = told.append
+    await again.ensure_started()
+    assert told == ["refused"]  # a later start reads the state and says nothing
+
+
+async def test_an_unknown_tab_is_guarded_even_when_the_start_failed(fake_tg, make_config):
+    """The final review's I1: the guard only reads the journal; a failed start must not open it."""
+    fake_tg.topics_allowed = True
+    fake_tg.topics[999] = OWNER
+    fake_tg.fail("setMySettings", drop=True, times=1000)
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "for a forgotten tab", message_thread_id=999, is_topic_message=True)
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
