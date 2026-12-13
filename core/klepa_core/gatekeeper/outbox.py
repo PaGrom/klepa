@@ -53,6 +53,8 @@ class Outbox:
         *,
         bot: str = "family",
         on_failed: Callable[[str, int, dict[str, Any]], object] | None = None,
+        topic: str | None = None,
+        mark: str | None = None,
     ) -> None:
         self.conn = conn
         self.api = api
@@ -62,6 +64,9 @@ class Outbox:
         self.on_failed = on_failed  # an original that will not go out: the person who asked for it hears so
         self.on_blocked: Callable[[str], object] | None = None  # a member newly blocked the family bot
         self._wake = asyncio.Event()
+        # one-bot mode (2026-12-13): the service part's sends go into the owner's System tab, or carry `mark`
+        self.topic = topic
+        self.mark = mark
 
     def enqueue_text(
         self,
@@ -262,13 +267,20 @@ class Outbox:
                 elif row["method"] == "editMessageReplyMarkup":
                     result = await self._unbutton(row["chat_id"], payload)
                 else:
+                    text, thread = payload["text"], payload.get("thread")
+                    if self.topic is not None and thread is None:
+                        topics = self.api.topics
+                        thread = None if topics is None else await topics.thread(int(row["chat_id"]), self.topic)
+                        if thread is None and self.mark:  # no tab: the mark tells it from the conversation
+                            text = self.mark + text
                     result = await self.api.send_message(
                         row["chat_id"],
-                        payload["text"],
+                        text,
                         payload.get("reply_to"),
                         payload.get("reply_markup"),
                         parse_mode=payload.get("parse_mode"),
-                        thread=payload.get("thread"),
+                        thread=thread,
+                        auto_topic=self.topic is None,
                     )
             except (NotSent, Unauthorized) as exc:
                 state = "FAILED" if attempts >= MAX_ATTEMPTS else "RETRY_WAIT"

@@ -8,6 +8,7 @@ import pytest
 from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query, run_until
 from klepa_core import db
 from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
 from klepa_core.telegram.client import BadRequest, BotApi
@@ -289,3 +290,40 @@ async def test_a_tab_without_its_icon_is_made_all_the_same(fake_tg, topics_for):
     fake_tg.fail("getForumTopicIconStickers", status=400, description="Bad Request: no")
     assert await topics.thread(OWNER) is not None
     assert fake_tg.topic_icons[-1][2] is None
+
+
+async def service_outbox(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    topics.names[SERVICE] = "System tab"
+    return api, topics
+
+
+async def test_service_sends_go_into_the_system_tab(fake_tg, topics_for, core_db):
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    outbox.enqueue_text("svc:1", OWNER, "status line")
+    await outbox.send_due()
+    system = await topics.thread(OWNER, SERVICE)
+    assert replies(fake_tg) == [("status line", system)]
+    assert system != await topics.thread(OWNER)
+
+
+async def test_without_tabs_service_sends_carry_the_mark(fake_tg, topics_for, core_db):
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    topics.enabled = False  # tabs off in Telegram
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    outbox.enqueue_text("svc:1", OWNER, "status line")
+    await outbox.send_due()
+    assert replies(fake_tg) == [("MARK status line", None)]
+
+
+async def test_a_family_send_still_goes_into_the_chat_tab(fake_tg, topics_for, core_db):
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    family_outbox = Outbox(conn, api, EventLog(conn))
+    family_outbox.enqueue_text("fam:1", OWNER, "hello")
+    await family_outbox.send_due()
+    assert replies(fake_tg) == [("hello", await topics.thread(OWNER))]
