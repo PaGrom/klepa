@@ -82,6 +82,24 @@ async def test_a_refused_token_is_said_plainly(fake_tg, ctx_for, tmp_path) -> No
         await asyncio.to_thread(steps.bot, ctx)
 
 
+async def test_pasted_text_that_is_no_token_is_said_so(fake_tg, ctx_for, tmp_path) -> None:
+    """The family trial: the clipboard held a line of the terminal, and setup said Telegram could not be reached."""
+    ctx, _ = ctx_for(secrets={"bot_token": "~/second-brain main 23:24:51"}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    with pytest.raises(steps.StepFailed, match="does not look like a bot token"):
+        await asyncio.to_thread(steps.bot, ctx)
+    assert not fake_tg.sent
+
+
+async def test_a_token_telegram_finds_no_bot_for_is_refused(fake_tg, ctx_for, tmp_path) -> None:
+    """Telegram answers 404 to a token of no bot: that is the token, not the internet."""
+    fake_tg.fail("getMe", status=404, description="Not Found")
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    with pytest.raises(steps.StepFailed, match="does not know this token"):
+        await asyncio.to_thread(steps.bot, ctx)
+
+
 async def test_a_token_the_old_klepa_uses_needs_a_typed_yes(fake_tg, ctx_for, tmp_path) -> None:
     old = tmp_path / "openclaw.json"
     old.write_text(json.dumps({"channels": {"telegram": {"botToken": TEST_TOKEN}}}))

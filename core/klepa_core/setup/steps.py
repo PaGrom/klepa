@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -39,7 +40,7 @@ from ..host import install as host
 from ..instance import program_root
 from ..keys import ensure_private_dir, load_key, paper_copy
 from ..servicebot import bind_owner_chat, new_bind_code
-from ..telegram.client import Ambiguous, BotApi, Conflict, NotSent, TelegramError, Unauthorized
+from ..telegram.client import Ambiguous, BadRequest, BotApi, Conflict, NotSent, TelegramError, Unauthorized
 from . import compose, discover, pairing
 from .state import Progress
 from .texts import Texts
@@ -59,6 +60,9 @@ SPEECH_MODEL_NAME = "ggml-large-v3-turbo-q8_0.bin"
 SPEECH_MODEL = (874188075, "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1")
 READING_PROGRAMS = ("whisper-cpp", "ffmpeg", "poppler")
 START_SECONDS = 600.0
+
+
+TOKEN_SHAPE = re.compile(r"\d+:[A-Za-z0-9_-]+")  # @BotFather's: the bot's id, a colon, the secret
 
 
 def _run_attached(argv: list[str]) -> int:
@@ -191,6 +195,10 @@ def telegram(ctx: Context, work: Callable[[aiohttp.ClientSession], Coroutine[Any
         return asyncio.run(session())
     except Unauthorized:
         raise ctx.fail("token_refused") from None
+    except BadRequest as exc:
+        if exc.code == 404:  # Telegram's answer to a token of no bot: the token, not the internet
+            raise ctx.fail("token_refused") from None
+        raise ctx.fail("telegram_unreachable", why=type(exc).__name__) from None
     except Conflict:
         raise ctx.fail("token_in_use_stopped") from None
     except (TelegramError, NotSent, Ambiguous) as exc:
@@ -239,6 +247,8 @@ def folders(ctx: Context) -> None:
 
 def _check_bot(ctx: Context, root: str, token: str, *, kind: str) -> str:
     """The bot's @name, confirmed by the person; a token some other program uses needs a typed yes."""
+    if not TOKEN_SHAPE.fullmatch(token):  # something else was on the clipboard: never sent to Telegram
+        raise ctx.fail("not_a_token")
     me = telegram(ctx, lambda http: BotApi(http, root, token).get_me())
     username = str(me.get("username") or "")
     ctx.say("bot_found", kind=ctx.texts.get(kind), username=username, name=me.get("first_name", ""))
