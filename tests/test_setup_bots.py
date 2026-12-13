@@ -100,6 +100,15 @@ async def test_a_token_telegram_finds_no_bot_for_is_refused(fake_tg, ctx_for, tm
         await asyncio.to_thread(steps.bot, ctx)
 
 
+async def test_the_pasted_token_is_shown_by_its_start_and_end_only(fake_tg, ctx_for, tmp_path) -> None:
+    """The owner (family trial): show part of what was pasted, so a wrong paste is seen; never all of it."""
+    ctx, asker = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    await asyncio.to_thread(steps.bot, ctx)
+    assert ctx.texts.get("token_pasted", masked="123:…KEN") in asker.said
+    assert not any(TEST_TOKEN in line for line in asker.said)
+
+
 async def test_a_token_the_old_klepa_uses_needs_a_typed_yes(fake_tg, ctx_for, tmp_path) -> None:
     old = tmp_path / "openclaw.json"
     old.write_text(json.dumps({"channels": {"telegram": {"botToken": TEST_TOKEN}}}))
