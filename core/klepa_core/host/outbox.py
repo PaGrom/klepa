@@ -214,13 +214,17 @@ class HostOutbox:
 
     def _final(self, payload: str) -> str:
         """What a finished send keeps: no text, only the Telegram id of the message it answered, for the reply chain
-        (the owner, 2026-12-02: option A)."""
+        (the owner, 2026-12-02: option A), and Core's buttons under it, which a press greys (the review of #183, C1)."""
         try:
-            reply = json.loads(payload).get("reply_to")
+            sent = json.loads(payload)
+            reply, markup = sent.get("reply_to"), sent.get("reply_markup")
         except (ValueError, AttributeError):
             return _FINAL
         target = self._telegram_id(reply) if isinstance(reply, int) and not isinstance(reply, bool) else None
-        return _FINAL if target is None else json.dumps({"reply_to": target})
+        kept: dict[str, Any] = {} if target is None else {"reply_to": target}
+        if isinstance(markup, dict):
+            kept["reply_markup"] = markup
+        return json.dumps(kept, ensure_ascii=False) if kept else _FINAL
 
     def _set(self, row_id: int, state: str, **fields: Any) -> None:
         if state in ("CONFIRMED", "FAILED", "UNKNOWN"):

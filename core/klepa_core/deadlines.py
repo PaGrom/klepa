@@ -17,7 +17,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from .config import Member
@@ -344,25 +343,9 @@ class Deadlines:
         """The person's copy of the offer keeps its buttons in sight, disabled, the pressed one marked: with what it
         said on the presser's, with the presser's name on the others'."""
         key = f"deadline_offer:{item['id']}:{person}"
-        message = self.outbox.message_id(key)
-        if message is None:
-            return
-        kinds = [
-            str(row[0])[len(ACTION) :].split(":")[0]
-            for row in self.conn.execute(
-                "SELECT action FROM button_action WHERE outbound_key = ? ORDER BY rowid", (key,)
-            )
-        ]
-        labels = [self.locale.text(f"deadline_{each}_button") for each in kinds]
-        buttons: list[dict[str, Any]] = []
-        for each, label in zip(kinds, labels, strict=True):
-            if each == kind:
-                mark = label if person == presser else self.members[presser].name
-                buttons.append({"text": f"✓ {mark}", "disabled": {}, "style": "success"})
-            else:
-                buttons.append({"text": label, "disabled": {}})
-        self.outbox.enqueue_unbutton(
-            f"marked:{key}", self.members[person].telegram_id, message, {"inline_keyboard": rows(buttons, labels)}
+        mark = None if person == presser else self.members[presser].name
+        self.outbox.retire_buttons(
+            key, self.members[person].telegram_id, self.outbox.button_of(key, f"{ACTION}{kind}:"), mark
         )
 
     # ---- the deadline's fact changes ---------------------------------------------------------------------------------
@@ -510,18 +493,9 @@ class Deadlines:
         return first
 
     def _mark_question(self, key: str, kind: str) -> None:
-        message = self.outbox.message_id(key)
-        if message is None:
-            return
-        chat = self.conn.execute("SELECT chat_id FROM outbound WHERE idempotency_key = ?", (key,)).fetchone()[0]
-        labels = [self.locale.text(f"reminder_fact_{each}_button") for each in ("move", "keep")]
-        buttons: list[dict[str, Any]] = [
-            {"text": f"✓ {label}", "disabled": {}, "style": "success"}
-            if each == kind
-            else {"text": label, "disabled": {}}
-            for each, label in zip(("move", "keep"), labels, strict=True)
-        ]
-        self.outbox.enqueue_unbutton(f"marked:{key}", int(chat), message, {"inline_keyboard": rows(buttons, labels)})
+        chat = self.conn.execute("SELECT chat_id FROM outbound WHERE idempotency_key = ?", (key,)).fetchone()
+        if chat is not None:
+            self.outbox.retire_buttons(key, int(chat[0]), self.outbox.button_of(key, f"{FACT_ACTION}{kind}:"))
 
     def _people(self, space: str) -> list[str]:
         """Whom a space's offers go to: everyone for the shared space, its owner for a personal one."""

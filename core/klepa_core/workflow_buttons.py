@@ -53,6 +53,7 @@ class WorkflowButtons:
     ) -> None:
         self.conn = conn
         self.outbox = outbox
+        self._acted = False
         self.workflows = workflows
         self.runner = runner
         self.locale = locale
@@ -275,7 +276,17 @@ class WorkflowButtons:
         self.outbox.enqueue_text(f"workflow:said:{secrets.token_hex(8)}", chat_id, text)
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """One of the workflow buttons, pressed by its own person: True when it was theirs and answered."""
+        """One of the workflow buttons, pressed by its own person: True when it was theirs and answered; then its
+        message's spent buttons grey, this one ticked (#183)."""
+        self._acted = False  # set when the press did what its button says, not "the workflow changed meanwhile"
+        answered = self._pressed(button, person)
+        used = self.conn.execute("SELECT used_at FROM button_action WHERE id = ?", (button["id"],)).fetchone()
+        if used is not None and used[0] is not None:  # spent: greyed, ticked only when it did its thing
+            key, chat = str(button["outbound_key"]), int(button["chat_id"])
+            self.outbox.retire_buttons(key, chat, str(button["id"]) if answered and self._acted else None)
+        return answered
+
+    def _pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         kind, _, rest = str(button["action"]).removeprefix(ACTION).partition(":")
         if person is None:
             return False
@@ -295,6 +306,7 @@ class WorkflowButtons:
             flow = self.conn.execute("SELECT name FROM workflow WHERE id = ?", (workflow_id,)).fetchone()
             active = self.workflows.active(workflow_id)
             back = None if active is None or active[0] != version else self.workflows.rollback(workflow_id, person)
+            self._acted = back is not None
             key = "workflow_changed" if back is None else "workflow_rolled_back"
             self._say(chat_id, self.locale.text(key).format(name=flow["name"], version=back))
             return True
@@ -307,6 +319,7 @@ class WorkflowButtons:
         if not self.workflows.decide(workflow_id, version, person, kind == "on"):
             self._say(chat_id, self.locale.text("workflow_changed").format(name=row["name"], version=version))
             return True
+        self._acted = True
         text = self.locale.text("workflow_approved" if kind == "on" else "workflow_rejected").format(
             name=row["name"], version=version
         )
@@ -336,6 +349,7 @@ class WorkflowButtons:
             self._say(chat_id, self.locale.text("workflow_changed").format(name=flow["name"], version=offer["version"]))
             return True
         self.runner.run(workflow_id, person, chat_id, record_id, json.loads(offer["fills"]))
+        self._acted = True
         return True
 
     # ---- the loop -----------------------------------------------------------------------------------------------

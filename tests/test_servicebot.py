@@ -471,7 +471,11 @@ async def test_one_upgrade_press_spends_every_release_offer(running, service_tg,
         OWNER, second["message"], second["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
     )
     await deliver(service_api, bot)
+    await outbox.send_due()
     assert started == ["99.0.0"]
+    # the other offer greys too, none ticked (the review of #183, M3)
+    other = next(edit for edit in service_tg.unbuttoned if edit["message_id"] == second["message"]["message_id"])
+    assert all("style" not in button and "disabled" in button for button in other["reply_markup"]["inline_keyboard"][0])
 
 
 async def test_a_release_without_notes_reads_well(running, service_tg):
@@ -481,3 +485,74 @@ async def test_a_release_without_notes_reads_well(running, service_tg):
     text = service_tg.sent[-1]["params"]["text"]
     assert "\n\n" not in text
     assert ": \n" not in text
+
+
+# ---- after a press: the buttons grey, the choice ticked (#183) ----------------------------------------------------
+def grey(text):
+    return {"text": text, "disabled": {}}
+
+
+def ticked(text):
+    return {"text": f"✓ {text}", "disabled": {}, "style": "success"}
+
+
+async def test_a_model_pick_greys_the_offer_and_ticks_the_choice(running, service_tg, service_api):
+    """#183, the owner's live trial (2026-12-08): the offer kept all its buttons and did not say which was pressed."""
+    bot, outbox, _, _ = running
+    bot.models, bot.on_model_chosen = (lambda: OFFERED), (lambda model: None)
+    await bot.offer_models("openai/gpt-old")
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    rows = offer["params"]["reply_markup"]["inline_keyboard"]
+    service_tg.press(OWNER, offer["message"], rows[1][0]["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    [edit] = service_tg.unbuttoned
+    assert edit["message_id"] == offer["message"]["message_id"]
+    assert edit["reply_markup"] == {"inline_keyboard": [[grey("X 1")], [ticked("X 2")]]}
+
+
+async def test_an_upgrade_press_greys_the_offer_and_ticks_it(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+    bot.on_upgrade = lambda version: None
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    [[upgrade, later]] = offer["params"]["reply_markup"]["inline_keyboard"]
+    service_tg.press(OWNER, offer["message"], upgrade["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    [edit] = service_tg.unbuttoned
+    assert edit["reply_markup"] == {"inline_keyboard": [[ticked(upgrade["text"]), grey(later["text"])]]}
+
+
+async def test_a_status_press_spends_the_lines_buttons_and_ticks_it(running, setup, service_tg, service_api, tmp_path):
+    """A status line answers one press; the fresh line below has its own buttons."""
+    bot, outbox, events, _ = running
+    with_host(bot, setup, events, tmp_path)
+    await bot.send_status("daily:2026-10-05")
+    await outbox.send_due()
+    line = service_tg.sent[-1]
+    [[status, pause]] = line["params"]["reply_markup"]["inline_keyboard"]
+    service_tg.press(OWNER, line["message"], status["callback_data"])
+    service_tg.press(OWNER, line["message"], pause["callback_data"])  # the line's other button is spent with it
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert [answer.get("text") for answer in service_tg.answered] == [None, EXPIRED]
+    edit = next(edit for edit in service_tg.unbuttoned if edit["message_id"] == line["message"]["message_id"])
+    assert edit["reply_markup"] == {"inline_keyboard": [[ticked(status["text"]), grey(pause["text"])]]}
+
+
+async def test_an_expired_press_greys_the_buttons_without_a_tick(running, service_tg, service_api):
+    bot, outbox, _, now = running
+    await bot.send_status("daily:2026-10-05")
+    await outbox.send_due()
+    line = service_tg.sent[-1]
+    [[status]] = line["params"]["reply_markup"]["inline_keyboard"]
+    now[0] += BUTTON_TTL_SECONDS + 1
+    service_tg.press(OWNER, line["message"], status["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert [answer.get("text") for answer in service_tg.answered] == [EXPIRED]
+    [edit] = service_tg.unbuttoned
+    assert edit["reply_markup"] == {"inline_keyboard": [[grey(status["text"])]]}

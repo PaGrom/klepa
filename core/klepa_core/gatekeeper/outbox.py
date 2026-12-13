@@ -40,6 +40,9 @@ def tell_failed_original(outbox: Outbox, text: str, key: str, chat_id: int, payl
     outbox.enqueue_text(f"failed:{key}", chat_id, named, parse_mode="HTML")
 
 
+_RETIRED = "retired:"  # the idempotency keys of the edits that grey a message's buttons
+
+
 class Outbox:
     def __init__(
         self,
@@ -119,6 +122,51 @@ class Outbox:
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         return self._enqueue(key, "editMessageReplyMarkup", chat_id, payload)
+
+    def retire_buttons(self, key: str, chat_id: int, pressed: str | None = None, mark: str | None = None) -> bool:
+        """After a press, every kind of Core's buttons the same way (#183): the spent buttons of the message sent under
+        `key` stay in sight, greyed, the pressed one ticked; Core's other buttons there stay as they were. False when
+        the message is not known."""
+        message_id = self.message_id(key)
+        markup = self.retired_markup(key, pressed, mark)
+        if message_id is None or markup is None:
+            return False
+        spent = self.conn.execute(
+            "SELECT COUNT(*) FROM button_action WHERE outbound_key=? AND used_at IS NOT NULL", (key,)
+        ).fetchone()[0]
+        # one edit per press, and per new set of spent buttons when none is ticked (the review of #183, M1)
+        return self.enqueue_unbutton(f"{_RETIRED}{key}|{pressed or f'over:{spent}'}", chat_id, message_id, markup)
+
+    def button_of(self, key: str, action: str) -> str | None:
+        """The id of the button registered under `key` whose action begins with `action`."""
+        row = self.conn.execute(
+            "SELECT id FROM button_action WHERE outbound_key=? AND substr(action, 1, ?)=? ORDER BY rowid LIMIT 1",
+            (key, len(action), action),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def retired_markup(self, key: str, pressed: str | None = None, mark: str | None = None) -> dict[str, Any] | None:
+        """The keyboard of the message sent under `key`, as it last stood (an earlier press's ticks stay), with its
+        spent buttons (`button_action` used) greyed and `pressed` ticked: its own label without a leading emoji, or
+        `mark` (who pressed it, on another person's copy)."""
+        prefix = f"{_RETIRED}{key}|"  # no key has "|": one message's edits only (the review of #183, M2)
+        row = (
+            self.conn.execute(
+                "SELECT payload FROM outbound WHERE substr(idempotency_key, 1, ?) = ? ORDER BY id DESC LIMIT 1",
+                (len(prefix), prefix),
+            ).fetchone()
+            or self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
+        )
+        keyboard = None if row is None else (json.loads(row[0]).get("reply_markup") or {}).get("inline_keyboard")
+        if not keyboard:  # sent before its keyboard was kept, or restored: left as it is rather than emptied
+            return None
+        spent = {
+            str(each[0])
+            for each in self.conn.execute(
+                "SELECT id FROM button_action WHERE outbound_key=? AND used_at IS NOT NULL", (key,)
+            )
+        }
+        return {"inline_keyboard": [[_retired(button, spent, pressed, mark) for button in line] for line in keyboard]}
 
     def _enqueue(self, key: str, method: str, chat_id: int, payload: dict[str, Any]) -> bool:
         now = utc_now_iso()
@@ -357,3 +405,14 @@ def _checked(payload: dict[str, Any], method: str) -> bytes:
     if len(data) != payload["size"] or hashlib.sha256(data).hexdigest() != payload["sha256"]:
         raise BadRequest(method, 400, "the file is not the stored one")
     return data
+
+
+def _retired(button: dict[str, Any], spent: set[str], pressed: str | None, mark: str | None) -> dict[str, Any]:
+    data = button.get("callback_data")
+    if data is None or data not in spent:
+        return button  # greyed already, or not spent: as it stands
+    if data == pressed:
+        first, _, rest = str(button["text"]).partition(" ")  # its own emoji gives way to the tick
+        label = mark or (rest if rest and not any(char.isalnum() for char in first) else str(button["text"]))
+        return {"text": f"✓ {label}", "disabled": {}, "style": "success"}
+    return {"text": button["text"], "disabled": {}}

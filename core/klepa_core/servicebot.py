@@ -284,10 +284,20 @@ class ServiceBot:
             "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL", (utc_now_iso(), outbound_key)
         )
         if action.startswith(_UPGRADE_ACTION):
+            offers = [
+                str(row[0])
+                for row in self.conn.execute(
+                    "SELECT DISTINCT outbound_key FROM button_action WHERE used_at IS NULL AND (action LIKE ? OR "
+                    "action LIKE ?)",
+                    (_UPGRADE_ACTION + "%", _LATER_ACTION + "%"),
+                )
+            ]
             self.conn.execute(
                 "UPDATE button_action SET used_at=? WHERE used_at IS NULL AND (action LIKE ? OR action LIKE ?)",
                 (utc_now_iso(), _UPGRADE_ACTION + "%", _LATER_ACTION + "%"),
             )
+            for offer in offers:  # the older offers grey too, none ticked (the review of #183, M3)
+                self.outbox.retire_buttons(offer, chat_id)
         locale = self.cfg.locale
         if action.startswith(_LATER_ACTION):
             self.events.log("release_later", {"version": action.removeprefix(_LATER_ACTION)})
@@ -353,22 +363,26 @@ class ServiceBot:
         chat = msg.get("chat") or {}
         sender = callback.get("from") or {}
         action_id = str(callback.get("data") or "")
-        valid = False
+        valid, expired = False, False
         action, outbound_key = "status", ""
         if self._is_owner(chat, sender):
             row = self.conn.execute("SELECT * FROM button_action WHERE id=?", (action_id,)).fetchone()
             if (
                 row is not None
                 and row["used_at"] is None
-                and float(row["expires_at"]) > self.clock()
                 and row["chat_id"] == chat.get("id")
                 and self.outbox.message_id(str(row["outbound_key"])) == msg.get("message_id")
             ):
+                outbound_key = str(row["outbound_key"])
+                # one press per message: its other buttons are spent with it, and all of them go grey (#183)
                 claimed = self.conn.execute(
-                    "UPDATE button_action SET used_at=? WHERE id=? AND used_at IS NULL", (utc_now_iso(), action_id)
+                    "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
+                    (utc_now_iso(), outbound_key),
                 )
-                valid = claimed.rowcount == 1
-                action, outbound_key = str(row["action"]), str(row["outbound_key"])
+                expired = float(row["expires_at"]) <= self.clock()
+                valid = claimed.rowcount > 0 and not expired
+                action = str(row["action"])
+                self.outbox.retire_buttons(outbound_key, int(chat["id"]), None if expired else action_id)
         else:
             self._rejected(sender)
         if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):

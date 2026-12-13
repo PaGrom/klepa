@@ -7,7 +7,6 @@ model's. The buttons of a message take one press, and any message of the person'
 
 from __future__ import annotations
 
-import json
 import secrets
 import sqlite3
 import time
@@ -126,33 +125,5 @@ class QuickAnswers:
 
     def _mark(self, key: str, chat_id: int, pressed: str | None) -> None:
         """The answered question keeps its buttons in sight, disabled, the pressed one marked (the owner,
-        2026-12-04)."""
-        message_id = self.outbox.message_id(key)
-        if message_id is None:
-            return
-        buttons, labels = [], []
-        for row in self.conn.execute(
-            "SELECT id, action FROM button_action WHERE outbound_key = ? AND action LIKE ? ORDER BY rowid",
-            (key, ANSWER + "%"),
-        ):
-            label = str(row["action"])[len(ANSWER) :]
-            labels.append(label)
-            if row["id"] == pressed:
-                buttons.append({"text": f"✓ {label}", "disabled": {}, "style": "success"})
-            else:
-                buttons.append({"text": label, "disabled": {}})
-        keyboard = rows(buttons, labels)
-        # Core's other buttons on the same message (a workflow's, a reminder's question) stay as they were (the final
-        # review of stage 5, I3)
-        sent = self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key = ?", (key,)).fetchone()
-        mine = {
-            str(row[0])
-            for row in self.conn.execute(
-                "SELECT id FROM button_action WHERE outbound_key = ? AND action LIKE ?", (key, ANSWER + "%")
-            )
-        }
-        for line in (json.loads(sent[0]).get("reply_markup") or {}).get("inline_keyboard", []) if sent else []:
-            others = [button for button in line if button.get("callback_data") not in mine]
-            if others:
-                keyboard.append(others)
-        self.outbox.enqueue_unbutton(f"answered:{key}", chat_id, message_id, {"inline_keyboard": keyboard})
+        2026-12-04); Core's other buttons on the message stay as they were (the final review of stage 5, I3)."""
+        self.outbox.retire_buttons(key, chat_id, pressed)

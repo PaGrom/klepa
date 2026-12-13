@@ -630,6 +630,38 @@ means trouble. The Status button under the line sends a fresh one. Its id is one
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
 
+**After a press** (#183): one way for every kind of Core's buttons, in both bots. The service bot's, the workflow
+buttons, reminders' «Done» / «In an hour» and «Set it», deadline offers, «Move it» / «Keep it» and quick answers:
+- **Spent and greyed.** A press spends what it answers (a service-bot message answers one press, its other buttons
+  spent with it). Through the outbox (`Outbox.retire_buttons`, recorded and retried), the spent buttons stay in
+  sight, greyed.
+- **The choice ticked.** The pressed button is ticked with its label, its own leading emoji giving way: "✓ GPT-6.1-Sol",
+  "✓ Done". On another person's copy it shows who pressed it: "✓ Member".
+- **Several kinds on one message.** Each edit starts from the message's keyboard as the last edit left it, so a
+  later press keeps an earlier tick, and Core's buttons not yet spent stay live.
+- **No tick when nothing was done.** A press that found the workflow changed meanwhile greys its buttons with no
+  tick, and so does a press after the buttons' lifetime, which also answers that the button no longer works. An
+  upgrade press greys every other release offer too.
+
+```mermaid
+sequenceDiagram
+    participant W as Owner
+    participant S as Service bot
+    participant C as Core
+    participant T as Telegram
+    W->>S: press a button
+    S->>C: callback (button id, chat, message)
+    C->>C: one-time id, own chat and message: spend the message's buttons
+    alt within its lifetime
+        C->>C: the press's action (status, pause, model, upgrade, restore)
+        C->>T: editMessageReplyMarkup: grey, the pressed one ticked
+        C->>T: answerCallbackQuery
+    else expired
+        C->>T: editMessageReplyMarkup: grey, no tick
+        C->>T: answerCallbackQuery "no longer works"
+    end
+```
+
 **The daily full path** (spec «Самопроверка»; `klepa_core/selfcheck.py`), at 03:50 local, after the snapshot and
 before the session forget. A test file goes the way a family's document goes, in the service space `test`:
 - **save:** a one-page PDF whose text holds a random token `klepacheck<12 hex>` goes to `incoming/_test/`, read back
@@ -1065,7 +1097,7 @@ flowchart LR
 - **Release.** A worker sends the messages one chat at a time, in order, once the gateway has passed the start gate and while the adapter's heartbeat is at most 15 seconds old.
 - **Drop.** A message that has not gone out within ten minutes is dropped with the rest of its chat's queue, and the person gets Core's apology. So does a message Telegram refuses, and the owner gets an alert.
 - **No links.** The host's HTML is rewritten from an allow-list. Formatting survives, links do not: an anchor becomes its text and its address in a code span, and bare web addresses go into code spans too, so no web address from the host is clickable and a hidden one is always shown. What Telegram would link by itself goes into code spans as well: e-mail addresses, @mentions and names with a top-level part, in any alphabet and also before the full stop that ends a sentence; a file name such as `scan.pdf` too. An address that came in the person's own message stays inactive as well. **No record ids.** A record's id is for Core's tools; the model copies them from Core's marks, so the host's text loses every one (found in the live run of 2b-2).
-- **No text kept.** A finished send keeps no text, and a snapshot never holds one that waits. It keeps only the Telegram id of the message it answered, so the reply chain can go on through it (the owner, 2026-12-02: option A).
+- **No text kept.** A finished send keeps no text, and a snapshot never holds one that waits. It keeps only the Telegram id of the message it answered, so the reply chain can go on through it (the owner, 2026-12-02: option A), and Core's own buttons under it, which a press greys (#183).
 
 **The adapter link** (`host/adapter.py`, `host/turns.py`). The adapter plugin talks to Core over a Unix socket, 0600 in a 0700 directory:
 - every message is HMAC-SHA256 signed over its exact bytes with `keys/adapter.key` and carries `(boot_id, seq)`. Core's answers are signed too. A message without the right signature changes nothing;
