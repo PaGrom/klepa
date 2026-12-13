@@ -355,3 +355,16 @@ def test_a_run_with_yes_prints_what_it_says(capsys) -> None:
     asker = ui.Scripted({}, {}, echo=True)
     asker.say("a line")
     assert capsys.readouterr().out == "a line\n"
+
+
+async def test_paper_makes_the_signing_key_in_one_bot_mode(ready) -> None:
+    """The family trial: with one bot nothing had made the key, and paper stopped with KeyFileError."""
+    make, _ = ready
+    ctx, asker = make({"paper_written": True})
+    ctx.progress.set_answer("service_in_family", True)
+    ctx.progress.set_answer("service_token_file", None)
+    ctx.paper = steps.paper_lines  # the real one, not the fixture's
+    ctx.write_config()
+    steps.paper(ctx)
+    assert ctx.config().signing_key_path.exists()
+    assert len([line for line in asker.said if line.strip()]) > 3

@@ -120,7 +120,7 @@ class Context:
     programs: Path | None = None
     service_install: Callable[[Config, Path], object] = lambda cfg, path: macos.install(cfg, path, Path(sys.executable))
     wait_running: Callable[[Config, float], bool] = _wait_running
-    paper: Callable[[Config], list[str]] = lambda cfg: paper_copy(load_key(cfg.signing_key_path))
+    paper: Callable[[Config], list[str]] = lambda cfg: paper_lines(cfg)
     private_screen: Callable[[], bool] = lambda: sys.stdout.isatty()
     clear_screen: Callable[[], None] = lambda: print("\033[2J\033[3J\033[H", end="", flush=True)
     stop_core: Callable[[], None] | None = None
@@ -167,6 +167,13 @@ class Context:
 class Step:
     name: str
     run: Callable[[Context], None]
+
+
+def paper_lines(cfg: Config) -> list[str]:
+    """The signing key's lines; the key is made first if it is not there: with one bot no step before made it
+    (binding the second bot did), and paper stopped with KeyFileError (the family trial)."""
+    init_layout(cfg)
+    return paper_copy(load_key(cfg.signing_key_path))
 
 
 def token_hash(token: str) -> str:
