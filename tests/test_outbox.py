@@ -569,3 +569,15 @@ def test_another_persons_press_is_marked_with_their_name(outbox_factory):
     outbox.retire_buttons("host:mixed", OWNER, "yes", mark="Member")
     assert last_markup(outbox)[1] == [{"text": "✓ Member", "disabled": {}, "style": "success"},
                                       {"text": "Later", "disabled": {}}]  # fmt: skip
+
+
+def test_two_retires_without_a_tick_both_go_out(outbox_factory):
+    """The review of #183, M1: the person writes instead of answering, then a workflow press finds nothing to do."""
+    outbox = outbox_factory(None)
+    mixed(outbox)
+    spend(outbox, "yes", "later")
+    assert outbox.retire_buttons("host:mixed", OWNER)
+    spend(outbox, "on", "no")
+    assert outbox.retire_buttons("host:mixed", OWNER)
+    assert last_markup(outbox) == [[{"text": "✅ Turn on", "disabled": {}}, GREY_NO],
+                                   [{"text": "Yes", "disabled": {}}, {"text": "Later", "disabled": {}}]]  # fmt: skip

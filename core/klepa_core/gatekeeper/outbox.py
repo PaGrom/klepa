@@ -131,7 +131,11 @@ class Outbox:
         markup = self.retired_markup(key, pressed, mark)
         if message_id is None or markup is None:
             return False
-        return self.enqueue_unbutton(f"{_RETIRED}{key}:{pressed or 'over'}", chat_id, message_id, markup)
+        spent = self.conn.execute(
+            "SELECT COUNT(*) FROM button_action WHERE outbound_key=? AND used_at IS NOT NULL", (key,)
+        ).fetchone()[0]
+        # one edit per press, and per new set of spent buttons when none is ticked (the review of #183, M1)
+        return self.enqueue_unbutton(f"{_RETIRED}{key}|{pressed or f'over:{spent}'}", chat_id, message_id, markup)
 
     def button_of(self, key: str, action: str) -> str | None:
         """The id of the button registered under `key` whose action begins with `action`."""
@@ -145,7 +149,7 @@ class Outbox:
         """The keyboard of the message sent under `key`, as it last stood (an earlier press's ticks stay), with its
         spent buttons (`button_action` used) greyed and `pressed` ticked: its own label without a leading emoji, or
         `mark` (who pressed it, on another person's copy)."""
-        prefix = f"{_RETIRED}{key}:"
+        prefix = f"{_RETIRED}{key}|"  # no key has "|": one message's edits only (the review of #183, M2)
         row = (
             self.conn.execute(
                 "SELECT payload FROM outbound WHERE substr(idempotency_key, 1, ?) = ? ORDER BY id DESC LIMIT 1",

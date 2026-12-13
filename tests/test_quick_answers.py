@@ -49,7 +49,7 @@ def offered(answers, conn, labels, *, chat=OWNER, reply_to=10, telegram_id=900, 
     conn.execute(
         "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, telegram_message_id, "
         "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, ?, 'CONFIRMED', ?, 'x', 'x')",
-        (key, chat, json.dumps({"text": "answer", "reply_markup": extra.markup}), telegram_id),
+        (key, chat, json.dumps({"reply_markup": extra.markup}), telegram_id),  # what a sent answer keeps
     )
     extra.placed(key)
     return extra
@@ -84,7 +84,7 @@ async def test_a_press_is_the_persons_own_message_with_its_text(setup):
     assert served["message"]["from"]["first_name"] == "Owner"
     # the buttons stay, disabled, and the one pressed is marked (the owner, 2026-12-04)
     answered = conn.execute(
-        "SELECT method, payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc:%' ORDER BY id DESC"
+        "SELECT method, payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc|%' ORDER BY id DESC"
     ).fetchone()
     assert answered["method"] == "editMessageReplyMarkup"
     assert json.loads(answered["payload"]) == {
@@ -109,7 +109,7 @@ async def test_long_answers_go_one_to_a_row_and_stay_so_when_answered(setup):
     ]
     await attachments.press(press(journal, extra, 2), update_id=77)
     answered = conn.execute(
-        "SELECT payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc:%' ORDER BY id DESC"
+        "SELECT payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc|%' ORDER BY id DESC"
     ).fetchone()
     marked = json.loads(answered["payload"])["reply_markup"]["inline_keyboard"]
     assert [[button["text"] for button in row] for row in marked] == [
@@ -157,7 +157,7 @@ def test_the_persons_own_words_disable_the_buttons(setup):
     queue.enqueue(80, OWNER, 11, OWNER, 1)
     # they stay in sight, disabled, none marked (the owner, 2026-12-04)
     answered = conn.execute(
-        "SELECT method, payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc:%' ORDER BY id DESC"
+        "SELECT method, payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc|%' ORDER BY id DESC"
     ).fetchone()
     assert answered["method"] == "editMessageReplyMarkup"
     assert json.loads(answered["payload"])["reply_markup"] == {

@@ -219,6 +219,24 @@ def test_finished_sends_lose_their_text_on_start(setup, core_db, api):
     )
 
 
+def test_a_finished_send_keeps_cores_buttons_but_not_the_text(setup, core_db, api):
+    """The review of #183, C1: a press comes after the send is confirmed; with its keyboard gone, greying the buttons
+    took them all away. Core's buttons are Core's, not the model's words."""
+    _, queue, _, conn, gate, clock = setup
+    cfg = core_db[0]
+    markup = {"inline_keyboard": [[{"text": "Yes", "callback_data": "a1"}]]}
+    payload = json.dumps({"text": "secret", "reply_to": 10, "reply_markup": markup})
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at) "
+        "VALUES ('host:x', 'host', 'sendMessage', ?, ?, 'UNKNOWN', 't', 't')",
+        (OWNER, payload),
+    )
+    turns = TurnRegistry(conn, queue, clock=clock)
+    HostOutbox(conn, api, gate, queue, turns, Outbox(conn, api, EventLog(conn)), EventLog(conn), cfg.locale)
+    kept = json.loads(conn.execute("SELECT payload FROM outbound WHERE idempotency_key='host:x'").fetchone()[0])
+    assert kept == {"reply_to": 10, "reply_markup": markup}
+
+
 async def test_a_sent_answer_keeps_only_the_telegram_id_it_answered(setup):
     """The owner, 2026-12-02 (option A): no text stays, but the reply chain can go on through Klepa's answer."""
     outbox, queue, journal, conn, _, _ = setup
