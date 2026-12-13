@@ -283,6 +283,12 @@ async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Ale
     return topics
 
 
+def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
+    """The owner's System tab for the watchdog's brief, once it is made (one-bot mode)."""
+    owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
+    return lambda: None if topics is None or not topics.enabled else topics.stored(owner, SERVICE)
+
+
 def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
     """One-bot mode: the owner's chat with the family bot is the service chat; no binding step is needed."""
     owner = next(member for member in cfg.members if member.role == "owner")
@@ -330,7 +336,9 @@ async def _restore_hold(
         events.log("restore_done", {"epoch": epoch})
         left.set()
 
-    side_loops: list[tuple[str, Loop]] = [("beacon", Beacon(cfg, conn, events).run)]
+    side_loops: list[tuple[str, Loop]] = [
+        ("beacon", Beacon(cfg, conn, events, thread=_system_tab(cfg, api.topics)).run)
+    ]
     sent = False
     bot: ServiceBot | None = None
     if service_api is not None and service_outbox is not None:
@@ -980,7 +988,10 @@ async def run_service(
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
                     ("week", week.run),
-                    ("beacon", Beacon(cfg, conn, events, host_state=_gate_of(host)).run),  # heartbeat and brief
+                    (
+                        "beacon",
+                        Beacon(cfg, conn, events, host_state=_gate_of(host), thread=_system_tab(cfg, topics)).run,
+                    ),
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)

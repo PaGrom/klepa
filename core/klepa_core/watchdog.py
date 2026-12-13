@@ -40,7 +40,7 @@ SLEEP_GAP = 450.0
 SEND_TIMEOUT = 20.0
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
-Sender = Callable[[str, int, str], bool]
+Sender = Callable[..., bool]  # (url, chat_id, text), and thread= for the family bot's System tab
 
 
 @dataclass(frozen=True)
@@ -147,8 +147,18 @@ def _run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(list(argv), capture_output=True, text=True, check=False, timeout=60)
 
 
-def _send(url: str, chat_id: int, text: str) -> bool:
-    body = json.dumps({"chat_id": chat_id, "text": text}).encode()
+def send_to(send: Sender, url: str, chat_id: int, text: str, thread: object, mark: object) -> bool:
+    """Into the System tab when the brief names one (one-bot mode); without it the text carries the mark."""
+    if isinstance(thread, int):
+        return send(url, chat_id, text, thread=thread)
+    return send(url, chat_id, (mark if isinstance(mark, str) else "") + text)
+
+
+def _send(url: str, chat_id: int, text: str, thread: int | None = None) -> bool:
+    params: dict[str, Any] = {"chat_id": chat_id, "text": text}
+    if thread is not None:
+        params["message_thread_id"] = thread
+    body = json.dumps(params).encode()
     request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=SEND_TIMEOUT) as response:
@@ -251,7 +261,7 @@ def _deliver(brief: dict[str, Any], keys: list[str], send: Sender) -> set[str]:
     url = f"{str(brief.get('api_root')).rstrip('/')}/bot{token}/sendMessage"
     sent = set()
     for key in keys:
-        if send(url, chat_id, brief["texts"][key]):
+        if send_to(send, url, chat_id, brief["texts"][key], brief.get("thread"), brief.get("mark")):
             sent.add(key)
             _log(f"sent {key}")
         else:

@@ -143,6 +143,13 @@ class Topics:
         emoji = ICONS.get(purpose)
         return None if emoji is None else self._icons.get(emoji)
 
+    def stored(self, chat_id: int, purpose: str) -> int | None:
+        """The tab already made, without making one (the watchdog's brief reads it)."""
+        row = self.conn.execute(
+            "SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = ?", (chat_id, purpose)
+        ).fetchone()
+        return None if row is None else int(row[0])
+
     def forget(self, chat_id: int, thread_id: int) -> None:
         """The topic is gone (deleted in Telegram): the next send makes it again."""
         self.conn.execute("DELETE FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id))

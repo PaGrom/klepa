@@ -192,8 +192,8 @@ class FakeSend:
         self.calls: list[tuple[str, int, str]] = []
         self.ok = ok
 
-    def __call__(self, url: str, chat_id: int, text: str) -> bool:
-        self.calls.append((url, chat_id, text))
+    def __call__(self, url: str, chat_id: int, text: str, thread: int | None = None) -> bool:
+        self.calls.append((url, chat_id, text) if thread is None else (url, chat_id, text, thread))
         return self.ok
 
 
@@ -385,3 +385,47 @@ def test_label_defaults_to_legacy_core(tmp_path):
     run = FakeRun()
     _main(brief_path, state_path, T0, run, FakeSend())
     assert run.calls[0] == ["launchctl", "print", f"gui/{os.getuid()}/klepa.core"]
+
+
+def test_the_watchdog_sends_into_the_tab(tmp_path):
+    """One-bot mode: the family bot's System tab (docs/architecture.md: Watchdog)."""
+    brief_path, state_path = _files(tmp_path, T0, thread=55, mark="MARK ")
+    run, send = FakeRun(), FakeSend()
+    for now in (T0, T0 + 300, T0 + 600):
+        assert _main(brief_path, state_path, now, run, send) == 0
+    assert send.calls == [
+        ("https://api.example/bot123:SECRET-TOKEN/sendMessage", 7, "text of watchdog_hung_restarted", 55)
+    ]
+
+
+def test_without_the_tab_the_watchdog_marks_the_text(tmp_path):
+    brief_path, state_path = _files(tmp_path, T0, thread=None, mark="MARK ")
+    run, send = FakeRun(), FakeSend()
+    for now in (T0, T0 + 300, T0 + 600):
+        assert _main(brief_path, state_path, now, run, send) == 0
+    assert [call[2] for call in send.calls] == ["MARK text of watchdog_hung_restarted"]
+
+
+def test_the_send_names_the_tab(monkeypatch):
+    seen = []
+
+    class Reply:
+        status = 200
+
+        def read(self):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout):
+        seen.append(json.loads(request.data))
+        return Reply()
+
+    monkeypatch.setattr(watchdog.urllib.request, "urlopen", urlopen)
+    assert watchdog._send("https://x/bot1:T/sendMessage", 7, "hi", thread=55)
+    assert watchdog._send("https://x/bot1:T/sendMessage", 7, "hi")
+    assert seen == [{"chat_id": 7, "text": "hi", "message_thread_id": 55}, {"chat_id": 7, "text": "hi"}]
