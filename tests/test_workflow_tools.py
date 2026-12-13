@@ -309,3 +309,17 @@ def test_a_quick_answer_keeps_the_workflow_button_on_its_message(wf):
     answers.withdraw(OWNER)
     edit = box.conn.execute("SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()
     assert "Do it" in json.dumps(json.loads(edit[0])["reply_markup"], ensure_ascii=False)
+
+
+def test_a_pressed_card_greys_its_buttons_and_ticks_the_choice(wf):
+    """#183: workflow buttons spent by a press stay in sight, greyed, the choice ticked without its own emoji."""
+    box = wf[0]
+    propose(wf, chat=MEMBER, message_id=20)
+    on = buttons_of(box.conn, OWNER)["✅ Turn on"]
+    card = box.conn.execute("SELECT outbound_key FROM button_action WHERE id = ?", (on,)).fetchone()[0]
+    box.conn.execute("UPDATE outbound SET telegram_message_id = 700 WHERE idempotency_key = ?", (card,))
+    assert press(wf, on, "owner") is True
+    [edit] = [json.loads(row[0]) for row in box.conn.execute(
+        "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'")]  # fmt: skip
+    assert edit == {"message_id": 700, "reply_markup": {"inline_keyboard": [
+        [{"text": "✓ Turn on", "disabled": {}, "style": "success"}], [{"text": "✖️ No", "disabled": {}}]]}}  # fmt: skip

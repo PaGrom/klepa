@@ -120,6 +120,27 @@ class Outbox:
             payload["reply_markup"] = reply_markup
         return self._enqueue(key, "editMessageReplyMarkup", chat_id, payload)
 
+    def retire_buttons(self, key: str, chat_id: int, pressed: str | None = None) -> bool:
+        """After a press on a message Core sent: its spent buttons stay in sight, greyed, the pressed one ticked; Core's
+        other buttons there stay as they were (#183, as the family bot's do). False when the message is not known."""
+        message_id = self.message_id(key)
+        sent = self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
+        if message_id is None or sent is None:
+            return False
+        spent = {
+            str(row[0])
+            for row in self.conn.execute(
+                "SELECT id FROM button_action WHERE outbound_key=? AND used_at IS NOT NULL", (key,)
+            )
+        }
+        keyboard = [
+            [_retired(button, spent, pressed) for button in line]
+            for line in (json.loads(sent[0]).get("reply_markup") or {}).get("inline_keyboard", [])
+        ]
+        return self.enqueue_unbutton(
+            f"retired:{key}:{pressed or 'expired'}", chat_id, message_id, {"inline_keyboard": keyboard}
+        )
+
     def _enqueue(self, key: str, method: str, chat_id: int, payload: dict[str, Any]) -> bool:
         now = utc_now_iso()
         cursor = self.conn.execute(
@@ -357,3 +378,14 @@ def _checked(payload: dict[str, Any], method: str) -> bytes:
     if len(data) != payload["size"] or hashlib.sha256(data).hexdigest() != payload["sha256"]:
         raise BadRequest(method, 400, "the file is not the stored one")
     return data
+
+
+def _retired(button: dict[str, Any], spent: set[str], pressed: str | None) -> dict[str, Any]:
+    data = button.get("callback_data")
+    if data is not None and data == pressed:
+        first, _, rest = str(button["text"]).partition(" ")  # its own emoji gives way to the tick
+        label = rest if rest and not any(char.isalnum() for char in first) else str(button["text"])
+        return {"text": f"✓ {label}", "disabled": {}, "style": "success"}
+    if data in spent:
+        return {"text": button["text"], "disabled": {}}
+    return button

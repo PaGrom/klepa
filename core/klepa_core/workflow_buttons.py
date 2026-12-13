@@ -275,7 +275,14 @@ class WorkflowButtons:
         self.outbox.enqueue_text(f"workflow:said:{secrets.token_hex(8)}", chat_id, text)
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """One of the workflow buttons, pressed by its own person: True when it was theirs and answered."""
+        """One of the workflow buttons, pressed by its own person: True when it was theirs and answered; then its
+        message's spent buttons grey, this one ticked (#183)."""
+        answered = self._pressed(button, person)
+        if answered:
+            self.outbox.retire_buttons(str(button["outbound_key"]), int(button["chat_id"]), str(button["id"]))
+        return answered
+
+    def _pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         kind, _, rest = str(button["action"]).removeprefix(ACTION).partition(":")
         if person is None:
             return False

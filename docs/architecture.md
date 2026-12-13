@@ -630,6 +630,32 @@ means trouble. The Status button under the line sends a fresh one. Its id is one
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
 
+**After a press** (#183, as the family bot's buttons do). A message of the service bot answers one press: its other
+buttons are spent with it. Through the outbox (`Outbox.retire_buttons`, recorded and retried), the message's buttons stay in
+sight, greyed, and the pressed one is ticked ("✓ GPT-6.1-Sol"); a press that came after the buttons' lifetime greys
+them with no tick and answers that the button no longer works. The same holds for the workflow buttons in the
+family chat (a card's «Turn on» / «No», «Do it», «Bring it back»): the buttons a press spent grey, Core's other
+buttons on that message stay as they were.
+
+```mermaid
+sequenceDiagram
+    participant W as Owner
+    participant S as Service bot
+    participant C as Core
+    participant T as Telegram
+    W->>S: press a button
+    S->>C: callback (button id, chat, message)
+    C->>C: one-time id, own chat and message: spend the message's buttons
+    alt within its lifetime
+        C->>C: the press's action (status, pause, model, upgrade, restore)
+        C->>T: editMessageReplyMarkup: grey, the pressed one ticked
+        C->>T: answerCallbackQuery
+    else expired
+        C->>T: editMessageReplyMarkup: grey, no tick
+        C->>T: answerCallbackQuery "no longer works"
+    end
+```
+
 **The daily full path** (spec «Самопроверка»; `klepa_core/selfcheck.py`), at 03:50 local, after the snapshot and
 before the session forget. A test file goes the way a family's document goes, in the service space `test`:
 - **save:** a one-page PDF whose text holds a random token `klepacheck<12 hex>` goes to `incoming/_test/`, read back
