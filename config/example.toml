@@ -40,6 +40,7 @@ daily_line_at = "09:00"    # the service bot's daily line; "off" disables
 # The service bot: alerts, the daily line and a Status button, for the owner only.
 [service_bot]
 token_file = "/Users/you/KlepaData/keys/service-bot.token"   # 0600, typed via stdin, not the family bot's
+# in_family = true   # instead of token_file: one bot, the service part in the owner's System tab
 
 # The agent host behind the gatekeeper (optional). Without this section Core answers text itself.
 # [host]

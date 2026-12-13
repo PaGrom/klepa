@@ -39,7 +39,9 @@ Run Klepa against a **separate test bot**, never against a bot that is already i
 Core can run under launchd, report to the owner through a second bot and take a signed snapshot every night.
 Core must not run in the foreground at the same time: the service holds the data directory's lock.
 
-1. **Service bot.** Create a second bot with [@BotFather](https://t.me/BotFather), turn off `/setjoingroups`, and put its
+1. **Service bot.** One bot is enough: add `[service_bot]` with `in_family = true` and skip step 2. Alerts and the
+   daily line then come to a "System" tab in the owner's chat with the family bot, but a broken family bot cannot
+   report itself. For two bots, create a second bot with [@BotFather](https://t.me/BotFather), turn off `/setjoingroups`, and put its
    token into `~/KlepaData-test/keys/service-bot.token` the same way as the family bot's token. Add a `[service_bot]`
    section to the config (see [`config/example.toml`](../config/example.toml)).
 2. **Bind it to the owner.** With Core stopped, run

@@ -608,6 +608,9 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
   - **A reply with no record.** A reply to a message of the bot that starts with the mark, or that was in the System
     tab, is the service part's too: the watchdog's notices have no outbound row.
   - **A System tab that is gone** is made again on the next service send, as the Klepa tab is.
+  - **The first start** queues a status line once (key `status:system-tab`), so the System tab is there and the
+    owner has somewhere to write.
+  - **Setup** asks one bot or two, one bot by default, and states the price ([setup](setup.md)).
   - **Binding.** None: the owner's chat with the family bot is the service chat, and `service-bot bind` refuses to
     run (it would poll the family bot and lose the family's messages).
   - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
