@@ -36,7 +36,7 @@ from ..telegram.client import (
     TooManyRequests,
     Unauthorized,
 )
-from ..topics import Topics
+from ..topics import SERVICE, Topics
 from .attachments import Attachments
 from .intake import Classified, classify
 from .outbox import Outbox
@@ -92,6 +92,10 @@ class Gatekeeper:
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
         self._attempts: dict[int, int] = {}
         self.topics: Topics | None = None  # the family bot's tabs, when Telegram has them on
+        # one-bot mode (2026-12-13): the service part takes the owner's System tab, replies to its messages and
+        # presses of its buttons; none of it reaches the model
+        self.service: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+        self._owner_id = next((m.telegram_id for m in cfg.members if m.role == "owner"), None)
         self._deferred: set[int] = set()  # quick answers acknowledged by the poller that wait for the chat's queue
 
     async def process_pending(self, *, presses: bool | None = None) -> None:
@@ -141,7 +145,54 @@ class Gatekeeper:
                 return True
         return False
 
+    def _for_service(self, update: dict[str, Any]) -> bool:
+        """The owner's update in the owner's chat that belongs to the service part (one-bot mode)."""
+        if self.service is None or self._owner_id is None:
+            return False
+        owner, conn = self._owner_id, self.outbox.conn
+        press = update.get("callback_query")
+        if isinstance(press, dict):
+            chat = ((press.get("message") or {}).get("chat") or {}).get("id")
+            if (press.get("from") or {}).get("id") != owner or chat != owner:
+                return False
+            row = conn.execute(
+                "SELECT 1 FROM button_action b JOIN outbound o ON o.idempotency_key = b.outbound_key "
+                "WHERE b.id = ? AND o.bot = 'service'",
+                (str(press.get("data") or ""),),
+            ).fetchone()
+            return row is not None
+        msg = update.get("message")
+        if not isinstance(msg, dict) or (msg.get("from") or {}).get("id") != owner:
+            return False
+        if (msg.get("chat") or {}).get("id") != owner:
+            return False
+        thread = msg.get("message_thread_id")
+        if msg.get("is_topic_message") is True and isinstance(thread, int) and self.topics is not None:
+            return self.topics.purpose_of(owner, thread) == SERVICE or self._replies_to_service(owner, msg)
+        return self._replies_to_service(owner, msg)
+
+    def _replies_to_service(self, owner: int, msg: dict[str, Any]) -> bool:
+        conn = self.outbox.conn
+        replied = (msg.get("reply_to_message") or {}).get("message_id")
+        if not isinstance(replied, int):
+            return False
+        row = conn.execute(
+            "SELECT 1 FROM outbound WHERE bot = 'service' AND chat_id = ? AND telegram_message_id = ?", (owner, replied)
+        ).fetchone()
+        return row is not None
+
+    async def _to_service(self, update_id: int, update: dict[str, Any]) -> None:
+        assert self.service is not None
+        try:
+            await self.service(update)
+        except Exception as exc:  # the service part's failure never holds up the family's updates
+            self.events.log("service_failed", {"update_id": update_id, "error": type(exc).__name__})
+        self.journal.mark(update_id, "done", "service")
+
     async def process(self, update_id: int, update: dict[str, Any]) -> None:
+        if self._for_service(update):
+            await self._to_service(update_id, update)
+            return
         c = classify(update, self.members)
         own_chat = c.person_id is not None and c.from_id is not None and c.chat_id == c.from_id
         if own_chat and blocked.clear(self.outbox.conn, c.from_id or 0):  # she wrote to the bot: it reaches her again
@@ -490,7 +541,9 @@ class Gatekeeper:
             offset = max(int(update["update_id"]) for update in updates) + 1
             by_id = {int(update["update_id"]): update for update in updates}
             for update_id in sorted(new_ids):
-                if self.holding is not None:
+                if self._for_service(by_id[update_id]):  # the owner's Status or restore button passes the HOLD too
+                    await self._to_service(update_id, by_id[update_id])
+                elif self.holding is not None:
                     await self.holding(update_id, by_id[update_id])
                 elif classify(by_id[update_id], self.members).action == "press":
                     await self._take_press(update_id, by_id[update_id])
