@@ -36,6 +36,7 @@ from ..telegram.client import (
     TooManyRequests,
     Unauthorized,
 )
+from ..topics import Topics
 from .attachments import Attachments
 from .intake import Classified, classify
 from .outbox import Outbox
@@ -90,6 +91,7 @@ class Gatekeeper:
         self._retry_at: dict[int, float] = {}
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
         self._attempts: dict[int, int] = {}
+        self.topics: Topics | None = None  # the family bot's tabs, when Telegram has them on
         self._deferred: set[int] = set()  # quick answers acknowledged by the poller that wait for the chat's queue
 
     async def process_pending(self, *, presses: bool | None = None) -> None:
@@ -144,6 +146,8 @@ class Gatekeeper:
         own_chat = c.person_id is not None and c.from_id is not None and c.chat_id == c.from_id
         if own_chat and blocked.clear(self.outbox.conn, c.from_id or 0):  # she wrote to the bot: it reaches her again
             self.events.log("member_unblocked_bot", {"person": c.person_id, "by": "message"})
+        if self._unknown_topic(update_id, c):
+            return
         in_line = (
             c.action not in ("ignore", "reject", "press") or update_id in self._deferred
         )  # a deferred quick answer
@@ -167,6 +171,24 @@ class Gatekeeper:
             self._reply(update_id, c, "unsupported")
         else:
             await self._ingest(update_id, c)
+
+    def _unknown_topic(self, update_id: int, c: Classified) -> bool:
+        """A message in a tab Core did not make, or forgot, is never the model's: a fixed answer goes there instead
+        (docs/architecture.md: Topics)."""
+        if self.topics is None or c.thread_id is None or c.chat_id is None or c.message_id is None:
+            return False
+        if c.action in ("ignore", "reject", "press") or self.topics.purpose_of(c.chat_id, c.thread_id) is not None:
+            return False
+        self.outbox.enqueue_text(
+            f"topic:{c.chat_id}:{c.message_id}",
+            c.chat_id,
+            self.cfg.locale.text("topic_unknown"),
+            reply_to=c.message_id,
+            thread=c.thread_id,
+        )
+        self.events.log("unknown_topic", {"update_id": update_id})
+        self.journal.mark(update_id, "done", "unknown_topic")
+        return True
 
     def _behind_a_retry(self, update_id: int, chat_id: int | None) -> bool:
         """An earlier update of this chat waits to fetch its file again: nothing of the chat may overtake it."""

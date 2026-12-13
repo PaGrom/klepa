@@ -72,11 +72,14 @@ class Outbox:
         reply_markup: dict[str, Any] | None = None,
         *,
         parse_mode: str | None = None,
+        thread: int | None = None,
     ) -> bool:
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "reply_to": reply_to}
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if thread is not None:  # a tab Core chose; otherwise the family bot sends into the chat's own
+            payload["thread"] = thread
         if parse_mode is not None:
             payload["parse_mode"] = parse_mode
         cursor = self.conn.execute(
@@ -265,6 +268,7 @@ class Outbox:
                         payload.get("reply_to"),
                         payload.get("reply_markup"),
                         parse_mode=payload.get("parse_mode"),
+                        thread=payload.get("thread"),
                     )
             except (NotSent, Unauthorized) as exc:
                 state = "FAILED" if attempts >= MAX_ATTEMPTS else "RETRY_WAIT"

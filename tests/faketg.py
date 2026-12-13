@@ -36,6 +36,14 @@ class FakeTelegram:
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
         self.calls: list[str] = []
+        # topics in private chats (Bot API 9.3, setMySettings 10.5): a test turns this off for a Telegram that refuses
+        self.topics_allowed = True
+        self.has_topics_enabled = False
+        self.settings: list[dict[str, Any]] = []
+        self.created_topics: list[tuple[int, str]] = []
+        self.actions: list[dict[str, Any]] = []  # sendChatAction calls
+        self.topics: dict[int, int] = {}  # thread id -> chat
+        self._next_thread_id = 5000
         self.failures: dict[str, list[dict[str, Any]]] = {}
         self.url = ""
         self._port = 0
@@ -226,7 +234,16 @@ class FakeTelegram:
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
             "getMe": self._get_me,
+            "setMySettings": self._set_my_settings,
+            "sendChatAction": self._chat_action,
+            "createForumTopic": self._create_topic,
+            "deleteForumTopic": self._delete_topic,
         }.get(method)
+        thread = params.get("message_thread_id")
+        if thread is not None and self.topics.get(int(thread)) != int(params.get("chat_id", 0)):
+            return web.json_response(
+                {"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"}, status=400
+            )
         result = await handler(params) if handler else True
         if isinstance(result, web.StreamResponse):
             return result
@@ -283,7 +300,37 @@ class FakeTelegram:
         return True
 
     async def _get_me(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"id": self.bot_id, "is_bot": True, "first_name": "Test bot", "username": self.username}
+        return {
+            "id": self.bot_id,
+            "is_bot": True,
+            "first_name": "Test bot",
+            "username": self.username,
+            "has_topics_enabled": self.topics_allowed and self.has_topics_enabled,
+        }
+
+    async def _chat_action(self, params: dict[str, Any]) -> bool:
+        self.actions.append(params)
+        return True
+
+    async def _set_my_settings(self, params: dict[str, Any]) -> bool:
+        self.settings.append(params)
+        if "has_topics_enabled" in params:
+            self.has_topics_enabled = bool(params["has_topics_enabled"])
+        return True
+
+    async def _create_topic(self, params: dict[str, Any]) -> Any:
+        if not (self.topics_allowed and self.has_topics_enabled):
+            return web.json_response(
+                {"ok": False, "error_code": 400, "description": "Bad Request: the chat is not a forum"}, status=400
+            )
+        self._next_thread_id += 1
+        self.topics[self._next_thread_id] = int(params["chat_id"])
+        self.created_topics.append((int(params["chat_id"]), str(params["name"])))
+        return {"message_thread_id": self._next_thread_id, "name": params["name"], "icon_color": 7322096}
+
+    async def _delete_topic(self, params: dict[str, Any]) -> bool:
+        self.topics.pop(int(params["message_thread_id"]), None)
+        return True
 
     async def _send_message(self, params: dict[str, Any]) -> dict[str, Any]:
         self._next_sent_id += 1

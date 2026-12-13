@@ -107,3 +107,14 @@ def test_other_presses_are_rejected(update, reason):
 
 def test_sticker_is_unsupported():
     assert classify(msg(sticker={"file_id": "S"}), MEMBERS).action == "unsupported"
+
+
+def test_a_topic_message_has_its_thread():
+    c = classify(msg(text="hi", message_thread_id=5, is_topic_message=True), MEMBERS)
+    assert (c.action, c.thread_id) == ("text", 5)
+
+
+def test_a_reply_outside_topics_is_no_topic():
+    """Private chats carry message_thread_id for plain replies too: only a topic's message counts (Review Focus 3)."""
+    c = classify(msg(text="hi", message_thread_id=5), MEMBERS)
+    assert (c.action, c.thread_id) == ("text", None)

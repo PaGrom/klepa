@@ -1,0 +1,274 @@
+"""Topics (docs/architecture.md: Topics): the family bot's private chats have tabs, and Core talks in its own."""
+
+import asyncio
+
+import aiohttp
+import pytest
+
+from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query, run_until
+from klepa_core import db
+from klepa_core.events import EventLog
+from klepa_core.journal import InboundJournal
+from klepa_core.locale import load_locale
+from klepa_core.telegram.client import BadRequest, BotApi
+from klepa_core.topics import CHAT, Topics
+
+NAMES = {CHAT: "Klepa tab"}
+
+
+@pytest.fixture
+async def topics_for(tmp_path):
+    async with aiohttp.ClientSession() as session:
+        made: list[InboundJournal] = []
+
+        def build(fake_tg, *, journal_name="inbound.db"):
+            journal = InboundJournal(tmp_path / journal_name)
+            made.append(journal)
+            conn = db.connect(tmp_path / "core.db")
+            db.migrate(conn)
+            events = EventLog(conn)
+            api = BotApi(session, fake_tg.url, TEST_TOKEN)
+            return Topics(journal.conn, api, NAMES, {OWNER, MEMBER}, events)
+
+        yield build
+        for journal in made:
+            journal.close()
+
+
+async def test_topic_mode_is_turned_on_once(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    assert await topics_for(fake_tg).start() is True
+    assert fake_tg.settings == [{"has_topics_enabled": True, "allows_users_to_create_topics": False}]
+    fake_tg.has_topics_enabled = False  # the owner turned them off in BotFather
+    assert await topics_for(fake_tg).start() is False
+    assert len(fake_tg.settings) == 1  # not turned on again
+
+
+async def test_a_members_chat_gets_one_topic(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    first = await topics.thread(OWNER)
+    assert first is not None
+    assert await topics.thread(OWNER) == first
+    assert fake_tg.created_topics == [(OWNER, "Klepa tab")]
+    assert topics.purpose_of(OWNER, first) == CHAT
+    assert topics.purpose_of(OWNER, first + 1) is None
+    assert topics.purpose_of(MEMBER, first) is None
+
+
+async def test_no_topic_outside_members_or_with_topics_off(fake_tg, topics_for):
+    fake_tg.topics_allowed = False  # getMe says they are off
+    topics = topics_for(fake_tg)
+    assert await topics.start() is False
+    assert await topics.thread(OWNER) is None
+    fake_tg.topics_allowed = True
+    on = topics_for(fake_tg, journal_name="other.db")
+    await on.start()
+    assert await on.thread(STRANGER) is None
+    assert fake_tg.created_topics == []
+
+
+async def test_a_topic_that_cannot_be_made_is_none(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    fake_tg.fail("createForumTopic", status=403, description="Forbidden: bot was blocked by the user")
+    assert await topics.thread(OWNER) is None
+    assert await topics.thread(OWNER) is not None  # tried again on the next send
+
+
+async def test_a_forgotten_topic_is_made_again(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    first = await topics.thread(OWNER)
+    topics.forget(OWNER, first)
+    assert await topics.thread(OWNER) not in (None, first)
+
+
+async def test_topic_ids_live_in_the_journal_file(fake_tg, topics_for, tmp_path):
+    """A restore swaps core.db for a snapshot, never the journal: the tabs stay known (Review Focus 1)."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    thread = await topics.thread(OWNER)
+    (tmp_path / "core.db").unlink()
+    again = topics_for(fake_tg)
+    assert await again.start() is True
+    assert again.purpose_of(OWNER, thread) == CHAT
+    assert await again.thread(OWNER) == thread
+
+
+async def family(fake_tg, topics_for):
+    """A family BotApi in topic mode: every send asks its Topics for the chat's tab."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    topics.api.topics = topics
+    return topics.api, topics
+
+
+async def test_family_sends_go_into_the_chats_topic(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    await api.send_message(OWNER, "hello")
+    await api.send_document(OWNER, b"%PDF-1", "a.pdf", "application/pdf")
+    await api.send_chat_action(OWNER, "typing")
+    thread = await topics.thread(OWNER)
+    assert fake_tg.sent[-1]["params"]["message_thread_id"] == thread
+    assert int(fake_tg.documents[-1]["params"]["message_thread_id"]) == thread
+    assert fake_tg.actions[-1]["message_thread_id"] == thread
+
+
+async def test_an_explicit_thread_wins(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    other = await topics.thread(MEMBER)
+    fake_tg.topics[other] = OWNER  # a tab of the owner's chat Core was told to use
+    await api.send_message(OWNER, "here", thread=other)
+    assert fake_tg.sent[-1]["params"]["message_thread_id"] == other
+
+
+async def test_a_deleted_topic_is_made_again_once(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    first = await topics.thread(OWNER)
+    fake_tg.topics.pop(first)  # deleted in Telegram
+    await api.send_message(OWNER, "again")
+    second = fake_tg.sent[-1]["params"]["message_thread_id"]
+    assert second != first
+    assert topics.purpose_of(OWNER, second) == CHAT
+    fake_tg.fail("sendMessage", status=400, description="Bad Request: message thread not found", times=2)
+    with pytest.raises(BadRequest):
+        await api.send_message(OWNER, "refused twice")
+    assert fake_tg.calls.count("sendMessage") == 2 + 2  # two sends before, then exactly one retry
+
+
+async def test_a_topic_that_cannot_be_made_sends_without_a_thread(fake_tg, topics_for):
+    api, _ = await family(fake_tg, topics_for)
+    fake_tg.fail("createForumTopic", status=403, description="Forbidden: bot was blocked by the user")
+    await api.send_message(OWNER, "no tab")
+    assert "message_thread_id" not in fake_tg.sent[-1]["params"]
+
+
+async def test_a_bot_without_topics_sends_as_before(fake_tg, api):
+    fake_tg.topics_allowed = True
+    await api.send_message(OWNER, "plain")
+    assert "message_thread_id" not in fake_tg.sent[-1]["params"]
+
+
+# ---- Core against the fake: topic mode at start, answers in topics, a tab Core does not know ----------------------
+
+EN_TEXTS = load_locale("en")
+
+
+def replies(fake_tg):
+    return [(item["params"]["text"], item["params"].get("message_thread_id")) for item in fake_tg.sent]
+
+
+async def test_core_turns_topics_on_and_answers_in_the_topic(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    [(owner_chat, name)] = fake_tg.created_topics
+    assert (owner_chat, name) == (OWNER, EN_TEXTS.text("topic_chat"))
+    thread = next(iter(fake_tg.topics))
+    assert replies(fake_tg) == [(EN_TEXTS.text("stage1"), thread)]
+    assert len(fake_tg.settings) == 1
+
+
+async def test_topics_turned_off_by_the_owner_stay_off(fake_tg, make_config):
+    """Review Focus 5: Core turns topics on once; the owner may turn them off for good."""
+    fake_tg.topics_allowed = True
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    fake_tg.has_topics_enabled = False  # off in BotFather
+    fake_tg.add_text(OWNER, "again")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 2)
+    assert len(fake_tg.settings) == 1
+    assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), None)
+
+
+async def test_core_goes_on_when_topic_mode_is_refused(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    fake_tg.fail("setMySettings", status=400, description="Bad Request: method is not available")
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert replies(fake_tg) == [(EN_TEXTS.text("stage1"), None)]
+    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'topics_unavailable'")[0][0] == 1
+
+
+async def test_a_message_in_an_unknown_topic_is_answered_there_and_not_by_the_model(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    fake_tg.topics[999] = OWNER  # a tab of the owner's chat Core forgot
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "secret for the system tab", message_thread_id=999, is_topic_message=True)
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
+    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'unknown_topic'")[0][0] == 1
+
+
+async def test_a_message_in_the_chats_topic_goes_to_the_model(fake_tg, make_config):
+    fake_tg.topics_allowed = True
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello")
+    pushed: list[int] = []
+
+    def progress():
+        if len(fake_tg.sent) == 1 and not pushed:
+            thread = fake_tg.sent[0]["params"]["message_thread_id"]
+            fake_tg.add_text(OWNER, "in the tab", message_thread_id=thread, is_topic_message=True)
+            pushed.append(thread)
+        return len(fake_tg.sent) == 2
+
+    await run_until(cfg, progress)
+    assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), pushed[0])
+
+
+async def test_two_first_sends_at_once_make_one_tab(fake_tg, topics_for):
+    """The final review's I2: the outbox and the host's typing ask for a new chat's tab at the same moment."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    await topics.start()
+    first, second = await asyncio.gather(topics.thread(OWNER), topics.thread(OWNER))
+    assert first == second
+    assert len(fake_tg.created_topics) == 1
+
+
+async def test_a_start_without_network_is_tried_again_on_the_next_send(fake_tg, topics_for):
+    """The final review's I1: Core started before the network; the tabs come once Telegram answers."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    topics.retry_after = 0.0  # tried again on the very next send
+    fake_tg.fail("setMySettings", drop=True)
+    await topics.ensure_started()
+    assert not topics.enabled
+    assert await topics.thread(OWNER) is not None
+    assert len(fake_tg.settings) == 1
+
+
+async def test_a_first_start_that_telegram_refuses_is_told(fake_tg, topics_for):
+    """setMySettings answered ok, but getMe says the tabs are still off: refused, not the owner's choice."""
+    fake_tg.topics_allowed = False  # Telegram does not turn them on
+    topics = topics_for(fake_tg)
+    told: list[str] = []
+    topics.on_refused = told.append
+    await topics.ensure_started()
+    assert told == ["refused"]
+    fake_tg.has_topics_enabled = False
+    again = topics_for(fake_tg)
+    again.on_refused = told.append
+    await again.ensure_started()
+    assert told == ["refused"]  # a later start reads the state and says nothing
+
+
+async def test_an_unknown_tab_is_guarded_even_when_the_start_failed(fake_tg, make_config):
+    """The final review's I1: the guard only reads the journal; a failed start must not open it."""
+    fake_tg.topics_allowed = True
+    fake_tg.topics[999] = OWNER
+    fake_tg.fail("setMySettings", drop=True, times=1000)
+    cfg = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "for a forgotten tab", message_thread_id=999, is_topic_message=True)
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]

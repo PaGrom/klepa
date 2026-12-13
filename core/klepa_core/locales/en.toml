@@ -59,6 +59,8 @@ cancel_button = "Cancel"
 cancel_which = "What should I cancel?"
 cancel_all = "All"
 button_expired = "This button no longer works."
+topic_chat = "💬 Klepa"
+topic_unknown = "This tab is no longer used — write in «💬 Klepa»."
 label_voice = "voice message"
 label_photo = "photo"
 label_video = "video"
@@ -225,6 +227,7 @@ alert_reading_stuck = "⚠️ The gateway did not take up a photo's or a scanned
 alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's session in the gateway, so no photo or scan is read for now. Check the gateway (klepa-core host status)."
 alert_botapi_down = "⚠️ Klepa's own Telegram server (for big files) does not answer. macOS is restarting it; if it is not back in 15 minutes, the bot goes back to Telegram's cloud by itself."
 alert_botapi_fallback = "⚠️ The own Telegram server has not come back for 15 minutes: the family bot is back on Telegram's cloud. Files over 20 MB are refused until the server is back; I'll try it again by myself, in an hour and then less often."
+alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."
 alert_botapi_back = "✅ The own Telegram server is up again, and the family bot is back on it: big files are taken again."
 
 [cancel]

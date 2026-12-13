@@ -49,6 +49,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "botapi_down": 3600,  # an own Bot API server (#137)
     "botapi_fallback": 0,
     "botapi_back": 0,
+    "topics_unavailable": 24 * 3600,  # the family bot's tabs could not be turned on or read
     "silence": 3600,  # stage 4c: a person's message without an answer for ten minutes
     "repair_done": 0,  # stage 4c: repair step 1 (spec 9.4)
     "repair_gave_up": 0,

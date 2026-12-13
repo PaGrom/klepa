@@ -1,0 +1,134 @@
+"""Topics in the family bot's private chats (docs/architecture.md: Topics).
+
+Telegram gives a bot's private chats tabs (Bot API 9.3). Core turns the mode on once and keeps one topic per member
+chat for the conversation; every send of the family bot goes there. The ids live in the inbound journal's file: a
+restore swaps core.db for a snapshot up to a day old, and the Bot API cannot list a private chat's topics, so ids kept
+in core.db would be forgotten and every tab made again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from .events import EventLog
+from .telegram.client import Ambiguous, NotSent, TelegramError, Unauthorized
+
+if TYPE_CHECKING:
+    from .telegram.client import BotApi
+
+CHAT = "chat"  # the conversation's topic
+START_RETRY_SECONDS = 60.0  # a start Telegram did not answer (no network yet) is tried again on a send after this
+
+
+class Topics:
+    def __init__(
+        self, conn: sqlite3.Connection, api: BotApi, names: dict[str, str], members: set[int], events: EventLog
+    ) -> None:
+        self.conn = conn
+        self.api = api
+        self.names = names
+        self.members = members  # a member's private chat has her Telegram id
+        self.events = events
+        self.enabled = False
+        self.started = False  # Telegram answered once this run: `enabled` is what it said
+        self.on_refused: Callable[[str], None] | None = None  # Telegram would not turn the tabs on: tell the owner
+        self.retry_after = START_RETRY_SECONDS
+        self.clock: Callable[[], float] = time.monotonic
+        self._next_start = 0.0
+        self._start_lock = asyncio.Lock()
+        self._chat_locks: dict[int, asyncio.Lock] = {}
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS topic (
+                chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, thread_id INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, purpose))"""
+        )
+        conn.execute("CREATE TABLE IF NOT EXISTS topic_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
+    async def start(self) -> bool:
+        """Turn topic mode on once per installation; after that only read it, so the owner may turn it off.
+        Raises what Telegram raised; a first turn-on that getMe does not show calls `on_refused`."""
+        first = self.conn.execute("SELECT 1 FROM topic_state WHERE key = 'turned_on'").fetchone() is None
+        if first:
+            await self.api.call(
+                "setMySettings", {"has_topics_enabled": True, "allows_users_to_create_topics": False}, timeout=30
+            )
+        me = await self.api.get_me()
+        if first:
+            self.conn.execute("INSERT OR REPLACE INTO topic_state(key, value) VALUES ('turned_on', '1')")
+            self.events.log("topics_turned_on")
+        self.enabled = me.get("has_topics_enabled") is True
+        self.started = True
+        if first and not self.enabled:  # asked and answered, yet off: refused, not the owner's choice
+            self._refused("refused")
+        return self.enabled
+
+    async def ensure_started(self) -> None:
+        """Start once per run. Without an answer (no network yet, a timeout) it is tried again on a later send; a
+        refusal is told once and the run goes on without tabs."""
+        if self.started or self.clock() < self._next_start:
+            return
+        async with self._start_lock:
+            if self.started or self.clock() < self._next_start:
+                return
+            try:
+                await self.start()
+            except (NotSent, Ambiguous, Unauthorized) as exc:  # no answer, or a token the intake alert covers
+                self._next_start = self.clock() + self.retry_after
+                self.events.log("topics_not_started", {"error": type(exc).__name__})
+            except TelegramError as exc:
+                self.started = True
+                self._refused(type(exc).__name__)
+
+    def _refused(self, reason: str) -> None:
+        self.events.log("topics_unavailable", {"error": reason})
+        if self.on_refused is not None:
+            self.on_refused(reason)
+
+    async def thread(self, chat_id: int, purpose: str = CHAT) -> int | None:
+        """The chat's topic for `purpose`, made the first time it is needed; None sends without one."""
+        if chat_id not in self.members:
+            return None
+        await self.ensure_started()
+        if not self.enabled:
+            return None
+        # one tab per chat: the outbox, the host's answers and its typing may all ask for a new chat's at once
+        async with self._chat_locks.setdefault(chat_id, asyncio.Lock()):
+            return await self._thread(chat_id, purpose)
+
+    async def _thread(self, chat_id: int, purpose: str) -> int | None:
+        row = self.conn.execute(
+            "SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = ?", (chat_id, purpose)
+        ).fetchone()
+        if row is not None:
+            return int(row[0])
+        try:
+            made = await self.api.call(
+                "createForumTopic", {"chat_id": chat_id, "name": self.names[purpose]}, timeout=30
+            )
+        except (TelegramError, NotSent, Ambiguous) as exc:  # a blocked bot, say: the send goes without a topic
+            self.events.log("topic_create_failed", {"purpose": purpose, "error": type(exc).__name__})
+            return None
+        thread = made.get("message_thread_id") if isinstance(made, dict) else None
+        if not isinstance(thread, int):
+            self.events.log("topic_create_failed", {"purpose": purpose, "error": "no thread id"})
+            return None
+        self.conn.execute(
+            "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", (chat_id, purpose, thread)
+        )
+        self.events.log("topic_made", {"purpose": purpose})
+        return thread
+
+    def forget(self, chat_id: int, thread_id: int) -> None:
+        """The topic is gone (deleted in Telegram): the next send makes it again."""
+        self.conn.execute("DELETE FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id))
+        self.events.log("topic_lost")
+
+    def purpose_of(self, chat_id: int, thread_id: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT purpose FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
+        ).fetchone()
+        return str(row[0]) if row is not None else None
