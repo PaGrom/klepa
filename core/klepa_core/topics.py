@@ -44,7 +44,7 @@ class Topics:
         self._next_start = 0.0
         self._start_lock = asyncio.Lock()
         self._chat_locks: dict[int, asyncio.Lock] = {}
-        self._icons: dict[str, str] | None = None  # emoji -> custom emoji id, read once a run
+        self._icons: dict[str, str] | None = None  # emoji -> custom emoji id, read once a run (once it answers)
         conn.execute(
             """CREATE TABLE IF NOT EXISTS topic (
                 chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, thread_id INTEGER NOT NULL,
@@ -68,7 +68,40 @@ class Topics:
         self.started = True
         if first and not self.enabled:  # asked and answered, yet off: refused, not the owner's choice
             self._refused("refused")
+        if self.enabled:
+            await self._rename()
         return self.enabled
+
+    async def _rename(self) -> None:
+        """Tabs whose name is not today's (made by v0.3.9 as "💬 Klepa", or before a change of language) get today's
+        name and icon, once (#232 M4). A failure is tried again at the next start."""
+        rows = self.conn.execute("SELECT chat_id, purpose, thread_id FROM topic").fetchall()
+        for chat_id, purpose, thread in rows:
+            name = self.names.get(str(purpose))
+            if name is None or self._named(int(chat_id), int(thread)) == name:
+                continue
+            params: dict[str, object] = {"chat_id": int(chat_id), "message_thread_id": int(thread), "name": name}
+            icon = await self._icon(str(purpose))
+            if icon is not None:
+                params["icon_custom_emoji_id"] = icon
+            try:
+                await self.api.call("editForumTopic", params, timeout=30)
+            except (TelegramError, NotSent, Ambiguous) as exc:
+                self.events.log("topic_rename_failed", {"purpose": purpose, "error": type(exc).__name__})
+                continue
+            self._record_name(int(chat_id), int(thread), name)
+            self.events.log("topic_renamed", {"purpose": purpose})
+
+    def _named(self, chat_id: int, thread: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT value FROM topic_state WHERE key = ?", (f"named:{chat_id}:{thread}",)
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def _record_name(self, chat_id: int, thread: int, name: str) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO topic_state(key, value) VALUES (?, ?)", (f"named:{chat_id}:{thread}", name)
+        )
 
     async def ensure_started(self) -> None:
         """Start once per run. Without an answer (no network yet, a timeout) it is tried again on a later send; a
@@ -125,6 +158,7 @@ class Topics:
         self.conn.execute(
             "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", (chat_id, purpose, thread)
         )
+        self._record_name(chat_id, thread, self.names[purpose])
         self.events.log("topic_made", {"purpose": purpose})
         return thread
 
@@ -133,9 +167,9 @@ class Topics:
         if self._icons is None:
             try:
                 stickers = await self.api.call("getForumTopicIconStickers", {}, timeout=30)
-            except (TelegramError, NotSent, Ambiguous) as exc:
+            except (TelegramError, NotSent, Ambiguous) as exc:  # not kept: the next tab asks again (#232 M3)
                 self.events.log("topic_icons_failed", {"error": type(exc).__name__})
-                stickers = []
+                return None
             self._icons = {
                 str(item["emoji"]): str(item["custom_emoji_id"])
                 for item in stickers if isinstance(item, dict) and item.get("emoji") and item.get("custom_emoji_id")

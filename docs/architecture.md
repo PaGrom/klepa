@@ -547,7 +547,11 @@ own "All" tab and Core's "Klepa" tab. In one-bot mode the owner's chat also has 
 health, below).
 - **Names and icons.** The names come from the locale and carry no emoji. Telegram draws an icon before every tab's
   name, so Core picks it from Telegram's own set (`getForumTopicIconStickers`): 💬 for Klepa, 🤖 for System (the
-  owner, 2026-12-13). If the set cannot be read, or has no such emoji, the tab gets Telegram's default icon.
+  owner, 2026-12-13). If the set cannot be read, or has no such emoji, the tab gets Telegram's default icon; a
+  failed read is tried again for the next tab.
+- **Renamed once.** Core records the name each tab got. At start, a tab whose recorded name is not today's (made by
+  v0.3.9 as "💬 Klepa", or before a change of language) gets today's name and icon (`editForumTopic`), once; a
+  failure is tried again at the next start.
 
 - **Turned on once.** At its first start with topics, Core calls `setMySettings(has_topics_enabled=true,
   allows_users_to_create_topics=false)` and records that it did. After that it only reads `getMe().has_topics_enabled`:
@@ -603,6 +607,10 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
     message in the System tab, a reply to one of its messages, and a press of one of its buttons (a `button_action`
     whose message was sent by the service outbox). They are marked done with the note `service` and never reach the
     model, the host queue or the quick-answer path. Another member's update never counts, whatever its thread.
+    The service part's work is handed over as a task, not awaited: a status line probes the disk and `pmset`, and
+    the family's updates and presses do not wait for it. Neither loop takes an update that is in hand. At stop it
+    has five seconds to finish (a press that left the HOLD still answers its button); what is left stays `new`.
+    The owner's update clears a blocked chat, as any message of hers does.
   - **The HOLD of restore.** The poller passes the service part's updates before the HOLD's own answer, so the
     owner's "Leave the restore" works as with two bots.
   - **A reply with no record.** A reply to a message of the bot that starts with the mark, or that was in the System
@@ -1006,7 +1014,8 @@ Core, and `service uninstall` removes it first.
 - the Bot API root;
 - the four alert texts in the family's language;
 - in one-bot mode, the System tab's thread (`thread`), or the mark to put before the text while there is no tab
-  (`mark`). The token file and the root are then the family bot's, the root being the one in use now (the own
+  (`mark`). A send into a tab that is gone (the owner deleted it) is sent again into the chat with the mark. The
+  token file and the root are then the family bot's, the root being the one in use now (the own
   server or the cloud).
 
 Because it is a side loop, a stalled event loop stops the heartbeat too. The last brief stays valid while Core

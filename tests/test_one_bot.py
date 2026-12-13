@@ -253,3 +253,88 @@ async def test_the_first_status_line_waits_for_the_gateway():
     assert bot.sent == [("status:system-tab", GatewayState.RUNNING)]
     await _first_status(bot, tick=0.01, patience=5.0)(stop)  # already queued once: never again
     assert len(bot.sent) == 1
+
+
+async def test_a_slow_service_part_holds_up_nothing_and_runs_once(fake_tg, make_config, monkeypatch):
+    """#232 M1, M2: the poller hands the service part its update without waiting, and only one loop takes it."""
+    import asyncio
+
+    from klepa_core.servicebot import ServiceBot
+
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    released = asyncio.Event()
+    calls: list[int] = []
+    real = ServiceBot.handle
+
+    async def slow(self, update):
+        calls.append(update["update_id"])
+        await released.wait()  # pmset or the documents probe, slow
+        return await real(self, update)
+
+    monkeypatch.setattr(ServiceBot, "handle", slow)
+    asyncio.get_running_loop().call_later(5.0, released.set)  # in any case
+    sent: list[int] = []
+    seen: dict[str, bool] = {}
+
+    def progress():
+        if lines(fake_tg) and not sent:
+            sent.append(system_tab(fake_tg))
+            fake_tg.add_text(OWNER, "/status", message_thread_id=sent[0], is_topic_message=True)
+            fake_tg.add_text(MEMBER, "hello")
+        if any(i["params"]["chat_id"] == MEMBER for i in fake_tg.sent) and "member_first" not in seen:
+            seen["member_first"] = not released.is_set()
+            released.set()
+        return "member_first" in seen and len(lines(fake_tg)) == 2
+
+    await run_until(cfg, progress)
+    assert seen["member_first"]
+    assert len(calls) == 1
+
+
+async def test_the_binding_follows_the_owners_id(fake_tg, make_config):
+    """#232 M5: an owner's Telegram id changed in the config moves the binding with it."""
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', 999, 't')")
+    conn.close()
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    assert query(cfg, "SELECT chat_id FROM service_binding WHERE person_id = 'owner'")[0][0] == OWNER
+
+
+async def test_the_owners_message_to_the_service_part_unblocks_the_chat(fake_tg, make_config):
+    """#232 M6: writing to the bot again, in the System tab too, means it reaches her again."""
+    from klepa_core import blocked
+
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    sent: list[int] = []
+
+    def progress():
+        if lines(fake_tg) and not sent:
+            conn = db.connect(cfg.core_db_path)
+            blocked.mark(conn, OWNER, "owner")
+            conn.close()
+            sent.append(system_tab(fake_tg))
+            fake_tg.add_text(OWNER, "/status", message_thread_id=sent[0], is_topic_message=True)
+        return len(lines(fake_tg)) == 2
+
+    await run_until(cfg, progress)
+    assert query(cfg, "SELECT COUNT(*) FROM blocked_chat")[0][0] == 0
+
+
+def test_queued_reads_the_outbox(make_config):
+    """The re-review: the first status line's check, against the real table."""
+    from klepa_core.events import EventLog
+    from klepa_core.gatekeeper.outbox import Outbox
+    from klepa_core.servicebot import ServiceBot
+
+    cfg = make_config()
+    init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    outbox = Outbox(conn, None, EventLog(conn), bot="service")
+    bot = ServiceBot(cfg, None, conn, outbox, None, EventLog(conn), probe=None)
+    assert not bot.queued("status:system-tab")
+    outbox.enqueue_text("status:system-tab", OWNER, "line")
+    assert bot.queued("status:system-tab")

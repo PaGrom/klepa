@@ -42,6 +42,7 @@ class FakeTelegram:
         self.settings: list[dict[str, Any]] = []
         self.created_topics: list[tuple[int, str]] = []
         self.topic_icons: list[tuple[int, str, str | None]] = []  # (chat, name, icon_custom_emoji_id)
+        self.edited_topics: list[dict[str, Any]] = []
         self.actions: list[dict[str, Any]] = []  # sendChatAction calls
         self.topics: dict[int, int] = {}  # thread id -> chat
         self._next_thread_id = 5000
@@ -240,6 +241,7 @@ class FakeTelegram:
             "createForumTopic": self._create_topic,
             "getForumTopicIconStickers": self._topic_icons,
             "deleteForumTopic": self._delete_topic,
+            "editForumTopic": self._edit_topic,
         }.get(method)
         thread = params.get("message_thread_id")
         if thread is not None and self.topics.get(int(thread)) != int(params.get("chat_id", 0)):
@@ -330,6 +332,14 @@ class FakeTelegram:
         self.created_topics.append((int(params["chat_id"]), str(params["name"])))
         self.topic_icons.append((int(params["chat_id"]), str(params["name"]), params.get("icon_custom_emoji_id")))
         return {"message_thread_id": self._next_thread_id, "name": params["name"], "icon_color": 7322096}
+
+    async def _edit_topic(self, params: dict[str, Any]) -> Any:
+        if self.topics.get(int(params["message_thread_id"])) != int(params["chat_id"]):
+            return web.json_response(
+                {"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"}, status=400
+            )
+        self.edited_topics.append(dict(params))
+        return True
 
     async def _topic_icons(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [

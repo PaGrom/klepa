@@ -316,8 +316,10 @@ def _first_status(bot: ServiceBot, *, tick: float = 1.0, patience: float = FIRST
 def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
     """One-bot mode: the owner's chat with the family bot is the service chat; no binding step is needed."""
     owner = next(member for member in cfg.members if member.role == "owner")
-    conn.execute(
-        "INSERT OR IGNORE INTO service_binding(person_id, chat_id, bound_at) VALUES (?, ?, ?)",
+    conn.execute(  # an owner's id changed in the config moves the binding with it (#232 M5)
+        "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(person_id) DO UPDATE SET chat_id = excluded.chat_id, bound_at = excluded.bound_at "
+        "WHERE service_binding.chat_id != excluded.chat_id",
         (owner.person_id, owner.telegram_id, utc_now_iso()),
     )
 

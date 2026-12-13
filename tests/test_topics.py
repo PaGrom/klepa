@@ -344,3 +344,38 @@ async def test_a_deleted_system_tab_is_made_again(fake_tg, topics_for, core_db):
     assert again != gone
     assert replies(fake_tg)[-1] == ("two", again)
     assert [row[0] for row in conn.execute("SELECT state FROM outbound ORDER BY id")] == ["CONFIRMED", "CONFIRMED"]
+
+
+async def test_a_failed_icon_lookup_is_tried_again(fake_tg, topics_for):
+    """#232 M3: one failed lookup does not leave every tab of the run without its icon."""
+    topics = topics_for(fake_tg)
+    topics.names[SERVICE] = "System tab"
+    await topics.start()
+    fake_tg.fail("getForumTopicIconStickers", status=500)
+    await topics.thread(OWNER)
+    await topics.thread(OWNER, SERVICE)
+    assert [icon for _, _, icon in fake_tg.topic_icons] == [None, "c2"]
+
+
+async def test_tabs_get_a_changed_name_and_their_icon_once(fake_tg, topics_for):
+    """#232 M4: tabs made by v0.3.9 ("💬 Klepa", the default icon) get today's name and icon, once."""
+    old = topics_for(fake_tg)
+    old.names[CHAT] = "Old name"
+    await old.start()
+    thread = await old.thread(OWNER)
+    old.conn.execute("DELETE FROM topic_state WHERE key LIKE 'named:%'")  # as v0.3.9 left it: no name recorded
+    renamed = topics_for(fake_tg)
+    await renamed.start()
+    assert fake_tg.edited_topics == [
+        {"chat_id": OWNER, "message_thread_id": thread, "name": "Klepa tab", "icon_custom_emoji_id": "c1"}
+    ]
+    await topics_for(fake_tg).start()
+    assert len(fake_tg.edited_topics) == 1  # recorded: never again
+
+
+async def test_a_tab_made_now_is_not_renamed(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    await topics.start()
+    await topics.thread(OWNER)
+    await topics_for(fake_tg).start()
+    assert fake_tg.edited_topics == []

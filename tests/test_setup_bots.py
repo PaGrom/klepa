@@ -346,3 +346,49 @@ def test_a_two_bot_install_offers_two_bots_again(tmp_path, ctx_for) -> None:
     assert steps.service_mode_default(ctx) == "separate"
     ctx.progress.set_answer("service_in_family", True)
     assert steps.service_mode_default(ctx) == "family"
+
+
+async def test_going_to_one_bot_says_the_old_token_is_left(fake_tg, service_tg, ctx_for, tmp_path) -> None:
+    """#235: the second bot's token file stays; the person hears where, and that the bot may go in @BotFather."""
+    ctx, asker = ctx_for(
+        {"bind_service_bot": True, "service_mode": "separate"}, {"service_token": SERVICE_TOKEN}, api_root=fake_tg.url
+    )
+    ctx.service_api_root = service_tg.url
+    _family_ready(ctx, tmp_path)
+    service_tg.add_text(42, "/start BINDCODE")
+    await asyncio.to_thread(steps.service_bot, ctx)
+    left = ctx.progress.answers["service_token_file"]
+    ctx.ask.answers["service_mode"] = "family"
+    await asyncio.to_thread(steps.service_bot, ctx)
+    assert ctx.texts.get("service_token_left", path=left) in asker.said
+
+
+async def test_a_refused_token_leaves_one_bot_as_it_was(fake_tg, ctx_for, tmp_path) -> None:
+    """#235: setup.json and the config agree while the second bot's token is refused."""
+    ctx, _ = ctx_for({"service_mode": "family"}, {"service_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _family_ready(ctx, tmp_path)
+    await asyncio.to_thread(steps.service_bot, ctx)
+    ctx.ask.answers["service_mode"] = "separate"
+    with pytest.raises(steps.StepFailed):  # the family bot's token: refused
+        await asyncio.to_thread(steps.service_bot, ctx)
+    assert ctx.progress.answers["service_in_family"] is True
+    assert load_config(Path(ctx.progress.answers["config"])).service_in_family
+
+
+def test_at_a_terminal_the_default_is_offered(ctx_for, tmp_path) -> None:
+    """The re-review: a terminal gets the mode's default preselected; only a script must give it."""
+    ctx, _ = ctx_for({}, {})
+    offered = []
+
+    class Terminal:
+        def choose(self, key, options, default, *, names=None):
+            offered.append((key, default))
+            raise steps.StepFailed("stop here")
+
+        def say(self, line):
+            pass
+
+    ctx.ask = Terminal()
+    with pytest.raises(steps.StepFailed):
+        steps.service_bot(ctx)
+    assert offered == [("service_mode", "family")]

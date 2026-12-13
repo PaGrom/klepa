@@ -429,3 +429,22 @@ def test_the_send_names_the_tab(monkeypatch):
     assert watchdog._send("https://x/bot1:T/sendMessage", 7, "hi", thread=55)
     assert watchdog._send("https://x/bot1:T/sendMessage", 7, "hi")
     assert seen == [{"chat_id": 7, "text": "hi", "message_thread_id": 55}, {"chat_id": 7, "text": "hi"}]
+
+
+def test_a_send_into_a_gone_tab_goes_to_the_chat_with_the_mark(tmp_path):
+    """#232 M7: the owner deleted the System tab; the watchdog still reaches the owner."""
+    brief_path, state_path = _files(tmp_path, T0, thread=55, mark="MARK ")
+    run = FakeRun()
+
+    class TabGone(FakeSend):
+        def __call__(self, url, chat_id, text, thread=None):
+            super().__call__(url, chat_id, text, thread)
+            return thread is None
+
+    send = TabGone()
+    for now in (T0, T0 + 300, T0 + 600):
+        assert _main(brief_path, state_path, now, run, send) == 0
+    assert [call[2:] for call in send.calls] == [
+        ("text of watchdog_hung_restarted", 55),
+        ("MARK text of watchdog_hung_restarted",),
+    ]

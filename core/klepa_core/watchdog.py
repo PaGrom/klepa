@@ -148,9 +148,10 @@ def _run(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
 
 
 def send_to(send: Sender, url: str, chat_id: int, text: str, thread: object, mark: object) -> bool:
-    """Into the System tab when the brief names one (one-bot mode); without it the text carries the mark."""
-    if isinstance(thread, int):
-        return send(url, chat_id, text, thread=thread)
+    """Into the System tab when the brief names one (one-bot mode); without it, or when the tab is gone (the owner
+    deleted it, #232 M7), into the chat with the mark."""
+    if isinstance(thread, int) and send(url, chat_id, text, thread=thread):
+        return True
     return send(url, chat_id, (mark if isinstance(mark, str) else "") + text)
 
 
