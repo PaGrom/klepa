@@ -583,10 +583,13 @@ class Reminders:
             # the model's words are not Core's to rewrite, and Core keeps no host text: the button goes, the footer
             # answers the press
             chat = int(pending["chat_id"])
-            self.outbox.enqueue_unbutton(f"unbutton:{button['outbound_key']}", chat, message_id)
+            self.outbox.retire_buttons(str(button["outbound_key"]), chat, str(button["id"]))
             self.outbox.enqueue_text(f"reminder_set:{created.id}", chat, text, reply_to=message_id)
         elif message_id is not None:
-            self.outbox.enqueue_edit(f"edit:{button['outbound_key']}", int(pending["chat_id"]), message_id, text)
+            markup = self.outbox.retired_markup(str(button["outbound_key"]), str(button["id"]))
+            self.outbox.enqueue_edit(
+                f"edit:{button['outbound_key']}", int(pending["chat_id"]), message_id, text, reply_markup=markup
+            )
         else:
             self.outbox.enqueue_text(f"reminder_set:{created.id}", int(pending["chat_id"]), text)
         return True
@@ -780,30 +783,16 @@ class Reminders:
         self.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (str(self.clock()), key)
         )
-        kinds = [
-            str(row[0]).split(":")[0] + ":"
-            for row in self.conn.execute(
-                "SELECT action FROM button_action WHERE outbound_key = ? ORDER BY rowid", (key,)
-            )
-        ]
-        line = []
-        for kind in kinds:
-            label = self.locale.text("reminder_done_button" if kind == DONE else "reminder_later_button")
-            button: dict[str, Any] = {"text": label, "disabled": {}}
-            if pressed is not None and kind == DONE and pressed[0] == "done":
-                who = pressed[1]
-                mark = label.split(" ", 1)[-1] if who == person else self._name(who)
-                button = {"text": f"✓ {mark}", "disabled": {}, "style": "success"}
-            elif pressed is not None and kind == LATER and pressed[0] == "later":
-                button = {"text": f"✓ {label.split(' ', 1)[-1]}", "disabled": {}, "style": "success"}
-            line.append(button)
-        if line:
-            self.outbox.enqueue_unbutton(
-                f"marked:{key}:{pressed[0] if pressed else 'over'}",
-                self.members[person].telegram_id,
-                message_id,
-                {"inline_keyboard": [line]},
-            )
+        if pressed is None:
+            self.outbox.retire_buttons(key, self.members[person].telegram_id)
+            return
+        kind, who = pressed
+        self.outbox.retire_buttons(
+            key,
+            self.members[person].telegram_id,
+            self.outbox.button_of(key, DONE if kind == "done" else LATER),
+            self._name(who) if kind == "done" and who != person else None,
+        )
 
     def _end_repeats(self, reminder: int, newer: int) -> None:
         """A new occurrence came: the earlier ones of the reminder come no more, their buttons disabled."""

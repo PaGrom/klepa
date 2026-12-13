@@ -284,10 +284,20 @@ class ServiceBot:
             "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL", (utc_now_iso(), outbound_key)
         )
         if action.startswith(_UPGRADE_ACTION):
+            offers = [
+                str(row[0])
+                for row in self.conn.execute(
+                    "SELECT DISTINCT outbound_key FROM button_action WHERE used_at IS NULL AND (action LIKE ? OR "
+                    "action LIKE ?)",
+                    (_UPGRADE_ACTION + "%", _LATER_ACTION + "%"),
+                )
+            ]
             self.conn.execute(
                 "UPDATE button_action SET used_at=? WHERE used_at IS NULL AND (action LIKE ? OR action LIKE ?)",
                 (utc_now_iso(), _UPGRADE_ACTION + "%", _LATER_ACTION + "%"),
             )
+            for offer in offers:  # the older offers grey too, none ticked (the review of #183, M3)
+                self.outbox.retire_buttons(offer, chat_id)
         locale = self.cfg.locale
         if action.startswith(_LATER_ACTION):
             self.events.log("release_later", {"version": action.removeprefix(_LATER_ACTION)})

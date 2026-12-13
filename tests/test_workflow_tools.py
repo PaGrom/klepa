@@ -323,3 +323,21 @@ def test_a_pressed_card_greys_its_buttons_and_ticks_the_choice(wf):
         "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'")]  # fmt: skip
     assert edit == {"message_id": 700, "reply_markup": {"inline_keyboard": [
         [{"text": "✓ Turn on", "disabled": {}, "style": "success"}], [{"text": "✖️ No", "disabled": {}}]]}}  # fmt: skip
+
+
+def test_a_press_that_found_the_workflow_changed_greys_without_a_tick(wf):
+    """The review of #183, M1: nothing ran, so nothing is ticked."""
+    box = wf[0]
+    wid = approve(wf)
+    add(box.conn, "r1")
+    turn(wf, OWNER, "run-1", "here is the bill", 40)
+    call(wf, "workflows", {"action": "offer", "workflow": wid, "record": "r1"})
+    extra = placed(wf, OWNER, 40)
+    box.conn.execute("UPDATE outbound SET telegram_message_id = 701 WHERE idempotency_key = 'host:test'")
+    _, v2 = box.workflows.propose("owner", "shared", "bills", "document", None, [{"kind": "label", "text": "New"}])
+    box.workflows.decide(wid, v2, "owner", True)
+    button = extra.markup["inline_keyboard"][0][0]
+    assert press(wf, button["callback_data"], "owner") is True
+    [edit] = [json.loads(row[0]) for row in box.conn.execute(
+        "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'")]  # fmt: skip
+    assert edit["reply_markup"] == {"inline_keyboard": [[{"text": button["text"], "disabled": {}}]]}

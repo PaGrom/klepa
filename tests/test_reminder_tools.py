@@ -311,24 +311,25 @@ def test_cores_question_and_its_button_join_the_models_answer(box):
     assert box[0].reminders.addendum(OWNER, 10) is None
 
 
-def test_a_press_under_the_models_answer_takes_the_button_away_and_says_it_is_set(box):
-    """The model's words in that message are not Core's to rewrite (and Core keeps no host text): the press takes the
-    button away and Core says it is set, in reply."""
+def test_a_press_under_the_models_answer_greys_the_button_and_says_it_is_set(box):
+    """The model's words in that message are not Core's to rewrite (and Core keeps no host text): the press greys and
+    ticks the button, as every button of Core's does (#183), and Core says it is set, in reply."""
     after_a_letter(box)
     call(box, "remind", {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
     conn = box[0].conn
     extra = box[0].reminders.addendum(OWNER, 10)
     conn.execute(
         "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, telegram_message_id, "
-        "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, '{}', 'CONFIRMED', 555, 'x', 'x')",
-        (extra.key, OWNER),
+        "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, ?, 'CONFIRMED', 555, 'x', 'x')",
+        (extra.key, OWNER, json.dumps({"text": "answer", "reply_markup": extra.markup})),
     )
     extra.placed(extra.key)  # the host's message is queued: its button is live
     assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
     rows = conn.execute("SELECT method, payload FROM outbound WHERE origin = 'core' ORDER BY id").fetchall()
     sent = [(row["method"], json.loads(row["payload"])) for row in rows]
+    ticked = {"text": "✓ Set it", "disabled": {}, "style": "success"}
     assert sent == [
-        ("editMessageReplyMarkup", {"message_id": 555}),
+        ("editMessageReplyMarkup", {"message_id": 555, "reply_markup": {"inline_keyboard": [[ticked]]}}),
         ("sendMessage", {"text": "Done, it is set: 15.01 18:00, Member.", "reply_to": 555}),
     ]
 

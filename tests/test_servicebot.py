@@ -471,7 +471,11 @@ async def test_one_upgrade_press_spends_every_release_offer(running, service_tg,
         OWNER, second["message"], second["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
     )
     await deliver(service_api, bot)
+    await outbox.send_due()
     assert started == ["99.0.0"]
+    # the other offer greys too, none ticked (the review of #183, M3)
+    other = next(edit for edit in service_tg.unbuttoned if edit["message_id"] == second["message"]["message_id"])
+    assert all("style" not in button and "disabled" in button for button in other["reply_markup"]["inline_keyboard"][0])
 
 
 async def test_a_release_without_notes_reads_well(running, service_tg):

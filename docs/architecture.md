@@ -630,12 +630,18 @@ means trouble. The Status button under the line sends a fresh one. Its id is one
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
 
-**After a press** (#183, as the family bot's buttons do). A message of the service bot answers one press: its other
-buttons are spent with it. Through the outbox (`Outbox.retire_buttons`, recorded and retried), the message's buttons stay in
-sight, greyed, and the pressed one is ticked ("✓ GPT-6.1-Sol"); a press that came after the buttons' lifetime greys
-them with no tick and answers that the button no longer works. The same holds for the workflow buttons in the
-family chat (a card's «Turn on» / «No», «Do it», «Bring it back»): the buttons a press spent grey, Core's other
-buttons on that message stay as they were.
+**After a press** (#183): one way for every kind of Core's buttons, in both bots. The service bot's, the workflow
+buttons, reminders' «Done» / «In an hour» and «Set it», deadline offers, «Move it» / «Keep it» and quick answers:
+- **Spent and greyed.** A press spends what it answers (a service-bot message answers one press, its other buttons
+  spent with it). Through the outbox (`Outbox.retire_buttons`, recorded and retried), the spent buttons stay in
+  sight, greyed.
+- **The choice ticked.** The pressed button is ticked with its label, its own leading emoji giving way: "✓ GPT-6.1-Sol",
+  "✓ Done". On another person's copy it shows who pressed it: "✓ Member".
+- **Several kinds on one message.** Each edit starts from the message's keyboard as the last edit left it, so a
+  later press keeps an earlier tick, and Core's buttons not yet spent stay live.
+- **No tick when nothing was done.** A press that found the workflow changed meanwhile greys its buttons with no
+  tick, and so does a press after the buttons' lifetime, which also answers that the button no longer works. An
+  upgrade press greys every other release offer too.
 
 ```mermaid
 sequenceDiagram

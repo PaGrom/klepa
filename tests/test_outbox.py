@@ -508,3 +508,64 @@ async def test_a_403_in_a_chat_of_no_member_is_an_ordinary_failure(fake_tg, api,
     assert state(outbox, "g1")["state"] == "FAILED"
     assert blocked_people(outbox.conn) == []
     assert outbox.told_blocked == []
+
+
+# ---- one way to retire buttons, for every kind (#183) -------------------------------------------------------------
+def mixed(outbox):
+    """A message with two kinds of Core's buttons: a workflow card's and quick answers, as the model's answer carries
+    them."""
+    keyboard = [[{"text": "✅ Turn on", "callback_data": "on"}, {"text": "✖️ No", "callback_data": "no"}],
+                [{"text": "Yes", "callback_data": "yes"}, {"text": "Later", "callback_data": "later"}]]  # fmt: skip
+    outbox.enqueue_text("host:mixed", OWNER, "answer", reply_markup={"inline_keyboard": keyboard})
+    outbox.conn.execute("UPDATE outbound SET telegram_message_id = 700 WHERE idempotency_key = 'host:mixed'")
+    for data in ("on", "no", "yes", "later"):
+        outbox.conn.execute(
+            "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, 9e9)",
+            (data, data, OWNER, "host:mixed"),
+        )
+
+
+def spend(outbox, *ids):
+    marks = ",".join("?" * len(ids))
+    outbox.conn.execute(f"UPDATE button_action SET used_at = 'x' WHERE id IN ({marks})", ids)
+
+
+def last_markup(outbox):
+    row = outbox.conn.execute(
+        "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return json.loads(row[0])["reply_markup"]["inline_keyboard"]
+
+
+GREY_ON = {"text": "✓ Turn on", "disabled": {}, "style": "success"}
+GREY_NO = {"text": "✖️ No", "disabled": {}}
+
+
+def test_a_press_greys_its_kind_and_leaves_the_others_live(outbox_factory):
+    outbox = outbox_factory(None)
+    mixed(outbox)
+    spend(outbox, "on", "no")
+    assert outbox.retire_buttons("host:mixed", OWNER, "on")
+    assert last_markup(outbox) == [[GREY_ON, GREY_NO], [{"text": "Yes", "callback_data": "yes"},
+                                                         {"text": "Later", "callback_data": "later"}]]  # fmt: skip
+
+
+def test_a_later_retire_keeps_an_earlier_tick(outbox_factory):
+    """The review of #183, I1: two kinds on one message, each retired in turn; the last edit keeps both."""
+    outbox = outbox_factory(None)
+    mixed(outbox)
+    spend(outbox, "on", "no")
+    outbox.retire_buttons("host:mixed", OWNER, "on")
+    spend(outbox, "yes", "later")
+    outbox.retire_buttons("host:mixed", OWNER)  # the person wrote instead: answers grey, none ticked
+    assert last_markup(outbox) == [[GREY_ON, GREY_NO], [{"text": "Yes", "disabled": {}},
+                                                         {"text": "Later", "disabled": {}}]]  # fmt: skip
+
+
+def test_another_persons_press_is_marked_with_their_name(outbox_factory):
+    outbox = outbox_factory(None)
+    mixed(outbox)
+    spend(outbox, "yes", "later")
+    outbox.retire_buttons("host:mixed", OWNER, "yes", mark="Member")
+    assert last_markup(outbox)[1] == [{"text": "✓ Member", "disabled": {}, "style": "success"},
+                                      {"text": "Later", "disabled": {}}]  # fmt: skip
