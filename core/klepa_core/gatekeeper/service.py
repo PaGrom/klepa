@@ -144,7 +144,10 @@ class Gatekeeper:
         own_chat = c.person_id is not None and c.from_id is not None and c.chat_id == c.from_id
         if own_chat and blocked.clear(self.outbox.conn, c.from_id or 0):  # she wrote to the bot: it reaches her again
             self.events.log("member_unblocked_bot", {"person": c.person_id, "by": "message"})
-        if c.action not in ("ignore", "reject", "press") and self._behind_a_retry(update_id, c.chat_id):
+        in_line = (
+            c.action not in ("ignore", "reject", "press") or update_id in self._deferred
+        )  # a deferred quick answer
+        if in_line and self._behind_a_retry(update_id, c.chat_id):
             return  # stays 'new': process_pending takes it after the chat's earlier file (spec 6.1 item 5)
         if c.action == "ignore":
             self.events.log("update_ignored", {"update_id": update_id, "reason": c.reason})
