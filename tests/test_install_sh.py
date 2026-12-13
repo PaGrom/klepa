@@ -6,6 +6,7 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -341,3 +342,20 @@ def test_the_agents_python_is_read_without_macos_tools(home):
     out = bash(home, "core_python family")
     assert out.stdout.strip() == str(python)
     assert "PlistBuddy" not in SCRIPT.read_text()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS: script(1) and the kqueue the questions run on")
+def test_under_curl_pipe_bash_setup_gets_the_terminal_itself(home):
+    """Under `curl | bash` the questions read the terminal. Not through /dev/tty: on macOS the question library's
+    event loop sees /dev/tty at its end at once (EOFError at the first question, found in the family trial)."""
+    python = home / "py"
+    python.write_text('#!/bin/bash\ntty > "$HOME/ran"\n')
+    python.chmod(0o755)
+    body = f'set -euo pipefail\\nsource "{SCRIPT}"\\nrun_setup "{python}" family'
+    out = subprocess.run(  # a terminal (script's pty), and the script's own stdin a pipe, as under curl | bash
+        ["/usr/bin/script", "-q", "/dev/null", "/bin/bash", "-c", f"printf '{body}' | /bin/bash -s"],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "KLEPA_INSTALL_LIB": "1"},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+    )  # fmt: skip
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert re.fullmatch(r"/dev/tty[sp]?\w+\n", (home / "ran").read_text())

@@ -23,7 +23,7 @@ flowchart TD
     T --> P["this Klepa's own Python 3.13 and a venv for this version<br/>(~/Library/Application Support/Klepa/family/venv-&lt;version&gt;)"]
     P --> D["the locked dependencies, by hash (uv.lock), then Core's wheel,<br/>built by hash-pinned build tools (build-requirements.txt)"]
     D --> S{"a terminal?"}
-    S -- "yes (also under curl | bash, by /dev/tty)" --> R["klepa_core setup --instance family"]
+    S -- "yes (also under curl | bash: the terminal's own device)" --> R["klepa_core setup --instance family"]
     S -- no --> H["prints the setup command to run"]
 ```
 

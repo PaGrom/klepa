@@ -153,12 +153,20 @@ make_venv() { # uv root src work venv: this Klepa's own Python, a venv for this 
     "$uv" pip install --python "$venv/bin/python" --no-deps --reinstall "$wheel" </dev/null >&2
 }
 
-run_setup() { # python instance: the questions need a terminal; under `curl | bash` that is /dev/tty
-    local python=$1 instance=$2
+terminal() { # the terminal's own device (/dev/ttys003): on macOS the questions' event loop reads /dev/tty as ended
+    local name
+    name=$(ps -o tty= -p $$ 2>/dev/null | tr -d ' ') || return 1
+    case "$name" in "" | "?" | "??") return 1 ;; esac
+    (: <"/dev/$name") 2>/dev/null || return 1
+    echo "/dev/$name"
+}
+
+run_setup() { # python instance: the questions need a terminal; under `curl | bash` that is the terminal's device
+    local python=$1 instance=$2 device
     if [ -t 0 ]; then
         "$python" -m klepa_core setup --instance "$instance"
-    elif (: </dev/tty) 2>/dev/null; then
-        "$python" -m klepa_core setup --instance "$instance" </dev/tty
+    elif device=$(terminal); then
+        "$python" -m klepa_core setup --instance "$instance" <"$device"
     else
         say "Klepa is installed. Its questions need a terminal: run"
         say "  \"$python\" -m klepa_core setup --instance $instance"
