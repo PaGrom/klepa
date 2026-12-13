@@ -334,9 +334,9 @@ class FakeTelegram:
         return {"message_thread_id": self._next_thread_id, "name": params["name"], "icon_color": 7322096}
 
     async def _edit_topic(self, params: dict[str, Any]) -> Any:
-        if self.topics.get(int(params["message_thread_id"])) != int(params["chat_id"]):
+        if self.topics.get(int(params["message_thread_id"])) != int(params["chat_id"]):  # as Telegram says it
             return web.json_response(
-                {"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"}, status=400
+                {"ok": False, "error_code": 400, "description": "Bad Request: TOPIC_ID_INVALID"}, status=400
             )
         self.edited_topics.append(dict(params))
         return True

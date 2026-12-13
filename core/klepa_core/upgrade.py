@@ -247,7 +247,7 @@ class _Steps:
 class _Owner:
     """Tells the owner through the service bot, the way the watchdog does: Core is down or restarting meanwhile."""
 
-    def __init__(self, cfg: Config, send: Callable[..., bool], steps: _Steps) -> None:
+    def __init__(self, cfg: Config, send: Callable[..., bool | None], steps: _Steps) -> None:
         self.cfg, self.send, self.steps = cfg, send, steps
         brief = _read_brief(cfg.data_dir)
         self.chat = brief.get("chat_id") if isinstance(brief, dict) else None
@@ -309,7 +309,7 @@ def upgrade(
     say: Callable[[str], None] = print,
     run: Runner = _run,
     get: Callable[[str], bytes] = releases._get,
-    send: Callable[..., bool] = _send,
+    send: Callable[..., bool | None] = _send,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     agents_dir: Path | None = None,

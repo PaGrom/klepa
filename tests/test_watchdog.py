@@ -439,7 +439,7 @@ def test_a_send_into_a_gone_tab_goes_to_the_chat_with_the_mark(tmp_path):
     class TabGone(FakeSend):
         def __call__(self, url, chat_id, text, thread=None):
             super().__call__(url, chat_id, text, thread)
-            return thread is None
+            return True if thread is None else None  # None: Telegram refused it (a 400)
 
     send = TabGone()
     for now in (T0, T0 + 300, T0 + 600):
@@ -448,3 +448,22 @@ def test_a_send_into_a_gone_tab_goes_to_the_chat_with_the_mark(tmp_path):
         ("text of watchdog_hung_restarted", 55),
         ("MARK text of watchdog_hung_restarted",),
     ]
+
+
+def test_a_send_into_the_tab_without_an_answer_is_not_doubled(tmp_path):
+    """The review of #232: a timeout may have delivered it; the next round tries again, in the tab."""
+    brief_path, state_path = _files(tmp_path, T0, thread=55, mark="MARK ")
+    run, send = FakeRun(), FakeSend(ok=False)
+    for now in (T0, T0 + 300, T0 + 600):
+        assert _main(brief_path, state_path, now, run, send) == 0
+    assert [call[3] for call in send.calls] == [55]
+
+
+def test_a_refused_send_says_so(monkeypatch):
+    import urllib.error
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr(watchdog.urllib.request, "urlopen", urlopen)
+    assert watchdog._send("https://x/bot1:T/sendMessage", 7, "hi", thread=55) is None

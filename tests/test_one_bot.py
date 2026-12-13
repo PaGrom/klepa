@@ -5,6 +5,8 @@ reply to one of its messages, a press of its buttons. The model never sees any o
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from helpers import BASE_CONFIG, MEMBER, OWNER, in_family, query, run_until
 from klepa_core import db
 from klepa_core.app import init_layout
@@ -338,3 +340,68 @@ def test_queued_reads_the_outbox(make_config):
     assert not bot.queued("status:system-tab")
     outbox.enqueue_text("status:system-tab", OWNER, "line")
     assert bot.queued("status:system-tab")
+
+
+async def test_the_service_parts_answers_keep_their_order(fake_tg, make_config, monkeypatch):
+    """The review of #232: a slow status line first, a quick answer second: they come in that order."""
+    import asyncio
+
+    from klepa_core.servicebot import ServiceBot
+
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    real = ServiceBot.send_status
+
+    async def slow(self, key):
+        if key.startswith("status:msg:"):
+            await asyncio.sleep(1.0)  # pmset
+        return await real(self, key)
+
+    monkeypatch.setattr(ServiceBot, "send_status", slow)
+    sent: list[int] = []
+    not_yet = EN.service_text("not_yet")
+
+    def progress():
+        if lines(fake_tg) and not sent:
+            sent.append(system_tab(fake_tg))
+            fake_tg.add_text(OWNER, "/status", message_thread_id=sent[0], is_topic_message=True)
+            fake_tg.add_text(OWNER, "pause please", message_thread_id=sent[0], is_topic_message=True)
+        return any(i["params"]["text"] == not_yet for i in fake_tg.sent)
+
+    await run_until(cfg, progress)
+    texts = [i["params"]["text"] for i in fake_tg.sent]
+    status = [n for n, text in enumerate(texts) if text.startswith("✅")]
+    assert len(status) == 2  # the first start's line and the asked one
+    assert texts.index(not_yet) > status[1]
+
+
+async def test_a_failure_around_the_service_part_stops_core(fake_tg, make_config, monkeypatch):
+    """The review of #232: not swallowed and served again every second; Core stops and launchd starts it again."""
+    import sqlite3
+
+    from klepa_core import blocked
+
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+
+    def broken(conn, chat_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    sent: list[int] = []
+
+    def progress():
+        if lines(fake_tg) and not sent:
+            monkeypatch.setattr(blocked, "clear", broken)
+            sent.append(system_tab(fake_tg))
+            fake_tg.add_text(OWNER, "/status", message_thread_id=sent[0], is_topic_message=True)
+        return False
+
+    with pytest.raises(BaseExceptionGroup) as info:
+        await run_until(cfg, progress)
+
+    def leaves(exc):
+        return (
+            [leaf for inner in exc.exceptions for leaf in leaves(inner)]
+            if isinstance(exc, BaseExceptionGroup)
+            else [exc]
+        )
+
+    assert any("disk I/O error" in str(leaf) for leaf in leaves(info.value))

@@ -550,8 +550,10 @@ health, below).
   owner, 2026-12-13). If the set cannot be read, or has no such emoji, the tab gets Telegram's default icon; a
   failed read is tried again for the next tab.
 - **Renamed once.** Core records the name each tab got. At start, a tab whose recorded name is not today's (made by
-  v0.3.9 as "💬 Klepa", or before a change of language) gets today's name and icon (`editForumTopic`), once; a
-  failure is tried again at the next start.
+  v0.3.9 as "💬 Klepa", or before a change of language) gets today's name and icon (`editForumTopic`), once, in the
+  background. A tab Telegram no longer knows (`TOPIC_ID_INVALID`) is forgotten and made again on the next send; a
+  refusal (a blocked bot) is not asked again; no answer is tried again at the next start. A refused icon set is not
+  asked again in the run; one that did not answer is.
 
 - **Turned on once.** At its first start with topics, Core calls `setMySettings(has_topics_enabled=true,
   allows_users_to_create_topics=false)` and records that it did. After that it only reads `getMe().has_topics_enabled`:
@@ -608,9 +610,11 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
     whose message was sent by the service outbox). They are marked done with the note `service` and never reach the
     model, the host queue or the quick-answer path. Another member's update never counts, whatever its thread.
     The service part's work is handed over as a task, not awaited: a status line probes the disk and `pmset`, and
-    the family's updates and presses do not wait for it. Neither loop takes an update that is in hand. At stop it
-    has five seconds to finish (a press that left the HOLD still answers its button); what is left stays `new`.
-    The owner's update clears a blocked chat, as any message of hers does.
+    the family's updates and presses do not wait for it. Each task waits for the one before, so answers keep their
+    order, and neither loop takes an update that is in hand. At stop it has five seconds to finish (a press that
+    left the HOLD still answers its button); what is left stays `new`. A failure around it (the journal, the
+    database) stops Core, as the poller's own does. The owner's update clears a blocked chat, as any message of hers
+    does.
   - **The HOLD of restore.** The poller passes the service part's updates before the HOLD's own answer, so the
     owner's "Leave the restore" works as with two bots.
   - **A reply with no record.** A reply to a message of the bot that starts with the mark, or that was in the System
@@ -622,7 +626,8 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
   - **Binding.** None: the owner's chat with the family bot is the service chat, and `service-bot bind` refuses to
     run (it would poll the family bot and lose the family's messages).
   - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
-    `topic_unknown` answer and never reaches the model.
+    `topic_unknown` answer and never reaches the model. **Back to one bot again**, the same tab is the System tab
+    again; the first start's line, sent once for good, does not come a second time.
   - **The price** (stated at install). A family bot that is broken cannot report itself: a revoked token or another
     program polling it (`channel_dead`) is noticed but cannot be told. The watchdog has the same limit.
 
@@ -632,7 +637,8 @@ flowchart TD
     O -->|no| G[intake as usual]
     O -->|yes| W{in the System tab, a reply to a service message, or a service button?}
     W -->|no| G
-    W -->|yes| S[the service part: status, Pause, models, release, restore]
+    W -->|yes| H[handed over as a task, after the one before it; the poller goes on]
+    H --> S[the service part: status, Pause, models, release, restore]
     S --> B[service outbox] --> T{tabs on?}
     T -->|yes| ST[System tab]
     T -->|no| MK[marked message in the chat]
@@ -1014,7 +1020,8 @@ Core, and `service uninstall` removes it first.
 - the Bot API root;
 - the four alert texts in the family's language;
 - in one-bot mode, the System tab's thread (`thread`), or the mark to put before the text while there is no tab
-  (`mark`). A send into a tab that is gone (the owner deleted it) is sent again into the chat with the mark. The
+  (`mark`). A send into the tab that Telegram refuses (a 4xx: the owner deleted the tab) is sent again into the chat
+  with the mark; one with no answer is not, since it may have arrived, and the next round tries again. The
   token file and the root are then the family bot's, the root being the one in use now (the own
   server or the cloud).
 

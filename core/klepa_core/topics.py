@@ -15,7 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from .events import EventLog
-from .telegram.client import Ambiguous, NotSent, TelegramError, Unauthorized
+from .telegram.client import Ambiguous, BadRequest, NotSent, TelegramError, Unauthorized
 
 if TYPE_CHECKING:
     from .telegram.client import BotApi
@@ -45,6 +45,7 @@ class Topics:
         self._start_lock = asyncio.Lock()
         self._chat_locks: dict[int, asyncio.Lock] = {}
         self._icons: dict[str, str] | None = None  # emoji -> custom emoji id, read once a run (once it answers)
+        self.renaming: asyncio.Task[None] | None = None  # the start's renames, in the background
         conn.execute(
             """CREATE TABLE IF NOT EXISTS topic (
                 chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, thread_id INTEGER NOT NULL,
@@ -68,8 +69,8 @@ class Topics:
         self.started = True
         if first and not self.enabled:  # asked and answered, yet off: refused, not the owner's choice
             self._refused("refused")
-        if self.enabled:
-            await self._rename()
+        if self.enabled and self.renaming is None:  # one round trip a tab: the start does not wait for them
+            self.renaming = asyncio.create_task(self._rename())
         return self.enabled
 
     async def _rename(self) -> None:
@@ -77,20 +78,30 @@ class Topics:
         name and icon, once (#232 M4). A failure is tried again at the next start."""
         rows = self.conn.execute("SELECT chat_id, purpose, thread_id FROM topic").fetchall()
         for chat_id, purpose, thread in rows:
-            name = self.names.get(str(purpose))
-            if name is None or self._named(int(chat_id), int(thread)) == name:
+            chat, thread, name = int(chat_id), int(thread), self.names.get(str(purpose))
+            if name is None or chat not in self.members or self._named(chat, thread) == name:
                 continue
-            params: dict[str, object] = {"chat_id": int(chat_id), "message_thread_id": int(thread), "name": name}
+            params: dict[str, object] = {"chat_id": chat, "message_thread_id": thread, "name": name}
             icon = await self._icon(str(purpose))
+            if icon is None and str(purpose) in ICONS and self._icons is None:
+                continue  # the icon set did not answer: the next start renames it with its icon
             if icon is not None:
                 params["icon_custom_emoji_id"] = icon
             try:
                 await self.api.call("editForumTopic", params, timeout=30)
-            except (TelegramError, NotSent, Ambiguous) as exc:
+            except BadRequest as exc:
+                description = exc.description.lower()
+                if "topic_id_invalid" in description or "thread not found" in description:
+                    self.forget(chat, thread)  # deleted: the next send makes it again
+                    continue
+                if "not modified" not in description:  # refused (a blocked bot, say): not asked again
+                    self.events.log("topic_rename_failed", {"purpose": purpose, "error": type(exc).__name__})
+            except (TelegramError, NotSent, Ambiguous) as exc:  # no answer: tried again at the next start
                 self.events.log("topic_rename_failed", {"purpose": purpose, "error": type(exc).__name__})
                 continue
-            self._record_name(int(chat_id), int(thread), name)
-            self.events.log("topic_renamed", {"purpose": purpose})
+            else:
+                self.events.log("topic_renamed", {"purpose": purpose})
+            self._record_name(chat, thread, name)
 
     def _named(self, chat_id: int, thread: int) -> str | None:
         row = self.conn.execute(
@@ -167,7 +178,10 @@ class Topics:
         if self._icons is None:
             try:
                 stickers = await self.api.call("getForumTopicIconStickers", {}, timeout=30)
-            except (TelegramError, NotSent, Ambiguous) as exc:  # not kept: the next tab asks again (#232 M3)
+            except BadRequest as exc:  # refused: kept for the run, not asked for every tab
+                self.events.log("topic_icons_failed", {"error": type(exc).__name__})
+                stickers = []
+            except (TelegramError, NotSent, Ambiguous) as exc:  # no answer: the next tab asks again (#232 M3)
                 self.events.log("topic_icons_failed", {"error": type(exc).__name__})
                 return None
             self._icons = {

@@ -98,6 +98,9 @@ class Gatekeeper:
         self.service: Callable[[dict[str, Any]], Awaitable[None]] | None = None
         self._owner_id = next((m.telegram_id for m in cfg.members if m.role == "owner"), None)
         self._serving: dict[int, asyncio.Task[None]] = {}  # the service part's updates being handled, by update id
+        self._last_served: asyncio.Task[None] | None = None  # each waits for the one before: answers keep their order
+        self._service_failure: BaseException | None = None  # raised by poll_forever: Core stops, launchd starts it
+        self._service_failed = asyncio.Event()
         self._deferred: set[int] = set()  # quick answers acknowledged by the poller that wait for the chat's queue
 
     async def process_pending(self, *, presses: bool | None = None) -> None:
@@ -196,11 +199,14 @@ class Gatekeeper:
         """Handed over, not awaited: the status line probes the disk and pmset, and the family's updates and presses
         do not wait for it; the other loop never takes the same update meanwhile (#232 M1, M2)."""
         if update_id not in self._serving:
-            self._serving[update_id] = asyncio.create_task(self._serve(update_id, update))
+            task = asyncio.create_task(self._serve(update_id, update, self._last_served))
+            self._serving[update_id] = self._last_served = task
 
-    async def _serve(self, update_id: int, update: dict[str, Any]) -> None:
+    async def _serve(self, update_id: int, update: dict[str, Any], before: asyncio.Task[None] | None) -> None:
         assert self.service is not None
         try:
+            if before is not None:
+                await asyncio.wait({before})
             if self._owner_id is not None and blocked.clear(self.outbox.conn, self._owner_id):  # #232 M6
                 self.events.log("member_unblocked_bot", {"person": "owner", "by": "service"})
             try:
@@ -208,6 +214,10 @@ class Gatekeeper:
             except Exception as exc:  # the service part's failure never holds up the family's updates
                 self.events.log("service_failed", {"update_id": update_id, "error": type(exc).__name__})
             self.journal.mark(update_id, "done", "service")
+        except Exception as exc:  # the journal or the database: as when the poller itself fails, Core stops
+            self.events.log("service_unsettled", {"update_id": update_id, "error": type(exc).__name__})
+            self._service_failure = exc
+            self._service_failed.set()
         finally:
             self._serving.pop(update_id, None)
 
@@ -505,6 +515,12 @@ class Gatekeeper:
         )
         self.journal.mark(update_id, "done", "too_large")
 
+    async def _fail_with_the_service_part(self, stop: asyncio.Event) -> None:
+        """A failure around the service part's update (the journal, the database) goes up like the poller's own."""
+        await until_stopped(stop, self._service_failed.wait())
+        if self._service_failure is not None:
+            raise self._service_failure
+
     async def _get_updates_or_stop(self, stop: asyncio.Event, offset: int | None) -> list[dict[str, Any]] | None:
         # Updates of a cancelled poll were not acknowledged; Telegram delivers them again.
         return await until_stopped(stop, self.api.get_updates(offset, self.cfg.poll_timeout_seconds))
@@ -518,6 +534,7 @@ class Gatekeeper:
             async with asyncio.TaskGroup() as loops:
                 loops.create_task(self._work_forever(stop, work))
                 loops.create_task(self._poll(stop, work))
+                loops.create_task(self._fail_with_the_service_part(stop))
         finally:  # a press that just left the HOLD still answers its button; the rest stays 'new' for the next start
             serving = list(self._serving.values())
             if serving:
