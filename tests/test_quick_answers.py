@@ -97,6 +97,23 @@ async def test_a_press_is_the_persons_own_message_with_its_text(setup):
     }
 
 
+async def test_a_press_answered_already_is_not_answered_again(setup):
+    """#116: the poller answered the callback when it put the press behind the chat's queue."""
+    answers, attachments, queue, journal, conn, api = setup
+    extra = offered(answers, conn, ["Set it", "At 22:00"])
+    c = press(journal, extra, 0)
+    assert attachments.is_answer(c)
+    await attachments.press(c, update_id=77, answered=True)
+    assert api.answered == []
+    [served] = queue.serve(None, 100, lambda *_: True)
+    assert served["message"]["text"] == "Set it"
+
+
+def test_a_cancel_or_unknown_press_is_no_answer(setup):
+    _, attachments, _, _, _, _ = setup
+    assert not attachments.is_answer(Classified("press", chat_id=OWNER, callback_id="cb", data="z" * 32))
+
+
 async def test_long_answers_go_one_to_a_row_and_stay_so_when_answered(setup):
     """The owner's test (2026-12-04): three in a row cut a long answer short on the phone."""
     answers, attachments, _, journal, conn, _ = setup

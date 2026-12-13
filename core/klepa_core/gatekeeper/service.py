@@ -90,6 +90,7 @@ class Gatekeeper:
         self._retry_at: dict[int, float] = {}
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
         self._attempts: dict[int, int] = {}
+        self._deferred: set[int] = set()  # quick answers acknowledged by the poller that wait for the chat's queue
 
     async def process_pending(self, *, presses: bool | None = None) -> None:
         """Finish journaled updates left 'new' by a crash or a failed attempt: all, or only the presses (True), or all
@@ -98,11 +99,45 @@ class Gatekeeper:
         for update_id, update in self.journal.pending():
             if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
                 continue
-            if presses is not None and (classify(update, self.members).action == "press") != presses:
-                continue
+            if presses is not None:
+                press = classify(update, self.members).action == "press"
+                if presses and press:
+                    await self._take_press(update_id, update)
+                    continue
+                if presses or (press and update_id not in self._deferred):
+                    continue
             if self.journal.state(update_id) != "new":  # the other loop took it meanwhile
                 continue
             await self.process(update_id, update)
+
+    async def _take_press(self, update_id: int, update: dict[str, Any]) -> None:
+        """The poller's press: handled at once, but a quick answer, being the person's message, only has its callback
+        answered at once and goes to the update loop after what the chat sent before it (#116)."""
+        if update_id in self._deferred or self.journal.state(update_id) != "new":
+            return
+        c = classify(update, self.members)
+        if self._is_answer(c) and self._chat_busy(update_id, c.chat_id):
+            self._deferred.add(update_id)
+            assert c.callback_id is not None
+            with contextlib.suppress(TelegramError, NotSent, Ambiguous):
+                await self.api.answer_callback_query(c.callback_id)
+            return
+        await self.process(update_id, update)
+
+    def _is_answer(self, c: Classified) -> bool:
+        return self.attachments is not None and self.attachments.is_answer(c)
+
+    def _chat_busy(self, update_id: int, chat_id: int | None) -> bool:
+        """Something the chat sent before this update is not yet with the host."""
+        if chat_id is not None and self.batcher.open(chat_id):
+            return True
+        for earlier, update in self.journal.pending():
+            if earlier >= update_id:
+                break
+            c = classify(update, self.members)
+            if c.chat_id == chat_id and (c.action != "press" or earlier in self._deferred):
+                return True
+        return False
 
     async def process(self, update_id: int, update: dict[str, Any]) -> None:
         c = classify(update, self.members)
@@ -151,7 +186,13 @@ class Gatekeeper:
     async def _press(self, update_id: int, c: Classified) -> None:
         """A press of Core's button: handled at once, past the chat's queue (spec 6.1 item 6)."""
         if self.attachments is not None:
-            await self.attachments.press(c, update_id)
+            answered = update_id in self._deferred
+            self._deferred.discard(update_id)
+            if c.chat_id is not None and self._is_answer(c):
+                self.batcher.flush(
+                    c.chat_id
+                )  # the person's message: the chat's open batch came first (spec 6.1 item 5)
+            await self.attachments.press(c, update_id, answered=answered)
         else:  # without a host Core shows no buttons in this bot
             assert c.callback_id is not None
             with contextlib.suppress(TelegramError, NotSent, Ambiguous):
@@ -427,7 +468,7 @@ class Gatekeeper:
                 if self.holding is not None:
                     await self.holding(update_id, by_id[update_id])
                 elif classify(by_id[update_id], self.members).action == "press":
-                    await self.process(update_id, by_id[update_id])
+                    await self._take_press(update_id, by_id[update_id])
             work.set()
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
