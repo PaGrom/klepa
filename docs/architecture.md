@@ -875,7 +875,7 @@ refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version
 `Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
 release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: nothing in `~/.local/bin`) and venv, installs `uv
 export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
-and runs `setup` on `/dev/tty`. Each version gets its own venv, `<instance>/venv-<version>`. A name whose Core agent
+and runs `setup` on the terminal's own device (`/dev/ttys003`, from `ps -o tty=`; not `/dev/tty`, which the question library's event loop on macOS reads as ended). Each version gets its own venv, `<instance>/venv-<version>`. A name whose Core agent
 exists is never reinstalled under it. The installed version is asked of the python that agent runs. With this
 version, only setup runs again: it goes on, or says it is done. An older version is upgraded (see Upgrade below). A
 newer version stops the run. `get_uv` and `get_source` set variables instead of printing: in `$(...)` bash 3.2 drops `-e`. Its functions are
@@ -893,7 +893,7 @@ sequenceDiagram
     I->>K: uv/0.10.2/uv (pinned SHA-256)
     I->>I: tarball SHA-256 == SHA256SUMS?
     I->>K: family/python, family/venv-0.2.0 (locked deps, Core)
-    I->>I: klepa_core setup --instance family (on /dev/tty)
+    I->>I: klepa_core setup --instance family (on the terminal device)
     Note over I,K: installed already, older: build family/venv-0.3.0,<br/>then venv-0.3.0's klepa_core upgrade --venv
 ```
 
