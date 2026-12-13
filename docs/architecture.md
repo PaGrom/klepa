@@ -76,6 +76,20 @@ Code: `klepa_core/gatekeeper/`, `klepa_core/journal.py`, `klepa_core/telegram/`.
 
 1. **One poller.** Core long-polls `getUpdates` for `message` and `callback_query` updates. No other process may use the token.
 2. **Journal first.** Each batch is stored in the inbound journal before the next `getUpdates` offset acknowledges it. The journal is a separate SQLite file, so restoring `core.db` never touches it. It is written in one durable transaction. After a crash an update is either redelivered by Telegram or already in the journal.
+   **Two loops** (#116). The poller journals and answers a press of Core's buttons at once. Every other update goes, in
+   the journal's order, through a second loop, where a file's download holds up the updates behind it (spec 6.1 item
+   5). So a press never waits behind a download, and Telegram's callback does not expire first. The two run as one
+   task group: when one fails, both stop and the failure goes up.
+
+```mermaid
+flowchart LR
+    T[Telegram getUpdates] --> P[poller]
+    P --> J[(inbound journal)]
+    P -->|a press| A[answered at once]
+    J -->|every other update, in order| W[update loop]
+    W -->|a file| D[download, then store]
+    W -->|a text| H[host queue]
+```
 3. **Classification.** A message is accepted only if all of these hold:
    - it is a `message` update;
    - it comes from a private chat;
