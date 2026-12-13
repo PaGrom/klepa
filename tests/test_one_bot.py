@@ -176,3 +176,39 @@ async def test_one_bot_hold_lets_the_service_part_through(fake_tg, make_config):
 
     await run_until(cfg, progress, timeout=30)
     assert report_item()["params"]["message_thread_id"] == system_tab(fake_tg)
+
+
+async def test_a_reply_to_a_marked_notice_without_a_record_is_the_service_parts(fake_tg, make_config):
+    """The review's I1: the watchdog's notice has no outbound row; a reply to it must not reach the model."""
+    fake_tg.topics_allowed = False
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    notice = {
+        "message_id": 999,
+        "from": {"id": 123, "is_bot": True, "first_name": "Klepa"},
+        "chat": {"id": OWNER, "type": "private"},
+        "text": EN.service_text("service_mark") + "Core hung",
+    }
+    fake_tg.add_text(OWNER, "what happened?", reply_to_message=notice)
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    assert journal_notes(cfg) == ["service"]
+
+
+async def test_after_one_bot_mode_the_system_tab_is_no_conversation(fake_tg, make_config, install):
+    """The review's I2: back to no service part in the family bot, the old System tab is an unknown tab."""
+    cfg = one_bot_cfg(make_config, fake_tg)
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    tab = system_tab(fake_tg)
+    plain = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello", message_thread_id=tab, is_topic_message=True)
+    await run_until(plain, lambda: "unknown_topic" in journal_notes(plain))
+    assert journal_notes(plain)[-1] == "unknown_topic"
+
+
+def test_binding_a_service_bot_is_refused_in_one_bot_mode(fake_tg, make_config, capsys):
+    """The review's I3: binding would poll the family bot and lose family messages."""
+    from klepa_core import __main__ as cli
+
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    assert cli._bind_service_bot(cfg) != 0
+    assert "one-bot" in capsys.readouterr().err
+    assert fake_tg.offsets_seen == []

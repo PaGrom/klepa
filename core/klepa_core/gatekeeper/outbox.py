@@ -219,6 +219,38 @@ class Outbox:
             == 1
         )
 
+    async def _send_in_tab(self, chat_id: int, payload: dict[str, Any], purpose: str) -> dict[str, Any]:
+        """The service part's send (one-bot mode): into its tab, made again once when Telegram says it is gone (the
+        final review's C1); with no tab, without one and with the mark."""
+        api = self.api
+        assert api is not None
+        topics = api.topics
+
+        async def send() -> tuple[int | None, dict[str, Any]]:
+            thread = None if topics is None else await topics.thread(chat_id, purpose)
+            text = payload["text"] if thread is not None or not self.mark else self.mark + payload["text"]
+            result = await api.send_message(
+                chat_id,
+                text,
+                payload.get("reply_to"),
+                payload.get("reply_markup"),
+                parse_mode=payload.get("parse_mode"),
+                thread=thread,
+                auto_topic=False,
+            )
+            return thread, result
+
+        try:
+            return (await send())[1]
+        except BadRequest as exc:
+            if topics is None or "thread not found" not in exc.description.lower():
+                raise
+            gone = topics.stored(chat_id, purpose)
+            if gone is None:
+                raise
+            topics.forget(chat_id, gone)
+            return (await send())[1]
+
     def message_id(self, key: str) -> int | None:
         """Telegram's message id of a confirmed send, by idempotency key."""
         row = self.conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
@@ -266,21 +298,16 @@ class Outbox:
                     result = await self._edit(row["chat_id"], payload)
                 elif row["method"] == "editMessageReplyMarkup":
                     result = await self._unbutton(row["chat_id"], payload)
+                elif self.topic is not None and payload.get("thread") is None:
+                    result = await self._send_in_tab(int(row["chat_id"]), payload, self.topic)
                 else:
-                    text, thread = payload["text"], payload.get("thread")
-                    if self.topic is not None and thread is None:
-                        topics = self.api.topics
-                        thread = None if topics is None else await topics.thread(int(row["chat_id"]), self.topic)
-                        if thread is None and self.mark:  # no tab: the mark tells it from the conversation
-                            text = self.mark + text
                     result = await self.api.send_message(
                         row["chat_id"],
-                        text,
+                        payload["text"],
                         payload.get("reply_to"),
                         payload.get("reply_markup"),
                         parse_mode=payload.get("parse_mode"),
-                        thread=thread,
-                        auto_topic=self.topic is None,
+                        thread=payload.get("thread"),
                     )
             except (NotSent, Unauthorized) as exc:
                 state = "FAILED" if attempts >= MAX_ATTEMPTS else "RETRY_WAIT"

@@ -605,7 +605,13 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
     model, the host queue or the quick-answer path. Another member's update never counts, whatever its thread.
   - **The HOLD of restore.** The poller passes the service part's updates before the HOLD's own answer, so the
     owner's "Leave the restore" works as with two bots.
-  - **Binding.** None: the owner's chat with the family bot is the service chat.
+  - **A reply with no record.** A reply to a message of the bot that starts with the mark, or that was in the System
+    tab, is the service part's too: the watchdog's notices have no outbound row.
+  - **A System tab that is gone** is made again on the next service send, as the Klepa tab is.
+  - **Binding.** None: the owner's chat with the family bot is the service chat, and `service-bot bind` refuses to
+    run (it would poll the family bot and lose the family's messages).
+  - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
+    `topic_unknown` answer and never reaches the model.
   - **The price** (stated at install). A family bot that is broken cannot report itself: a revoked token or another
     program polling it (`channel_dead`) is noticed but cannot be told. The watchdog has the same limit.
 

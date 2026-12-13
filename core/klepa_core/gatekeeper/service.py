@@ -173,9 +173,18 @@ class Gatekeeper:
 
     def _replies_to_service(self, owner: int, msg: dict[str, Any]) -> bool:
         conn = self.outbox.conn
-        replied = (msg.get("reply_to_message") or {}).get("message_id")
+        reply = msg.get("reply_to_message") or {}
+        replied = reply.get("message_id")
         if not isinstance(replied, int):
             return False
+        if (reply.get("from") or {}).get("is_bot") is True:  # one of no record: the watchdog's, say (review's I1)
+            mark = self.cfg.locale.service_text("service_mark")
+            text = reply.get("text")
+            if isinstance(text, str) and text.startswith(mark):
+                return True
+            thread = reply.get("message_thread_id")
+            if isinstance(thread, int) and self.topics is not None and self.topics.purpose_of(owner, thread) == SERVICE:
+                return True
         row = conn.execute(
             "SELECT 1 FROM outbound WHERE bot = 'service' AND chat_id = ? AND telegram_message_id = ?", (owner, replied)
         ).fetchone()
@@ -228,8 +237,10 @@ class Gatekeeper:
         (docs/architecture.md: Topics)."""
         if self.topics is None or c.thread_id is None or c.chat_id is None or c.message_id is None:
             return False
-        if c.action in ("ignore", "reject", "press") or self.topics.purpose_of(c.chat_id, c.thread_id) is not None:
+        if c.action in ("ignore", "reject", "press"):
             return False
+        if self.topics.purpose_of(c.chat_id, c.thread_id) in self.topics.names:  # a System tab after one-bot mode
+            return False  # is not one (the final review's I2)
         self.outbox.enqueue_text(
             f"topic:{c.chat_id}:{c.message_id}",
             c.chat_id,

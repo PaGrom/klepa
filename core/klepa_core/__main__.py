@@ -163,6 +163,10 @@ async def _bind(cfg: Config, token: str) -> int:
 
 
 def _bind_service_bot(cfg: Config) -> int:
+    if cfg.service_in_family:  # binding would poll the family bot, and the family's messages would be lost
+        print("klepa-core: not needed in one-bot mode: the owner's chat with the family bot is the service chat",
+              file=sys.stderr)  # fmt: skip
+        return 2
     ensure_private_dir(cfg.data_dir)
     lock_fd = acquire_lock(cfg.data_dir / "core.lock")  # Core must not poll the service bot at the same time
     try:

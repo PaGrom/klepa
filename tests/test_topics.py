@@ -327,3 +327,20 @@ async def test_a_family_send_still_goes_into_the_chat_tab(fake_tg, topics_for, c
     family_outbox.enqueue_text("fam:1", OWNER, "hello")
     await family_outbox.send_due()
     assert replies(fake_tg) == [("hello", await topics.thread(OWNER))]
+
+
+async def test_a_deleted_system_tab_is_made_again(fake_tg, topics_for, core_db):
+    """The review's C1: the owner deletes the System tab; the next service send makes it again."""
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    outbox.enqueue_text("svc:1", OWNER, "one")
+    await outbox.send_due()
+    gone = await topics.thread(OWNER, SERVICE)
+    del fake_tg.topics[gone]  # deleted in Telegram
+    outbox.enqueue_text("svc:2", OWNER, "two")
+    await outbox.send_due()
+    again = await topics.thread(OWNER, SERVICE)
+    assert again != gone
+    assert replies(fake_tg)[-1] == ("two", again)
+    assert [row[0] for row in conn.execute("SELECT state FROM outbound ORDER BY id")] == ["CONFIRMED", "CONFIRMED"]
