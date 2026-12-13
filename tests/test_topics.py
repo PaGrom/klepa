@@ -440,3 +440,20 @@ async def test_a_refused_icon_set_is_asked_once(fake_tg, topics_for):
     await topics.thread(OWNER)
     await topics.thread(OWNER, SERVICE)
     assert [icon for _, _, icon in fake_tg.topic_icons] == [None, None]
+
+
+async def test_a_rename_cut_off_at_stop_ends_quietly(fake_tg, topics_for, monkeypatch):
+    """The re-review of #232: Core stopped under it (a closed session); the task ends, logged, not raising."""
+    await _unnamed_tab(fake_tg, topics_for)
+    renamed = topics_for(fake_tg)
+    real = renamed.api.call
+
+    async def closed(method, params, **kw):
+        if method == "editForumTopic":
+            raise RuntimeError("Session is closed")
+        return await real(method, params, **kw)
+
+    monkeypatch.setattr(renamed.api, "call", closed)
+    await renamed.start()
+    await renamed.renaming
+    assert fake_tg.edited_topics == []

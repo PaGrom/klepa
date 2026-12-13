@@ -74,6 +74,12 @@ class Topics:
         return self.enabled
 
     async def _rename(self) -> None:
+        try:
+            await self._rename_all()
+        except Exception as exc:  # Core stopped under it (a closed session or database): the next start renames
+            self.events.log("topic_rename_failed", {"error": type(exc).__name__})
+
+    async def _rename_all(self) -> None:
         """Tabs whose name is not today's (made by v0.3.9 as "💬 Klepa", or before a change of language) get today's
         name and icon, once (#232 M4). A failure is tried again at the next start."""
         rows = self.conn.execute("SELECT chat_id, purpose, thread_id FROM topic").fetchall()
