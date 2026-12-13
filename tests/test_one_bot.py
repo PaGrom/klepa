@@ -1,0 +1,214 @@
+"""One-bot mode (docs/architecture.md: Service bot and health; the owner, 2026-12-13): the service part lives in the
+family bot's System tab in the owner's chat. The family poller hands it what is its own: a message in that tab, a
+reply to one of its messages, a press of its buttons. The model never sees any of it."""
+
+import sqlite3
+from contextlib import closing
+
+from helpers import BASE_CONFIG, MEMBER, OWNER, in_family, query, run_until
+from klepa_core import db
+from klepa_core.app import init_layout
+from klepa_core.locale import load_locale
+from klepa_core.restore import Report
+
+EN = load_locale("en")
+
+
+def one_bot_cfg(make_config, fake_tg, *, daily_line_at="00:00"):
+    cfg = make_config(api_root=fake_tg.url, text=in_family(BASE_CONFIG, daily_line_at=daily_line_at))
+    init_layout(cfg)
+    return cfg
+
+
+def system_tab(fake_tg):
+    """The System tab's thread: threads are numbered in the order the tabs were made."""
+    made = zip(sorted(fake_tg.topics), fake_tg.created_topics, strict=True)
+    return next(thread for thread, (chat, name) in made if chat == OWNER and name == "System")
+
+
+def lines(fake_tg):
+    """Status lines: they come with the Status button."""
+
+    def status(item):
+        rows = (item["params"].get("reply_markup") or {}).get("inline_keyboard") or [[{}]]
+        return rows[0][0].get("text") == "Status"
+
+    return [item for item in fake_tg.sent if status(item)]
+
+
+def journal_states(cfg):
+    with closing(sqlite3.connect(cfg.journal_path)) as conn:
+        return [row[0] for row in conn.execute("SELECT state FROM inbound_update ORDER BY update_id")]
+
+
+def journal_notes(cfg):
+    with closing(sqlite3.connect(cfg.journal_path)) as conn:
+        return [row[0] for row in conn.execute("SELECT note FROM inbound_update ORDER BY update_id")]
+
+
+async def test_the_daily_line_comes_into_the_system_tab(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg)
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    [line] = lines(fake_tg)
+    assert line["params"]["message_thread_id"] == system_tab(fake_tg)
+    assert [name for _, name in fake_tg.created_topics] == ["System"]
+    assert [icon for _, _, icon in fake_tg.topic_icons] == ["c2"]
+
+
+async def test_a_message_in_the_system_tab_reaches_the_service_part(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg)
+    asked: list[int] = []
+
+    def progress():
+        if lines(fake_tg) and not asked:
+            asked.append(system_tab(fake_tg))
+            fake_tg.add_text(OWNER, "/status", message_thread_id=asked[0], is_topic_message=True)
+        return len(lines(fake_tg)) == 2
+
+    await run_until(cfg, progress)
+    assert {item["params"]["message_thread_id"] for item in lines(fake_tg)} == {asked[0]}
+    assert "service" in journal_notes(cfg)
+    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'unknown_topic'")[0][0] == 0
+
+
+async def test_a_service_button_press_reaches_the_service_part(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg)
+    pressed: list[str] = []
+
+    def progress():
+        if lines(fake_tg) and not pressed:
+            item = lines(fake_tg)[0]
+            status = item["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            fake_tg.press(OWNER, item["message"], status)
+            pressed.append(status)
+        return len(lines(fake_tg)) == 2
+
+    await run_until(cfg, progress)
+    assert fake_tg.answered[-1].get("text") is None  # no "this button no longer works"
+
+
+async def test_without_tabs_a_reply_to_a_service_message_is_the_service_parts(fake_tg, make_config):
+    fake_tg.topics_allowed = False
+    cfg = one_bot_cfg(make_config, fake_tg)
+    replied: list[int] = []
+
+    def progress():
+        if lines(fake_tg) and not replied:
+            first = lines(fake_tg)[0]
+            replied.append(first["message"]["message_id"])
+            fake_tg.add_text(OWNER, "/status", reply_to_message=dict(first["message"]))
+        return len(lines(fake_tg)) == 2
+
+    await run_until(cfg, progress)
+    mark = EN.service_text("service_mark")
+    assert all(item["params"]["text"].startswith(mark) for item in lines(fake_tg))
+    assert all("message_thread_id" not in item["params"] for item in lines(fake_tg))
+
+
+async def test_another_members_update_never_reaches_the_service_part(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg)
+    sent: list[int] = []
+
+    def progress():
+        if lines(fake_tg) and not sent:
+            tab = system_tab(fake_tg)
+            first = lines(fake_tg)[0]
+            fake_tg.add_text(MEMBER, "/status", message_thread_id=tab, is_topic_message=True)
+            fake_tg.add_text(MEMBER, "/status", reply_to_message=dict(first["message"]))
+            sent.append(tab)
+        return bool(sent) and journal_states(cfg).count("new") == 0 and len(journal_states(cfg)) == 2
+
+    await run_until(cfg, progress)
+    assert len(lines(fake_tg)) == 1
+    # her message in a thread of that number is an unknown tab of her own chat; her reply is an ordinary message
+    assert journal_notes(cfg) == ["unknown_topic", None]
+
+
+async def test_a_plain_message_still_reaches_the_model(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    assert fake_tg.sent[0]["params"]["text"] == EN.text("stage1")
+    assert fake_tg.created_topics == [(OWNER, "Klepa")]
+
+
+async def test_one_bot_alerts_go_into_the_system_tab(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    cfg.documents_dir.rmdir()  # its volume is not mounted
+    alert = "⚠️ The documents folder is not available"
+    await run_until(cfg, lambda: any(i["params"]["text"].startswith(alert) for i in fake_tg.sent))
+    item = next(i for i in fake_tg.sent if i["params"]["text"].startswith(alert))
+    assert item["params"]["message_thread_id"] == system_tab(fake_tg)
+
+
+async def test_one_bot_hold_lets_the_service_part_through(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    report = Report(
+        epoch=1,
+        generation=3,
+        snapshot_at="2027-01-15T02:30:00.000+00:00",
+        window_hours=7,
+        hides_applied=1,
+        window_messages={"member": 2},
+        members=[{"name": "Owner", "role": "owner"}, {"name": "Member", "role": "member"}],
+    )
+    conn.execute(
+        "INSERT INTO restore(epoch, at, generation, typed_generation, typed_seq, rollback, state, report) "
+        "VALUES (1, 't', 3, 3, 0, 0, 'hold', ?)",
+        (report.to_json(),),
+    )
+    conn.close()
+    pressed: list[str] = []
+
+    def report_item():
+        return next((i for i in fake_tg.sent if "Snapshot #3" in i["params"]["text"]), None)
+
+    def progress():
+        item = report_item()
+        if item is not None and not pressed:
+            row = item["params"]["reply_markup"]["inline_keyboard"][0]
+            leave = next(b["callback_data"] for b in row if b["text"] == "Leave the restore")
+            fake_tg.press(OWNER, item["message"], leave)
+            pressed.append(leave)
+        return bool(query(cfg, "SELECT 1 FROM restore WHERE state != 'hold'"))
+
+    await run_until(cfg, progress, timeout=30)
+    assert report_item()["params"]["message_thread_id"] == system_tab(fake_tg)
+
+
+async def test_a_reply_to_a_marked_notice_without_a_record_is_the_service_parts(fake_tg, make_config):
+    """The review's I1: the watchdog's notice has no outbound row; a reply to it must not reach the model."""
+    fake_tg.topics_allowed = False
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    notice = {
+        "message_id": 999,
+        "from": {"id": 123, "is_bot": True, "first_name": "Klepa"},
+        "chat": {"id": OWNER, "type": "private"},
+        "text": EN.service_text("service_mark") + "Core hung",
+    }
+    fake_tg.add_text(OWNER, "what happened?", reply_to_message=notice)
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    assert journal_notes(cfg) == ["service"]
+
+
+async def test_after_one_bot_mode_the_system_tab_is_no_conversation(fake_tg, make_config, install):
+    """The review's I2: back to no service part in the family bot, the old System tab is an unknown tab."""
+    cfg = one_bot_cfg(make_config, fake_tg)
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    tab = system_tab(fake_tg)
+    plain = make_config(api_root=fake_tg.url)
+    fake_tg.add_text(OWNER, "hello", message_thread_id=tab, is_topic_message=True)
+    await run_until(plain, lambda: "unknown_topic" in journal_notes(plain))
+    assert journal_notes(plain)[-1] == "unknown_topic"
+
+
+def test_binding_a_service_bot_is_refused_in_one_bot_mode(fake_tg, make_config, capsys):
+    """The review's I3: binding would poll the family bot and lose family messages."""
+    from klepa_core import __main__ as cli
+
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    assert cli._bind_service_bot(cfg) != 0
+    assert "one-bot" in capsys.readouterr().err
+    assert fake_tg.offsets_seen == []

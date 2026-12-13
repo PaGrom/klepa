@@ -53,6 +53,8 @@ class Outbox:
         *,
         bot: str = "family",
         on_failed: Callable[[str, int, dict[str, Any]], object] | None = None,
+        topic: str | None = None,
+        mark: str | None = None,
     ) -> None:
         self.conn = conn
         self.api = api
@@ -62,6 +64,9 @@ class Outbox:
         self.on_failed = on_failed  # an original that will not go out: the person who asked for it hears so
         self.on_blocked: Callable[[str], object] | None = None  # a member newly blocked the family bot
         self._wake = asyncio.Event()
+        # one-bot mode (2026-12-13): the service part's sends go into the owner's System tab, or carry `mark`
+        self.topic = topic
+        self.mark = mark
 
     def enqueue_text(
         self,
@@ -214,6 +219,38 @@ class Outbox:
             == 1
         )
 
+    async def _send_in_tab(self, chat_id: int, payload: dict[str, Any], purpose: str) -> dict[str, Any]:
+        """The service part's send (one-bot mode): into its tab, made again once when Telegram says it is gone (the
+        final review's C1); with no tab, without one and with the mark."""
+        api = self.api
+        assert api is not None
+        topics = api.topics
+
+        async def send() -> tuple[int | None, dict[str, Any]]:
+            thread = None if topics is None else await topics.thread(chat_id, purpose)
+            text = payload["text"] if thread is not None or not self.mark else self.mark + payload["text"]
+            result = await api.send_message(
+                chat_id,
+                text,
+                payload.get("reply_to"),
+                payload.get("reply_markup"),
+                parse_mode=payload.get("parse_mode"),
+                thread=thread,
+                auto_topic=False,
+            )
+            return thread, result
+
+        try:
+            return (await send())[1]
+        except BadRequest as exc:
+            if topics is None or "thread not found" not in exc.description.lower():
+                raise
+            gone = topics.stored(chat_id, purpose)
+            if gone is None:
+                raise
+            topics.forget(chat_id, gone)
+            return (await send())[1]
+
     def message_id(self, key: str) -> int | None:
         """Telegram's message id of a confirmed send, by idempotency key."""
         row = self.conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
@@ -261,6 +298,8 @@ class Outbox:
                     result = await self._edit(row["chat_id"], payload)
                 elif row["method"] == "editMessageReplyMarkup":
                     result = await self._unbutton(row["chat_id"], payload)
+                elif self.topic is not None and payload.get("thread") is None:
+                    result = await self._send_in_tab(int(row["chat_id"]), payload, self.topic)
                 else:
                     result = await self.api.send_message(
                         row["chat_id"],

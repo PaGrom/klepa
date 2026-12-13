@@ -13,7 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 
-from . import __version__
+from . import __version__, botapi
 from .aio import sleep_or_stop
 from .config import Config
 from .db import owner_service_chat
@@ -33,6 +33,7 @@ class Beacon:
         clock: Callable[[], float] = time.time,
         beat_seconds: float = BEAT_SECONDS,
         host_state: Callable[[], str | None] = lambda: None,
+        thread: Callable[[], int | None] = lambda: None,
     ) -> None:
         self.cfg = cfg
         self.conn = conn
@@ -40,11 +41,17 @@ class Beacon:
         self.clock = clock
         self.beat_seconds = beat_seconds
         self.host_state = host_state  # the gateway's gate, which an upgrade waits for (installer design, section 6)
+        self.thread = thread  # one-bot mode: the owner's System tab, once made
         self._failing = False
 
     def write(self) -> None:
         cfg = self.cfg
         token_file = cfg.service_token_file
+        api_root, thread, mark = cfg.service_api_root, None, None
+        if cfg.service_in_family:  # the family bot as it runs now: its own server or the cloud, and its tab
+            api_root = botapi.family_root(cfg, self.conn)[0]
+            thread = self.thread()
+            mark = None if thread is not None else cfg.locale.service_text("service_mark")
         write_private_json(
             cfg.data_dir / BRIEF_NAME,
             {
@@ -52,10 +59,12 @@ class Beacon:
                 "beat_at": self.clock(),
                 "chat_id": owner_service_chat(self.conn) if token_file is not None else None,
                 "token_file": None if token_file is None else str(token_file),
-                "api_root": cfg.service_api_root,
+                "api_root": api_root,
                 "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
                 "core_version": __version__,
                 "host": self.host_state(),
+                "thread": thread,
+                "mark": mark,
             },
         )
 

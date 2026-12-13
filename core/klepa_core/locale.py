@@ -75,6 +75,7 @@ TEXT_KEYS = (
     "cancel_all",
     "button_expired",
     "topic_chat",
+    "topic_service",
     "topic_unknown",
     "label_voice",
     "label_photo",
@@ -211,6 +212,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "upgrade_stuck": ("version", "log"),
     "button_expired": (),
     "alert_topics_unavailable": (),
+    "service_mark": (),
     "all_good": (),
     "attention": (),
     "line": (

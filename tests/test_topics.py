@@ -8,10 +8,11 @@ import pytest
 from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query, run_until
 from klepa_core import db
 from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
 from klepa_core.telegram.client import BadRequest, BotApi
-from klepa_core.topics import CHAT, Topics
+from klepa_core.topics import CHAT, SERVICE, Topics
 
 NAMES = {CHAT: "Klepa tab"}
 
@@ -28,7 +29,7 @@ async def topics_for(tmp_path):
             db.migrate(conn)
             events = EventLog(conn)
             api = BotApi(session, fake_tg.url, TEST_TOKEN)
-            return Topics(journal.conn, api, NAMES, {OWNER, MEMBER}, events)
+            return Topics(journal.conn, api, dict(NAMES), {OWNER, MEMBER}, events)
 
         yield build
         for journal in made:
@@ -272,3 +273,74 @@ async def test_an_unknown_tab_is_guarded_even_when_the_start_failed(fake_tg, mak
     fake_tg.add_text(OWNER, "for a forgotten tab", message_thread_id=999, is_topic_message=True)
     await run_until(cfg, lambda: len(fake_tg.sent) == 1)
     assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
+
+
+async def test_a_tab_gets_its_icon(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    topics.names[SERVICE] = "System tab"
+    await topics.start()
+    await topics.thread(OWNER)
+    await topics.thread(OWNER, SERVICE)
+    assert [icon for _, _, icon in fake_tg.topic_icons] == ["c1", "c2"]
+
+
+async def test_a_tab_without_its_icon_is_made_all_the_same(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    await topics.start()
+    fake_tg.fail("getForumTopicIconStickers", status=400, description="Bad Request: no")
+    assert await topics.thread(OWNER) is not None
+    assert fake_tg.topic_icons[-1][2] is None
+
+
+async def service_outbox(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    topics.names[SERVICE] = "System tab"
+    return api, topics
+
+
+async def test_service_sends_go_into_the_system_tab(fake_tg, topics_for, core_db):
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    outbox.enqueue_text("svc:1", OWNER, "status line")
+    await outbox.send_due()
+    system = await topics.thread(OWNER, SERVICE)
+    assert replies(fake_tg) == [("status line", system)]
+    assert system != await topics.thread(OWNER)
+
+
+async def test_without_tabs_service_sends_carry_the_mark(fake_tg, topics_for, core_db):
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    topics.enabled = False  # tabs off in Telegram
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    outbox.enqueue_text("svc:1", OWNER, "status line")
+    await outbox.send_due()
+    assert replies(fake_tg) == [("MARK status line", None)]
+
+
+async def test_a_family_send_still_goes_into_the_chat_tab(fake_tg, topics_for, core_db):
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    family_outbox = Outbox(conn, api, EventLog(conn))
+    family_outbox.enqueue_text("fam:1", OWNER, "hello")
+    await family_outbox.send_due()
+    assert replies(fake_tg) == [("hello", await topics.thread(OWNER))]
+
+
+async def test_a_deleted_system_tab_is_made_again(fake_tg, topics_for, core_db):
+    """The review's C1: the owner deletes the System tab; the next service send makes it again."""
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    outbox.enqueue_text("svc:1", OWNER, "one")
+    await outbox.send_due()
+    gone = await topics.thread(OWNER, SERVICE)
+    del fake_tg.topics[gone]  # deleted in Telegram
+    outbox.enqueue_text("svc:2", OWNER, "two")
+    await outbox.send_due()
+    again = await topics.thread(OWNER, SERVICE)
+    assert again != gone
+    assert replies(fake_tg)[-1] == ("two", again)
+    assert [row[0] for row in conn.execute("SELECT state FROM outbound ORDER BY id")] == ["CONFIRMED", "CONFIRMED"]

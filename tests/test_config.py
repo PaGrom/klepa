@@ -160,6 +160,28 @@ def test_the_service_bot_must_be_another_bot(make_config, install):
     assert "SECRET" not in str(info.value)
 
 
+def test_in_family_service_bot_config(make_config, install):
+    from helpers import in_family
+    from klepa_core.config import read_service_token, read_token
+
+    cfg = make_config(text=in_family(BASE_CONFIG))
+    assert cfg.service_in_family
+    assert cfg.service_token_file == cfg.token_file
+    assert cfg.service_api_root == cfg.api_root
+    assert read_service_token(cfg) == read_token(cfg)
+    assert not make_config().service_in_family
+
+
+def test_in_family_and_a_token_file_is_refused(make_config, install):
+    from helpers import with_service_bot
+
+    text = (
+        with_service_bot(BASE_CONFIG, install["service_token_file"], "https://api.telegram.org") + "in_family = true\n"
+    )
+    with pytest.raises(ConfigError, match="in_family"):
+        make_config(text=text)
+
+
 def test_the_host_section_is_optional(make_config):
     assert make_config().host is None
 

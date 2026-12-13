@@ -48,6 +48,8 @@ def test_the_brief_holds_what_the_watchdog_needs_and_never_the_token(beacon):
         "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
         "core_version": __version__,
         "host": None,
+        "thread": None,
+        "mark": None,
     }
 
 
@@ -118,3 +120,28 @@ def test_the_brief_without_a_host_has_no_gate(make_config):
     db.seed(conn, cfg)
     Beacon(cfg, conn, EventLog(conn)).write()
     assert json.loads((cfg.data_dir / BRIEF_NAME).read_text())["host"] is None
+
+
+def test_the_brief_names_the_family_bot_in_one_bot_mode(make_config):
+    from helpers import BASE_CONFIG, in_family
+
+    cfg = make_config(text=in_family(BASE_CONFIG))
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    owner = next(m for m in cfg.members if m.role == "owner")
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, ?, 'x')",
+                 (owner.person_id, owner.telegram_id))  # fmt: skip
+    tab: list[int | None] = [77]
+    Beacon(cfg, conn, EventLog(conn), thread=lambda: tab[0]).write()
+    brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
+    assert (brief["chat_id"], brief["token_file"], brief["api_root"]) == (
+        owner.telegram_id,
+        str(cfg.token_file),
+        cfg.api_root,
+    )
+    assert (brief["thread"], brief["mark"]) == (77, None)
+    tab[0] = None  # no tab yet, or tabs off: the text carries the mark
+    Beacon(cfg, conn, EventLog(conn), thread=lambda: tab[0]).write()
+    brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
+    assert (brief["thread"], brief["mark"]) == (None, cfg.locale.service_text("service_mark"))

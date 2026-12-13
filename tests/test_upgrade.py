@@ -565,3 +565,18 @@ def test_a_failure_before_anything_changed_is_told_when_the_job_asks(world, monk
     told.clear()
     assert cli.main(["upgrade", "--config", str(w.config_path), "--to", NEW]) == 2  # at the Mac: the terminal says it
     assert told == []
+
+
+def test_the_owner_is_told_in_the_system_tab_in_one_bot_mode(make_config):
+    from helpers import BASE_CONFIG, in_family
+
+    cfg = make_config(text=in_family(BASE_CONFIG))
+    write_private_json(
+        cfg.data_dir / BRIEF_NAME, {"chat_id": 7, "api_root": "https://api.example", "thread": 55, "mark": None}
+    )
+    sent = []
+    owner = upgrade._Owner(cfg, lambda *args, **kw: sent.append((args, kw)) or True, lambda line: None)
+    owner.tell("upgrade_starting", version="9.9.9")
+    [(args, kw)] = sent
+    assert args[1:] == (7, cfg.locale.service_text("upgrade_starting", version="9.9.9"))
+    assert kw == {"thread": 55}

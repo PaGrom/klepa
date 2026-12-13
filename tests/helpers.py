@@ -19,6 +19,13 @@ def with_service_bot(text: str, token_file, api_root: str, *, snapshot_at="off",
     return text + f'\n[service_bot]\ntoken_file = "{token_file}"\napi_root = "{api_root}"\n'
 
 
+def in_family(text: str, *, snapshot_at="off", daily_line_at="off") -> str:
+    """Config text whose service part lives in the family bot (one-bot mode, 2026-12-13)."""
+    text = text.replace('snapshot_at = "off"', f'snapshot_at = "{snapshot_at}"')
+    text = text.replace('daily_line_at = "off"', f'daily_line_at = "{daily_line_at}"')
+    return text + "\n[service_bot]\nin_family = true\n"
+
+
 def with_host(
     text: str,
     socket_path,

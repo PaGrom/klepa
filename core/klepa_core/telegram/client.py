@@ -89,6 +89,9 @@ class BotApi:
         self, method: str, params: dict[str, Any], *, timeout: float, form: aiohttp.FormData | None = None
     ) -> Any:
         if form is None and method in THREADED:
+            if "message_thread_id" in params and params["message_thread_id"] is None:  # no tab, on purpose
+                bare = {key: value for key, value in params.items() if key != "message_thread_id"}
+                return await self._post(method, bare, timeout, None)
             return await self._in_topic(
                 params.get("chat_id"),
                 params.get("message_thread_id"),
@@ -198,10 +201,13 @@ class BotApi:
         *,
         parse_mode: str | None = None,
         thread: int | None = None,
+        auto_topic: bool = True,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
         if thread is not None:  # a tab Core chose itself; otherwise the chat's own (docs/architecture.md: Topics)
             params["message_thread_id"] = thread
+        elif not auto_topic:  # the service part without its tab: never the conversation's
+            params["message_thread_id"] = None
         if parse_mode is not None:
             params["parse_mode"] = parse_mode
         if reply_to_message_id is not None:

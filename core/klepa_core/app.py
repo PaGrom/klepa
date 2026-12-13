@@ -65,7 +65,7 @@ from .servicebot import ServiceBot
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
-from .topics import CHAT, Topics
+from .topics import CHAT, SERVICE, Topics
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
@@ -270,6 +270,8 @@ async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Ale
     a message in a tab Core does not know never reaches the model, even when Telegram has not answered yet; a start
     without an answer is tried again on a later send."""
     names = {CHAT: cfg.locale.text("topic_chat")}
+    if cfg.service_in_family:  # one-bot mode: the owner's System tab
+        names[SERVICE] = cfg.locale.text("topic_service")
     topics = Topics(journal.conn, api, names, set(cfg.members_by_telegram_id()), events)
 
     def refused(_reason: str) -> None:
@@ -279,6 +281,29 @@ async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Ale
     await topics.ensure_started()
     api.topics = topics
     return topics
+
+
+def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
+    """The owner's System tab for the watchdog's brief, once it is made (one-bot mode)."""
+    owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
+    return lambda: None if topics is None or not topics.enabled else topics.stored(owner, SERVICE)
+
+
+def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
+    """One-bot mode: the owner's chat with the family bot is the service chat; no binding step is needed."""
+    owner = next(member for member in cfg.members if member.role == "owner")
+    conn.execute(
+        "INSERT OR IGNORE INTO service_binding(person_id, chat_id, bound_at) VALUES (?, ?, ?)",
+        (owner.person_id, owner.telegram_id, utc_now_iso()),
+    )
+
+
+def _service_loops(cfg: Config, bot: ServiceBot, service_outbox: Outbox) -> list[tuple[str, Loop]]:
+    """The service bot polls its own bot; in one-bot mode the family poller hands it its updates instead."""
+    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run)]
+    if not cfg.service_in_family:
+        loops.insert(0, ("service_bot", bot.poll_forever))
+    return loops
 
 
 async def _restore_hold(
@@ -311,8 +336,11 @@ async def _restore_hold(
         events.log("restore_done", {"epoch": epoch})
         left.set()
 
-    side_loops: list[tuple[str, Loop]] = [("beacon", Beacon(cfg, conn, events).run)]
+    side_loops: list[tuple[str, Loop]] = [
+        ("beacon", Beacon(cfg, conn, events, thread=_system_tab(cfg, api.topics)).run)
+    ]
     sent = False
+    bot: ServiceBot | None = None
     if service_api is not None and service_outbox is not None:
         health = Health(cfg, conn, journal)
         bot = ServiceBot(
@@ -321,7 +349,7 @@ async def _restore_hold(
         bot.on_restore_done = leave
         names = {member.person_id: member.name for member in cfg.members}
         sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
-        side_loops += [("service_bot", bot.poll_forever), ("service_outbox", service_outbox.run)]
+        side_loops += _service_loops(cfg, bot, service_outbox)
     if sent:
         conn.execute(
             "UPDATE restore SET reported_at = COALESCE(reported_at, ?) WHERE epoch = ?", (utc_now_iso(), epoch)
@@ -334,6 +362,9 @@ async def _restore_hold(
         copy_interval=copy_interval, retry_seconds=retry_seconds, alerts=alerts,
     )  # fmt: skip
     gatekeeper.holding = restore.HoldReplies(cfg, outbox, events)
+    gatekeeper.topics = api.topics
+    if cfg.service_in_family and bot is not None:  # the owner's press of the report's button passes the hold
+        gatekeeper.service = bot.handle
     inner = asyncio.Event()
 
     async def until_left() -> None:
@@ -808,8 +839,14 @@ async def run_service(
                 service_outbox: Outbox | None = None
                 service_api: BotApi | None = None
                 if service_token is not None:
-                    service_api = BotApi(session, cfg.service_api_root, service_token)
-                    service_outbox = Outbox(conn, service_api, events, bot="service")
+                    if cfg.service_in_family:  # one-bot mode: the family bot, into the owner's System tab
+                        service_api = api
+                        _bind_in_family(cfg, conn)
+                        mark = cfg.locale.service_text("service_mark")
+                        service_outbox = Outbox(conn, api, events, bot="service", topic=SERVICE, mark=mark)
+                    else:
+                        service_api = BotApi(session, cfg.service_api_root, service_token)
+                        service_outbox = Outbox(conn, service_api, events, bot="service")
                     service_outbox.recover()
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
@@ -870,6 +907,8 @@ async def run_service(
                     attachments=attachments,
                 )
                 gatekeeper.topics = topics
+                if cfg.service_in_family and service_bot is not None:
+                    gatekeeper.service = service_bot.handle
                 full_path = None
                 if processing is not None and cfg.full_path_at is not None:
                     owner = next(member.person_id for member in cfg.members if member.role == "owner")
@@ -949,10 +988,13 @@ async def run_service(
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
                     ("week", week.run),
-                    ("beacon", Beacon(cfg, conn, events, host_state=_gate_of(host)).run),  # heartbeat and brief
+                    (
+                        "beacon",
+                        Beacon(cfg, conn, events, host_state=_gate_of(host), thread=_system_tab(cfg, topics)).run,
+                    ),
                 ]
                 if service_bot is not None and service_outbox is not None:
-                    side_loops += [("service_bot", service_bot.poll_forever), ("service_outbox", service_outbox.run)]
+                    side_loops += _service_loops(cfg, service_bot, service_outbox)
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     restore_forget = _restore_forget(cfg, host, conn, events)

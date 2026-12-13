@@ -33,7 +33,7 @@ from .config import Config, ConfigError, read_service_token
 from .instance import Part, label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
-from .watchdog import BRIEF_NAME, _send, note_planned_restart
+from .watchdog import BRIEF_NAME, _send, note_planned_restart, send_to
 
 GATE_SECONDS = 600.0  # the new Core passes its start gate within ten minutes, or is rolled back
 GATE_POLL_SECONDS = 5.0
@@ -247,11 +247,14 @@ class _Steps:
 class _Owner:
     """Tells the owner through the service bot, the way the watchdog does: Core is down or restarting meanwhile."""
 
-    def __init__(self, cfg: Config, send: Callable[[str, int, str], bool], steps: _Steps) -> None:
+    def __init__(self, cfg: Config, send: Callable[..., bool], steps: _Steps) -> None:
         self.cfg, self.send, self.steps = cfg, send, steps
         brief = _read_brief(cfg.data_dir)
         self.chat = brief.get("chat_id") if isinstance(brief, dict) else None
         self.api_root = str(brief.get("api_root") or cfg.service_api_root) if isinstance(brief, dict) else ""
+        # one-bot mode: the family bot's System tab, or the mark without it
+        self.thread = brief.get("thread") if isinstance(brief, dict) else None
+        self.mark = brief.get("mark") if isinstance(brief, dict) else None
 
     def tell(self, key: str, **values: object) -> None:
         if not isinstance(self.chat, int) or self.cfg.service_token_file is None:
@@ -264,7 +267,7 @@ class _Owner:
             return
         text = self.cfg.locale.service_text(key, **values)
         url = f"{self.api_root.rstrip('/')}/bot{token}/sendMessage"
-        if not self.send(url, self.chat, text):
+        if not send_to(self.send, url, self.chat, text, self.thread, self.mark):
             self.steps("the owner could not be told: sendMessage failed")
 
 
@@ -306,7 +309,7 @@ def upgrade(
     say: Callable[[str], None] = print,
     run: Runner = _run,
     get: Callable[[str], bytes] = releases._get,
-    send: Callable[[str, int, str], bool] = _send,
+    send: Callable[..., bool] = _send,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     agents_dir: Path | None = None,

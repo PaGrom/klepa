@@ -41,6 +41,7 @@ class FakeTelegram:
         self.has_topics_enabled = False
         self.settings: list[dict[str, Any]] = []
         self.created_topics: list[tuple[int, str]] = []
+        self.topic_icons: list[tuple[int, str, str | None]] = []  # (chat, name, icon_custom_emoji_id)
         self.actions: list[dict[str, Any]] = []  # sendChatAction calls
         self.topics: dict[int, int] = {}  # thread id -> chat
         self._next_thread_id = 5000
@@ -237,6 +238,7 @@ class FakeTelegram:
             "setMySettings": self._set_my_settings,
             "sendChatAction": self._chat_action,
             "createForumTopic": self._create_topic,
+            "getForumTopicIconStickers": self._topic_icons,
             "deleteForumTopic": self._delete_topic,
         }.get(method)
         thread = params.get("message_thread_id")
@@ -326,7 +328,14 @@ class FakeTelegram:
         self._next_thread_id += 1
         self.topics[self._next_thread_id] = int(params["chat_id"])
         self.created_topics.append((int(params["chat_id"]), str(params["name"])))
+        self.topic_icons.append((int(params["chat_id"]), str(params["name"]), params.get("icon_custom_emoji_id")))
         return {"message_thread_id": self._next_thread_id, "name": params["name"], "icon_color": 7322096}
+
+    async def _topic_icons(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"emoji": "\U0001f4ac", "custom_emoji_id": "c1", "type": "custom_emoji"},
+            {"emoji": "\U0001f916", "custom_emoji_id": "c2", "type": "custom_emoji"},
+        ]
 
     async def _delete_topic(self, params: dict[str, Any]) -> bool:
         self.topics.pop(int(params["message_thread_id"]), None)
