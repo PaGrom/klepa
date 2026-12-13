@@ -127,6 +127,7 @@ class Config:
     bot_api_port: int = 8081
     instance: str | None = None  # one of several Klepas on this Mac; None: the unnamed install (instance.py)
     source: Path | None = None  # the file it was read from: the owner's pick of a model is written back into it
+    service_in_family: bool = False  # one-bot mode: the service part lives in the family bot's System tab
 
     @property
     def botapi_dir(self) -> Path:
@@ -391,7 +392,12 @@ def load_config(path: Path) -> Config:
     service = raw.get("service_bot")
     service_token_file: Path | None = None
     service_api_root = api_root
-    if service is not None:
+    service_in_family = isinstance(service, dict) and service.get("in_family") is True
+    if service_in_family and isinstance(service, dict):  # one-bot mode (2026-12-13): the family bot's System tab
+        if service.get("token_file") is not None or service.get("api_root") is not None:
+            raise ConfigError("service_bot.in_family takes no token_file or api_root: it is the family bot")
+        service_token_file = token_file
+    elif service is not None:
         service_token_file = _abs_path(service.get("token_file"), "service_bot.token_file")
         if service_token_file == token_file:
             raise ConfigError("service_bot.token_file must differ from telegram.token_file")
@@ -471,6 +477,7 @@ def load_config(path: Path) -> Config:
         api_root=api_root,
         service_token_file=service_token_file,
         service_api_root=service_api_root,
+        service_in_family=service_in_family,
         timezone=timezone,
         locale=locale,
         default_space=default_space,
@@ -554,6 +561,8 @@ def read_service_token(cfg: Config) -> str:
     """Read the service bot token from its 0600 file. Errors never include the token."""
     if cfg.service_token_file is None:
         raise ConfigError("service_bot is not configured")
+    if cfg.service_in_family:  # one-bot mode: the family bot's own token
+        return read_token(cfg)
     token = _read_secret(cfg.service_token_file, "service bot token file")
     if bot_id(token) == bot_id(read_token(cfg)):
         # Two pollers on one bot would each take updates meant for the other: family files would go missing.

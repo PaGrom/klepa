@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from .telegram.client import BotApi
 
 CHAT = "chat"  # the conversation's topic
+SERVICE = "service"  # the owner's System tab, in one-bot mode
+# a tab's icon from Telegram's set (getForumTopicIconStickers), so its name needs no emoji (the owner, 2026-12-13)
+ICONS = {CHAT: "\U0001f4ac", SERVICE: "\U0001f916"}
 START_RETRY_SECONDS = 60.0  # a start Telegram did not answer (no network yet) is tried again on a send after this
 
 
@@ -41,6 +44,7 @@ class Topics:
         self._next_start = 0.0
         self._start_lock = asyncio.Lock()
         self._chat_locks: dict[int, asyncio.Lock] = {}
+        self._icons: dict[str, str] | None = None  # emoji -> custom emoji id, read once a run
         conn.execute(
             """CREATE TABLE IF NOT EXISTS topic (
                 chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, thread_id INTEGER NOT NULL,
@@ -105,10 +109,12 @@ class Topics:
         ).fetchone()
         if row is not None:
             return int(row[0])
+        params: dict[str, object] = {"chat_id": chat_id, "name": self.names[purpose]}
+        icon = await self._icon(purpose)
+        if icon is not None:
+            params["icon_custom_emoji_id"] = icon
         try:
-            made = await self.api.call(
-                "createForumTopic", {"chat_id": chat_id, "name": self.names[purpose]}, timeout=30
-            )
+            made = await self.api.call("createForumTopic", params, timeout=30)
         except (TelegramError, NotSent, Ambiguous) as exc:  # a blocked bot, say: the send goes without a topic
             self.events.log("topic_create_failed", {"purpose": purpose, "error": type(exc).__name__})
             return None
@@ -121,6 +127,21 @@ class Topics:
         )
         self.events.log("topic_made", {"purpose": purpose})
         return thread
+
+    async def _icon(self, purpose: str) -> str | None:
+        """The custom emoji id of the purpose's icon; None makes the tab with Telegram's default icon."""
+        if self._icons is None:
+            try:
+                stickers = await self.api.call("getForumTopicIconStickers", {}, timeout=30)
+            except (TelegramError, NotSent, Ambiguous) as exc:
+                self.events.log("topic_icons_failed", {"error": type(exc).__name__})
+                stickers = []
+            self._icons = {
+                str(item["emoji"]): str(item["custom_emoji_id"])
+                for item in stickers if isinstance(item, dict) and item.get("emoji") and item.get("custom_emoji_id")
+            }  # fmt: skip
+        emoji = ICONS.get(purpose)
+        return None if emoji is None else self._icons.get(emoji)
 
     def forget(self, chat_id: int, thread_id: int) -> None:
         """The topic is gone (deleted in Telegram): the next send makes it again."""

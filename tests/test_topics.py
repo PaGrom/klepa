@@ -11,7 +11,7 @@ from klepa_core.events import EventLog
 from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
 from klepa_core.telegram.client import BadRequest, BotApi
-from klepa_core.topics import CHAT, Topics
+from klepa_core.topics import CHAT, SERVICE, Topics
 
 NAMES = {CHAT: "Klepa tab"}
 
@@ -28,7 +28,7 @@ async def topics_for(tmp_path):
             db.migrate(conn)
             events = EventLog(conn)
             api = BotApi(session, fake_tg.url, TEST_TOKEN)
-            return Topics(journal.conn, api, NAMES, {OWNER, MEMBER}, events)
+            return Topics(journal.conn, api, dict(NAMES), {OWNER, MEMBER}, events)
 
         yield build
         for journal in made:
@@ -272,3 +272,20 @@ async def test_an_unknown_tab_is_guarded_even_when_the_start_failed(fake_tg, mak
     fake_tg.add_text(OWNER, "for a forgotten tab", message_thread_id=999, is_topic_message=True)
     await run_until(cfg, lambda: len(fake_tg.sent) == 1)
     assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
+
+
+async def test_a_tab_gets_its_icon(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    topics.names[SERVICE] = "System tab"
+    await topics.start()
+    await topics.thread(OWNER)
+    await topics.thread(OWNER, SERVICE)
+    assert [icon for _, _, icon in fake_tg.topic_icons] == ["c1", "c2"]
+
+
+async def test_a_tab_without_its_icon_is_made_all_the_same(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    await topics.start()
+    fake_tg.fail("getForumTopicIconStickers", status=400, description="Bad Request: no")
+    assert await topics.thread(OWNER) is not None
+    assert fake_tg.topic_icons[-1][2] is None
