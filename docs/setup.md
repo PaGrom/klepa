@@ -108,6 +108,8 @@ flowchart TD
 ## Without a terminal
 
 `--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
-`--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
+`--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`,
+`--service-bot family|separate`, required with `--yes`) and secrets from stdin, one per line in the order asked: the
+family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token. A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.

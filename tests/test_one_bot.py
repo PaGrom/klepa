@@ -222,3 +222,34 @@ async def test_the_system_tab_comes_with_a_status_line_once(fake_tg, make_config
     fake_tg.add_text(OWNER, "hello")
     await run_until(cfg, lambda: any(i["params"]["text"] == EN.text("stage1") for i in fake_tg.sent))
     assert len(lines(fake_tg)) == 1
+
+
+async def test_the_first_status_line_waits_for_the_gateway():
+    """The review's I1: queued while the gateway starts, the line would say "Needs attention"."""
+    import asyncio
+
+    from klepa_core.app import _first_status
+    from klepa_core.host.supervisor import GatewayState
+
+    class Bot:
+        def __init__(self):
+            self.sent = []
+            self.supervisor = type("S", (), {"state": GatewayState.STARTING})()
+
+        async def send_status(self, key):
+            self.sent.append((key, self.supervisor.state))
+            return True
+
+        def queued(self, key):
+            return any(sent == key for sent, _ in self.sent)
+
+    bot = Bot()
+    stop = asyncio.Event()
+    task = asyncio.create_task(_first_status(bot, tick=0.01, patience=5.0)(stop))
+    await asyncio.sleep(0.05)
+    assert bot.sent == []
+    bot.supervisor.state = GatewayState.RUNNING
+    await asyncio.wait_for(task, 2)
+    assert bot.sent == [("status:system-tab", GatewayState.RUNNING)]
+    await _first_status(bot, tick=0.01, patience=5.0)(stop)  # already queued once: never again
+    assert len(bot.sent) == 1

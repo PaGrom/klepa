@@ -286,7 +286,7 @@ def _family_ready(ctx, tmp_path) -> None:
 
 async def test_service_step_one_bot_writes_in_family(fake_tg, ctx_for, tmp_path) -> None:
     """One bot (the owner, 2026-12-13): no second token, no bind code; the price is said."""
-    ctx, asker = ctx_for({}, {}, api_root=fake_tg.url)  # the default is one bot
+    ctx, asker = ctx_for({"service_mode": "family"}, {}, api_root=fake_tg.url)
     _family_ready(ctx, tmp_path)
     await asyncio.to_thread(steps.service_bot, ctx)
     cfg = load_config(Path(ctx.progress.answers["config"]))
@@ -327,3 +327,22 @@ def test_every_language_has_every_setup_text() -> None:
 
 def test_hash_helper_matches_discovery() -> None:
     assert steps.token_hash(f" {TEST_TOKEN}\n") == hashlib.sha256(TEST_TOKEN.encode()).hexdigest()
+
+
+async def test_without_a_terminal_the_mode_must_be_given(fake_tg, ctx_for, tmp_path) -> None:
+    """The review's I3: an old --yes script pipes the service token next; a silent default would feed it to the model
+    step as its setup-token."""
+    ctx, _ = ctx_for({}, {}, api_root=fake_tg.url)
+    _family_ready(ctx, tmp_path)
+    with pytest.raises(ui.Missing, match="--service-bot"):
+        await asyncio.to_thread(steps.service_bot, ctx)
+
+
+def test_a_two_bot_install_offers_two_bots_again(tmp_path, ctx_for) -> None:
+    """The review's I2: setup again on a two-bot install keeps two bots unless the person says otherwise."""
+    ctx, _ = ctx_for({}, {})
+    assert steps.service_mode_default(ctx) == "family"
+    ctx.progress.set_answer("service_token_file", str(tmp_path / "service-bot.token"))
+    assert steps.service_mode_default(ctx) == "separate"
+    ctx.progress.set_answer("service_in_family", True)
+    assert steps.service_mode_default(ctx) == "family"

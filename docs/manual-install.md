@@ -36,7 +36,8 @@ Run Klepa against a **separate test bot**, never against a bot that is already i
 
 ## Running as a service
 
-Core can run under launchd, report to the owner through a second bot and take a signed snapshot every night.
+Core can run under launchd, report to the owner through a second bot or a System tab in the owner's chat with the
+family bot, and take a signed snapshot every night.
 Core must not run in the foreground at the same time: the service holds the data directory's lock.
 
 1. **Service bot.** One bot is enough: add `[service_bot]` with `in_family = true` and skip step 2. Alerts and the
@@ -66,7 +67,7 @@ Core must not run in the foreground at the same time: the service holds the data
 6. **Keep a paper copy of the signing key.** In your own terminal run
    `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys paper-backup --config ~/KlepaData-test/config.toml`, write the
    lines on paper and clear the terminal. `keys restore` types them back in.
-7. **Check it.** Press Status in the service bot. The daily line comes at 09:00; a missing line means trouble.
+7. **Check it.** Press Status in the service bot (with one bot, in the System tab). The daily line comes at 09:00; a missing line means trouble.
    `service status` shows whether launchd runs Core; `service uninstall` stops it for good.
 
 **A second Klepa on the same Mac** (for example a test one beside the family's) needs `instance = "<name>"` at the

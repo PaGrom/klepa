@@ -115,13 +115,13 @@ alone is enough to bring Klepa back on another Mac:
    «Running as a service»), with the same config and tokens. Type the signing
    key back in from paper: `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys restore --config <config>`.
 2. Stop Core if it runs: `"$KLEPA_HOME/venv/bin/python" -m klepa_core service uninstall`.
-3. Open the service bot's latest daily line: you will type its snapshot number and privacy journal.
+3. Open the latest daily line, in the service bot or, with one bot, in the System tab of your chat with the family bot: you will type its snapshot number and privacy journal.
 4. Run `"$KLEPA_HOME/venv/bin/python" -m klepa_core restore --config <config> --snapshot <documents>/_klepa/snapshots/<day>-g<number>`
    and answer its questions. It refuses an older snapshot, or a privacy journal that is short or broken, unless you
    type `ROLLBACK`.
 5. Start Core: `service install --config <config>`. Klepa holds, answering people that it will reply later, until you
-   check the members and roles in the report the service bot sends and press «Leave the restore».
-   Without a bound service bot no report comes: stop Core again (`service uninstall`), run
+   check the members and roles in the report (in the service bot, or the System tab) and press «Leave the restore».
+   Without a bound service bot (two bots, never bound) no report comes: stop Core again (`service uninstall`), run
    `klepa_core restore --config <config> --done`, and start Core.
 
 The db that was replaced stays in `<data_dir>/before-restore-<stamp>/`. To go back to it, stop Core and move its

@@ -54,7 +54,7 @@ flowchart LR
 | Key | Required | Meaning |
 |---|---|---|
 | `token_file` | yes | Absolute path to a file that holds only the bot token. The file must be mode 0600. |
-| `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: the service bot always uses it. |
+| `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: a separate service bot always uses it; with one bot the service part goes wherever the family bot goes. |
 | `bot_api` | no | `"cloud"` (the default) or `"local"`: allow an own Telegram Bot API server for files up to 2 GB (below). It only allows the server. Whether the family bot is on it now is Core's own state, set by `botapi use` and `leave`, and by Core's fallback. |
 | `bot_api_port` | no | The own server's port on 127.0.0.1. Default 8081. |
 
@@ -68,6 +68,7 @@ flowchart LR
 
 While the bot is on the own server:
 - Core checks the server every 30 seconds and tells the owner through the service bot when it does not answer.
+  With one bot that message waits for the fallback to the cloud (below), since it goes through the server that is down.
 - After 15 minutes without it, Core goes back to the cloud by itself. Files over 20 MB are refused again.
 - Core then tries its server again after one hour, then two, then four, and so on up to once a day. The bot moves back once the server has answered for two minutes.
 - `botapi leave` goes back to the cloud for good. Telegram lets a bot back into the cloud 10 minutes after it left.

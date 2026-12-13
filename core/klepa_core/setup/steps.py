@@ -43,7 +43,7 @@ from ..telegram.client import Ambiguous, BotApi, Conflict, NotSent, TelegramErro
 from . import compose, discover, pairing
 from .state import Progress
 from .texts import Texts
-from .ui import Asker
+from .ui import Asker, Scripted
 
 
 class StepFailed(Exception):
@@ -318,10 +318,19 @@ def members(ctx: Context) -> None:
         ctx.say("paired", name=name)
 
 
+def service_mode_default(ctx: Context) -> str:
+    """One bot for a new install; an install with a service bot keeps it unless the person says otherwise."""
+    answers = ctx.progress.answers
+    return "separate" if answers.get("service_token_file") and not answers.get("service_in_family") else "family"
+
+
 def service_bot(ctx: Context) -> None:
     """One bot or two (the owner, 2026-12-13): with one, the service part lives in the family bot's System tab."""
     ctx.say("service_mode_price")
-    mode = ctx.ask.choose("service_mode", ("family", "separate"), "family")
+    # Without a terminal the choice must be given (--service-bot): an older script pipes the service token next, and
+    # a silent default would hand it to the model step as its setup-token (the final review's I3).
+    default = None if isinstance(ctx.ask, Scripted) else service_mode_default(ctx)
+    mode = ctx.ask.choose("service_mode", ("family", "separate"), default)
     if mode == "family":
         ctx.progress.set_answer("service_in_family", True)
         ctx.progress.set_answer("service_token_file", None)

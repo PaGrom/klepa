@@ -155,6 +155,10 @@ class ServiceBot:
         held = self.supervisor.paused or self.supervisor.state is GatewayState.STOPPED
         return ["status", "resume" if held else "pause"]
 
+    def queued(self, key: str) -> bool:
+        """A send of this key is in the outbox already, in whatever state."""
+        return self.conn.execute("SELECT 1 FROM outbound WHERE idempotency_key = ?", (key,)).fetchone() is not None
+
     async def send_status(self, key: str) -> bool:
         """Queue the status line with fresh one-time buttons. Idempotent by key."""
         chat_id = owner_service_chat(self.conn)

@@ -641,3 +641,15 @@ def test_the_cli_leaves_the_hold_with_done(make_config, install, monkeypatch):
     config = str(install["tmp"] / "config.toml")
     assert __main__.main(["restore", "--config", config, "--done"]) == 0
     assert seen == {"loaded": False}
+
+
+def test_in_one_bot_mode_the_command_names_the_system_tab_and_no_leave_hint(scene):
+    """The review's I4 (one-bot setup): the report comes to the System tab, and Core binds itself at start."""
+    import dataclasses
+
+    folder = snapshot(scene)
+    scene.cfg = dataclasses.replace(scene.cfg, service_in_family=True)
+    code, said = cli(scene, folder, ["1", "#0 00000000", "yes"])
+    assert code == 0
+    assert not any("--done" in line for line in said)
+    assert any("System tab" in line for line in said)

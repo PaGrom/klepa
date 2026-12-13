@@ -289,12 +289,26 @@ def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
     return lambda: None if topics is None or not topics.enabled else topics.stored(owner, SERVICE)
 
 
-def _first_status(bot: ServiceBot) -> Loop:
-    """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
-    start and the owner has somewhere to write."""
+FIRST_STATUS = "status:system-tab"
+FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong
 
-    async def send(_stop: asyncio.Event) -> None:
-        await bot.send_status("status:system-tab")
+
+def _first_status(bot: ServiceBot, *, tick: float = 1.0, patience: float = FIRST_STATUS_PATIENCE_SECONDS) -> Loop:
+    """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
+    start and the owner has somewhere to write. It waits for the gateway to pass its start gate, or it would say
+    "Needs attention" about a start that is going well (the final review's I1)."""
+
+    async def send(stop: asyncio.Event) -> None:
+        if bot.queued(FIRST_STATUS):
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + patience
+        while bot.supervisor is not None and bot.supervisor.state is not GatewayState.RUNNING:
+            if stop.is_set() or loop.time() >= deadline:
+                break
+            await sleep_or_stop(stop, tick)
+        if not stop.is_set():
+            await bot.send_status(FIRST_STATUS)
 
     return send
 
