@@ -75,7 +75,7 @@ Stages 1a and 1b implement the gatekeeper's intake, storage, receipts and spaces
 Code: `klepa_core/gatekeeper/`, `klepa_core/journal.py`, `klepa_core/telegram/`.
 
 1. **One poller.** Core long-polls `getUpdates` for `message` and `callback_query` updates. No other process may use the token.
-2. **Journal first.** Each batch is stored in the inbound journal before the next `getUpdates` offset acknowledges it. The journal is a separate SQLite file, so restoring `core.db` never touches it. It is written in one durable transaction. After a crash an update is either redelivered by Telegram or already in the journal.
+2. **Journal first.** Each batch is stored in the inbound journal before the next `getUpdates` offset acknowledges it. The journal is a separate SQLite file, so restoring `core.db` never touches it; it also keeps the family bot's tab ids (Topics). It is written in one durable transaction. After a crash an update is either redelivered by Telegram or already in the journal.
    **Two loops** (#116). The poller journals and answers a press of Core's buttons at once. Every other update goes, in
    the journal's order, through a second loop, where a file's download holds up the updates behind it (spec 6.1 item
    5). So a press never waits behind a download, and Telegram's callback does not expire first. A quick answer is the
@@ -98,6 +98,9 @@ flowchart LR
    - it comes from a private chat;
    - `chat.id` equals `from.id`;
    - the sender is a configured member and not a bot.
+
+   A message written in a topic (a tab of the chat) that Core did not make, or forgot, never reaches the model: see
+   Topics.
 
    Strangers, groups and channels are rejected, and other update types are ignored. Both are logged without message text.
 4. **Attachments.**
@@ -533,6 +536,48 @@ Every record belongs to a space: `shared`, or `personal:<member>`.
 **Moving later.** Making a file private after the fact is a separate tool, `make_private` (stage 3). It will record the move in the signed privacy journal (Storage) as an action of its own, `private`.
 
 **Folders.** The documents folder holds one shared folder, named by the locale (for example `Shared`), and one folder per member, named after the member.
+
+## Topics
+
+Code: `klepa_core/topics.py`, `klepa_core/telegram/client.py`, `klepa_core/gatekeeper/service.py`. Design:
+`2026-12-13-klepa-one-bot-design.md` (the owner, 2026-12-13).
+
+Telegram gives a bot's private chats tabs (topics, Bot API 9.3). Every chat with the family bot then shows Telegram's
+own "All" tab and Core's "💬 Klepa" tab (the name comes from the locale).
+
+- **Turned on once.** At its first start with topics, Core calls `setMySettings(has_topics_enabled=true,
+  allows_users_to_create_topics=false)` and records that it did. After that it only reads `getMe().has_topics_enabled`:
+  an owner who turns topics off in BotFather keeps them off. When Telegram refuses, Core sends without tabs and raises
+  `topics_unavailable`.
+- **One tab per member chat.** The tab is made (`createForumTopic`) the first time Core sends there. Its id is kept
+  in the inbound journal's file, not in `core.db`. A restore brings back a `core.db` up to a day old, and the Bot API
+  cannot list a private chat's topics, so ids kept there would be forgotten and every tab made again.
+- **Every send of the family bot goes into the tab.** `BotApi` adds `message_thread_id` to every method that puts
+  something in a chat (`THREADED`), unless the caller chose a tab itself. The service bot's `BotApi` has no topics.
+- **A tab that is gone.** When Telegram answers "thread not found", the tab is forgotten, made again, and the send
+  is repeated once. A second refusal fails the send as any refusal does.
+- **A tab that cannot be made** (a blocked bot, say). The send goes without a tab, so its 403 still reaches the
+  blocked-member path.
+- **Intake.** A message counts as in a tab only when it has `is_topic_message`: a plain reply in a private chat
+  carries a thread id too.
+  - A message outside the tabs ("All", or an app without tabs) goes to the model as before.
+  - A message in Core's tab goes to the model.
+  - A message in a tab Core does not know is never the model's. Core answers there with a fixed text (`topic_unknown`:
+    this tab is no longer used, write in "💬 Klepa") and logs `unknown_topic`.
+
+```mermaid
+flowchart TD
+    U[a member's message] --> Q{written in a tab?}
+    Q -->|no: All, or no tabs| M[the model]
+    Q -->|yes| K{a tab Core made?}
+    K -->|yes| M
+    K -->|no: forgotten or not Core's| F[fixed answer in that tab]
+    S[any send of the family bot] --> T{topics on?}
+    T -->|no| P[sent as before]
+    T -->|yes| C[the chat's tab, made once] --> R{thread not found?}
+    R -->|no| D[delivered in the tab]
+    R -->|yes| A[forget, make it again, send once more]
+```
 
 ## Service bot and health
 
