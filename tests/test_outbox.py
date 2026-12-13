@@ -581,3 +581,22 @@ def test_two_retires_without_a_tick_both_go_out(outbox_factory):
     assert outbox.retire_buttons("host:mixed", OWNER)
     assert last_markup(outbox) == [[{"text": "✅ Turn on", "disabled": {}}, GREY_NO],
                                    [{"text": "Yes", "disabled": {}}, {"text": "Later", "disabled": {}}]]  # fmt: skip
+
+
+def test_a_message_without_its_keyboard_kept_is_left_as_it_is(outbox_factory):
+    """The review of #183: a host answer sent before the upgrade, or restored from a snapshot, kept no keyboard; an
+    empty one would take every button away."""
+    outbox = outbox_factory(None)
+    outbox.enqueue_text("host:old", OWNER, "answer")
+    outbox.conn.execute(
+        "UPDATE outbound SET payload = '{}', telegram_message_id = 701 WHERE idempotency_key = 'host:old'"
+    )
+    outbox.conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at, used_at) "
+        "VALUES ('a', 'answer:Yes', ?, 'host:old', 9e9, 'x')",
+        (OWNER,),
+    )
+    assert not outbox.retire_buttons("host:old", OWNER, "a")
+    assert (
+        outbox.conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0] == 0
+    )

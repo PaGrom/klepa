@@ -157,7 +157,8 @@ class Outbox:
             ).fetchone()
             or self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
         )
-        if row is None:
+        keyboard = None if row is None else (json.loads(row[0]).get("reply_markup") or {}).get("inline_keyboard")
+        if not keyboard:  # sent before its keyboard was kept, or restored: left as it is rather than emptied
             return None
         spent = {
             str(each[0])
@@ -165,12 +166,7 @@ class Outbox:
                 "SELECT id FROM button_action WHERE outbound_key=? AND used_at IS NOT NULL", (key,)
             )
         }
-        return {
-            "inline_keyboard": [
-                [_retired(button, spent, pressed, mark) for button in line]
-                for line in (json.loads(row[0]).get("reply_markup") or {}).get("inline_keyboard", [])
-            ]
-        }
+        return {"inline_keyboard": [[_retired(button, spent, pressed, mark) for button in line] for line in keyboard]}
 
     def _enqueue(self, key: str, method: str, chat_id: int, payload: dict[str, Any]) -> bool:
         now = utc_now_iso()
