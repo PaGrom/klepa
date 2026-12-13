@@ -254,6 +254,7 @@ def folders(ctx: Context) -> None:
 
 def _check_bot(ctx: Context, root: str, token: str, *, kind: str) -> str:
     """The bot's @name, confirmed by the person; a token some other program uses needs a typed yes."""
+    ctx.say("token_pasted", masked=f"{token[:4]}…{token[-3:]}")  # a wrong paste is seen; never all of it
     if not TOKEN_SHAPE.fullmatch(token):  # something else was on the clipboard: never sent to Telegram
         raise ctx.fail("not_a_token")
     me = telegram(ctx, lambda http: BotApi(http, root, token).get_me())
