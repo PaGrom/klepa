@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import blocked
-from ..aio import sleep_or_stop, until_stopped
+from ..aio import sleep_or_stop, until_stopped, wake_or_stop
 from ..alerts import Alerts
 from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
 from ..config import Config, Member
@@ -41,6 +41,7 @@ from .intake import Classified, classify
 from .outbox import Outbox
 from .receipts import ReceiptBatcher
 
+WORK_TICK_SECONDS = 1.0  # the update loop's nap with nothing new: a file waiting to be fetched again is due
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
@@ -89,21 +90,64 @@ class Gatekeeper:
         self._retry_at: dict[int, float] = {}
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
         self._attempts: dict[int, int] = {}
+        self._deferred: set[int] = set()  # quick answers acknowledged by the poller that wait for the chat's queue
 
-    async def process_pending(self) -> None:
-        """Finish journaled updates left 'new' by a crash or a failed attempt."""
+    async def process_pending(self, *, presses: bool | None = None) -> None:
+        """Finish journaled updates left 'new' by a crash or a failed attempt: all, or only the presses (True), or all
+        but them (False)."""
         now = time.monotonic()
         for update_id, update in self.journal.pending():
             if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
                 continue
+            if presses is not None:
+                press = classify(update, self.members).action == "press"
+                if presses and press:
+                    await self._take_press(update_id, update)
+                    continue
+                if presses or (press and update_id not in self._deferred):
+                    continue
+            if self.journal.state(update_id) != "new":  # the other loop took it meanwhile
+                continue
             await self.process(update_id, update)
+
+    async def _take_press(self, update_id: int, update: dict[str, Any]) -> None:
+        """The poller's press: handled at once, but a quick answer, being the person's message, only has its callback
+        answered at once and goes to the update loop after what the chat sent before it (#116)."""
+        if update_id in self._deferred or self.journal.state(update_id) != "new":
+            return
+        c = classify(update, self.members)
+        if self._is_answer(c) and self._chat_busy(update_id, c.chat_id):
+            self._deferred.add(update_id)
+            assert c.callback_id is not None
+            with contextlib.suppress(TelegramError, NotSent, Ambiguous):
+                await self.api.answer_callback_query(c.callback_id)
+            return
+        await self.process(update_id, update)
+
+    def _is_answer(self, c: Classified) -> bool:
+        return self.attachments is not None and self.attachments.is_answer(c)
+
+    def _chat_busy(self, update_id: int, chat_id: int | None) -> bool:
+        """Something the chat sent before this update is not yet with the host."""
+        if chat_id is not None and self.batcher.open(chat_id):
+            return True
+        for earlier, update in self.journal.pending():
+            if earlier >= update_id:
+                break
+            c = classify(update, self.members)
+            if c.chat_id == chat_id and (c.action != "press" or earlier in self._deferred):
+                return True
+        return False
 
     async def process(self, update_id: int, update: dict[str, Any]) -> None:
         c = classify(update, self.members)
         own_chat = c.person_id is not None and c.from_id is not None and c.chat_id == c.from_id
         if own_chat and blocked.clear(self.outbox.conn, c.from_id or 0):  # she wrote to the bot: it reaches her again
             self.events.log("member_unblocked_bot", {"person": c.person_id, "by": "message"})
-        if c.action not in ("ignore", "reject", "press") and self._behind_a_retry(update_id, c.chat_id):
+        in_line = (
+            c.action not in ("ignore", "reject", "press") or update_id in self._deferred
+        )  # a deferred quick answer
+        if in_line and self._behind_a_retry(update_id, c.chat_id):
             return  # stays 'new': process_pending takes it after the chat's earlier file (spec 6.1 item 5)
         if c.action == "ignore":
             self.events.log("update_ignored", {"update_id": update_id, "reason": c.reason})
@@ -145,7 +189,13 @@ class Gatekeeper:
     async def _press(self, update_id: int, c: Classified) -> None:
         """A press of Core's button: handled at once, past the chat's queue (spec 6.1 item 6)."""
         if self.attachments is not None:
-            await self.attachments.press(c, update_id)
+            answered = update_id in self._deferred
+            self._deferred.discard(update_id)
+            if c.chat_id is not None and self._is_answer(c):
+                self.batcher.flush(
+                    c.chat_id
+                )  # the person's message: the chat's open batch came first (spec 6.1 item 5)
+            await self.attachments.press(c, update_id, answered=answered)
         else:  # without a host Core shows no buttons in this bot
             assert c.callback_id is not None
             with contextlib.suppress(TelegramError, NotSent, Ambiguous):
@@ -363,12 +413,29 @@ class Gatekeeper:
         return await until_stopped(stop, self.api.get_updates(offset, self.cfg.poll_timeout_seconds))
 
     async def poll_forever(self, stop: asyncio.Event) -> None:
+        """Polls, journals and answers presses at once; everything else goes in order through `_work_forever`, so a
+        press never waits behind a download (#116; presses go past the chat's queue: spec 6.1 item 6)."""
+        work = asyncio.Event()
+        # one fails, both stop and the failure goes up, as the single loop's did
+        async with asyncio.TaskGroup() as loops:
+            loops.create_task(self._work_forever(stop, work))
+            loops.create_task(self._poll(stop, work))
+
+    async def _work_forever(self, stop: asyncio.Event, work: asyncio.Event) -> None:
+        """Every update but presses, in the journal's order: a file's download holds up the updates behind it."""
+        while not stop.is_set():
+            work.clear()
+            if self.holding is None:  # in the HOLD of restore what came in waits in the journal
+                await self.process_pending(presses=False)
+            await wake_or_stop(work, stop, WORK_TICK_SECONDS)
+
+    async def _poll(self, stop: asyncio.Event, work: asyncio.Event) -> None:
         offset = self.journal.next_offset()
         backoff = 1.0
         conflicts = 0  # in a row
         while not stop.is_set():
-            if self.holding is None:  # in the HOLD of restore what came in waits in the journal
-                await self.process_pending()
+            if self.holding is None:
+                await self.process_pending(presses=True)
             try:
                 updates = await self._get_updates_or_stop(stop, offset)
                 backoff = 1.0
@@ -403,8 +470,9 @@ class Gatekeeper:
             for update_id in sorted(new_ids):
                 if self.holding is not None:
                     await self.holding(update_id, by_id[update_id])
-                else:
-                    await self.process(update_id, by_id[update_id])
+                elif classify(by_id[update_id], self.members).action == "press":
+                    await self._take_press(update_id, by_id[update_id])
+            work.set()
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

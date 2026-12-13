@@ -316,7 +316,12 @@ class Attachments:
             )
         return True
 
-    async def press(self, c: Classified, update_id: int | None = None) -> None:
+    def is_answer(self, c: Classified) -> bool:
+        """The press is of a quick answer: the person's message with the button's text."""
+        row = self.conn.execute("SELECT action FROM button_action WHERE id=?", (c.data,)).fetchone()
+        return row is not None and str(row["action"]).startswith(ANSWER)
+
+    async def press(self, c: Classified, update_id: int | None = None, *, answered: bool = False) -> None:
         """A press of one of Core's buttons in the family bot: one use, its own chat and message, before it expires
         (scenario 45). A cancel button cancels at once; any other press, a draft's sheet's from before 2026-10-27
         too, says the button no longer works."""
@@ -369,6 +374,8 @@ class Attachments:
                 and self.answers.pressed(row, c, update_id)
             ):
                 answer = None  # a quick answer: the person's message with its text
+        if answered:  # the poller answered its callback when it put the press behind the chat's queue
+            return
         try:
             assert c.callback_id is not None
             await self.api.answer_callback_query(c.callback_id, answer)
