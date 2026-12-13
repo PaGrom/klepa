@@ -48,15 +48,14 @@ def journal_notes(cfg):
 
 async def test_the_daily_line_comes_into_the_system_tab(fake_tg, make_config):
     cfg = one_bot_cfg(make_config, fake_tg)
-    await run_until(cfg, lambda: bool(lines(fake_tg)))
-    [line] = lines(fake_tg)
-    assert line["params"]["message_thread_id"] == system_tab(fake_tg)
+    await run_until(cfg, lambda: len(lines(fake_tg)) == 2)  # the first start's line and the daily one
+    assert {line["params"]["message_thread_id"] for line in lines(fake_tg)} == {system_tab(fake_tg)}
     assert [name for _, name in fake_tg.created_topics] == ["System"]
     assert [icon for _, _, icon in fake_tg.topic_icons] == ["c2"]
 
 
 async def test_a_message_in_the_system_tab_reaches_the_service_part(fake_tg, make_config):
-    cfg = one_bot_cfg(make_config, fake_tg)
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")  # the first start's status line is the one
     asked: list[int] = []
 
     def progress():
@@ -72,7 +71,7 @@ async def test_a_message_in_the_system_tab_reaches_the_service_part(fake_tg, mak
 
 
 async def test_a_service_button_press_reaches_the_service_part(fake_tg, make_config):
-    cfg = one_bot_cfg(make_config, fake_tg)
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")  # the first start's status line is the one
     pressed: list[str] = []
 
     def progress():
@@ -89,7 +88,7 @@ async def test_a_service_button_press_reaches_the_service_part(fake_tg, make_con
 
 async def test_without_tabs_a_reply_to_a_service_message_is_the_service_parts(fake_tg, make_config):
     fake_tg.topics_allowed = False
-    cfg = one_bot_cfg(make_config, fake_tg)
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")  # the first start's status line is the one
     replied: list[int] = []
 
     def progress():
@@ -106,7 +105,7 @@ async def test_without_tabs_a_reply_to_a_service_message_is_the_service_parts(fa
 
 
 async def test_another_members_update_never_reaches_the_service_part(fake_tg, make_config):
-    cfg = one_bot_cfg(make_config, fake_tg)
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")  # the first start's status line is the one
     sent: list[int] = []
 
     def progress():
@@ -127,9 +126,10 @@ async def test_another_members_update_never_reaches_the_service_part(fake_tg, ma
 async def test_a_plain_message_still_reaches_the_model(fake_tg, make_config):
     cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
     fake_tg.add_text(OWNER, "hello")
-    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
-    assert fake_tg.sent[0]["params"]["text"] == EN.text("stage1")
-    assert fake_tg.created_topics == [(OWNER, "Klepa")]
+    await run_until(cfg, lambda: any(i["params"]["text"] == EN.text("stage1") for i in fake_tg.sent))
+    reply = next(i for i in fake_tg.sent if i["params"]["text"] == EN.text("stage1"))
+    klepa = dict(zip(fake_tg.created_topics, sorted(fake_tg.topics), strict=True))[(OWNER, "Klepa")]
+    assert reply["params"]["message_thread_id"] == klepa
 
 
 async def test_one_bot_alerts_go_into_the_system_tab(fake_tg, make_config):
@@ -212,3 +212,13 @@ def test_binding_a_service_bot_is_refused_in_one_bot_mode(fake_tg, make_config, 
     assert cli._bind_service_bot(cfg) != 0
     assert "one-bot" in capsys.readouterr().err
     assert fake_tg.offsets_seen == []
+
+
+async def test_the_system_tab_comes_with_a_status_line_once(fake_tg, make_config):
+    """The owner has somewhere to write from the first start; a second start sends no second line."""
+    cfg = one_bot_cfg(make_config, fake_tg, daily_line_at="off")
+    await run_until(cfg, lambda: bool(lines(fake_tg)))
+    assert lines(fake_tg)[0]["params"]["message_thread_id"] == system_tab(fake_tg)
+    fake_tg.add_text(OWNER, "hello")
+    await run_until(cfg, lambda: any(i["params"]["text"] == EN.text("stage1") for i in fake_tg.sent))
+    assert len(lines(fake_tg)) == 1

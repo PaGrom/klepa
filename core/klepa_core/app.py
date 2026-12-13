@@ -289,6 +289,16 @@ def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
     return lambda: None if topics is None or not topics.enabled else topics.stored(owner, SERVICE)
 
 
+def _first_status(bot: ServiceBot) -> Loop:
+    """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
+    start and the owner has somewhere to write."""
+
+    async def send(_stop: asyncio.Event) -> None:
+        await bot.send_status("status:system-tab")
+
+    return send
+
+
 def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
     """One-bot mode: the owner's chat with the family bot is the service chat; no binding step is needed."""
     owner = next(member for member in cfg.members if member.role == "owner")
@@ -995,6 +1005,8 @@ async def run_service(
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
+                    if cfg.service_in_family:  # the System tab is there from the first start, with a status line
+                        side_loops.append(("system_tab", _first_status(service_bot)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     restore_forget = _restore_forget(cfg, host, conn, events)
