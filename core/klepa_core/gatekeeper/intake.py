@@ -40,6 +40,7 @@ class Classified:
     command: str | None = None
     callback_id: str | None = None  # a press: Telegram's id for it, and the button's data
     data: str | None = None
+    thread_id: int | None = None  # the topic (tab) the message was written in; None outside topics
 
 
 def _attachment(msg: dict[str, Any]) -> Attachment | None:
@@ -127,6 +128,8 @@ def classify(update: dict[str, Any], members: dict[int, Member]) -> Classified:
         "date": msg.get("date"),
         "media_group_id": msg.get("media_group_id"),
         "forwarded": "forward_origin" in msg,
+        # a plain reply in a private chat may carry a thread id too: only a topic's message is in a topic
+        "thread_id": msg.get("message_thread_id") if msg.get("is_topic_message") is True else None,
     }
     attachment = _attachment(msg)
     if attachment is not None:
