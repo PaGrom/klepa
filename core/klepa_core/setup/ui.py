@@ -14,6 +14,7 @@ FLAGS = {
     "timezone": "--timezone",
     "model": "--model",
     "chatgpt_model": "--chatgpt-model",
+    "service_mode": "--service-bot",
 }
 
 

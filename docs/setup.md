@@ -40,7 +40,8 @@ flowchart TD
     F["folders<br/>data (~/Klepa/&lt;name&gt;, never iCloud), documents"] --> B
     B["bot<br/>family bot token (hidden), its @name confirmed,<br/>a token another program uses needs a typed yes"] --> M
     M["members<br/>owner first, then anyone else:<br/>each sends the bot a 4-digit code within 15 minutes"] --> S
-    S["service-bot<br/>its token, then the owner connects its chat"] --> MO
+    S{"service-bot<br/>one bot or two?<br/>(the price of one is said)"} -->|one bot, the default| SF["the owner's System tab<br/>in the family bot's chat"] --> MO
+    S -->|two bots| ST2["the second bot's token,<br/>then the owner connects its chat"] --> MO
     MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later),<br/>then one of the models the account offers"] --> R
     R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
     BA["botapi<br/>an own Bot API server for big files: prints the commands, default no"] --> P
@@ -48,6 +49,10 @@ flowchart TD
     ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
 ```
 
+- One bot or two (`--service-bot family|separate` without a terminal). With one bot, alerts, the daily line and the
+  Status button come to a "System" tab in the owner's chat with the family bot: no second token, no code. Its price:
+  a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot
+  from @BotFather carries them, and the owner connects its chat with a code.
 - Secrets (bot tokens, the setup-token) are typed hidden or piped in; they are never a flag, never shown and never
   written anywhere but their 0600 key files.
 - Pairing: the setup run reads the family bot's messages itself while Core is not running. Only the code, from a
@@ -103,6 +108,8 @@ flowchart TD
 ## Without a terminal
 
 `--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
-`--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`) and secrets from stdin, one per line in the order asked. A missing
+`--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`,
+`--service-bot family|separate`, required with `--yes`) and secrets from stdin, one per line in the order asked: the
+family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token. A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.

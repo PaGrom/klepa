@@ -29,7 +29,7 @@ flowchart LR
     IN --> GK
     IN --> INT["size limit, batch and album windows,<br>poll timeout, private keywords"]
     SC --> SNAP[daily snapshot and line]
-    SBK --> SB[service bot]
+    SBK --> SB["service part: a second bot,<br>or the family bot's System tab"]
     HO --> GW[gatekeeper API, egress proxy,<br>Core's own OpenClaw gateway]
     PR --> RD[readers and their sandbox]
 ```
@@ -54,7 +54,7 @@ flowchart LR
 | Key | Required | Meaning |
 |---|---|---|
 | `token_file` | yes | Absolute path to a file that holds only the bot token. The file must be mode 0600. |
-| `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: the service bot always uses it. |
+| `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: a separate service bot always uses it; with one bot the service part goes wherever the family bot goes. |
 | `bot_api` | no | `"cloud"` (the default) or `"local"`: allow an own Telegram Bot API server for files up to 2 GB (below). It only allows the server. Whether the family bot is on it now is Core's own state, set by `botapi use` and `leave`, and by Core's fallback. |
 | `bot_api_port` | no | The own server's port on 127.0.0.1. Default 8081. |
 
@@ -68,6 +68,7 @@ flowchart LR
 
 While the bot is on the own server:
 - Core checks the server every 30 seconds and tells the owner through the service bot when it does not answer.
+  With one bot that message waits for the fallback to the cloud (below), since it goes through the server that is down.
 - After 15 minutes without it, Core goes back to the cloud by itself. Files over 20 MB are refused again.
 - Core then tries its server again after one hour, then two, then four, and so on up to once a day. The bot moves back once the server has answered for two minutes.
 - `botapi leave` goes back to the cloud for good. Telegram lets a bot back into the cloud 10 minutes after it left.
@@ -100,11 +101,17 @@ While the bot is on the own server:
 
 ## `[service_bot]`
 
-Optional. Without it Core runs without a service bot, and alerts are only logged.
+Optional. Without it Core runs without a service bot, and alerts are only logged. It has two forms:
+
+- **One bot:** `in_family = true` and nothing else. Alerts, the daily line and the Status button come to a "System"
+  tab in the owner's chat with the family bot ([architecture](architecture.md#service-bot-and-health)). No binding
+  is needed, and `service-bot bind` refuses to run. A broken family bot cannot report itself.
+- **Two bots:** the keys below.
 
 | Key | Required | Meaning |
 |---|---|---|
-| `token_file` | yes | Absolute path to a file that holds only the service bot's token, mode 0600. It must differ from `telegram.token_file`. A missing or unreadable token turns the service bot off; Core keeps running. |
+| `in_family` | no | `true`: one bot, as above. It takes no other key. |
+| `token_file` | yes, with two bots | Absolute path to a file that holds only the service bot's token, mode 0600. It must differ from `telegram.token_file`. A missing or unreadable token turns the service bot off; Core keeps running. |
 | `api_root` | no | Defaults to `telegram.api_root`. |
 
 ## `[host]`
@@ -163,7 +170,7 @@ One table per family member. Exactly one member has the role `owner`.
 ```bash
 uv run python -m klepa_core init --config PATH   # create the data layout, the signing key, core.db and the documents folder; keep keys/ out of Time Machine
 uv run python -m klepa_core run --config PATH    # run Core in the foreground until SIGINT or SIGTERM
-uv run python -m klepa_core service-bot bind --config PATH      # bind the service bot to the owner's chat; stop Core first
+uv run python -m klepa_core service-bot bind --config PATH      # bind the service bot to the owner's chat; stop Core first (two bots only)
 python -m klepa_core service install --config PATH [--python P] # check, install and start the launchd agent
 python -m klepa_core service restart [--config PATH]            # for example after allowing the documents folder
 python -m klepa_core service status [--config PATH]

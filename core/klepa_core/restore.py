@@ -584,7 +584,7 @@ def run_cli(
             f"Snapshot #{manifest['generation']} of {manifest['day']}, privacy journal "
             f"#{start['seq']} {start['hash'][:8]}."
         )
-        say("Open the service bot and find its latest daily line.")
+        say(f"Open {_service_place(cfg)} and find its latest daily line.")
         typed = _ask_typed(ask, say)
         chain = check_chain(key, cfg.documents_dir, start)
         found = problems(manifest, typed, chain, start)
@@ -604,7 +604,7 @@ def run_cli(
         report = prepare(cfg, key, snapshot_dir, typed, chain, rollback=bool(found), now=moment)
         say(describe(report))
         say("Start Core again: klepa_core service install --config <config>. It holds until you press "
-            "the button under the report in the service bot.")  # fmt: skip
+            f"the button under the report in {_service_place(cfg)}.")  # fmt: skip
         if not _bound(cfg):
             say(LEAVE_HINT)
         return 0
@@ -621,7 +621,13 @@ LEAVE_HINT = (
 )
 
 
+def _service_place(cfg: Config) -> str:
+    return "the System tab of your chat with the family bot" if cfg.service_in_family else "the service bot"
+
+
 def _bound(cfg: Config) -> bool:
+    if cfg.service_in_family:  # Core binds the owner's chat itself at start
+        return True
     with contextlib.closing(connect(cfg.core_db_path)) as conn:
         return conn.execute("SELECT 1 FROM service_binding LIMIT 1").fetchone() is not None
 

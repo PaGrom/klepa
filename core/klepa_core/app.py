@@ -289,6 +289,30 @@ def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
     return lambda: None if topics is None or not topics.enabled else topics.stored(owner, SERVICE)
 
 
+FIRST_STATUS = "status:system-tab"
+FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong
+
+
+def _first_status(bot: ServiceBot, *, tick: float = 1.0, patience: float = FIRST_STATUS_PATIENCE_SECONDS) -> Loop:
+    """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
+    start and the owner has somewhere to write. It waits for the gateway to pass its start gate, or it would say
+    "Needs attention" about a start that is going well (the final review's I1)."""
+
+    async def send(stop: asyncio.Event) -> None:
+        if bot.queued(FIRST_STATUS):
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + patience
+        while bot.supervisor is not None and bot.supervisor.state is not GatewayState.RUNNING:
+            if stop.is_set() or loop.time() >= deadline:
+                break
+            await sleep_or_stop(stop, tick)
+        if not stop.is_set():
+            await bot.send_status(FIRST_STATUS)
+
+    return send
+
+
 def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
     """One-bot mode: the owner's chat with the family bot is the service chat; no binding step is needed."""
     owner = next(member for member in cfg.members if member.role == "owner")
@@ -995,6 +1019,8 @@ async def run_service(
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
+                    if cfg.service_in_family:  # the System tab is there from the first start, with a status line
+                        side_loops.append(("system_tab", _first_status(service_bot)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     restore_forget = _restore_forget(cfg, host, conn, events)

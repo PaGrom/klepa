@@ -45,7 +45,7 @@ flowchart LR
     S -->|launchctl, start gate| OC
     OC -->|heartbeat| S
     OC -->|other HTTP| X --> M[Anthropic API]
-    S -.->|alerts, buttons| SB[Telegram<br>service bot] -.-> OW([owner])
+    S -.->|alerts, buttons| SB[Telegram: a service bot,<br>or the family bot's System tab] -.-> OW([owner])
 ```
 
 1. **Journal first.** The gatekeeper long-polls the family bot and writes each batch of updates to the inbound journal before the next poll acknowledges it.
@@ -53,7 +53,7 @@ flowchart LR
 3. **Storing and reading.** Attachments are downloaded, recorded in `core.db`, copied into the documents folder next to an HMAC-signed provenance card (the copy verified by SHA-256), and read by sandboxed readers: text, transcripts, page images.
 4. **The assistant.** Members' texts, and what was read from their files, reach Core's own OpenClaw gateway through a Telegram-shaped API with an exact method allow-list; people appear there under stand-ins, never their Telegram ids. The model answers with Core's instruction and Core's tools only; every tool call is signed, and every HTTP request goes through an egress proxy that lets only the model API through.
 5. **Answers.** Every message the gateway sends is stripped of links and record ids, held in Core's outbox, and released only while the gateway is RUNNING with a fresh heartbeat.
-6. **Supervision.** Core starts the gateway itself, lets it have messages only after a start gate (heartbeat, a hook probe, a model probe), and holds or stops it when it goes quiet or stops matching. The service bot tells the owner, with buttons and no model behind them.
+6. **Supervision.** Core starts the gateway itself, lets it have messages only after a start gate (heartbeat, a hook probe, a model probe), and holds or stops it when it goes quiet or stops matching. The service bot tells the owner, with buttons and no model behind them. It is a second bot, or, if setup was told so, a "System" tab in the owner's chat with the family bot.
 
 See [docs/architecture.md](docs/architecture.md) for the full design and the roadmap.
 
@@ -115,13 +115,13 @@ alone is enough to bring Klepa back on another Mac:
    «Running as a service»), with the same config and tokens. Type the signing
    key back in from paper: `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys restore --config <config>`.
 2. Stop Core if it runs: `"$KLEPA_HOME/venv/bin/python" -m klepa_core service uninstall`.
-3. Open the service bot's latest daily line: you will type its snapshot number and privacy journal.
+3. Open the latest daily line, in the service bot or, with one bot, in the System tab of your chat with the family bot: you will type its snapshot number and privacy journal.
 4. Run `"$KLEPA_HOME/venv/bin/python" -m klepa_core restore --config <config> --snapshot <documents>/_klepa/snapshots/<day>-g<number>`
    and answer its questions. It refuses an older snapshot, or a privacy journal that is short or broken, unless you
    type `ROLLBACK`.
 5. Start Core: `service install --config <config>`. Klepa holds, answering people that it will reply later, until you
-   check the members and roles in the report the service bot sends and press «Leave the restore».
-   Without a bound service bot no report comes: stop Core again (`service uninstall`), run
+   check the members and roles in the report (in the service bot, or the System tab) and press «Leave the restore».
+   Without a bound service bot (two bots, never bound) no report comes: stop Core again (`service uninstall`), run
    `klepa_core restore --config <config> --done`, and start Core.
 
 The db that was replaced stays in `<data_dir>/before-restore-<stamp>/`. To go back to it, stop Core and move its
