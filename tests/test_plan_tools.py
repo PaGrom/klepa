@@ -1023,7 +1023,7 @@ def test_moving_a_one_off_onto_today_keeping_its_passed_time_comes_today(box):
 
 def test_one_extra_time_besides_a_repeat_is_an_item_of_its_own():
     """#217: "not given this month yet" is one more time besides the repeat, not a new day for it."""
-    assert "One more time besides a repeat" in plan_spec().description
+    assert "An extra time besides a repeat" in plan_spec().description
     assert "an item of its own, once" in plan_spec().description
 
 
@@ -1194,3 +1194,17 @@ def test_done_on_a_past_open_month_names_the_next_one_too(box):
     at(box, 2027, 2, 17, 12, 0, 0)
     answer = call(box, "done", {"id": "i1"})
     assert (answer["occurrence"], answer["next_open"]) == ("2027-01-20", "2027-02-20")
+
+
+# ---- the owner's check of 2026-12-14: a reminder names its reader, an appointment gets ✅ ----------------------------
+def test_the_model_writes_a_reminder_for_its_reader():
+    [plan] = [tool for tool in TOOLS if tool.name == "plan"]
+    text = plan.spec()["inputSchema"]["properties"]["text"]["description"]
+    assert "whoever gets it" in text
+    assert "never their name" in text
+    assert "never today or tomorrow" in text
+
+
+def test_the_model_is_told_an_appointment_is_no_to_do():
+    [plan] = [tool for tool in TOOLS if tool.name == "plan"]
+    assert "false for an appointment, a visit, a class or a flight" in plan.spec()["description"]

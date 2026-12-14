@@ -404,13 +404,13 @@ def sends(conn, prefix="deadline"):
     return out
 
 
-def offered(dl, space="shared", keys=("soon",)):
+def offered(dl, space="shared", keys=("soon",), **change):
     """A digest that offered each of `keys` and ended."""
     for n, key in enumerate(keys):
         fact(dl.conn, key, f"2027-0{n + 2}-01", space=space)
     found = digest(dl.conn, space, keys)
     for n, key in enumerate(keys):
-        offer(dl, found, key, line=f"{key} ends on 01.0{n + 2}.")
+        offer(dl, found, key, line=f"{key} ends on 01.0{n + 2}.", **change)
     dl.conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
     return found
 
@@ -479,6 +479,41 @@ def test_remind_me_sets_a_bound_reminder_for_the_presser(dl):
     reply = json.loads(dl.conn.execute(
         "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_set%'").fetchone()[0])  # fmt: skip
     assert reply["reply_to"] == 501
+
+
+def test_an_appointment_offered_comes_once_without_buttons(dl):
+    """The owner (2026-12-14): a reminder of an appointment came with ✅ and ⏰; there is nothing to mark done."""
+    from helpers import OWNER
+
+    found = offered(dl, text="the dentist at 16:30 🦷", todo=False)
+    dl.send(found)
+    delivered(dl.conn, "deadline_offer:1:owner", 501)
+    assert press(dl, "owner", "me", OWNER)
+    row = dl.conn.execute("SELECT r.until_done, i.todo FROM reminder r JOIN item i ON i.id = r.item_id").fetchone()
+    assert tuple(row) == (0, 0)
+
+
+def test_a_deadline_offered_is_something_to_do_unless_said(dl):
+    from helpers import OWNER
+
+    found = offered(dl)
+    dl.send(found)
+    delivered(dl.conn, "deadline_offer:1:owner", 501)
+    assert press(dl, "owner", "me", OWNER)
+    row = dl.conn.execute("SELECT r.until_done, i.todo FROM reminder r JOIN item i ON i.id = r.item_id").fetchone()
+    assert tuple(row) == (1, 1)
+
+
+def test_the_digest_writes_reminders_for_their_reader_and_tells_events_apart():
+    from klepa_core.host.instruction import digest_instruction
+    from klepa_core.host.tools import TOOLS
+
+    text = digest_instruction("en")
+    assert "never naming who gets it" in text
+    assert "never today or tomorrow" in text
+    assert "todo false" in text
+    [tool] = [tool for tool in TOOLS if tool.name == "offer_deadline"]
+    assert "todo" in tool.spec()["inputSchema"]["properties"]
 
 
 def test_both_of_us_sets_it_for_both_with_one_press(dl):

@@ -755,7 +755,7 @@ COMES_AGAIN: dict[str, Any] = {
         "until_done": {"type": "boolean"},
     },
     "additionalProperties": False,
-    "description": "While not done, a todo comes again {every: hour|day, times (3 if left out) or until_done: true}. "
+    "description": "While not done, a todo comes again: times 3 if left out, or until_done: true. "
     "Choose by the person's reminding habit and urgency (the oven: hourly; a bill: daily); none fits: ask once with "
     "offer_answers, then learn_habit the answer",
 }
@@ -763,7 +763,7 @@ PART_FIELD: dict[str, Any] = {"type": "string", "enum": ["morning", "day", "even
 REMIND_ENTRY: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "days_before": {"type": "integer", "description": "0 if left out; a repeat takes 0 only"},
+        "days_before": {"type": "integer", "description": "A repeat takes 0 only"},
         "time": {"type": "string"},
         "part": PART_FIELD,
         "for": {"type": "string", "description": "me (default), a member or both"},
@@ -775,19 +775,20 @@ REMIND_ENTRY: dict[str, Any] = {
 PLAN_TOOL = Tool(
     "plan",
     "Add a date or a to-do (an item) with its reminders, or change one by id. todo: true (default) for what someone "
-    "must do (pay, renew: it gets ✅ and comes again until done), false for what just happens (a flight). remind: the "
-    "whole set wanted, each days_before the item at its own time, else the item's, else 09:00; with an id it "
+    "must do (pay, renew: ✅, comes again until done), false for an appointment, a visit, a class or a flight (once, "
+    "no buttons). remind: the "
+    "whole set, each days_before the item at its time, else the item's, else 09:00; with an id it "
     "replaces the set ([] removes all). Offer one for appointments and deadlines; a record's deadline: remember it, "
-    "offer with offer_answers (Remind me / Both of us / No) when by its sense (a permit a month before, a payment the "
-    "day before), plan it with fact. One more time besides a repeat is an item of its own, once. Quiet hours: ask "
-    "in words; on their yes, night: true.",
+    "offer with offer_answers (Remind me / Both of us / No) when, by sense (a permit a month before, a payment the "
+    "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: ask; "
+    "on their yes, night: true.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},
         "text": {
             "type": "string",
-            "description": "What, as an action in their language, with an emoji if it fits: 'water the flowers "
-            "🌱'. Core sends 'Reminder: <text>'",
+            "description": "What, as an action in their language, for whoever gets it: never their name; a day by its "
+            "weekday or date, never today or tomorrow; emoji if fits. Core sends 'Reminder: <text>'",
         },
         "date": {
             "type": "string",
