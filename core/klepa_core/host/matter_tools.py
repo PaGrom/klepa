@@ -576,6 +576,61 @@ PLAN_TOOL = Tool(
 )
 
 
+# ---- done and drop -----------------------------------------------------------------------------------------------
+SAID_DONE_ITEM = "Done. Say it in your own words, in one line; Core adds nothing"
+
+
+def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    row = _item_row(box, caller, params["id"])
+    undo = bool(params.get("undo", False))
+    day = _day(params["date"], "date") if "date" in params else None
+    try:
+        what = _reminders(box).done_item(caller.person_id, int(row["id"]), day, undo=undo)
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
+    return {"status": "open" if undo else "done", "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
+
+
+def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    undo = bool(params.get("undo", False))
+    reminders = _reminders(box)
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (_ident(params["id"], "i"),)).fetchone()
+    if row is None or not matters.item_visible(box.conn, caller.person_id, row):
+        raise ToolRefused("no such item")
+    try:
+        what = reminders.drop_item(caller.person_id, int(row["id"]), undo=undo)
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    if not undo:
+        return {"status": "dropped", "id": f"i{row['id']}", "say": SAID_DONE_ITEM}
+    answer: dict[str, Any] = {"status": "restored", "id": f"i{row['id']}", "say": SAID_DONE_ITEM}
+    if what["next"] is not None:
+        answer["next"] = reminders.moment(what["next"])
+    if what["passed"]:
+        answer["passed"] = what["passed"]
+        answer["say"] = "Back, but a reminder whose time has passed stays off: offer to set it anew with plan"
+    return answer
+
+
+DONE_TOOL = Tool(
+    "done",
+    'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"): '
+    "Klepa decides and says so in one line. A repeat: its latest day up to today, else its next; date names "
+    "another of its days. undo opens Klepa's own mark again.",
+    {"id": {"type": "string"}, "date": {"type": "string"}, "undo": {"type": "boolean"}},
+    ("id",),
+    _done,
+)
+DROP_TOOL = Tool(
+    "drop",
+    "Remove an item (its id) with its reminders, when the person asks; undo brings it back.",
+    {"id": {"type": "string"}, "undo": {"type": "boolean"}},
+    ("id",),
+    _drop,
+    removes=lambda params: not params.get("undo", False),
+)
+
 MATTERS_TOOL = Tool(
     "matters",
     "What Klepa keeps: things (a trip, a bill, a policy) with their dates, to-dos and reminders, and loose items. "
@@ -599,4 +654,4 @@ MATTER_TOOL = Tool(
     ("title",),
     _matter,
 )
-MATTER_TOOLS: tuple[Tool, ...] = (MATTERS_TOOL, MATTER_TOOL, PLAN_TOOL)
+MATTER_TOOLS: tuple[Tool, ...] = (MATTERS_TOOL, MATTER_TOOL, PLAN_TOOL, DONE_TOOL, DROP_TOOL)

@@ -37,7 +37,7 @@ from .gatekeeper.outbox import Outbox
 from .host.outbox import Addendum
 from .locale import Locale
 from .matters import FIRING_OPEN
-from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
+from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, place, quiet_end
 
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
 BUTTON_TTL_SECONDS = 24 * 3600.0
@@ -420,16 +420,18 @@ class Reminders:
         it, so the drop's undo brings it back (matters PR 2/4)."""
         row = self._own(person, reminder)
         with transaction(self.conn):
-            self.conn.execute(
-                "UPDATE reminder SET state = 'cancelled', next_due = NULL, version = version + 1, dropped = ? "
-                "WHERE id = ?",
-                (int(dropped), row["id"]),
-            )
-            self._withdraw(int(row["id"]))
+            self._cancelled(row, dropped)
             if item_too:
                 matters.set_state(self.conn, int(row["item_id"]), "cancelled", self.clock())
             self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
+
+    def _cancelled(self, row: sqlite3.Row, dropped: bool) -> None:
+        self.conn.execute(
+            "UPDATE reminder SET state = 'cancelled', next_due = NULL, version = version + 1, dropped = ? WHERE id = ?",
+            (int(dropped), row["id"]),
+        )
+        self._withdraw(int(row["id"]))
 
     def restore(self, person: str, reminder: int, *, item_too: bool = True) -> datetime:
         """A cancelled reminder back, at its next moment from now (the owner, 2026-12-04: every removal can be
@@ -440,6 +442,18 @@ class Reminders:
         if row["state"] != "cancelled":
             raise ReminderRefused("it has come already: set it anew")
         now = self._now()
+        first = self._back_at(row, now)
+        with transaction(self.conn):
+            self._restored(row, first, now)
+            if item_too:
+                matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
+            self._tell_author(row, person, "reminder_restored_by", "restored")
+        self.events.log("reminder_restored", {"reminder": int(row["id"])})
+        self.wake.set()
+        return first
+
+    def _back_at(self, row: sqlite3.Row, now: datetime) -> datetime:
+        """A cancelled reminder's next moment from now; refused when its time has passed."""
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
         first = next_occurrence(rule, start, at, self.zone, now)
@@ -447,18 +461,143 @@ class Reminders:
             first = self._local(float(row["first_at"]))
         if first is None:
             raise ReminderRefused("its time has passed: set it anew")
-        with transaction(self.conn):
-            self.conn.execute(
-                "UPDATE reminder SET state = 'active', version = version + 1, fired_until = ?, next_due = ?, "
-                "dropped = 0 WHERE id = ?",
-                (now.timestamp(), first.timestamp(), row["id"]),
-            )
-            if item_too:
-                matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
-            self._tell_author(row, person, "reminder_restored_by", "restored")
-        self.events.log("reminder_restored", {"reminder": int(row["id"])})
-        self.wake.set()
         return first
+
+    def _restored(self, row: sqlite3.Row, first: datetime, now: datetime) -> None:
+        self.conn.execute(
+            "UPDATE reminder SET state = 'active', version = version + 1, fired_until = ?, next_due = ?, dropped = 0 "
+            "WHERE id = ?",
+            (now.timestamp(), first.timestamp(), row["id"]),
+        )
+
+    # ---- the item's done and drop (matters PR 2/4) -------------------------------------------------------------------
+    def done_item(self, person: str, item: int, day: date | None, *, undo: bool) -> dict[str, object]:
+        """Klepa marks the item's occurrence done when a file or the person's words show it (the owner, 2026-12-14:
+        "she decides, and only tells me"): for a repeat, the latest open day up to today, else the next one within
+        31 days, never one before the item existed (§5.9.3). `undo` opens Klepa's own mark, never a person's ✅, and
+        its latest message comes again in an hour with its button."""
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        if row is None:
+            raise ReminderRefused("no such item")
+        now = self.clock()
+        with transaction(self.conn):
+            if undo:
+                occurrence = day.isoformat() if day is not None else self._last_done(item)
+                done = self._done(item, occurrence)
+                if occurrence is None or done is None:
+                    raise ReminderRefused("nothing of it was marked done")
+                if not str(done["done_by"]).startswith(BY_KLEPA):
+                    raise ReminderRefused("a person marked it done; Klepa does not open that")
+                matters.reopen(self.conn, item, occurrence, now)
+                latest = self._latest_sent(item, occurrence)
+                if latest is not None:
+                    self.conn.execute(
+                        "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",
+                        (now + REPEAT_SECONDS, latest["id"]),
+                    )
+            else:
+                if row["state"] != "open":
+                    raise ReminderRefused("nothing of it waits to be done")
+                occurrence = self._occurrence(row, day)
+                self.close_occurrence(item, occurrence, person, now, by_klepa=True)
+        self.events.log("item_marked", {"item": item, "occurrence": occurrence, "kind": "open" if undo else "done"})
+        latest = self._latest_sent(item, occurrence)
+        came = None if latest is None else self._local(float(latest["due_at"])).isoformat()
+        return {"text": str(row["text"]), "occurrence": occurrence, "came": came}
+
+    def _occurrence(self, row: sqlite3.Row, day: date | None) -> str:
+        """The day of the item that is done now."""
+        today = self._now().date()
+        rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
+        if rule.kind == "once" or row["on_date"] is None:
+            occurrence = str(row["on_date"] or today.isoformat())
+            if day is not None and day.isoformat() != occurrence:
+                raise ReminderRefused("that day is not one of its days")
+            if self._done(int(row["id"]), occurrence) is not None:
+                raise ReminderRefused("nothing of it waits to be done")
+            return occurrence
+        first = max(self._local(float(row["created_at"])).date(), date.fromisoformat(str(row["on_date"])))
+        noon = time_of_day(12)
+        days = [
+            moment.date()
+            for moment in occurrences(
+                rule, date.fromisoformat(str(row["on_date"])), noon, self.zone,
+                place(first - timedelta(days=1), noon, self.zone), place(today + timedelta(days=31), noon, self.zone),
+            )
+        ]  # fmt: skip
+        open_days = [d for d in days if self._done(int(row["id"]), d.isoformat()) is None]
+        if day is not None:
+            if day not in days:
+                raise ReminderRefused("that day is not one of its days")
+            if day not in open_days:
+                raise ReminderRefused("nothing of it waits to be done")
+            return day.isoformat()
+        past = [d for d in days if d <= today]
+        if past and past[-1] in open_days:
+            return past[-1].isoformat()
+        future = [d for d in open_days if d > today]
+        if not future:
+            raise ReminderRefused("nothing of it waits to be done")
+        return future[0].isoformat()
+
+    def _last_done(self, item: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT occurrence FROM item_done WHERE item_id = ? ORDER BY done_at DESC, rowid DESC LIMIT 1", (item,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def _latest_sent(self, item: int, occurrence: str) -> sqlite3.Row | None:
+        found: sqlite3.Row | None = self.conn.execute(
+            "SELECT f.id, f.due_at FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE r.item_id = ? AND f.item_occurrence = ? AND f.state = 'sent' ORDER BY f.due_at DESC, f.id DESC "
+            "LIMIT 1",
+            (item, occurrence),
+        ).fetchone()
+        return found
+
+    def drop_item(self, person: str, item: int, *, undo: bool) -> dict[str, Any]:
+        """The item and its reminders gone, its author told once (the owner, 2026-12-04: every removal can be
+        undone). The undo brings back the item and only the reminders the drop took; one whose time has passed is
+        left out and named (`passed`)."""
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        if row is None:
+            raise ReminderRefused("no such item")
+        now = self._now()
+        if not undo:
+            if row["state"] == "cancelled":
+                raise ReminderRefused("it is dropped already")
+            taken = self.on_item(item)
+            with transaction(self.conn):
+                for reminder in taken:
+                    self._cancelled(reminder, True)
+                matters.set_state(self.conn, item, "cancelled", now.timestamp())
+                if taken:
+                    self._tell_author(taken[0], person, "reminder_cancelled_by", "cancelled")
+            self.events.log("item_dropped", {"item": item, "reminders": [int(r["id"]) for r in taken]})
+            return {"next": None, "passed": []}
+        if row["state"] != "cancelled":
+            raise ReminderRefused("it is not dropped")
+        taken = self.on_item(item, ("cancelled",))
+        firsts, passed = [], []
+        with transaction(self.conn):
+            matters.set_state(self.conn, item, "open", now.timestamp())
+            for reminder in taken:
+                if not reminder["dropped"]:
+                    continue
+                try:
+                    first = self._back_at(reminder, now)
+                except ReminderRefused:
+                    passed.append(int(reminder["id"]))
+                    self.conn.execute("UPDATE reminder SET dropped = 0 WHERE id = ?", (reminder["id"],))
+                    continue
+                self._restored(reminder, first, now)
+                firsts.append(first)
+            restored = [r for r in taken if r["dropped"] and int(r["id"]) not in passed]
+            if restored:
+                self._tell_author(restored[0], person, "reminder_restored_by", "restored")
+        self.events.log("item_restored", {"item": item, "passed": passed})
+        self.wake.set()
+        return {"next": min(firsts) if firsts else None, "passed": passed}
 
     def _tell_author(self, row: sqlite3.Row, person: str, key: str, what: str) -> None:
         """Someone else cancelled or brought back the author's reminder: Core tells the author (the owner,
