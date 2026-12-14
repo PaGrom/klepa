@@ -190,6 +190,61 @@ def test_an_appointment_has_its_time_from_the_record(wk):
     assert "14:00 · 📄 Endocrinologist" in text
 
 
+def bind(conn, reminder_id, key):
+    conn.execute("UPDATE reminder SET fact_key = ?, fact_version = 1 WHERE id = ?", (key, reminder_id))
+
+
+def test_a_repeating_reminder_bound_to_a_record_stays(wk):
+    """#254 C1: "every evening, the dog's pill", bound to the prescription: no date of the week tells it."""
+    record(wk.conn, "ev-1", "prescription.md")
+    fact(wk.conn, "rx", "2027-06-01")
+    daily = reminder(wk.conn, "the dog's pill", rule={"kind": "daily"}, at="20:00")
+    bind(wk.conn, daily, "rx")
+    assert {item.kind for item in wk.items("owner", MONDAY, SUNDAY, left=False)} == {"reminder"}
+
+
+def test_a_reminder_bound_to_a_fact_no_week_tells_stays(wk):
+    """#254 C1, I1, I2: a fact that is no date, in conflict, or no real date is never told: its reminder is."""
+    record(wk.conn, "ev-1", "letter.md")
+    fact(wk.conn, "name", "Dr. Smith", field_kind="name")
+    fact(wk.conn, "moved", "2027-01-14", conflict_with="old")
+    fact(wk.conn, "slip", "2027-02-30")
+    for key in ("name", "moved", "slip"):
+        bind(wk.conn, reminder(wk.conn, f"about {key}", start="2027-01-13"), key)
+    assert [item.kind for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["reminder"] * 3
+
+
+def test_a_reminder_after_its_date_stays(wk):
+    """#254 I3: "the day after the visit, send the receipt" is a thing of its own."""
+    record(wk.conn, "ev-1", "visit.md")
+    fact(wk.conn, "visit", "2027-01-12", field_kind="date:appointment")
+    bind(wk.conn, reminder(wk.conn, "send the receipt", start="2027-01-13"), "visit")
+    assert [item.kind for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["deadline", "reminder"]
+
+
+def test_a_reminder_about_a_past_appointment_is_not_left_over(wk):
+    """#254 I4: Sunday's "tomorrow at 16:30, the orthodontist" was not pressed; the visit is over, nothing waits.
+    A bill's reminder nobody marked still does."""
+    record(wk.conn, "ev-1", "visit.md")
+    fact(wk.conn, "visit", "2027-01-11", field_kind="date:appointment")
+    visit = reminder(wk.conn, "tomorrow: the orthodontist", start="2027-01-10", at="19:00")
+    bind(wk.conn, visit, "visit")
+    firing(wk.conn, visit, datetime(2027, 1, 10, 19, tzinfo=ZONE))
+    record(wk.conn, "ev-2", "bill.pdf")
+    fact(wk.conn, "bill", "2027-01-10", evidence="ev-2")
+    bill = reminder(wk.conn, "pay the bill", start="2027-01-09")
+    bind(wk.conn, bill, "bill")
+    left = firing(wk.conn, bill, datetime(2027, 1, 9, 8, tzinfo=ZONE))
+    assert [item.id for item in wk.items("owner", MONDAY, SUNDAY, left=True) if item.kind == "left"] == [f"l{left}"]
+
+
+def test_only_an_appointment_takes_a_time(wk):
+    """#254 I5: "due by 23:59" is a deadline, not a meeting at 23:59."""
+    record(wk.conn, "ev-1", "bill.pdf")
+    fact(wk.conn, "bill", "2027-01-14", quote="due 14.01.2027 by 23:59")
+    assert [item.time for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == [None]
+
+
 def test_a_bound_reminder_keeps_its_deadline_from_another_week(wk):
     record(wk.conn, "ev-1", "dose.md")
     fact(wk.conn, "dose", "2027-01-14")
