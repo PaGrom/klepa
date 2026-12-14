@@ -106,7 +106,8 @@ def _iso(value: object) -> date | None:
 
 def bind_fact(conn: sqlite3.Connection, reminder: int, key: str, version: int) -> None:
     """The reminder's item is about that fact: when the fact holds an ISO date on or after the reminder's day, the item
-    is on that date and the reminder comes as many days before it (§5.9 call 6); else the dates stay as they are."""
+    is on that date and the reminder comes as many days before it; anything else, a repeat above all, is on the
+    reminder's own day with no lead time (§5.9 call 6)."""
     row = conn.execute("SELECT item_id, start_date, rule FROM reminder WHERE id = ?", (reminder,)).fetchone()
     if row is None or row["item_id"] is None:
         return
