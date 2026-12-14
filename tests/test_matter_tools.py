@@ -8,7 +8,7 @@ from helpers import MEMBER, OWNER
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
-from test_reminder_tools import box  # noqa: F401  (a fixture)
+from test_plan_tools import box  # noqa: F401  (a fixture)
 from test_tools import store
 
 
@@ -121,3 +121,18 @@ def test_an_item_id_given_for_a_matter_is_refused_with_what_to_use(box):  # noqa
     owner(box)
     with pytest.raises(ToolRefused, match="i3 is an item; a matter's id starts with m"):
         call(box, "matter", {"id": "i3", "title": "x"})
+
+
+def test_the_list_shows_how_each_reminder_comes_again(box):  # noqa: F811
+    """Ported from the retired reminders tool (#200): the cadence is part of what the model sees."""
+    owner(box)
+    call(box, "plan", {"text": "pay the bill", "date": "2027-01-20", "remind": [{}]})
+    call(box, "plan", {"text": "dog pill", "date": "2027-01-21",
+                       "remind": [{"comes_again": {"every": "day", "until_done": True}}]})  # fmt: skip
+    call(box, "plan", {"text": "call grandma", "date": "2027-01-22", "todo": False, "remind": [{}]})
+    loose = call(box, "matters", {})["loose"]
+    assert {item["text"]: item["reminders"][0]["comes_again"] for item in loose} == {
+        "pay the bill": {"every": "hour", "times": 3},
+        "dog pill": {"every": "day", "times": None},
+        "call grandma": None,
+    }

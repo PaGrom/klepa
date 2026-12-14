@@ -1159,8 +1159,9 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
         turns.append(request.human)
         if "remind me" in request.human and not request.tool_results:
             return fakemodel.Call(
-                "klepa__remind",
-                {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M")},
+                "klepa__plan",
+                {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
+                 "remind": [{}]},
             )  # fmt: skip
         return fakemodel.Say("OK")
 
@@ -1188,10 +1189,10 @@ async def test_a_repeating_reminder_with_its_cadence_passes_the_gateway(stand_ar
     def script(request):
         if "cat" in request.human and not request.tool_results:
             return fakemodel.Call(
-                "klepa__remind",
+                "klepa__plan",
                 {"text": "give the cat its pill", "date": day.isoformat(), "part": "evening",
                  "repeat": {"kind": "monthly", "day": day.day},
-                 "comes_again": {"every": "day", "until_done": True}},
+                 "remind": [{"comes_again": {"every": "day", "until_done": True}}]},
             )  # fmt: skip
         answers.extend(request.tool_results)
         return fakemodel.Say("OK")

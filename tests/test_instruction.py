@@ -153,10 +153,10 @@ def test_the_memory_line_is_said_once():
 
 
 def test_the_instruction_no_longer_says_reminders_cannot_be_set_and_fits_4000():
-    """Stage 4a: Klepa sets reminders now."""
+    """Stage 4a: Klepa sets reminders now (with plan since matters PR 2/4)."""
     for code in LANGUAGES:
         text = instruction(code)
-        assert "klepa__remind" in text
+        assert "klepa__plan" in text
         assert "set reminders" not in text
         assert len(text) <= MAX_CHARS
 
@@ -196,3 +196,14 @@ def test_a_real_change_against_the_records_is_still_asked_about():
     text = instruction("en")
     assert "On a conflict, ask which is right" in text
     assert "never remember a claim the records contradict" not in text
+
+
+def test_the_instruction_names_the_matter_tools_and_not_the_old_ones():
+    """Matters PR 2/4: the model keeps things with matters, matter, plan, done and drop; the six reminder tools are
+    gone."""
+    for code in LANGUAGES:
+        text = instruction(code)
+        assert all(f"klepa__{name}" in text for name in ("matters", "matter", "plan", "done", "drop"))
+        old = ("remind", "reminders", "move_reminder", "cancel_reminder", "mark_done", "comes_again")
+        assert not any(f"klepa__{name}" in text for name in old)
+        assert len(text) <= 5000

@@ -303,19 +303,6 @@ def test_a_cadence_is_refused_when_it_makes_no_sense(setup):  # noqa: F811
         reminders.set_again("member", created.id, "day", None)  # not theirs to see
 
 
-def test_reminders_lists_the_cadence(setup):  # noqa: F811
-    reminders, *_ = setup
-    make(reminders)
-    cadenced(reminders, every="day", times=None)
-    make(reminders, text="call grandma", until_done=False)
-    listed = {item["text"]: item["again"] for item in reminders.of("owner")}
-    assert listed == {
-        "pay the bill": {"every": "hour", "times": 3},
-        "give the dog its pill": {"every": "day", "times": None},
-        "call grandma": None,
-    }
-
-
 # ---- review of #200 --------------------------------------------------------------------------------------------------
 def test_later_on_a_daily_reminder_does_not_skip_a_day(setup):  # noqa: F811
     reminders, conn, clock, _ = setup

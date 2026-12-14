@@ -236,7 +236,7 @@ def test_a_digest_turn_offers_through_the_tool(box, dl):  # noqa: F811
         ("get", {"id": "ev-1"}),
         ("search", {"query": "permit"}),
         ("remember", {"statement": "s", "quote": "q"}),
-        ("remind", {"text": "x", "date": "2027-01-20"}),
+        ("plan", {"text": "x", "date": "2027-01-20"}),
         ("save_text", {"id": "ev-1", "page": 1, "part": 1, "text": "x"}),
     ],
 )

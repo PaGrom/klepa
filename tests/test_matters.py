@@ -10,6 +10,7 @@ from klepa_core import matters
 from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.host.matter_tools import _waits
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import ReminderRefused, Reminders
 
@@ -348,13 +349,13 @@ def test_done_today_leaves_tomorrow_open(setup):  # noqa: F811
     reminders.fire_due()
     delivered(conn, "reminder:1:owner", 500)
     assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "owner") is True
-    assert created.id not in reminders._waiting()
+    assert _waits(conn, item_of(conn, created.id)["id"]) is None
     at(clock, 2027, 1, 16, 10, 0, 1)
     reminders.fire_due()
     key, _, _, buttons = messages(conn)[-1]
     assert key == "reminder:2:owner"
     assert buttons == ["✅ Done", "⏰ In an hour"]
-    assert created.id in reminders._waiting()
+    assert _waits(conn, item_of(conn, created.id)["id"]) is not None
     assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
 
 
@@ -364,16 +365,17 @@ def test_undo_reopens_a_one_off_item(setup):  # noqa: F811
     pressed = make(reminders, "call the bank")
     at(clock, 2027, 1, 15, 10, 0, 1)
     reminders.fire_due()
-    reminders.mark_done("owner", created.id)
+    item = item_of(conn, created.id)["id"]
+    reminders.done_item("owner", item, None, undo=False)
     assert item_of(conn, created.id)["state"] == "done"
-    reminders.mark_done("owner", created.id, undo=True)
+    reminders.done_item("owner", item, None, undo=True)
     assert item_of(conn, created.id)["state"] == "open"
     again = conn.execute("SELECT next_repeat_at FROM reminder_firing WHERE reminder_id = ?", (created.id,))
     assert again.fetchone()[0] == clock() + 3600
     delivered(conn, "reminder:2:owner", 501)
     assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
     with pytest.raises(ReminderRefused, match="a person marked it done; Klepa does not open that"):
-        reminders.mark_done("owner", pressed.id, undo=True)
+        reminders.done_item("owner", item_of(conn, pressed.id)["id"], None, undo=True)
 
 
 def test_cancel_and_restore_carry_the_item(setup):  # noqa: F811
@@ -413,7 +415,7 @@ def test_a_same_day_move_after_done_comes_with_live_buttons(setup):  # noqa: F81
     at(clock, 2027, 1, 15, 18, 0, 1)
     reminders.fire_due()
     delivered(conn, "reminder:2:owner", 501)
-    assert created.id in reminders._waiting()
+    assert _waits(conn, item_of(conn, created.id)["id"]) is not None
     assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
 
 
