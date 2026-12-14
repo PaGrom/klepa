@@ -1028,6 +1028,15 @@ def _cancel_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
     return {"status": "cancelled", "say": SAID_DONE}
 
 
+def _mark_done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    undo = bool(params.get("undo", False))
+    try:
+        _reminders_of(box).mark_done(caller.person_id, int(params["id"]), undo=undo)
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "open" if undo else "done", "say": SAID_DONE}
+
+
 def _move_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders_of(box)
     day, at, exact = _when(params)
@@ -1834,6 +1843,15 @@ TOOLS = (
         ("id",),
         _cancel_reminder,
         removes=lambda params: not params.get("undo", False),
+    ),
+    Tool(
+        "mark_done",
+        "Mark a reminder's thing done by id when a file or the person's words show it is done (a payment "
+        'confirmation with its amount or payee; "paid"): it comes no more, marked for everyone. Decide yourself, '
+        "then tell the person in a line. undo opens it again when they say it was not.",
+        {"id": {"type": "integer"}, "undo": {"type": "boolean"}},
+        ("id",),
+        _mark_done,
     ),
     Tool(
         "move_reminder",

@@ -531,7 +531,7 @@ def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
     reminders.clock = lambda: NOW + 3600  # 10:00: it came at 09:30
     reminders.fire_due()
     reminder = call(box, "reminders", {})["reminders"]
-    assert reminder == []  # a one-off that came is no longer listed as to come
+    assert [(item["when"], "waits_done_since" in item) for item in reminder] == [(None, True)]  # came, not done
     answer = call(box, "comes_again", {"id": 1, "every": "day", "until_done": True})
     assert answer["applies"] == "now: the last one comes again"
 
@@ -775,3 +775,72 @@ def test_today_first_is_set_at_the_persons_press(box):
     assert "21:45" in card
     assert box[0].reminders.pressed(box[0].conn.execute("SELECT * FROM button_action").fetchone(), "owner")
     assert rows(box) == [("monthly", "09:00", 0, 0, local(21, 45), local(21, 45))]
+
+
+# ---- marked done by Klepa (the owner, 2026-12-14: "she decides, and only tells me") -----------------------------
+def waiting(conn, text="pay the house bill", *, recipients=("owner",), state="done"):
+    """A once-only that fired on 2027-01-10 and nobody marked done: its buttons still wait in the person's chat."""
+    reminder = conn.execute(
+        "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+        "state, created_at, fired_until, next_due, until_done) VALUES ('shared', 'owner', ?, ?, ?, '2027-01-10', "
+        "'09:00', 0, 0, ?, 1, 1, NULL, 1)",
+        (json.dumps(list(recipients)), text, json.dumps({"kind": "once", "every": 1, "weekdays": [], "day": None,
+                                                         "month": None}), state),
+    ).lastrowid  # fmt: skip
+    firing = conn.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats) "
+        "VALUES (?, 1, '2027-01-10T09:00:00+01:00', 1799568000.0, 'sent', 1, 3)",
+        (reminder,),
+    ).lastrowid
+    return reminder, firing
+
+
+def with_buttons(box, firing):
+    """The last repeat's message in the owner's chat, its two buttons still working."""
+    key = f"reminder:{firing}:owner:3"
+    box[0].outbox.enqueue_text(key, OWNER, "pay the house bill")
+    for action in ("reminder_done:", "reminder_later:"):
+        box[0].conn.execute(
+            "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (f"{action}{firing}", f"{action}{firing}", OWNER, key, NOW + 3600),
+        )
+
+
+def test_reminders_shows_what_waits_to_be_marked_done(box):
+    reminder, _ = waiting(box[0].conn)
+    turn(box, OWNER, "run-1", "here is the receipt", 10)
+    (item,) = call(box, "reminders", {})["reminders"]
+    assert item["id"] == reminder
+    assert item["waits_done_since"] == "2027-01-10T09:00:00+01:00"
+
+
+def test_klepa_marks_a_thing_done_when_the_person_shows_it(box):
+    reminder, firing = waiting(box[0].conn)
+    with_buttons(box, firing)
+    turn(box, OWNER, "run-1", "here is the receipt", 10)
+    answer = call(box, "mark_done", {"id": reminder})
+    assert answer["status"] == "done"
+    row = box[0].conn.execute("SELECT done_by, done_at, next_repeat_at FROM reminder_firing WHERE id = ?", (firing,))
+    assert tuple(row.fetchone()) == ("owner", NOW, None)
+    unused = "SELECT COUNT(*) FROM button_action WHERE action LIKE ? AND used_at IS NULL"
+    assert box[0].conn.execute(unused, (f"%:{firing}",)).fetchone()[0] == 0  # its buttons no longer work
+    assert call(box, "reminders", {})["reminders"] == []  # a once-only with nothing open is no longer listed
+    with pytest.raises(ToolRefused, match="nothing of it waits"):
+        call(box, "mark_done", {"id": reminder})
+
+
+def test_a_thing_marked_done_by_mistake_opens_again(box):
+    reminder, firing = waiting(box[0].conn)
+    turn(box, OWNER, "run-1", "here is the receipt", 10)
+    call(box, "mark_done", {"id": reminder})
+    assert call(box, "mark_done", {"id": reminder, "undo": True})["status"] == "open"
+    row = box[0].conn.execute("SELECT done_by, done_at FROM reminder_firing WHERE id = ?", (firing,)).fetchone()
+    assert tuple(row) == (None, None)
+    assert call(box, "reminders", {})["reminders"][0]["waits_done_since"] == "2027-01-10T09:00:00+01:00"
+
+
+def test_only_a_person_it_goes_to_marks_it_done(box):
+    reminder, _ = waiting(box[0].conn)
+    turn(box, MEMBER, "run-2", "paid", 20)
+    with pytest.raises(ToolRefused, match="no such reminder"):
+        call(box, "mark_done", {"id": reminder}, run_id="run-2")

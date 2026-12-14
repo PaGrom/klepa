@@ -384,6 +384,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "label_record",
         "learn_habit",
         "make_pdf",
+        "mark_done",
         "move_reminder",
         "offer_answers",
         "offer_deadline",
