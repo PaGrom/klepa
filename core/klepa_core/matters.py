@@ -34,8 +34,8 @@ def new_item(
     space_id: str,
     created_by: str,
     text: str,
-    on_date: date,
-    rule: Rule,
+    on_date: date | None,
+    rule: Rule | None,
     todo: bool,
     source: str = "person",
     fact: tuple[str, int] | None = None,
@@ -50,8 +50,8 @@ def new_item(
             space_id,
             created_by,
             text.strip(),
-            on_date.isoformat(),
-            rule.to_json(),
+            None if on_date is None else on_date.isoformat(),
+            None if rule is None else rule.to_json(),
             int(todo),
             None if fact is None else fact[0],
             None if fact is None else fact[1],
@@ -398,3 +398,27 @@ def items_of(conn: sqlite3.Connection, matter: int | None, person: str) -> list[
         ).fetchall()
     rows = conn.execute("SELECT * FROM item WHERE matter_id IS NULL AND state = 'open' ORDER BY on_date, id").fetchall()
     return [row for row in rows if item_visible(conn, person, row)]
+
+
+_UNSET = object()
+
+
+def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: object) -> None:
+    """Columns of the item, as given: text, on_date, at_time, end_date, rule, todo, matter_id, space_id, fact_key,
+    fact_version."""
+    allowed = {"text", "on_date", "at_time", "end_date", "rule", "todo", "matter_id", "space_id", "fact_key",
+               "fact_version"}  # fmt: skip
+    for column, value in fields.items():
+        if column not in allowed:
+            raise ValueError(f"no such item column: {column}")
+        conn.execute(f"UPDATE item SET {column} = ? WHERE id = ?", (value, item))
+    conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
+
+
+def same_item(conn: sqlite3.Connection, person: str, text: str, on_date: date | None) -> int | None:
+    """An open item the person sees, of the same thing on the same day: asked again, most likely a change."""
+    wanted, day = gist(text), None if on_date is None else on_date.isoformat()
+    for row in conn.execute("SELECT * FROM item WHERE state = 'open' AND on_date IS ? ORDER BY id", (day,)):
+        if gist(str(row["text"])) == wanted and item_visible(conn, person, row):
+            return int(row["id"])
+    return None
