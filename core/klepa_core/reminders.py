@@ -47,6 +47,7 @@ LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it i
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
 REPEAT_SECONDS = 3600.0
+BY_KLEPA = "klepa:"  # reminder_firing.done_by of a thing Klepa marked done for this person (#255)
 MAX_REPEATS = 3  # the default; the person may choose another number, or none: until done (#200)
 EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for what is not urgent)
 DONE = "reminder_done:"
@@ -243,55 +244,58 @@ class Reminders:
         return items
 
     def _waiting(self) -> dict[int, float]:
-        """Reminder -> when its oldest time nobody marked done came."""
+        """Reminder -> when its latest time came, when nobody marked it done yet and it can be (until done, its ✅ was
+        sent, not cancelled). Older unmarked times are over: the latest stands for the thing (#255 I1)."""
         return {
             int(row[0]): float(row[1])
             for row in self.conn.execute(
-                "SELECT reminder_id, MIN(due_at) FROM reminder_firing WHERE state = 'sent' AND done_at IS NULL "
-                "GROUP BY reminder_id"
+                "SELECT f.reminder_id, f.due_at FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+                "WHERE r.until_done = 1 AND r.state != 'cancelled' AND f.state = 'sent' AND f.done_at IS NULL "
+                "AND f.id = (SELECT g.id FROM reminder_firing g WHERE g.reminder_id = f.reminder_id "
+                "ORDER BY g.due_at DESC, g.id DESC LIMIT 1)"
             )
         }
 
-    def mark_done(self, person: str, reminder: int, *, undo: bool = False) -> None:
+    def mark_done(self, person: str, reminder: int, *, undo: bool = False) -> dict[str, object]:
         """Klepa marks a thing done when a file or the person's words show it (the owner, 2026-12-14: "she decides,
-        and only tells me"): every time of it nobody marked comes no more, marked for all as by the person. `undo`
-        opens the latest one Klepa or anyone marked done again, when Klepa was wrong."""
+        and only tells me"): its latest time comes no more, marked for all as by the person, who is one it goes to or
+        the one who set it. `undo` opens what Klepa marked again, never a person's ✅, and it comes again in an hour
+        with its button. What it was and when it came, for the model's one line."""
         row = self._own(person, reminder)
-        if person not in json.loads(row["recipients"]):
-            raise ReminderRefused("no such reminder")
         now = self.clock()
+        latest = self.conn.execute(
+            "SELECT id, due_at, repeats, done_by, done_at FROM reminder_firing "
+            "WHERE reminder_id = ? AND state = 'sent' ORDER BY due_at DESC, id DESC LIMIT 1",
+            (reminder,),
+        ).fetchone()
         with transaction(self.conn):
             if undo:
-                latest = self.conn.execute(
-                    "SELECT id FROM reminder_firing WHERE reminder_id = ? AND done_at IS NOT NULL "
-                    "ORDER BY done_at DESC, id DESC LIMIT 1",
-                    (reminder,),
-                ).fetchone()
-                if latest is None:
+                if latest is None or latest["done_at"] is None:
                     raise ReminderRefused("nothing of it was marked done")
+                if not str(latest["done_by"] or "").startswith(BY_KLEPA):
+                    raise ReminderRefused("marked done by a person: only they can say it was not")
                 self.conn.execute(
-                    "UPDATE reminder_firing SET done_by = NULL, done_at = NULL WHERE id = ?", (latest[0],)
+                    "UPDATE reminder_firing SET done_by = NULL, done_at = NULL, next_repeat_at = ? WHERE id = ?",
+                    (now + REPEAT_SECONDS, latest["id"]),
                 )
-                self.events.log("reminder_marked", {"firing": int(latest[0]), "kind": "reminder_open", "by": "klepa"})
-                return
-            rows = self.conn.execute(
-                "SELECT f.id, f.repeats, r.recipients FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-                "WHERE f.reminder_id = ? AND f.state = 'sent' AND f.done_at IS NULL",
-                (reminder,),
-            ).fetchall()
-            if not rows:
-                raise ReminderRefused("nothing of it waits to be marked done")
-            for firing in rows:
-                self._close(int(firing["id"]), int(firing["repeats"]), json.loads(firing["recipients"]), person, now)
-                self.events.log(
-                    "reminder_marked", {"firing": int(firing["id"]), "kind": "reminder_done", "by": "klepa"}
-                )
+                self.events.log("reminder_marked", {"reminder": reminder, "firing": int(latest["id"]), "kind": "open"})
+            else:
+                if latest is None or int(reminder) not in self._waiting():
+                    raise ReminderRefused("nothing of it waits to be marked done")
+                firing = int(latest["id"])
+                self._close(firing, int(latest["repeats"]), json.loads(row["recipients"]), person, now, by_klepa=True)
+                self._withdraw(reminder)  # a repeat not yet left would come with a ✅ that no longer works
+                self.events.log("reminder_marked", {"reminder": reminder, "firing": firing, "kind": "done"})
+        return {"text": str(row["text"]), "came": self._local(float(latest["due_at"])).isoformat()}
 
-    def _close(self, firing: int, repeats: int, recipients: list[str], person: str, now: float) -> None:
-        """Done, for every recipient: no more repeats, its buttons spent, each one's message says who did it."""
+    def _close(
+        self, firing: int, repeats: int, recipients: list[str], person: str, now: float, *, by_klepa: bool = False
+    ) -> None:
+        """Done, for every recipient: no more repeats, its buttons spent, each one's message says who did it. Klepa's
+        mark keeps its maker in `done_by` (`klepa:<person>`), so only it may be undone."""
         self.conn.execute(
             "UPDATE reminder_firing SET done_by = ?, done_at = ?, next_repeat_at = NULL WHERE id = ?",
-            (person, now, firing),
+            (BY_KLEPA + person if by_klepa else person, now, firing),
         )
         self.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE used_at IS NULL AND (action = ? OR action = ?)",
