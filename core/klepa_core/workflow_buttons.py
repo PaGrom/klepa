@@ -37,7 +37,7 @@ class OfferRefused(ValueError):
     """An offer Core will not make; the reason is short English for the model."""
 
 
-Button = tuple[str, str, str]  # callback data, action, text
+Button = tuple[str, str, str]  # row id (sent as callback_data(id)), action, text
 
 
 class WorkflowButtons:

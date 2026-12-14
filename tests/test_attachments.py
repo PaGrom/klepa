@@ -142,7 +142,9 @@ async def test_cancel_by_the_button_stops_the_reading_and_the_file_never_reaches
     assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Cancelled. The file is saved."
 
 
-@pytest.mark.parametrize("problem", ["other_chat", "used", "expired", "other_message", "unknown"])
+@pytest.mark.parametrize(
+    "problem", ["other_chat", "used", "expired", "other_message", "unknown", "unknown_prefixed", "prefix_only"]
+)
 async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, problem):
     attachments, queue, conn, clock, api, stopped = setup
     message = batch(queue, conn)
@@ -158,8 +160,11 @@ async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, probl
         clock.advance(25 * 3600)
     elif problem == "other_message":
         press = Classified("press", chat_id=OWNER, message_id=778, callback_id="cb", data=press.data)
-    else:
+    elif problem == "unknown":
         press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data="f" * 32)
+    else:  # Klepa's namespace with no such row, or nothing after it (#273), as intake reads it
+        wire = "klepa:" + "0" * 32 if problem == "unknown_prefixed" else "klepa:"
+        press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data=button_id(wire))
     await attachments.press(press)
     assert api.answered == [("cb", "This button no longer works.")]
     assert stopped == []
