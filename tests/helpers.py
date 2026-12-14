@@ -279,3 +279,24 @@ def live_suite_refusal(environ, numprocesses) -> str | None:
 def agents_left_behind(launchctl_list: str) -> list[str]:
     """The live tests' gateway agents still loaded, from `launchctl list`."""
     return [line.split("\t")[-1] for line in launchctl_list.splitlines() if "\tklepa.gateway.test-" in line]
+
+
+def at_schema_30(path):
+    """A db migrated up to 30, before matters: reminders still hold their fact binding and their firings' done."""
+    from unittest import mock
+
+    import klepa_core.db as module
+
+    conn = module.connect(path)
+    names = ["SCHEMA_V31", "SCHEMA_V31_DROP"]
+    saved = [getattr(module, name) for name in names]
+    for name in names:
+        setattr(module, name, ())
+    try:
+        with mock.patch("klepa_core.matters.migrate_reminders", lambda conn: None):
+            module.migrate(conn)
+    finally:
+        for name, statements in zip(names, saved, strict=True):
+            setattr(module, name, statements)
+    conn.execute("DELETE FROM schema_version WHERE version >= 31")
+    return conn
