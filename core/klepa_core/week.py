@@ -28,6 +28,7 @@ from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
+from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, occurrences, place
 
 MODES = ("on", "off", "skip_empty")
@@ -157,7 +158,8 @@ class Week:
     def _told_dates(self, person: str) -> dict[int, tuple[date, str]]:
         """Once-only reminder -> the date, and its kind, of the fact it was set from, when a week would tell it."""
         rows = self.conn.execute(
-            "SELECT r.id, f.field_value, f.field_kind FROM reminder r JOIN fact f ON f.key = r.fact_key "
+            "SELECT r.id, f.field_value, f.field_kind FROM reminder r JOIN item i ON i.id = r.item_id "
+            "JOIN fact f ON f.key = i.fact_key "
             "WHERE json_extract(r.rule, '$.kind') = 'once' AND f.space_id IN ('shared', ?) "
             "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.conflict_with IS NULL "
             "AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? AND f.field_value GLOB ?",
@@ -251,7 +253,7 @@ class Week:
         rows = self.conn.execute(
             "SELECT f.id, f.reminder_id, f.due_at, r.text, r.recipients FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
-            "WHERE f.state = 'sent' AND f.done_at IS NULL AND r.until_done = 1 AND r.state != 'cancelled' "
+            f"WHERE f.state = 'sent' AND {FIRING_OPEN} AND r.until_done = 1 AND r.state != 'cancelled' "
             "AND f.due_at >= ? AND f.due_at < ? ORDER BY f.due_at, f.id",
             (begin, end),
         ).fetchall()

@@ -797,6 +797,64 @@ SCHEMA_V29 = (
 # "today" means today (the owner, 2026-12-11): a repeat's one first moment today, before its rule's own
 SCHEMA_V30 = ("ALTER TABLE reminder ADD COLUMN first_at REAL",)
 
+# Matters (design 2026-12-14-klepa-matters): every reminder hangs on an item, the thing it is about; done is the item
+# occurrence's, the fact binding the item's. A matter groups items and records in free words, kinds never asked
+SCHEMA_V31 = (
+    """CREATE TABLE matter (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL REFERENCES space(space_id),
+        title TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'removed')),
+        created_by TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL)""",
+    """CREATE TABLE matter_record (
+        matter_id INTEGER NOT NULL REFERENCES matter(id),
+        evidence_id TEXT NOT NULL REFERENCES evidence(id),
+        added_by TEXT NOT NULL,
+        added_at REAL NOT NULL,
+        PRIMARY KEY (matter_id, evidence_id))""",
+    """CREATE TABLE item (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        matter_id INTEGER REFERENCES matter(id),
+        space_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        text TEXT NOT NULL,
+        on_date TEXT,
+        at_time TEXT,
+        end_date TEXT,
+        rule TEXT,
+        todo INTEGER NOT NULL CHECK (todo IN (0, 1)),
+        state TEXT NOT NULL CHECK (state IN ('open', 'done', 'cancelled')),
+        fact_key TEXT,
+        fact_version INTEGER,
+        source TEXT NOT NULL CHECK (source IN ('person', 'document', 'import', 'workflow')),
+        added_in INTEGER,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL)""",
+    """CREATE TABLE item_done (
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        occurrence TEXT NOT NULL,
+        done_by TEXT NOT NULL,
+        done_at REAL NOT NULL,
+        evidence TEXT,
+        PRIMARY KEY (item_id, occurrence))""",
+    "CREATE INDEX item_matter ON item(matter_id)",
+    "CREATE INDEX item_fact ON item(fact_key) WHERE fact_key IS NOT NULL",
+    "ALTER TABLE reminder ADD COLUMN item_id INTEGER REFERENCES item(id)",
+    "ALTER TABLE reminder ADD COLUMN days_before INTEGER NOT NULL DEFAULT 0 CHECK (days_before >= 0)",
+    "ALTER TABLE reminder_firing ADD COLUMN item_occurrence TEXT",
+)
+# after the data moved: what moved to the item goes, so no old read survives unnoticed
+SCHEMA_V31_DROP: tuple[str, ...] = (
+    "DROP INDEX reminder_fact",
+    "ALTER TABLE reminder DROP COLUMN fact_key",
+    "ALTER TABLE reminder DROP COLUMN fact_version",
+    "ALTER TABLE reminder_firing DROP COLUMN done_by",
+    "ALTER TABLE reminder_firing DROP COLUMN done_at",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -991,6 +1049,17 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (30)")
         current = 30
+    if current < 31:
+        from .matters import migrate_reminders
+
+        with transaction(conn):
+            for statement in SCHEMA_V31:
+                conn.execute(statement)
+            migrate_reminders(conn)
+            for statement in SCHEMA_V31_DROP:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (31)")
+        current = 31
     return current
 
 

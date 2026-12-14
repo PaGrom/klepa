@@ -29,12 +29,14 @@ from datetime import time as time_of_day
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from . import matters
 from .config import Member
 from .db import transaction
 from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
 from .host.outbox import Addendum
 from .locale import Locale
+from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
 
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
@@ -138,6 +140,7 @@ class Reminders:
         again_every: str = "hour",
         again_times: int | None = MAX_REPEATS,
         first_at: datetime | None = None,
+        source: str = "person",
     ) -> Created:
         """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11)."""
         _check_again(again_every, again_times)
@@ -151,11 +154,23 @@ class Reminders:
             first_at = None
         space = "shared" if len(people) > 1 or not private else f"personal:{creator}"
         with transaction(self.conn):
+            item = matters.new_item(
+                self.conn,
+                space_id=space,
+                created_by=creator,
+                text=text,
+                on_date=start,
+                rule=rule,
+                todo=until_done,
+                source=source,
+                fact=fact,
+                now=now.timestamp(),
+            )
             cursor = self.conn.execute(
                 "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
-                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, fact_key, fact_version, "
-                "again_every, again_times, first_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, again_every, again_times, "
+                "first_at, item_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     space,
                     creator,
@@ -171,14 +186,15 @@ class Reminders:
                     first.timestamp(),
                     run_id,
                     int(until_done),
-                    None if fact is None else fact[0],
-                    None if fact is None else fact[1],
                     again_every,
                     again_times,
                     None if first_at is None else first_at.timestamp(),
+                    item,
                 ),
             )
-        reminder = int(cursor.lastrowid or 0)
+            reminder = int(cursor.lastrowid or 0)
+            if fact is not None:
+                matters.bind_fact(self.conn, reminder, fact[0], fact[1])
         self.events.log("reminder_set", {"reminder": reminder, "recipients": len(people)})
         self.wake.set()
         return Created(reminder, first)
@@ -250,7 +266,7 @@ class Reminders:
             int(row[0]): float(row[1])
             for row in self.conn.execute(
                 "SELECT f.reminder_id, f.due_at FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-                "WHERE r.until_done = 1 AND r.state != 'cancelled' AND f.state = 'sent' AND f.done_at IS NULL "
+                f"WHERE r.until_done = 1 AND r.state != 'cancelled' AND f.state = 'sent' AND {FIRING_OPEN} "
                 "AND f.id = (SELECT g.id FROM reminder_firing g WHERE g.reminder_id = f.reminder_id "
                 "ORDER BY g.due_at DESC, g.id DESC LIMIT 1)"
             )
@@ -264,19 +280,20 @@ class Reminders:
         row = self._own(person, reminder)
         now = self.clock()
         latest = self.conn.execute(
-            "SELECT id, due_at, repeats, done_by, done_at FROM reminder_firing "
+            "SELECT id, due_at, repeats, item_occurrence FROM reminder_firing "
             "WHERE reminder_id = ? AND state = 'sent' ORDER BY due_at DESC, id DESC LIMIT 1",
             (reminder,),
         ).fetchone()
         with transaction(self.conn):
             if undo:
-                if latest is None or latest["done_at"] is None:
+                done = None if latest is None else self._done(int(row["item_id"]), latest["item_occurrence"])
+                if latest is None or done is None:
                     raise ReminderRefused("nothing of it was marked done")
-                if not str(latest["done_by"] or "").startswith(BY_KLEPA):
+                if not str(done["done_by"]).startswith(BY_KLEPA):
                     raise ReminderRefused("a person marked it done; Klepa does not open that")
+                matters.reopen(self.conn, int(row["item_id"]), str(latest["item_occurrence"]))
                 self.conn.execute(
-                    "UPDATE reminder_firing SET done_by = NULL, done_at = NULL, next_repeat_at = ? WHERE id = ?",
-                    (now + REPEAT_SECONDS, latest["id"]),
+                    "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (now + REPEAT_SECONDS, latest["id"])
                 )
                 self.events.log("reminder_marked", {"reminder": reminder, "firing": int(latest["id"]), "kind": "open"})
             else:
@@ -293,10 +310,15 @@ class Reminders:
     ) -> None:
         """Done, for every recipient: no more repeats, its buttons spent, each one's message says who did it. Klepa's
         mark keeps its maker in `done_by` (`klepa:<person>`), so only it may be undone."""
-        self.conn.execute(
-            "UPDATE reminder_firing SET done_by = ?, done_at = ?, next_repeat_at = NULL WHERE id = ?",
-            (BY_KLEPA + person if by_klepa else person, now, firing),
+        row = self.conn.execute(
+            "SELECT r.item_id, f.item_occurrence FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE f.id = ?",
+            (firing,),
+        ).fetchone()
+        matters.close(
+            self.conn, int(row["item_id"]), str(row["item_occurrence"]), BY_KLEPA + person if by_klepa else person, now
         )
+        self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (firing,))
         self.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE used_at IS NULL AND (action = ? OR action = ?)",
             (str(now), f"{DONE}{firing}", f"{LATER}{firing}"),
@@ -324,15 +346,14 @@ class Reminders:
                     (every, times, row["id"]),
                 )
             latest = self.conn.execute(
-                "SELECT id, repeats, due_at, done_at, state, version FROM reminder_firing WHERE reminder_id = ? "
+                "SELECT id, repeats, due_at, item_occurrence, state, version FROM reminder_firing "
+                "WHERE reminder_id = ? "
                 "ORDER BY due_at DESC, id DESC LIMIT 1",
                 (row["id"],),
             ).fetchone()
+            marked = latest is not None and self._done(int(row["item_id"]), latest["item_occurrence"]) is not None
             open_ = (
-                latest is not None
-                and latest["done_at"] is None
-                and latest["state"] == "sent"
-                and latest["version"] == row["version"]
+                latest is not None and not marked and latest["state"] == "sent" and latest["version"] == row["version"]
             )
             if open_:
                 sent = int(latest["repeats"])
@@ -344,7 +365,7 @@ class Reminders:
                 meaning = "now" if after is not None else "stopped" if over else "next time"
             elif row["next_due"] is not None:
                 meaning = "next time"
-            elif latest is not None and latest["done_at"] is not None:
+            elif marked:
                 raise ReminderRefused("it came and was marked done: nothing comes again, set it anew")
             elif latest is not None and latest["state"] == "missed":
                 raise ReminderRefused("it was missed while the Mac slept: set it anew")
@@ -373,6 +394,7 @@ class Reminders:
                 (row["id"],),
             )
             self._withdraw(int(row["id"]))
+            matters.set_state(self.conn, int(row["item_id"]), "cancelled", self.clock())
             self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
 
@@ -398,6 +420,7 @@ class Reminders:
                 "WHERE id = ?",
                 (now.timestamp(), first.timestamp(), row["id"]),
             )
+            matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
             self._tell_author(row, person, "reminder_restored_by", "restored")
         self.events.log("reminder_restored", {"reminder": int(row["id"])})
         self.wake.set()
@@ -455,6 +478,11 @@ class Reminders:
                     row["id"],
                 ),
             )
+            matters.follow_move(self.conn, int(row["id"]))
+            matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
+            lead = self.conn.execute("SELECT days_before FROM reminder WHERE id = ?", (row["id"],)).fetchone()[0]
+            # the moved time is a new thing to do, even on a day already marked done (the final review's I1)
+            matters.reopen(self.conn, int(row["item_id"]), matters.occurrence_of(first, int(lead)))
             self._withdraw(int(row["id"]))
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
         self.wake.set()
@@ -704,7 +732,7 @@ class Reminders:
         with transaction(self.conn):
             firing = self.conn.execute(
                 "INSERT OR IGNORE INTO reminder_firing(reminder_id, version, occurrence, due_at, missed, state, "
-                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "created_at, item_occurrence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row["id"],
                     row["version"],
@@ -713,6 +741,7 @@ class Reminders:
                     len(due) - 1,
                     state,
                     now.timestamp(),
+                    matters.occurrence_of(latest, int(row["days_before"])),
                 ),
             )
             fired = firing.rowcount == 1
@@ -740,7 +769,7 @@ class Reminders:
         rows = self.conn.execute(
             "SELECT f.id AS firing, f.repeats, f.version AS fired, f.due_at AS fired_due, r.* FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
-            "WHERE f.next_repeat_at IS NOT NULL AND f.next_repeat_at <= ? AND f.done_at IS NULL",
+            f"WHERE f.next_repeat_at IS NOT NULL AND f.next_repeat_at <= ? AND {FIRING_OPEN}",
             (now.timestamp(),),
         ).fetchall()
         repeated = 0
@@ -779,11 +808,11 @@ class Reminders:
         kind = DONE if action.startswith(DONE) else LATER
         firing = int(action[len(kind) :])
         row = self.conn.execute(
-            "SELECT f.id, f.repeats, f.done_at, r.recipients FROM reminder_firing f "
+            f"SELECT f.id, f.repeats, r.recipients, {FIRING_OPEN} AS waits FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
             (firing,),
         ).fetchone()
-        if row is None or person is None or person not in json.loads(row["recipients"]) or row["done_at"] is not None:
+        if row is None or person is None or person not in json.loads(row["recipients"]) or not row["waits"]:
             return False
         now = self.clock()
         with transaction(self.conn):
@@ -856,7 +885,7 @@ class Reminders:
         """A new occurrence came: the earlier ones of the reminder come no more, their buttons disabled."""
         for row in self.conn.execute(
             "SELECT f.id, f.repeats, r.recipients FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-            "WHERE f.reminder_id = ? AND f.id <> ? AND f.done_at IS NULL AND f.next_repeat_at IS NOT NULL",
+            f"WHERE f.reminder_id = ? AND f.id <> ? AND {FIRING_OPEN} AND f.next_repeat_at IS NOT NULL",
             (reminder, newer),
         ).fetchall():
             self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (row["id"],))
@@ -871,6 +900,8 @@ class Reminders:
             "WHERE id = ?",
             (now.timestamp(), stamp, stamp, reminder),
         )
+        if following is None:
+            matters.came_last(self.conn, reminder, now.timestamp())
 
     def retry_unknown(self) -> int:
         """A reminder whose send may or may not have left (UNKNOWN) is sent once more, saying it may be a repeat."""
@@ -896,13 +927,13 @@ class Reminders:
         review's I1)."""
         part = key.split(":")[1]
         row = self.conn.execute(
-            "SELECT f.version AS fired, f.due_at, f.done_at, r.version, r.state FROM reminder_firing f "
+            f"SELECT f.version AS fired, f.due_at, {FIRING_OPEN} AS waits, r.version, r.state FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
             (int(part) if part.isdigit() else -1,),
         ).fetchone()
         return (
             row is not None
-            and row["done_at"] is None
+            and row["waits"]
             and row["state"] in ("active", "done")
             and row["fired"] == row["version"]
             and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
@@ -946,6 +977,9 @@ class Reminders:
                 found: sqlite3.Row = row
                 return found
         raise ReminderRefused("no such reminder")
+
+    def _done(self, item: int, occurrence: object) -> sqlite3.Row | None:
+        return None if occurrence is None else matters.done_row(self.conn, item, str(occurrence))
 
     def _withdraw(self, reminder: int) -> None:
         """Its sends not yet left: one pass over what waits, never a scan per firing (the final review's M4)."""
@@ -992,5 +1026,7 @@ def skip_through(conn: sqlite3.Connection, zone: ZoneInfo, now: float, events: E
             "WHERE id = ?",
             (now, stamp, stamp, row["id"]),
         )
+        if following is None:
+            matters.came_last(conn, int(row["id"]), now)
         events.log("reminder_skipped_by_restore", {"reminder": int(row["id"])})
     return len(rows)

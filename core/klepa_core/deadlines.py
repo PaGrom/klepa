@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
+from . import matters
 from .config import Member
 from .db import transaction
 from .events import EventLog
@@ -83,7 +84,8 @@ class Deadlines:
             "SELECT f.key FROM fact f WHERE f.space_id = ? AND f.superseded_by IS NULL AND f.status != 'hidden' "
             "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
             "AND f.field_value GLOB ? AND f.field_value > ? AND f.field_value <= ? "
-            "AND NOT EXISTS (SELECT 1 FROM reminder r WHERE r.fact_key = f.key AND r.state = 'active') "
+            "AND NOT EXISTS (SELECT 1 FROM reminder r JOIN item i ON i.id = r.item_id "
+            "WHERE i.fact_key = f.key AND r.state = 'active') "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o WHERE o.fact_key = f.key) "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o, json_each(o.also) j WHERE j.value = f.key) "
             "ORDER BY f.field_value, f.id LIMIT ?",
@@ -292,7 +294,8 @@ class Deadlines:
         chat = self.members[person].telegram_id
         message = self.outbox.message_id(f"deadline_offer:{item['id']}:{person}")
         has = self.conn.execute(  # set since in conversation: one reminder for a deadline (the final review's M8)
-            "SELECT 1 FROM reminder WHERE fact_key = ? AND state = 'active'", (item["fact_key"],)
+            "SELECT 1 FROM reminder r JOIN item i ON i.id = r.item_id WHERE i.fact_key = ? AND r.state = 'active'",
+            (item["fact_key"],),
         ).fetchone()
         if has is not None:
             self.events.log("deadline_already_set", {"offer": int(item["id"])})
@@ -310,6 +313,7 @@ class Deadlines:
                 private=str(item["space_id"]) != "shared",
                 run_id=None,
                 fact=(str(item["fact_key"]), int(item["fact_version"])),
+                source="document",
             )
         except ReminderRefused as exc:  # told, never silent
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
@@ -353,7 +357,8 @@ class Deadlines:
         """A deadline's fact got another date: each active reminder bound to it asks its creator, once, whether to
         move it. Core never moves it by itself."""
         found = self.conn.execute(
-            "SELECT * FROM reminder WHERE fact_key = ? AND fact_version <= ? AND state = 'active'",
+            "SELECT r.* FROM reminder r JOIN item i ON i.id = r.item_id "
+            "WHERE i.fact_key = ? AND i.fact_version <= ? AND r.state = 'active'",
             (old_key, old_version),
         ).fetchall()
         shown = date.fromisoformat(new_date).strftime("%d.%m.%Y")
@@ -386,7 +391,8 @@ class Deadlines:
         """A record's facts were just found: an unbound reminder set by someone shown the record shortly before binds to
         its one deadline on or after the reminder, if there is exactly one. Nothing is asked or said."""
         rows = self.conn.execute(
-            "SELECT r.* FROM reminder r WHERE r.state = 'active' AND r.fact_key IS NULL AND EXISTS (SELECT 1 FROM "
+            "SELECT r.* FROM reminder r JOIN item i ON i.id = r.item_id "
+            "WHERE r.state = 'active' AND i.fact_key IS NULL AND EXISTS (SELECT 1 FROM "
             "disclosure_log d WHERE d.kind = 'record' AND d.item = ? AND d.person_id = r.created_by "
             "AND d.at BETWEEN r.created_at - ? AND r.created_at)",
             (evidence_id, BIND_WINDOW_SECONDS),
@@ -398,7 +404,9 @@ class Deadlines:
         """A reminder set without a fact: bound at once when a record its maker was just shown already has its one
         deadline on or after it."""
         row = self.conn.execute(
-            "SELECT * FROM reminder WHERE id = ? AND fact_key IS NULL AND state = 'active'", (reminder,)
+            "SELECT r.* FROM reminder r JOIN item i ON i.id = r.item_id "
+            "WHERE r.id = ? AND i.fact_key IS NULL AND r.state = 'active'",
+            (reminder,),
         ).fetchone()
         if row is None:
             return
@@ -426,10 +434,7 @@ class Deadlines:
         ).fetchall()
         if len({str(item["key"]) for item in found}) != 1:
             return  # none, or more than one deadline it could be: left unbound, nobody asked
-        self.conn.execute(
-            "UPDATE reminder SET fact_key = ?, fact_version = ? WHERE id = ? AND fact_key IS NULL",
-            (found[0]["key"], int(found[0]["version"]), row["id"]),
-        )
+        matters.bind_fact(self.conn, int(row["id"]), str(found[0]["key"]), int(found[0]["version"]))
         self.events.log("reminder_bound_later", {"reminder": int(row["id"])})
 
     def changed_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
@@ -439,7 +444,11 @@ class Deadlines:
         if len(parts) != 4 or parts[0] not in ("move", "keep") or not parts[1].isdigit() or not parts[3].isdigit():
             return False
         kind, reminder, new_key, new_version = parts[0], int(parts[1]), parts[2], int(parts[3])
-        row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
+        row = self.conn.execute(
+            "SELECT r.*, i.fact_key AS bound_key, i.fact_version AS bound_version FROM reminder r "
+            "JOIN item i ON i.id = r.item_id WHERE r.id = ?",
+            (reminder,),
+        ).fetchone()
         if row is None or person is None or row["created_by"] != person or row["state"] != "active":
             return False
         current = self.conn.execute(  # an older version's question never undoes a newer one's (the final review's M3)
@@ -470,9 +479,7 @@ class Deadlines:
                 f"reminder_fact_moved:{key}", chat,
                 self.locale.text("reminder_fact_moved").format(when=self.reminders.when(moved)), reply_to=message,
             )  # fmt: skip
-        self.conn.execute(
-            "UPDATE reminder SET fact_key = ?, fact_version = ? WHERE id = ?", (new_key, new_version, reminder)
-        )
+        matters.bind_fact(self.conn, reminder, new_key, new_version)
         self.events.log("reminder_fact_answered", {"reminder": reminder, "kind": kind})
         return True
 
@@ -480,7 +487,7 @@ class Deadlines:
         """The reminder as far before the new deadline as it was before the old one; None when Core cannot keep it."""
         values = [
             self.conn.execute("SELECT field_value FROM fact WHERE key = ? AND version = ?", pair).fetchone()
-            for pair in ((row["fact_key"], row["fact_version"]), (new_key, new_version))
+            for pair in ((row["bound_key"], row["bound_version"]), (new_key, new_version))
         ]
         old, new = (None if value is None else _date(str(value[0])) for value in values)
         if old is None or new is None:
