@@ -763,7 +763,7 @@ PART_FIELD: dict[str, Any] = {"type": "string", "enum": ["morning", "day", "even
 REMIND_ENTRY: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "days_before": {"type": "integer", "description": "0 if left out; a repeat takes 0 only"},
+        "days_before": {"type": "integer", "description": "A repeat takes 0 only"},
         "time": {"type": "string"},
         "part": PART_FIELD,
         "for": {"type": "string", "description": "me (default), a member or both"},
@@ -779,16 +779,16 @@ PLAN_TOOL = Tool(
     "no buttons). remind: the "
     "whole set, each days_before the item at its time, else the item's, else 09:00; with an id it "
     "replaces the set ([] removes all). Offer one for appointments and deadlines; a record's deadline: remember it, "
-    "offer with offer_answers (Remind me / Both of us / No) when by its sense (a permit a month before, a payment the "
-    "day before), plan it with fact. One more time besides a repeat is an item of its own, once. Quiet hours: ask; "
+    "offer with offer_answers (Remind me / Both of us / No) when, by sense (a permit a month before, a payment the "
+    "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: ask; "
     "on their yes, night: true.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},
         "text": {
             "type": "string",
-            "description": "What, as an action in their language, for whoever gets it: never their name, no today or "
-            "tomorrow; emoji if it fits. Core sends 'Reminder: <text>' and when",
+            "description": "What, as an action in their language, for whoever gets it: never their name; a day by its "
+            "weekday or date, never today or tomorrow; emoji if fits. Core sends 'Reminder: <text>'",
         },
         "date": {
             "type": "string",

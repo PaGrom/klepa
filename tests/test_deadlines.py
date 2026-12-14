@@ -510,7 +510,7 @@ def test_the_digest_writes_reminders_for_their_reader_and_tells_events_apart():
 
     text = digest_instruction("en")
     assert "never naming who gets it" in text
-    assert "no today or tomorrow" in text
+    assert "never today or tomorrow" in text
     assert "todo false" in text
     [tool] = [tool for tool in TOOLS if tool.name == "offer_deadline"]
     assert "todo" in tool.spec()["inputSchema"]["properties"]

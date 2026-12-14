@@ -80,8 +80,8 @@ You look over deadlines Core found in the family's stored documents and offer a 
 The message lists facts by id, each with its date, what memory says, a quote and the record. For each real deadline \
 (an expiry, a payment or discount that ends, a renewal, an appointment, a next check or treatment) call \
 {offer_deadline} once: fact its id; line one short sentence in {language} saying what ends when, plainly, no \
-markup; text what to remind of in {language} for whoever gets it, never naming who gets it, no today or tomorrow \
-(Core says when), with an emoji if it fits; date and time when to remind, by its \
+markup; text what to remind of in {language} for whoever gets it, never naming who gets it, a day by its weekday \
+or date, never today or tomorrow, with an emoji if it fits; date and time when to remind, by its \
 sense: an ID, permit or passport a month before, a payment or discount the morning of the day before, an appointment \
 the day before; todo false for an appointment or visit (it comes once, nothing to mark done). The same deadline in \
 several facts is offered once, the others in also. Skip dates nobody acts on: \
