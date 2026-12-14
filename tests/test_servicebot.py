@@ -128,6 +128,28 @@ async def test_daily_line_waits_when_a_status_went_out_lately(running):
     assert bot.queued("daily:2026-10-06")
 
 
+async def test_a_morning_line_that_needs_attention_goes_all_the_same(running):
+    """#251 I2: the owner pressed Status in the evening; overnight something went wrong."""
+    bot, _, _, now = running
+    assert await bot.send_status("status:press:x")
+    now[0] += 11 * 3600
+
+    async def unwell():
+        return Probe(False, "OSError")
+
+    bot.probe = unwell
+    await bot.send_daily_line("2026-10-05")
+    assert bot.queued("daily:2026-10-05")
+
+
+async def test_a_status_from_the_future_does_not_silence_the_morning(running):
+    bot, _, _, now = running
+    assert await bot.send_status("status:press:x")
+    now[0] -= 3600  # the wall clock went back
+    await bot.send_daily_line("2026-10-05")
+    assert bot.queued("daily:2026-10-05")
+
+
 async def test_moved_group_and_expired_presses_do_nothing(running, service_tg, service_api):
     bot, outbox, _, now = running
     assert await bot.send_status("daily:2026-10-05")

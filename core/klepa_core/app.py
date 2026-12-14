@@ -290,7 +290,8 @@ def _system_tab(cfg: Config, topics: Topics | None) -> Callable[[], int | None]:
 
 
 FIRST_STATUS = "status:system-tab"
-FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong
+FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong (and goes
+# without a tab when the tabs never started: the intake alert tells a refused token)
 
 
 def _first_status(
@@ -370,6 +371,8 @@ async def _restore_hold(
     side_loops: list[tuple[str, Loop]] = [
         ("beacon", Beacon(cfg, conn, events, thread=_system_tab(cfg, api.topics)).run)
     ]
+    if api.topics is not None:  # the report and its button go into the System tab once the tabs start (#251 I3)
+        side_loops.append(("topics_start", api.topics.keep_starting))
     sent = False
     bot: ServiceBot | None = None
     if service_api is not None and service_outbox is not None:

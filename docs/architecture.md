@@ -560,7 +560,8 @@ health, below).
   an owner who turns topics off in BotFather keeps them off. A first turn-on that Telegram refuses (an error, or
   `getMe` still saying off) raises `topics_unavailable`, and Core sends without tabs. A start with no answer (Core
   came up before the network, or before its own Bot API server) is tried again on its own after 2 s, doubling up to a
-  minute (`topics_start`), and on a send a minute later. In one-bot mode the first status line waits for that answer,
+  minute (`topics_start`, also while a restore holds), and by each send: at once when the connection was refused, a
+  minute later after a timeout. In one-bot mode the first status line waits for that answer,
   so it opens the System tab instead of landing in the plain chat.
 - **The guard needs no start.** Telling a known tab from an unknown one only reads the stored ids, so it works even
   while the start waits for the network.
@@ -744,8 +745,8 @@ sequenceDiagram
     C->>G: the gateway with the new model, through its start gate
 ```
 
-**The daily line.** Once a day (09:00 by default; skipped when a status line went out less than 12 hours before, such
-as the first start's one: `alert_state` `status_line`) the bot sends one line: the host's state; the last intake; the newest snapshot's
+**The daily line.** Once a day (09:00 by default; skipped when all is well and a status line went out less than 12
+hours before, such as the first start's one: `alert_state` `status_line`; one that needs attention always goes) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
 and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
 readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB

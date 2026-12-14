@@ -50,7 +50,12 @@ def journal_notes(cfg):
 
 async def test_the_daily_line_comes_into_the_system_tab(fake_tg, make_config):
     cfg = one_bot_cfg(make_config, fake_tg)
-    await run_until(cfg, lambda: len(lines(fake_tg)) == 2)  # the first start's line and the daily one
+
+    def morning_done():  # the first start's line, then the daily one, or its skip when all is well (#251)
+        skipped = query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'daily_line_skipped'")[0][0]
+        return len(lines(fake_tg)) == 2 or (len(lines(fake_tg)) == 1 and skipped == 1)
+
+    await run_until(cfg, morning_done)
     assert {line["params"]["message_thread_id"] for line in lines(fake_tg)} == {system_tab(fake_tg)}
     assert [name for _, name in fake_tg.created_topics] == ["System"]
     assert [icon for _, _, icon in fake_tg.topic_icons] == ["c2"]

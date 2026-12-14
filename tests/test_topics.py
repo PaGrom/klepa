@@ -274,6 +274,26 @@ async def test_keep_starting_ends_on_stop(fake_tg, topics_for):
     assert not topics.started
 
 
+async def test_a_start_refused_at_once_holds_no_send_back(fake_tg, topics_for):
+    """#251 I1: the local Bot API server was not up; once it is, the next send gets its tab, with no minute's gate."""
+    from klepa_core.telegram.client import NotSent
+
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    real = topics.api.call
+    refused = [True]
+
+    async def call(method, *args, **kwargs):
+        if method == "setMySettings" and refused.pop() if refused else False:
+            raise NotSent("setMySettings: cannot connect (ClientConnectorError)")
+        return await real(method, *args, **kwargs)
+
+    topics.api.call = call
+    await topics.ensure_started()
+    assert not topics.started
+    assert await topics.thread(OWNER) is not None
+
+
 async def test_a_first_start_that_telegram_refuses_is_told(fake_tg, topics_for):
     """setMySettings answered ok, but getMe says the tabs are still off: refused, not the owner's choice."""
     fake_tg.topics_allowed = False  # Telegram does not turn them on

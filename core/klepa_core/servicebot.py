@@ -338,12 +338,18 @@ class ServiceBot:
         return self._send_with_buttons(key, chat_id, text)
 
     async def send_daily_line(self, day: str) -> None:
-        """The morning line, unless a status line went out lately: the owner has just seen one (owner, 2026-12-14)."""
+        """The morning line, unless all is well and a status line went out lately: the owner has just seen one (owner,
+        2026-12-14). One that needs attention always goes."""
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None:
+            return
+        env = await asyncio.to_thread(self.health.environment)
+        text, ok = self.health.line(await self.probe(), env)
         row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (STATUS_SENT,)).fetchone()
-        if row is not None and self.clock() - float(row["last_sent_at"]) < DAILY_LINE_QUIET_SECONDS:
+        if ok and row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < DAILY_LINE_QUIET_SECONDS:
             self.events.log("daily_line_skipped", {"day": day})
             return
-        await self.send_status(f"daily:{day}")
+        self._send_with_buttons(f"daily:{day}", chat_id, text, alert=STATUS_SENT)
 
     async def handle(self, update: dict[str, Any]) -> None:
         if "callback_query" in update:

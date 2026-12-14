@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from .aio import sleep_or_stop
+from .aio import sleep_or_stop, until_stopped
 from .events import EventLog
 from .telegram.client import Ambiguous, BadRequest, NotSent, TelegramError, Unauthorized
 
@@ -25,7 +25,7 @@ CHAT = "chat"  # the conversation's topic
 SERVICE = "service"  # the owner's System tab, in one-bot mode
 # a tab's icon from Telegram's set (getForumTopicIconStickers), so its name needs no emoji (the owner, 2026-12-13)
 ICONS = {CHAT: "\U0001f4ac", SERVICE: "\U0001f916"}
-START_RETRY_SECONDS = 60.0  # a start Telegram did not answer (no network yet) is tried again on a send after this
+START_RETRY_SECONDS = 60.0  # a start that timed out is tried again on a send after this; one refused at once, at once
 START_FIRST_RETRY_SECONDS = (
     2.0  # and on its own, from this, doubling up to the above (the Bot API server may be starting)
 )
@@ -134,7 +134,9 @@ class Topics:
                 return
             try:
                 await self.start()
-            except (NotSent, Ambiguous, Unauthorized) as exc:  # no answer, or a token the intake alert covers
+            except NotSent as exc:  # refused at once (the Bot API server not up yet): the next send tries again
+                self.events.log("topics_not_started", {"error": type(exc).__name__})
+            except (Ambiguous, Unauthorized) as exc:  # a timeout costs a send its time; a token the intake alert covers
                 self._next_start = self.clock() + self.retry_after
                 self.events.log("topics_not_started", {"error": type(exc).__name__})
             except TelegramError as exc:
@@ -146,11 +148,11 @@ class Topics:
         send to bring the tabs (family trial 2026-12-14: the local Bot API server was not up yet)."""
         delay = first_retry
         while not self.started and not stop.is_set():
-            self._next_start = 0.0  # this loop keeps its own pace
-            await self.ensure_started()
-            if self.started:
+            await sleep_or_stop(stop, delay)  # the start at Core's start was the first try
+            if stop.is_set():
                 return
-            await sleep_or_stop(stop, delay)
+            self._next_start = 0.0  # this loop keeps its own pace
+            await until_stopped(stop, self.ensure_started())  # a black-holed network must not hold up a stop
             delay = min(delay * 2, START_RETRY_SECONDS)
 
     def _refused(self, reason: str) -> None:
