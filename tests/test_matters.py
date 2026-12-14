@@ -1,12 +1,13 @@
 """Matters and items: every reminder hangs on an item; done is the item occurrence's (design of 2026-12-14)."""
 
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from klepa_core import matters
+from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.recurrence import Rule
@@ -158,7 +159,7 @@ def old_firing(conn, reminder, occurrence="2027-02-03T09:00:00+01:00", *, done_b
 def migrated(conn):
     from klepa_core import db
 
-    assert db.migrate(conn) == 31
+    assert db.migrate(conn) == 32
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -512,3 +513,122 @@ def test_migration_survives_an_occurrence_without_a_local_date(old):
     )
     migrated(old)
     assert old.execute("SELECT item_occurrence FROM reminder_firing").fetchone()[0] == "2027-02-03"
+
+
+# ---- reminders on an item (matters PR 2/4, task 2) -------------------------------------------------------------------
+def on_item(reminders, conn, *, day=date(2027, 1, 20), leads=(2, 1), rule=None, todo=True, every="hour"):
+    """An item and its reminders, each `lead` days before it at 10:00."""
+    item = matters.new_item(
+        conn, space_id="shared", created_by="owner", text="pay the bill", on_date=day, rule=rule or Rule("once"),
+        todo=todo, now=1.0,
+    )  # fmt: skip
+    made = [
+        reminders.create(
+            creator="owner",
+            recipients=["owner"],
+            text="pay the bill",
+            rule=rule or Rule("once"),
+            start=day - timedelta(days=lead),
+            at=time(10),
+            exact=True,
+            night_ok=False,
+            private=False,
+            run_id=None,
+            until_done=todo,
+            again_every=every,
+            item=item,
+            days_before=lead,
+        )
+        for lead in leads
+    ]
+    return item, made
+
+
+def test_a_reminder_on_an_item_makes_no_item_of_its_own(setup):  # noqa: F811
+    reminders, conn, _, _ = setup
+    item, _ = on_item(reminders, conn)
+    assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
+    rows = conn.execute("SELECT item_id, days_before, start_date FROM reminder ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [(item, 2, "2027-01-18"), (item, 1, "2027-01-19")]
+
+
+def test_two_reminders_on_one_item_share_its_done(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    item, _ = on_item(reminders, conn)
+    at(clock, 2027, 1, 18, 10, 0, 1)
+    assert reminders.fire_due() == 1
+    delivered(conn, "reminder:1:owner", 500)
+    assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "owner")
+    at(clock, 2027, 1, 19, 10, 0, 1)
+    assert reminders.fire_due() == 0
+    assert conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "done"
+    assert conn.execute("SELECT COUNT(*) FROM reminder_firing").fetchone()[0] == 1
+
+
+def test_a_later_reminder_of_the_same_occurrence_ends_the_earlier_ones_repeats(setup):  # noqa: F811
+    """§5.9 call 5: within one occurrence, the later reminder takes over from the earlier one's comes-again."""
+    reminders, conn, clock, _ = setup
+    on_item(reminders, conn, every="day")
+    at(clock, 2027, 1, 18, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    assert conn.execute("SELECT next_repeat_at FROM reminder_firing WHERE id = 1").fetchone()[0] is not None
+    at(clock, 2027, 1, 19, 9, 0, 1)  # before the daily repeat at 10:00
+    reminders.fire_due()
+    at(clock, 2027, 1, 19, 10, 0, 1)
+    assert reminders.fire_due() == 1
+    assert conn.execute("SELECT next_repeat_at FROM reminder_firing WHERE id = 1").fetchone()[0] is None
+    spent = conn.execute("SELECT used_at FROM button_action WHERE outbound_key = 'reminder:1:owner'").fetchall()
+    assert spent
+    assert all(row[0] is not None for row in spent)
+
+
+def test_a_done_occurrence_never_fires(setup):  # noqa: F811
+    """Paid early: done before its reminder, the reminder passes it over."""
+    reminders, conn, clock, _ = setup
+    item, made = on_item(reminders, conn, leads=(1,))
+    at(clock, 2027, 1, 17, 12, 0)
+    with transaction(conn):
+        reminders.close_occurrence(item, "2027-01-20", "owner", clock(), by_klepa=True)
+    at(clock, 2027, 1, 19, 10, 0, 1)
+    assert reminders.fire_due() == 0
+    row = conn.execute("SELECT state, next_due FROM reminder WHERE id = ?", (made[0].id,)).fetchone()
+    assert (row["state"], row["next_due"]) == ("done", None)
+
+
+def test_a_cancelled_or_done_one_off_item_fires_nothing(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    item, _ = on_item(reminders, conn, leads=(1,))
+    matters.set_state(conn, item, "cancelled", 1.0)
+    at(clock, 2027, 1, 19, 10, 0, 1)
+    assert reminders.fire_due() == 0
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder:%'").fetchone()[0] == 0
+
+
+def test_the_press_for_another_creates_on_the_waiting_item(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    at(clock, 2027, 1, 15, 9, 0)
+    item = matters.new_item(
+        conn, space_id="shared", created_by="owner", text="pay the bill", on_date=date(2027, 1, 20),
+        rule=Rule("once"), todo=True, now=1.0,
+    )  # fmt: skip
+    first = datetime(2027, 1, 19, 10, tzinfo=ZONE)
+    payload = {"recipients": ["owner", "member"], "text": "pay the bill", "rule": Rule("once").to_json(),
+               "start": "2027-01-19", "at": "10:00", "exact": True, "night_ok": False, "private": False,
+               "run_id": None, "first": first.isoformat(), "first_at": None, "until_done": True, "fact": None,
+               "again_every": "hour", "again_times": 3, "item": item, "days_before": 1}  # fmt: skip
+    reminders.ask("owner", OWNER, None, payload)
+    reminders.say_unsaid(older_than=0)
+    pressed = conn.execute("SELECT * FROM button_action WHERE action LIKE 'remind:%'").fetchone()
+    assert reminders.pressed(pressed, "owner")
+    row = conn.execute("SELECT item_id, days_before FROM reminder").fetchone()
+    assert tuple(row) == (item, 1)
+    assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
+
+
+def test_cancel_without_the_item_leaves_it_open(setup):  # noqa: F811
+    reminders, conn, _, _ = setup
+    item, made = on_item(reminders, conn)
+    reminders.cancel("owner", made[0].id, item_too=False)
+    assert conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "open"
+    assert conn.execute("SELECT state FROM reminder WHERE id = ?", (made[0].id,)).fetchone()[0] == "cancelled"
