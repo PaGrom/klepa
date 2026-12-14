@@ -19,6 +19,8 @@ from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
+from klepa_core.buttons import callback_data
+
 from . import matters
 from .config import Member
 from .db import transaction
@@ -256,7 +258,10 @@ class Deadlines:
         chat = self.members[person].telegram_id
         actions = [(secrets.token_hex(16), f"{ACTION}{kind}:{item['id']}") for kind in kinds]
         labels = [self.locale.text(f"deadline_{kind}_button") for kind in kinds]
-        buttons = [{"text": label, "callback_data": data} for label, (data, _) in zip(labels, actions, strict=True)]
+        buttons = [
+            {"text": label, "callback_data": callback_data(data)}
+            for label, (data, _) in zip(labels, actions, strict=True)
+        ]
         if not self.outbox.enqueue_text(
             key, chat, str(item["line"]), reply_markup={"inline_keyboard": rows(buttons, labels)}
         ):
@@ -382,7 +387,10 @@ class Deadlines:
             kinds = ("move", "keep")
             actions = [(secrets.token_hex(16), f"{FACT_ACTION}{kind}:{ident}") for kind in kinds]
             labels = [self.locale.text(f"reminder_fact_{kind}_button") for kind in kinds]
-            buttons = [{"text": label, "callback_data": data} for label, (data, _) in zip(labels, actions, strict=True)]
+            buttons = [
+                {"text": label, "callback_data": callback_data(data)}
+                for label, (data, _) in zip(labels, actions, strict=True)
+            ]
             text = self.locale.text("reminder_fact_changed").format(text=row["text"], date=shown)
             with transaction(self.conn):
                 if not self.outbox.enqueue_text(

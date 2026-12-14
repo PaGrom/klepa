@@ -29,6 +29,8 @@ from datetime import time as time_of_day
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from klepa_core.buttons import callback_data
+
 from . import matters
 from .config import Member
 from .db import transaction
@@ -747,7 +749,7 @@ class Reminders:
         alone = self.locale.text("reminder_ask").format(**values)
         line = self.locale.text("reminder_ask_line").format(**values)
         button = self.locale.text("reminder_button")
-        markup = {"inline_keyboard": [[{"text": button, "callback_data": action_id}]]}
+        markup = {"inline_keyboard": [[{"text": button, "callback_data": callback_data(action_id)}]]}
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO pending_reminder(action_id, run_id, person_id, chat_id, payload, created_at) "
@@ -982,7 +984,9 @@ class Reminders:
                 actions.append((secrets.token_hex(16), f"{LATER}{firing}"))
             labels = [self.locale.text("reminder_done_button"), self.locale.text("reminder_later_button")]
             markup = {
-                "inline_keyboard": [[{"text": labels[i], "callback_data": data} for i, (data, _) in enumerate(actions)]]
+                "inline_keyboard": [
+                    [{"text": labels[i], "callback_data": callback_data(data)} for i, (data, _) in enumerate(actions)]
+                ]
             }
         if not self.outbox.enqueue_text(key, self.members[person].telegram_id, text, reply_markup=markup):
             return

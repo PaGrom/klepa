@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from klepa_core.buttons import button_id
+
 from ..config import Member
 
 
@@ -96,7 +98,7 @@ def _press(callback: dict[str, Any], members: dict[int, Member]) -> Classified:
         message_id=message.get("message_id"),
         person_id=member.person_id,
         callback_id=callback["id"],
-        data=str(callback.get("data") or ""),
+        data=button_id(callback.get("data")),
     )
 
 

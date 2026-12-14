@@ -13,6 +13,8 @@ import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from klepa_core.buttons import button_id, callback_data
+
 from ..gatekeeper.outbox import Outbox
 from .outbox import Addendum
 
@@ -30,7 +32,7 @@ ROW_WIDTH = 40  # characters a phone's row holds, the pressed mark included (the
 
 def answer_text(conn: sqlite3.Connection, press: dict[str, Any]) -> str | None:
     """The text of the quick answer a journaled press chose, or None when it is not one."""
-    row = conn.execute("SELECT action FROM button_action WHERE id = ?", (str(press.get("data") or ""),)).fetchone()
+    row = conn.execute("SELECT action FROM button_action WHERE id = ?", (button_id(press.get("data")),)).fetchone()
     action = None if row is None else str(row[0])
     return action[len(ANSWER) :] if action is not None and action.startswith(ANSWER) else None
 
@@ -79,7 +81,9 @@ class QuickAnswers:
             return None
         buttons = [(secrets.token_hex(16), label) for label in offer[1]]
         markup = {
-            "inline_keyboard": rows([{"text": label, "callback_data": data} for data, label in buttons], offer[1])
+            "inline_keyboard": rows(
+                [{"text": label, "callback_data": callback_data(data)} for data, label in buttons], offer[1]
+            )
         }
 
         def placed(key: str) -> None:  # in the transaction that queues the message: a press finds it by its key

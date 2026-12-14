@@ -10,6 +10,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from klepa_core.buttons import button_id, callback_data
+
 from . import __version__, releases
 from .aio import sleep_or_stop, until_stopped
 from .config import Config, ConfigError
@@ -186,7 +188,10 @@ class ServiceBot:
         if rows is None:
             rows = [[(self.cfg.locale.service_text(f"{action}_button"), action) for action in self._actions()]]
         buttons = [[(secrets.token_hex(16), label, action) for label, action in row] for row in rows]  # 128 bits each
-        keyboard = [[{"text": label, "callback_data": action_id} for action_id, label, _ in row] for row in buttons]
+        keyboard = [
+            [{"text": label, "callback_data": callback_data(action_id)} for action_id, label, _ in row]
+            for row in buttons
+        ]
         with transaction(self.conn):
             if not self.outbox.enqueue_text(key, chat_id, text, reply_to, reply_markup={"inline_keyboard": keyboard}):
                 return False
@@ -379,7 +384,7 @@ class ServiceBot:
         msg = callback.get("message") or {}
         chat = msg.get("chat") or {}
         sender = callback.get("from") or {}
-        action_id = str(callback.get("data") or "")
+        action_id = button_id(callback.get("data"))
         valid, expired = False, False
         action, outbound_key = "status", ""
         if self._is_owner(chat, sender):

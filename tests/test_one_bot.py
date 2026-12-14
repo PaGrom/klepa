@@ -90,6 +90,7 @@ async def test_a_service_button_press_reaches_the_service_part(fake_tg, make_con
         return len(lines(fake_tg)) == 2
 
     await run_until(cfg, progress)
+    assert pressed[0].startswith("klepa:")
     assert fake_tg.answered[-1].get("text") is None  # no "this button no longer works"
 
 

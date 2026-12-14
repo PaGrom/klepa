@@ -758,6 +758,22 @@ means trouble. The Status button under the line sends a fresh one. Its id is one
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
 
+**What a button carries** (#273): `klepa:<id>`, where `<id>` is the button's `button_action` row: 128 random bits,
+with the chat, the message, the lifetime and whether it was used. The `klepa:` namespace is for the move to OpenClaw's
+own Telegram channel (v3), where the Klepa plugin claims presses by namespace. A press is read in either form
+(`klepa_core.buttons.button_id`), so buttons sent before the change, bare ids, keep working.
+
+```mermaid
+flowchart LR
+    send["Core sends a button<br/>row id = 32 random hex"] --> wire["callback_data = klepa:&lt;id&gt;"]
+    wire --> press["a press comes back"]
+    old["a button sent before #273<br/>callback_data = &lt;id&gt;"] --> press
+    press --> read["button_id(): drop one klepa: prefix"]
+    read --> row{"button_action row<br/>own chat, own message,<br/>lifetime, not used?"}
+    row -- yes --> act[the press's action]
+    row -- no --> expired["no longer works"]
+```
+
 **After a press** (#183): one way for every kind of Core's buttons, in both bots. The service bot's, the workflow
 buttons, reminders' «Done» / «In an hour» and «Set it», deadline offers, «Move it» / «Keep it» and quick answers:
 - **Spent and greyed.** A press spends what it answers (a service-bot message answers one press, its other buttons
@@ -778,7 +794,7 @@ sequenceDiagram
     participant C as Core
     participant T as Telegram
     W->>S: press a button
-    S->>C: callback (button id, chat, message)
+    S->>C: callback (klepa:<button id>, chat, message)
     C->>C: one-time id, own chat and message: spend the message's buttons
     alt within its lifetime
         C->>C: the press's action (status, pause, model, upgrade, restore)

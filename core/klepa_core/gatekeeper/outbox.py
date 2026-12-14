@@ -19,6 +19,7 @@ from typing import Any
 from .. import blocked
 from ..aio import wake_or_stop
 from ..blocked import member_of_chat
+from ..buttons import button_id
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..telegram.client import Ambiguous, BadRequest, BotApi, Conflict, NotSent, TooManyRequests, Unauthorized
@@ -451,7 +452,7 @@ def _checked(payload: dict[str, Any], method: str) -> bytes:
 
 
 def _retired(button: dict[str, Any], spent: set[str], pressed: str | None, mark: str | None) -> dict[str, Any]:
-    data = button.get("callback_data")
+    data = None if button.get("callback_data") is None else button_id(button["callback_data"])
     if data is None or data not in spent:
         return button  # greyed already, or not spent: as it stands
     if data == pressed:

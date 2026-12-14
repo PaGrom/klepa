@@ -26,6 +26,8 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
+from klepa_core.buttons import callback_data
+
 from ..db import transaction
 from ..deadlines import ACTION as DEADLINE_ACTION
 from ..deadlines import FACT_ACTION, Deadlines
@@ -292,7 +294,11 @@ class Attachments:
         ids = [str(row["id"]) for row in pending]
         buttons = [(secrets.token_hex(16), _CANCEL + str(row["id"]), self._label(row)) for row in pending]
         buttons.append((secrets.token_hex(16), _CANCEL + ",".join(ids), self.locale.text("cancel_all")))
-        markup = {"inline_keyboard": [[{"text": label, "callback_data": action_id}] for action_id, _, label in buttons]}
+        markup = {
+            "inline_keyboard": [
+                [{"text": label, "callback_data": callback_data(action_id)}] for action_id, _, label in buttons
+            ]
+        }
         with transaction(self.conn):
             self._send_with_buttons(key, chat_id, self.locale.text("cancel_which"), message_id, markup, buttons)
             self._keep_word(chat_id, message_id)
@@ -551,7 +557,11 @@ class Attachments:
         if units is not None and units.total > 1:
             text = self._reading_text(units)
             self._progress[int(row["id"])] = (units.done, self.clock())
-        markup = {"inline_keyboard": [[{"text": self.locale.text("cancel_button"), "callback_data": action_id}]]}
+        markup = {
+            "inline_keyboard": [
+                [{"text": self.locale.text("cancel_button"), "callback_data": callback_data(action_id)}]
+            ]
+        }
         button = [(action_id, _CANCEL + str(row["id"]), "")]
         with transaction(self.conn):
             self._send_with_buttons(key, int(row["chat_id"]), text, int(row["message_id"]), markup, button)

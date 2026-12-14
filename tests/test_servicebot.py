@@ -1,10 +1,12 @@
 import asyncio
+import re
 import time
 
 import pytest
 
 from helpers import MEMBER, OWNER, STRANGER, host_peers, wait_until
 from klepa_core import __version__, db, upgrade_job
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.health import Health, Probe
@@ -106,6 +108,7 @@ async def test_status_button_works_once_and_only_for_the_owner(running, service_
     first = service_tg.sent[-1]
     button = first["params"]["reply_markup"]["inline_keyboard"][0][0]
     assert button["text"] == "Status"
+    assert re.fullmatch(r"klepa:[0-9a-f]{32}", button["callback_data"])
     assert first["params"]["text"].startswith("✅ All good")
     service_tg.press(MEMBER, first["message"], button["callback_data"])  # not the owner
     service_tg.press(OWNER, first["message"], button["callback_data"])
@@ -590,3 +593,16 @@ async def test_an_expired_press_greys_the_buttons_without_a_tick(running, servic
     assert [answer.get("text") for answer in service_tg.answered] == [EXPIRED]
     [edit] = service_tg.unbuttoned
     assert edit["reply_markup"] == {"inline_keyboard": [[grey(status["text"])]]}
+
+
+async def test_a_status_button_sent_before_the_prefix_still_works(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+    assert await bot.send_status("daily:2026-10-06")
+    await outbox.send_due()
+    first = service_tg.sent[-1]
+    data = first["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    service_tg.press(OWNER, first["message"], button_id(data))  # the bare id old buttons carry
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert len(service_tg.sent) == 2
+    assert [answer.get("text") for answer in service_tg.answered] == [None]

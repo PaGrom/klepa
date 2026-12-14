@@ -14,6 +14,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from klepa_core.buttons import button_id
+
 from .. import blocked
 from ..aio import sleep_or_stop, until_stopped, wake_or_stop
 from ..alerts import Alerts
@@ -163,7 +165,7 @@ class Gatekeeper:
             row = conn.execute(
                 "SELECT 1 FROM button_action b JOIN outbound o ON o.idempotency_key = b.outbound_key "
                 "WHERE b.id = ? AND o.bot = 'service'",
-                (str(press.get("data") or ""),),
+                (button_id(press.get("data")),),
             ).fetchone()
             return row is not None
         msg = update.get("message")

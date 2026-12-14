@@ -3,10 +3,12 @@ seconds, its edit when the reading ends, and cancel by button or by word."""
 
 import dataclasses
 import json
+import re
 
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers, job_of, record
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
@@ -63,7 +65,7 @@ def confirm(conn, key, telegram_message_id):
 
 def press_of(conn, key, telegram_message_id, *, chat_id=OWNER, index=0):
     markup = outbound(conn, key)[2]["reply_markup"]
-    data = markup["inline_keyboard"][index][0]["callback_data"]
+    data = button_id(markup["inline_keyboard"][index][0]["callback_data"])  # as intake reads it
     return Classified(
         "press", chat_id=chat_id, from_id=chat_id, message_id=telegram_message_id, callback_id="cb", data=data
     )
@@ -89,8 +91,10 @@ def test_a_longer_reading_gets_listening_with_a_cancel_button_as_a_reply_to_the_
     assert (method, state, payload["text"], payload["reply_to"]) == ("sendMessage", "PENDING", "🎧 listening…", 10)
     [[button]] = payload["reply_markup"]["inline_keyboard"]
     assert button["text"] == "Cancel"
-    assert len(button["callback_data"]) == 32  # 128 random bits
-    action = conn.execute("SELECT action, chat_id FROM button_action WHERE id=?", (button["callback_data"],)).fetchone()
+    assert re.fullmatch(r"klepa:[0-9a-f]{32}", button["callback_data"])  # 128 random bits, in Klepa's namespace
+    action = conn.execute(
+        "SELECT action, chat_id FROM button_action WHERE id=?", (button_id(button["callback_data"]),)
+    ).fetchone()
     assert (action["action"], action["chat_id"]) == (f"cancel:{message}", OWNER)
     attachments.tick()
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 1  # once
@@ -138,7 +142,9 @@ async def test_cancel_by_the_button_stops_the_reading_and_the_file_never_reaches
     assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Cancelled. The file is saved."
 
 
-@pytest.mark.parametrize("problem", ["other_chat", "used", "expired", "other_message", "unknown"])
+@pytest.mark.parametrize(
+    "problem", ["other_chat", "used", "expired", "other_message", "unknown", "unknown_prefixed", "prefix_only"]
+)
 async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, problem):
     attachments, queue, conn, clock, api, stopped = setup
     message = batch(queue, conn)
@@ -154,8 +160,11 @@ async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, probl
         clock.advance(25 * 3600)
     elif problem == "other_message":
         press = Classified("press", chat_id=OWNER, message_id=778, callback_id="cb", data=press.data)
-    else:
+    elif problem == "unknown":
         press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data="f" * 32)
+    else:  # Klepa's namespace with no such row, or nothing after it (#273), as intake reads it
+        wire = "klepa:" + "0" * 32 if problem == "unknown_prefixed" else "klepa:"
+        press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data=button_id(wire))
     await attachments.press(press)
     assert api.answered == [("cb", "This button no longer works.")]
     assert stopped == []

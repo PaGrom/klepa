@@ -9,6 +9,7 @@ import pytest
 
 from helpers import MEMBER, OWNER, item_for
 from klepa_core import matters
+from klepa_core.buttons import callback_data
 from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.recurrence import Rule
@@ -646,7 +647,9 @@ def test_cores_question_and_its_button_join_the_models_answer(box):
     assert extra.text == "⏰ pay · Member · 15.01 18:00"
     assert extra.key.startswith("reminder_ask:")
     assert extra.markup == {
-        "inline_keyboard": [[{"text": "Set it", "callback_data": extra.key.removeprefix("reminder_ask:")}]]
+        "inline_keyboard": [
+            [{"text": "Set it", "callback_data": callback_data(extra.key.removeprefix("reminder_ask:"))}]
+        ]
     }
     assert box[0].reminders.addendum(OWNER, 10) is None
 
