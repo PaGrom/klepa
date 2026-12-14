@@ -46,20 +46,30 @@ def wk(core_db):
 
 def reminder(conn, text="water the flowers", *, recipients=("owner",), rule=None, start="2027-01-11", at="08:00",
              state="active", until_done=1, space="shared"):  # fmt: skip
+    from helpers import item_for
+
     rule = Rule.parse(rule or {"kind": "once"})
-    return conn.execute(
+    made = conn.execute(
         "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
         "state, created_at, fired_until, next_due, until_done) VALUES (?, 'owner', ?, ?, ?, ?, ?, 0, 0, ?, 1, 1, 1, ?)",
         (space, json.dumps(list(recipients)), text, rule.to_json(), start, at, state, until_done),
     ).lastrowid
+    item_for(conn, made)
+    return made
 
 
 def firing(conn, reminder_id, when: datetime, *, done=False):
-    return conn.execute(
-        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, done_at) "
+    from klepa_core import matters
+
+    made = conn.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, item_occurrence) "
         "VALUES (?, 1, ?, ?, 'sent', 1, ?)",
-        (reminder_id, when.isoformat(), when.timestamp(), when.timestamp() if done else None),
+        (reminder_id, when.isoformat(), when.timestamp(), when.date().isoformat()),
     ).lastrowid
+    if done:
+        item = conn.execute("SELECT item_id FROM reminder WHERE id = ?", (reminder_id,)).fetchone()[0]
+        matters.close(conn, item, when.date().isoformat(), "owner", when.timestamp())
+    return made
 
 
 def record(conn, ident, name, label=None, space="shared"):
@@ -154,7 +164,10 @@ def test_a_deadline_with_its_reminder_in_the_week_is_said_once_by_the_deadline(w
     record(wk.conn, "ev-1", "dose.md", label="Dog's dose")
     fact(wk.conn, "dose", "2027-01-14")
     bound = reminder(wk.conn, "give the dog its dose", start="2027-01-13", at="09:00")
-    wk.conn.execute("UPDATE reminder SET fact_key = 'dose', fact_version = 1 WHERE id = ?", (bound,))
+    wk.conn.execute(
+        "UPDATE item SET fact_key = 'dose', fact_version = 1 WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+        (bound,),
+    )
     items = wk.items("owner", MONDAY, SUNDAY, left=False)
     assert [(item.id, item.kind, item.day, item.record) for item in items] == [
         ("ddose", "deadline", date(2027, 1, 14), "Dog's dose")
@@ -166,7 +179,10 @@ def test_a_reminder_about_next_weeks_appointment_is_not_in_this_week(wk):
     record(wk.conn, "ev-1", "visit.md", label="Orthodontist")
     fact(wk.conn, "visit", "2027-01-18", field_kind="date:appointment")
     bound = reminder(wk.conn, "tomorrow at 16:30: the orthodontist", start="2027-01-17", at="19:00")
-    wk.conn.execute("UPDATE reminder SET fact_key = 'visit', fact_version = 1 WHERE id = ?", (bound,))
+    wk.conn.execute(
+        "UPDATE item SET fact_key = 'visit', fact_version = 1 WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+        (bound,),
+    )
     assert wk.items("owner", MONDAY, SUNDAY, left=False) == []
 
 
@@ -174,7 +190,10 @@ def test_a_reminder_bound_to_a_fact_the_person_cannot_see_stays(wk):
     record(wk.conn, "ev-1", "visit.md", space="personal:member")
     fact(wk.conn, "theirs", "2027-01-14", space="personal:member")
     bound = reminder(wk.conn, "the visit", start="2027-01-13", at="09:00")
-    wk.conn.execute("UPDATE reminder SET fact_key = 'theirs', fact_version = 1 WHERE id = ?", (bound,))
+    wk.conn.execute(
+        "UPDATE item SET fact_key = 'theirs', fact_version = 1 WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+        (bound,),
+    )
     assert [item.kind for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["reminder"]
 
 
@@ -191,7 +210,10 @@ def test_an_appointment_has_its_time_from_the_record(wk):
 
 
 def bind(conn, reminder_id, key):
-    conn.execute("UPDATE reminder SET fact_key = ?, fact_version = 1 WHERE id = ?", (key, reminder_id))
+    conn.execute(
+        "UPDATE item SET fact_key = ?, fact_version = 1 WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+        (key, reminder_id),
+    )
 
 
 def test_a_repeating_reminder_bound_to_a_record_stays(wk):
@@ -249,7 +271,10 @@ def test_a_bound_reminder_keeps_its_deadline_from_another_week(wk):
     record(wk.conn, "ev-1", "dose.md")
     fact(wk.conn, "dose", "2027-01-14")
     bound = reminder(wk.conn, "give the dog its dose", start="2027-01-20")
-    wk.conn.execute("UPDATE reminder SET fact_key = 'dose', fact_version = 1 WHERE id = ?", (bound,))
+    wk.conn.execute(
+        "UPDATE item SET fact_key = 'dose', fact_version = 1 WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+        (bound,),
+    )
     assert [item.kind for item in wk.items("owner", MONDAY, SUNDAY, left=False)] == ["deadline"]
 
 

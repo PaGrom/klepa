@@ -254,7 +254,9 @@ def test_a_remind_step_waits_for_a_date_and_sets_it_once_found(scene):
                        source=RecordSource("r1", 1, "due 2027-02-10"), quote="due 2027-02-10",
                        field_kind="date", field_value="2027-02-10", external=False)  # fmt: skip
     assert runner.due() == 1
-    reminder = conn.execute("SELECT start_date, at_time, recipients, fact_key FROM reminder").fetchone()
+    reminder = conn.execute(
+        "SELECT r.start_date, r.at_time, r.recipients, i.fact_key FROM reminder r JOIN item i ON i.id = r.item_id"
+    ).fetchone()
     assert (reminder["start_date"], reminder["at_time"]) == ("2027-02-08", "09:00")
     assert json.loads(reminder["recipients"]) == ["owner"]
     assert reminder["fact_key"]

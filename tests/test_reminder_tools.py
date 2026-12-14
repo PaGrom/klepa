@@ -405,7 +405,7 @@ def test_a_reminder_set_for_a_fact_is_bound_to_its_version(box):
     turn(box, OWNER, "run-1", PERMIT_SAID, 10)
     fact = call(box, "remember", PERMIT_FACT)["fact"]
     call(box, "remind", {"text": "renew the permit", "date": "2027-10-07", "fact": fact})
-    row = box[0].conn.execute("SELECT fact_key, fact_version FROM reminder").fetchone()
+    row = box[0].conn.execute("SELECT fact_key, fact_version FROM item").fetchone()
     assert (row["fact_key"], row["fact_version"]) == (fact.removeprefix("fact:"), 1)
 
 
@@ -429,7 +429,7 @@ def test_a_reminder_for_both_after_a_record_keeps_its_fact_through_the_button(bo
     box[0].reminders.say_unsaid(older_than=0)
     button = box[0].conn.execute("SELECT * FROM button_action").fetchone()
     assert box[0].reminders.pressed(button, "owner")
-    row = box[0].conn.execute("SELECT fact_key, fact_version FROM reminder").fetchone()
+    row = box[0].conn.execute("SELECT fact_key, fact_version FROM item").fetchone()
     assert (row["fact_key"], row["fact_version"]) == (fact.removeprefix("fact:"), 1)
 
 

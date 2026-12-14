@@ -13,6 +13,7 @@ from helpers import reader_of
 from klepa_core.deadlines import Deadlines, OfferRefused
 from klepa_core.events import EventLog
 from klepa_core.host.tools import ToolRefused
+from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders
 from test_reader import box, document, extraction_message, extractions, worker  # noqa: F401  (fixtures)
 from test_tools import NOW, signed, store
@@ -31,6 +32,14 @@ def dl(core_db):
     outbox = Outbox(conn, None, events, bot="family")
     reminders = Reminders(conn, outbox, cfg.locale, members, ZONE, QUIET, True, events, clock=lambda: NOW)
     return Deadlines(conn, outbox, cfg.locale, members, ZONE, QUIET, reminders, events, clock=lambda: NOW)
+
+
+BOUND = (
+    "SELECT r.created_by, r.recipients, r.text, r.start_date, r.at_time, r.exact, i.fact_key, i.fact_version "
+    "FROM reminder r JOIN item i ON i.id = r.item_id"
+)
+BOUND_ROW = "SELECT r.start_date, r.at_time, i.fact_key, i.fact_version FROM reminder r JOIN item i ON i.id = r.item_id"
+BOUND_VERSION = "SELECT r.start_date, i.fact_version FROM reminder r JOIN item i ON i.id = r.item_id"
 
 
 def fact(conn, key, value, *, space="shared", kind="date:expiry", version=1, status="extracted", **extra):
@@ -94,11 +103,15 @@ def test_candidates_leave_out_facts_with_a_bound_reminder_or_an_offer(dl):
     fact(conn, "offered", "2027-02-02")
     fact(conn, "merged", "2027-02-03")
     fact(conn, "free", "2027-02-04")
-    conn.execute(
+    from helpers import item_for
+
+    made = conn.execute(
         "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
-        "state, created_at, fired_until, next_due, fact_key, fact_version) VALUES ('shared', 'owner', '[\"owner\"]', "
-        "'x', '{\"kind\": \"once\"}', '2027-01-30', '09:00', 0, 0, 'active', 1, 1, 1, 'bound', 1)"
-    )
+        "state, created_at, fired_until, next_due) VALUES ('shared', 'owner', '[\"owner\"]', "
+        "'x', ?, '2027-01-30', '09:00', 0, 0, 'active', 1, 1, 1)",
+        (Rule("once").to_json(),),
+    ).lastrowid
+    conn.execute("UPDATE item SET fact_key = 'bound', fact_version = 1 WHERE id = ?", (item_for(conn, made),))
     other = digest(conn, "personal:owner")
     conn.execute(
         "INSERT INTO deadline_offer(digest_id, space_id, fact_key, fact_version, also, line, text, remind_date, "
@@ -454,7 +467,7 @@ def test_remind_me_sets_a_bound_reminder_for_the_presser(dl):
     key = "deadline_offer:1:owner"
     delivered(dl.conn, key, 501)
     assert press(dl, "owner", "me", OWNER)
-    row = dl.conn.execute("SELECT * FROM reminder").fetchone()
+    row = dl.conn.execute(BOUND).fetchone()
     assert (row["created_by"], json.loads(row["recipients"]), row["text"]) == ("owner", ["owner"], "renew the permit")
     assert (row["start_date"], row["at_time"], row["exact"]) == ("2027-01-24", "09:00", 0)
     assert (row["fact_key"], row["fact_version"]) == ("soon", 1)
@@ -590,7 +603,7 @@ def test_move_keeps_the_offset(dl):
     moved_to(dl, "2027-09-01")
     question(dl)
     assert answer(dl, "move")
-    row = dl.conn.execute("SELECT start_date, at_time, fact_key, fact_version FROM reminder").fetchone()
+    row = dl.conn.execute(BOUND_ROW).fetchone()
     assert tuple(row) == ("2027-08-02", "10:00", "permit", 2)
     [(_, _, text, _)] = sends(dl.conn, "reminder_fact_moved")
     assert text == dl.locale.text("reminder_fact_moved").format(when="02.08 10:00")
@@ -603,7 +616,7 @@ def test_keep_rebinds_without_moving(dl):
     moved_to(dl, "2027-09-01")
     question(dl)
     assert answer(dl, "keep")
-    row = dl.conn.execute("SELECT start_date, fact_version FROM reminder").fetchone()
+    row = dl.conn.execute(BOUND_VERSION).fetchone()
     assert tuple(row) == ("2027-01-30", 2)
     marks = [b for _, keyboard in edits(dl.conn) for line in keyboard for b in line]
     assert [b["text"] for b in marks] == [
@@ -618,7 +631,7 @@ def test_a_move_into_the_past_is_told_not_done(dl):
     moved_to(dl, "2027-02-01")  # 30 days before is 02.01, gone
     question(dl)
     assert answer(dl, "move")
-    row = dl.conn.execute("SELECT start_date, fact_version FROM reminder").fetchone()
+    row = dl.conn.execute(BOUND_VERSION).fetchone()
     assert tuple(row) == ("2027-01-30", 1)
     [(_, _, text, _)] = sends(dl.conn, "reminder_fact_not_moved")
     assert text == dl.locale.text("reminder_fact_not_moved")
@@ -702,7 +715,7 @@ def test_a_stale_question_does_nothing(dl):
     assert dl.changed_pressed(newest.fetchone(), "owner")
     older = dl.conn.execute("SELECT * FROM button_action WHERE action = ?", ("fact_change:move:1:permit:2",))
     assert not dl.changed_pressed(older.fetchone(), "owner")
-    row = dl.conn.execute("SELECT start_date, fact_version FROM reminder").fetchone()
+    row = dl.conn.execute(BOUND_VERSION).fetchone()
     assert tuple(row) == ("2027-09-01", 3)
 
 
@@ -789,7 +802,9 @@ def shown(dl, record, person="owner", ago=60.0):
 
 
 def bound_to(dl, reminder):
-    row = dl.conn.execute("SELECT fact_key, fact_version FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    row = dl.conn.execute(
+        "SELECT i.fact_key, i.fact_version FROM reminder r JOIN item i ON i.id = r.item_id WHERE r.id = ?", (reminder,)
+    ).fetchone()
     return None if row["fact_key"] is None else (row["fact_key"], row["fact_version"])
 
 
@@ -826,7 +841,10 @@ def test_a_reminder_bound_already_is_left_as_it_is(dl):
     shown(dl, "ev-bill")
     fact(dl.conn, "other", "2027-01-28")
     reminder = unbound(dl)
-    dl.conn.execute("UPDATE reminder SET fact_key = 'other', fact_version = 1 WHERE id = ?", (reminder,))
+    dl.conn.execute(
+        "UPDATE item SET fact_key = 'other', fact_version = 1 WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+        (reminder,),
+    )
     fact(dl.conn, "due", "2027-01-25", source_evidence_id="ev-bill")
     dl.bind_found("ev-bill")
     assert bound_to(dl, reminder) == ("other", 1)
@@ -866,3 +884,44 @@ def test_the_digest_says_who_gets_its_reminders(dl):
     personal = dl.digest_text(digest(dl.conn, "personal:owner", candidates=["mine"]))
     assert "Its reminders go to Owner." in personal
     assert "never naming who gets it" in digest_instruction("en")
+
+
+# ---- matters: the binding is the item's (design 2026-12-14-klepa-matters) -------------------------------------------
+def item_row(dl, reminder):
+    return dl.conn.execute(
+        "SELECT i.*, r.days_before FROM item i JOIN reminder r ON r.item_id = i.id WHERE r.id = ?", (reminder,)
+    ).fetchone()
+
+
+def test_an_accepted_offer_puts_the_item_on_the_deadline(dl):
+    from helpers import OWNER
+
+    found = offered(dl)
+    dl.send(found)
+    delivered(dl.conn, "deadline_offer:1:owner", 501)
+    assert press(dl, "owner", "me", OWNER)
+    reminder = dl.conn.execute("SELECT id FROM reminder").fetchone()[0]
+    thing = item_row(dl, reminder)
+    assert (thing["on_date"], thing["days_before"]) == ("2027-02-01", 8)
+    assert (thing["fact_key"], thing["fact_version"], thing["source"]) == ("soon", 1, "document")
+
+
+def test_move_it_moves_the_item_to_the_new_deadline(dl):
+    fact(dl.conn, "permit", "2027-03-01")
+    reminder = bound(dl)  # 30 days before
+    assert (item_row(dl, reminder)["on_date"], item_row(dl, reminder)["days_before"]) == ("2027-03-01", 30)
+    moved_to(dl, "2027-03-11")
+    question(dl)
+    assert answer(dl, "move")
+    assert dl.conn.execute("SELECT start_date FROM reminder").fetchone()[0] == "2027-02-09"
+    thing = item_row(dl, reminder)
+    assert (thing["on_date"], thing["days_before"], thing["fact_version"]) == ("2027-03-11", 30, 2)
+
+
+def test_bound_later_sets_the_item_fact(dl):
+    shown(dl, "ev-bill")
+    reminder = unbound(dl, start="2027-01-24")
+    fact(dl.conn, "due", "2027-01-25", source_evidence_id="ev-bill")
+    dl.bind_found("ev-bill")
+    thing = item_row(dl, reminder)
+    assert (thing["fact_key"], thing["on_date"], thing["days_before"]) == ("due", "2027-01-25", 1)

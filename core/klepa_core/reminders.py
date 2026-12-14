@@ -168,9 +168,9 @@ class Reminders:
             )
             cursor = self.conn.execute(
                 "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, "
-                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, fact_key, fact_version, "
-                "again_every, again_times, first_at, item_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "night_ok, state, created_at, fired_until, next_due, run_id, until_done, again_every, again_times, "
+                "first_at, item_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     space,
                     creator,
@@ -186,15 +186,15 @@ class Reminders:
                     first.timestamp(),
                     run_id,
                     int(until_done),
-                    None if fact is None else fact[0],
-                    None if fact is None else fact[1],
                     again_every,
                     again_times,
                     None if first_at is None else first_at.timestamp(),
                     item,
                 ),
             )
-        reminder = int(cursor.lastrowid or 0)
+            reminder = int(cursor.lastrowid or 0)
+            if fact is not None:
+                matters.bind_fact(self.conn, reminder, fact[0], fact[1])
         self.events.log("reminder_set", {"reminder": reminder, "recipients": len(people)})
         self.wake.set()
         return Created(reminder, first)
