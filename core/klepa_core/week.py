@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -36,6 +37,8 @@ TEXT_CHARS = 3500  # inside Telegram's 4096 for one message
 TEMPLATE_CHARS = 4000
 TICK_SECONDS = 30.0
 _ISO = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+APPOINTMENT_WORDS = ("appointment", "visit", "meeting", "consultation")  # the extractor's English field kinds
+_TIME = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 
 
 class WeekRefused(Exception):
@@ -74,6 +77,24 @@ class WeekItem:
             tuple(str(name) for name in _names(data.get("with"))),
             None if data.get("record") is None else str(data["record"]),
         )
+
+
+def _is_appointment(kind: str) -> bool:
+    return any(word in kind.lower() for word in APPOINTMENT_WORDS)
+
+
+def _appointment_time(row: sqlite3.Row) -> str | None:
+    """An appointment's time from its record line; a due date's "by 23:59" or a printed time is no meeting (#254)."""
+    if not _is_appointment(str(row["field_kind"])):
+        return None
+    return _time_in(str(row["quote"] or "")) or _time_in(str(row["statement"]))
+
+
+def _time_in(text: str) -> str | None:
+    """The one time of day a record's line names (an appointment's "16.12.2026, 14:00"); none when it names none or
+    several (opening hours)."""
+    found = {f"{int(hour):02d}:{minute}" for hour, minute in _TIME.findall(text)}
+    return found.pop() if len(found) == 1 else None
 
 
 def _named(name: object) -> str | None:
@@ -116,28 +137,39 @@ class Week:
 
     def items(self, person: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
         """The person's items from `start` to `end`, both whole days: by day, then time."""
-        found = self._said_once(self._reminders(person, start, end), self._deadlines(person, start, end))
+        found = self._said_once(person, self._reminders(person, start, end), self._deadlines(person, start, end))
         if left:
             found += self._left(person, start)
         return sorted(found, key=lambda item: (item.kind == "left", item.day, item.time or "99:99", item.id))
 
-    def _said_once(self, reminders: list[WeekItem], deadlines: list[WeekItem]) -> list[WeekItem]:
-        """A deadline whose reminder falls in the same week is said once, by its reminder, which names its record (the
-        owner, 2026-12-07)."""
-        bound = {
-            f"r{row['id']}@": f"d{row['fact_key']}"
-            for row in self.conn.execute("SELECT id, fact_key FROM reminder WHERE fact_key IS NOT NULL")
-        }
-        by_id = {item.id: item for item in deadlines}
-        said: set[str] = set()
+    def _said_once(self, person: str, reminders: list[WeekItem], deadlines: list[WeekItem]) -> list[WeekItem]:
+        """A once-only reminder set from a date the week tells (a deadline as `_deadlines` shows it) is not told on
+        or before that date: the date is, on its own day and in its own week (the owner, 2026-12-07: one thing, one
+        line; 2026-12-14: what happens and when, not when a reminder goes off). Any other reminder stays (#254)."""
+        told = self._told_dates(person)
         kept = []
         for item in reminders:
-            deadline = by_id.get(bound.get(item.id.split("@")[0] + "@", ""))
-            if deadline is not None:
-                said.add(deadline.id)
-                item = replace(item, record=deadline.record)
-            kept.append(item)
-        return kept + [item for item in deadlines if item.id not in said]
+            date_of = told.get(int(item.id[1:].split("@")[0]))
+            if date_of is None or item.day > date_of[0]:
+                kept.append(item)
+        return kept + deadlines
+
+    def _told_dates(self, person: str) -> dict[int, tuple[date, str]]:
+        """Once-only reminder -> the date, and its kind, of the fact it was set from, when a week would tell it."""
+        rows = self.conn.execute(
+            "SELECT r.id, f.field_value, f.field_kind FROM reminder r JOIN fact f ON f.key = r.fact_key "
+            "WHERE json_extract(r.rule, '$.kind') = 'once' AND f.space_id IN ('shared', ?) "
+            "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.conflict_with IS NULL "
+            "AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? AND f.field_value GLOB ?",
+            (f"personal:{person}", ASKED_REMINDER_KINDS, _ISO),
+        ).fetchall()
+        told: dict[int, tuple[date, str]] = {}
+        for row in rows:
+            try:
+                told[int(row["id"])] = (date.fromisoformat(str(row["field_value"])), str(row["field_kind"]))
+            except ValueError:  # no calendar's date: no deadline either
+                continue
+        return told
 
     def _reminders(self, person: str, start: date, end: date) -> list[WeekItem]:
         after = place(start, time_of_day(0), self.zone) - timedelta(microseconds=1)
@@ -179,8 +211,9 @@ class Week:
 
     def _deadlines(self, person: str, start: date, end: date) -> list[WeekItem]:
         rows = self.conn.execute(
-            "SELECT f.key, f.field_value, f.statement, f.source_evidence_id, e.label, e.original_name FROM fact f "
-            "LEFT JOIN evidence e ON e.id = f.source_evidence_id "
+            "SELECT f.key, f.field_value, f.field_kind, f.statement, f.quote, f.source_evidence_id, e.label, "
+            "e.original_name "
+            "FROM fact f LEFT JOIN evidence e ON e.id = f.source_evidence_id "
             "WHERE f.space_id IN ('shared', ?) AND f.superseded_by IS NULL AND f.status != 'hidden' "
             "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
             "AND f.field_value GLOB ? AND f.field_value >= ? AND f.field_value <= ? ORDER BY f.field_value, f.id",
@@ -203,7 +236,7 @@ class Week:
                     f"d{row['key']}",
                     "deadline",
                     day,
-                    None,
+                    _appointment_time(row),
                     clean(str(row["statement"])),
                     (),
                     _named(row["label"] or row["original_name"]),
@@ -216,18 +249,22 @@ class Week:
         begin = place(start - timedelta(days=7), time_of_day(0), self.zone).timestamp()
         end = place(start, time_of_day(0), self.zone).timestamp()
         rows = self.conn.execute(
-            "SELECT f.id, f.due_at, r.text, r.recipients FROM reminder_firing f "
+            "SELECT f.id, f.reminder_id, f.due_at, r.text, r.recipients FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
             "WHERE f.state = 'sent' AND f.done_at IS NULL AND r.until_done = 1 AND r.state != 'cancelled' "
             "AND f.due_at >= ? AND f.due_at < ? ORDER BY f.due_at, f.id",
             (begin, end),
         ).fetchall()
+        told = self._told_dates(person)
         found = []
         for row in rows:
             recipients = json.loads(row["recipients"])
             if person not in recipients:
                 continue
             local = datetime.fromtimestamp(float(row["due_at"]), self.zone)
+            about = told.get(int(row["reminder_id"]))
+            if about is not None and _is_appointment(about[1]):
+                continue  # a reminder of a visit: it is over, or told on its day; nothing waits (#254 I4)
             found.append(
                 WeekItem(
                     f"l{row['id']}",
@@ -262,6 +299,8 @@ class Week:
         return "\n".join(lines)
 
     def _line(self, item: WeekItem) -> str:
+        if item.kind == "deadline" and item.time:  # an appointment: its time, not "due"
+            return f"{item.time} · " + self.locale.text("week_event").format(record=item.record or item.text)
         if item.kind == "deadline":
             return self.locale.text("week_deadline").format(record=item.record or item.text)
         line = f"{item.time} · {item.text}" if item.time else item.text
@@ -349,8 +388,9 @@ class Week:
         head = (
             f"The week of {name}, {start.isoformat()} to {(start + timedelta(days=6)).isoformat()}. Items of kind left "
             "fired last week and are still not marked done. Items may be the same thing (one bill photographed twice, "
-            "a reminder and the due date it is about): say each thing once, on its day. Leave out an item that only "
-            "says a reminder is set. Write the summary and call klepa__write_week with it and "
+            "a reminder and the date it is about): say each thing once, on its day. Tell what happens and when, never "
+            "when a reminder about it goes off; a deadline with a time is an appointment at that time. Leave out an "
+            "item that only says a reminder is set. Write the summary and call klepa__write_week with it and "
             "every id, then answer with the one word: done."
         )
         return head + "\n\n" + ("\n".join(lines) if lines else "(nothing this week)")
