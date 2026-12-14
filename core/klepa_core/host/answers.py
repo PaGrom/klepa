@@ -13,8 +13,7 @@ import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from klepa_core.buttons import button_id, callback_data
-
+from ..buttons import button_id, callback_data
 from ..gatekeeper.outbox import Outbox
 from .outbox import Addendum
 

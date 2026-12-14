@@ -202,6 +202,8 @@ async def test_with_several_files_being_read_the_word_asks_which(setup):
     conn.execute("UPDATE evidence SET original_name='report.pdf' WHERE id='ev2'")
     assert attachments.cancel_word(OWNER, 12, "cancel") is True
     _, _, payload = outbound(conn, f"cancel_which:{OWNER}:12")
+    datas = [row[0]["callback_data"] for row in payload["reply_markup"]["inline_keyboard"]]
+    assert all(re.fullmatch(r"klepa:[0-9a-f]{32}", data) for data in datas)  # Klepa's namespace (#274)
     labels = [row[0]["text"] for row in payload["reply_markup"]["inline_keyboard"]]
     assert (payload["text"], labels) == ("What should I cancel?", ["🎧 voice message", "📄 report.pdf", "All"])
     confirm(conn, f"cancel_which:{OWNER}:12", 900)

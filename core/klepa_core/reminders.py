@@ -29,9 +29,8 @@ from datetime import time as time_of_day
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from klepa_core.buttons import callback_data
-
 from . import matters
+from .buttons import callback_data
 from .config import Member
 from .db import transaction
 from .events import EventLog, utc_now_iso
