@@ -50,7 +50,12 @@ def journal_notes(cfg):
 
 async def test_the_daily_line_comes_into_the_system_tab(fake_tg, make_config):
     cfg = one_bot_cfg(make_config, fake_tg)
-    await run_until(cfg, lambda: len(lines(fake_tg)) == 2)  # the first start's line and the daily one
+
+    def morning_done():  # the first start's line, then the daily one, or its skip when all is well (#251)
+        skipped = query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'daily_line_skipped'")[0][0]
+        return len(lines(fake_tg)) == 2 or (len(lines(fake_tg)) == 1 and skipped == 1)
+
+    await run_until(cfg, morning_done)
     assert {line["params"]["message_thread_id"] for line in lines(fake_tg)} == {system_tab(fake_tg)}
     assert [name for _, name in fake_tg.created_topics] == ["System"]
     assert [icon for _, _, icon in fake_tg.topic_icons] == ["c2"]
@@ -255,6 +260,36 @@ async def test_the_first_status_line_waits_for_the_gateway():
     assert bot.sent == [("status:system-tab", GatewayState.RUNNING)]
     await _first_status(bot, tick=0.01, patience=5.0)(stop)  # already queued once: never again
     assert len(bot.sent) == 1
+
+
+async def test_the_first_status_line_waits_for_the_tabs():
+    """Family trial 2026-12-14: sent before the tabs started, the line landed in the plain chat."""
+    import asyncio
+
+    from klepa_core.app import _first_status
+    from klepa_core.host.supervisor import GatewayState
+
+    class Bot:
+        supervisor = type("S", (), {"state": GatewayState.RUNNING})()
+
+        def __init__(self):
+            self.sent = []
+
+        async def send_status(self, key):
+            self.sent.append(key)
+            return True
+
+        def queued(self, key):
+            return key in self.sent
+
+    tabs = type("T", (), {"started": False})()
+    bot = Bot()
+    task = asyncio.create_task(_first_status(bot, tabs, tick=0.01, patience=5.0)(asyncio.Event()))
+    await asyncio.sleep(0.05)
+    assert bot.sent == []
+    tabs.started = True
+    await asyncio.wait_for(task, 2)
+    assert bot.sent == ["status:system-tab"]
 
 
 async def test_a_slow_service_part_holds_up_nothing_and_runs_once(fake_tg, make_config, monkeypatch):

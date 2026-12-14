@@ -87,6 +87,8 @@ async def bind_owner_chat(
 
 
 BUTTON_TTL_SECONDS = 7 * 24 * 3600
+STATUS_SENT = "status_line"  # alert_state class: when a status line was last queued
+DAILY_LINE_QUIET_SECONDS = 12 * 3600  # a status line this fresh makes the morning one needless
 REJECTED_LOG_SECONDS = 3600.0
 _REJECTED_SENDERS_KEPT = 1000
 
@@ -166,7 +168,7 @@ class ServiceBot:
             return False
         env = await asyncio.to_thread(self.health.environment)  # pmset may take its whole timeout
         text, _ = self.health.line(await self.probe(), env)
-        return self._send_with_buttons(key, chat_id, text)
+        return self._send_with_buttons(key, chat_id, text, alert=STATUS_SENT)
 
     def _send_with_buttons(
         self,
@@ -336,7 +338,18 @@ class ServiceBot:
         return self._send_with_buttons(key, chat_id, text)
 
     async def send_daily_line(self, day: str) -> None:
-        await self.send_status(f"daily:{day}")
+        """The morning line, unless all is well and a status line went out lately: the owner has just seen one (owner,
+        2026-12-14). One that needs attention always goes."""
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None:
+            return
+        env = await asyncio.to_thread(self.health.environment)
+        text, ok = self.health.line(await self.probe(), env)
+        row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (STATUS_SENT,)).fetchone()
+        if ok and row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < DAILY_LINE_QUIET_SECONDS:
+            self.events.log("daily_line_skipped", {"day": day})
+            return
+        self._send_with_buttons(f"daily:{day}", chat_id, text, alert=STATUS_SENT)
 
     async def handle(self, update: dict[str, Any]) -> None:
         if "callback_query" in update:
