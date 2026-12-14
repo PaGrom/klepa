@@ -107,15 +107,33 @@ def _iso(value: object) -> date | None:
 def bind_fact(conn: sqlite3.Connection, reminder: int, key: str, version: int) -> None:
     """The reminder's item is about that fact: when the fact holds an ISO date on or after the reminder's day, the item
     is on that date and the reminder comes as many days before it (§5.9 call 6); else the dates stay as they are."""
-    row = conn.execute("SELECT item_id, start_date FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    row = conn.execute("SELECT item_id, start_date, rule FROM reminder WHERE id = ?", (reminder,)).fetchone()
     if row is None or row["item_id"] is None:
         return
     conn.execute("UPDATE item SET fact_key = ?, fact_version = ? WHERE id = ?", (key, version, row["item_id"]))
     value = conn.execute("SELECT field_value FROM fact WHERE key = ? AND version = ?", (key, version)).fetchone()
-    deadline, start = None if value is None else _iso(value[0]), date.fromisoformat(str(row["start_date"]))
-    if deadline is not None and deadline >= start:
-        conn.execute("UPDATE item SET on_date = ? WHERE id = ?", (deadline.isoformat(), row["item_id"]))
-        conn.execute("UPDATE reminder SET days_before = ? WHERE id = ?", ((deadline - start).days, reminder))
+    start = date.fromisoformat(str(row["start_date"]))
+    on_date, days = _dated(None if value is None else value[0], start, Rule.from_json(str(row["rule"])))
+    conn.execute("UPDATE item SET on_date = ? WHERE id = ?", (on_date.isoformat(), row["item_id"]))
+    conn.execute("UPDATE reminder SET days_before = ? WHERE id = ?", (days, reminder))
+
+
+def _dated(value: object, start: date, rule: Rule) -> tuple[date, int]:
+    """Where a reminder's item stands and how many days before it the reminder comes: a one-off about a dated fact on
+    or after it is on that date; anything else, a repeat above all, is on the reminder's own day (§5.9 call 6)."""
+    deadline = None if value is None else _iso(value)
+    if rule.kind == "once" and deadline is not None and deadline >= start:
+        return deadline, (deadline - start).days
+    return start, 0
+
+
+def came_last(conn: sqlite3.Connection, reminder: int, now: float) -> None:
+    """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do."""
+    row = conn.execute("SELECT item_id, rule, until_done FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    if row is None or row["item_id"] is None or row["until_done"]:
+        return
+    if Rule.from_json(str(row["rule"])).kind == "once":
+        set_state(conn, int(row["item_id"]), "done", now)
 
 
 def follow_move(conn: sqlite3.Connection, reminder: int) -> None:
@@ -130,7 +148,12 @@ def follow_move(conn: sqlite3.Connection, reminder: int) -> None:
         return
     start = date.fromisoformat(str(row["start_date"]))
     on = _iso(row["on_date"])
-    if row["fact_key"] is not None and on is not None and on >= start:
+    if (
+        row["fact_key"] is not None
+        and on is not None
+        and on >= start
+        and Rule.from_json(str(row["rule"])).kind == "once"
+    ):
         on_date, days = on, (on - start).days
     else:
         on_date, days = start + timedelta(days=int(row["days_before"])), int(row["days_before"])
@@ -145,7 +168,7 @@ def migrate_reminders(conn: sqlite3.Connection) -> None:
     reminder's own: a one-off whose last time came and still waits for ✅ is open; a one-off is done only when its
     latest firing was marked, or when it never waited (not until done) and came. A reminder bound to a dated fact is
     on that date, `days_before` it, in a matter named by the fact's record. Every firing names its item occurrence."""
-    matter_of: dict[str, int] = {}
+    matter_of: dict[tuple[str, str], int] = {}
     accepted = {str(row[0]) for row in conn.execute("SELECT fact_key FROM deadline_offer WHERE state = 'accepted'")}
     for r in conn.execute("SELECT * FROM reminder ORDER BY id").fetchall():
         start, rule = date.fromisoformat(str(r["start_date"])), Rule.from_json(str(r["rule"]))
@@ -154,14 +177,15 @@ def migrate_reminders(conn: sqlite3.Connection) -> None:
             fact = conn.execute(
                 "SELECT * FROM fact WHERE key = ? AND version = ?", (r["fact_key"], r["fact_version"])
             ).fetchone()
-        deadline = None if fact is None else _iso(fact["field_value"])
-        on_date, days = (deadline, (deadline - start).days) if deadline and deadline >= start else (start, 0)
+        on_date, days = _dated(None if fact is None else fact["field_value"], start, rule)
         latest = conn.execute(
             "SELECT done_at FROM reminder_firing WHERE reminder_id = ? ORDER BY due_at DESC, id DESC LIMIT 1",
             (r["id"],),
         ).fetchone()
         if r["state"] == "cancelled":
             state = "cancelled"
+        elif r["state"] == "active" and r["next_due"] is not None:  # still to come, a moved one-off too
+            state = "open"
         elif (
             rule.kind == "once"
             and latest is not None
@@ -173,7 +197,12 @@ def migrate_reminders(conn: sqlite3.Connection) -> None:
         matter = None
         if fact is not None and fact["source_evidence_id"] is not None:
             matter = _matter_for(
-                conn, matter_of, str(fact["source_evidence_id"]), str(r["created_by"]), float(r["created_at"])
+                conn,
+                matter_of,
+                str(fact["source_evidence_id"]),
+                str(r["space_id"]),
+                str(r["created_by"]),
+                float(r["created_at"]),
             )
         source = "document" if r["fact_key"] is not None and str(r["fact_key"]) in accepted else "person"
         cursor = conn.execute(
@@ -198,9 +227,9 @@ def migrate_reminders(conn: sqlite3.Connection) -> None:
         item = int(cursor.lastrowid or 0)
         conn.execute("UPDATE reminder SET item_id = ?, days_before = ? WHERE id = ?", (item, days, r["id"]))
         for f in conn.execute(
-            "SELECT id, occurrence, done_by, done_at FROM reminder_firing WHERE reminder_id = ?", (r["id"],)
+            "SELECT id, occurrence, due_at, done_by, done_at FROM reminder_firing WHERE reminder_id = ?", (r["id"],)
         ).fetchall():
-            occurrence = (date.fromisoformat(str(f["occurrence"])[:10]) + timedelta(days=days)).isoformat()
+            occurrence = (_firing_day(f) + timedelta(days=days)).isoformat()
             conn.execute("UPDATE reminder_firing SET item_occurrence = ? WHERE id = ?", (occurrence, f["id"]))
             if f["done_at"] is not None:
                 conn.execute(
@@ -209,22 +238,33 @@ def migrate_reminders(conn: sqlite3.Connection) -> None:
                 )
 
 
-def _matter_for(conn: sqlite3.Connection, made: dict[str, int], evidence: str, creator: str, now: float) -> int | None:
-    """One matter per record, named by its label or else its file's name, in the record's space."""
-    if evidence in made:
-        return made[evidence]
+def _firing_day(firing: sqlite3.Row) -> date:
+    """The local day a firing stood for: its occurrence's date, or, should that not read, its due moment's day on this
+    machine, so one odd row cannot stop Core from starting."""
+    found = _iso(str(firing["occurrence"])[:10])
+    return found if found is not None else datetime.fromtimestamp(float(firing["due_at"])).date()
+
+
+def _matter_for(
+    conn: sqlite3.Connection, made: dict[tuple[str, str], int], evidence: str, space: str, creator: str, now: float
+) -> int | None:
+    """One matter per record and space, named by the record's label or else its file's name, in the item's space: a
+    private reminder about a family record gets a private matter; a family reminder about a private record, none, so
+    no matter ever shows one person's things to the other (§5.9 call 1)."""
+    if (evidence, space) in made:
+        return made[(evidence, space)]
     record = conn.execute("SELECT space_id, label, original_name FROM evidence WHERE id = ?", (evidence,)).fetchone()
-    if record is None:
+    if record is None or str(record["space_id"]) not in (space, "shared"):
         return None
     title = str(record["label"] or record["original_name"] or evidence)
     cursor = conn.execute(
         "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) VALUES (?, ?, 'open', ?, ?, ?)",
-        (record["space_id"], title, creator, now, now),
+        (space, title, creator, now, now),
     )
     matter = int(cursor.lastrowid or 0)
     conn.execute(
         "INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (?, ?, 'klepa', ?)",
         (matter, evidence, now),
     )
-    made[evidence] = matter
+    made[(evidence, space)] = matter
     return matter

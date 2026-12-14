@@ -480,6 +480,9 @@ class Reminders:
             )
             matters.follow_move(self.conn, int(row["id"]))
             matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
+            lead = self.conn.execute("SELECT days_before FROM reminder WHERE id = ?", (row["id"],)).fetchone()[0]
+            # the moved time is a new thing to do, even on a day already marked done (the final review's I1)
+            matters.reopen(self.conn, int(row["item_id"]), matters.occurrence_of(first, int(lead)))
             self._withdraw(int(row["id"]))
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
         self.wake.set()
@@ -897,6 +900,8 @@ class Reminders:
             "WHERE id = ?",
             (now.timestamp(), stamp, stamp, reminder),
         )
+        if following is None:
+            matters.came_last(self.conn, reminder, now.timestamp())
 
     def retry_unknown(self) -> int:
         """A reminder whose send may or may not have left (UNKNOWN) is sent once more, saying it may be a repeat."""
@@ -1021,5 +1026,7 @@ def skip_through(conn: sqlite3.Connection, zone: ZoneInfo, now: float, events: E
             "WHERE id = ?",
             (now, stamp, stamp, row["id"]),
         )
+        if following is None:
+            matters.came_last(conn, int(row["id"]), now)
         events.log("reminder_skipped_by_restore", {"reminder": int(row["id"])})
     return len(rows)

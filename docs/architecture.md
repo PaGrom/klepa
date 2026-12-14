@@ -1614,7 +1614,7 @@ erDiagram
     FACT |o--o{ ITEM : "dated by (fact_key)"
     ITEM ||--o{ ITEM_DONE : "done per occurrence"
     ITEM ||--o{ REMINDER : "comes days_before"
-    REMINDER ||--o{ REMINDER_FIRING : "one per occurrence"
+    REMINDER ||--o{ REMINDER_FIRING : "each time it came"
     MATTER { text title "free words" text notes text state }
     ITEM { text text text on_date text rule int todo text state text fact_key text source }
     ITEM_DONE { text occurrence "YYYY-MM-DD" text done_by "person or klepa:person" real done_at }

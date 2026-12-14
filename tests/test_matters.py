@@ -397,3 +397,118 @@ def test_v31_drops_the_old_columns(conn):
     assert not {"fact_key", "fact_version"} & reminder
     assert not {"done_by", "done_at"} & firing
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+# ---- the final review's fixes ---------------------------------------------------------------------------------------
+def test_a_same_day_move_after_done_comes_with_live_buttons(setup):  # noqa: F811
+    """I1: pressed ✅ at 10:00, then "remind me again at 18:00": the 18:00 time is a new thing to do."""
+    reminders, conn, clock, _ = setup
+    created = make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "owner") is True
+    reminders.move("owner", created.id, date(2027, 1, 15), time(18))
+    at(clock, 2027, 1, 15, 18, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:2:owner", 501)
+    assert created.id in reminders._waiting()
+    assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
+
+
+def test_a_private_reminder_from_a_shared_record_keeps_its_matter_private(old):
+    """I2: a personal reminder bound to a shared record's deadline: its matter is the person's, never the family's;
+    a shared reminder bound to a personal record gets no matter at all."""
+    fact(old, "insurance-end", "2027-03-03", evidence="ev-1")
+    mine = old_reminder(old, fact="insurance-end")
+    old.execute("UPDATE reminder SET space_id = 'personal:owner' WHERE id = ?", (mine,))
+    shared = old_reminder(old, fact="insurance-end")
+    old.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'ev-2'")
+    fact(old, "private-due", "2027-03-01", evidence="ev-2", space="personal:owner")
+    leak = old_reminder(old, fact="private-due")
+    migrated(old)
+    spaces = {
+        reminder: old.execute(
+            "SELECT m.space_id FROM item i JOIN matter m ON m.id = i.matter_id WHERE i.id = ?",
+            (item_of(old, reminder)["id"],),
+        ).fetchone()
+        for reminder in (mine, shared, leak)
+    }
+    assert spaces[mine][0] == "personal:owner"
+    assert spaces[shared][0] == "shared"
+    assert spaces[leak] is None
+    assert item_of(old, mine)["matter_id"] != item_of(old, shared)["matter_id"]
+
+
+def test_a_one_off_that_never_waits_is_done_when_it_came(setup):  # noqa: F811
+    """I3: not until done, it fired its last time: nothing of it is left to do."""
+    reminders, conn, clock, _ = setup
+    created = make(reminders, until_done=False)
+    waits = make(reminders, "call the bank")
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    assert item_of(conn, created.id)["state"] == "done"
+    assert item_of(conn, waits.id)["state"] == "open"
+
+
+def test_a_one_off_passed_over_by_a_restore_is_done(setup):  # noqa: F811
+    from klepa_core.reminders import skip_through
+
+    reminders, conn, clock, _ = setup
+    created = make(reminders, until_done=False)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    skip_through(conn, ZONE, clock(), EventLog(conn))
+    assert item_of(conn, created.id)["state"] == "done"
+
+
+def test_keep_after_an_earlier_deadline_puts_the_item_on_the_reminder_day(conn, reminders):
+    """Rebound to a date before the reminder: the item is on the reminder's day, no lead time (§5.9 call 6)."""
+    created = reminders.create(
+        creator="owner", recipients=["owner"], text="renew the insurance", rule=Rule("once"), start=date(2027, 2, 3),
+        at=time(10), exact=True, night_ok=False, private=False, run_id=None,
+    )  # fmt: skip
+    fact(conn, "insurance-end", "2027-03-03")
+    fact(conn, "insurance-end", "2027-01-20", version=2)
+    matters.bind_fact(conn, created.id, "insurance-end", 1)
+    matters.bind_fact(conn, created.id, "insurance-end", 2)
+    thing = item_of(conn, created.id)
+    assert (thing["on_date"], thing["days_before"], thing["fact_version"]) == ("2027-02-03", 0, 2)
+
+
+def test_migration_keeps_a_moved_one_off_open(old):
+    """A one-off pressed done and then moved: still to come, so still open."""
+    reminder = old_reminder(old)
+    old.execute("UPDATE reminder SET next_due = 9e9 WHERE id = ?", (reminder,))
+    old_firing(old, reminder, "2027-01-30T09:00:00+01:00", done_by="owner", done_at=5.0)
+    migrated(old)
+    assert item_of(old, reminder)["state"] == "open"
+
+
+def test_a_repeat_bound_to_a_deadline_keeps_its_own_days(old, conn, reminders):
+    """A daily reminder about a deadline: its occurrences are its days, not the deadline moved by a lead time."""
+    fact(old, "insurance-end", "2027-03-03")
+    daily = old_reminder(old, rule=Rule("daily"), fact="insurance-end")
+    old_firing(old, daily)
+    migrated(old)
+    assert (item_of(old, daily)["on_date"], item_of(old, daily)["days_before"]) == ("2027-02-03", 0)
+    assert old.execute("SELECT item_occurrence FROM reminder_firing").fetchone()[0] == "2027-02-03"
+    created = reminders.create(
+        creator="owner", recipients=["owner"], text="check the insurance", rule=Rule("daily"), start=date(2027, 2, 3),
+        at=time(10), exact=True, night_ok=False, private=False, run_id=None,
+    )  # fmt: skip
+    fact(conn, "insurance-end", "2027-03-03")
+    matters.bind_fact(conn, created.id, "insurance-end", 1)
+    thing = item_of(conn, created.id)
+    assert (thing["fact_key"], thing["on_date"], thing["days_before"]) == ("insurance-end", "2027-02-03", 0)
+
+
+def test_migration_survives_an_occurrence_without_a_local_date(old):
+    """A firing whose occurrence is not an ISO time must not stop Core from starting: its due moment says the day."""
+    reminder = old_reminder(old)
+    old.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats) "
+        "VALUES (?, 1, 'garbled', ?, 'sent', 1, 0)",
+        (reminder, datetime(2027, 2, 3, 9, tzinfo=ZONE).timestamp()),
+    )
+    migrated(old)
+    assert old.execute("SELECT item_occurrence FROM reminder_firing").fetchone()[0] == "2027-02-03"
