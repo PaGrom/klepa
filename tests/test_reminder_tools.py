@@ -834,7 +834,7 @@ def test_klepa_marks_a_thing_done_when_the_person_shows_it(box):
 
 
 def test_a_thing_marked_done_by_mistake_opens_again(box):
-    reminder, firing = waiting(box[0].conn)
+    reminder, _ = waiting(box[0].conn)
     turn(box, OWNER, "run-1", "here is the receipt", 10)
     call(box, "mark_done", {"id": reminder})
     assert call(box, "mark_done", {"id": reminder, "undo": True})["status"] == "open"

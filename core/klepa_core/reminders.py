@@ -29,13 +29,13 @@ from datetime import time as time_of_day
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from . import matters
 from .config import Member
 from .db import transaction
 from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
 from .host.outbox import Addendum
 from .locale import Locale
-from . import matters
 from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
 
@@ -346,7 +346,8 @@ class Reminders:
                     (every, times, row["id"]),
                 )
             latest = self.conn.execute(
-                "SELECT id, repeats, due_at, item_occurrence, state, version FROM reminder_firing WHERE reminder_id = ? "
+                "SELECT id, repeats, due_at, item_occurrence, state, version FROM reminder_firing "
+                "WHERE reminder_id = ? "
                 "ORDER BY due_at DESC, id DESC LIMIT 1",
                 (row["id"],),
             ).fetchone()

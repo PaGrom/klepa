@@ -288,7 +288,8 @@ def test_create_makes_a_loose_item(setup):  # noqa: F811
     thing = item_of(conn, created.id)
     assert (thing["matter_id"], thing["text"], thing["space_id"]) == (None, "pay the bill", "shared")
     assert (thing["on_date"], thing["todo"], thing["source"], thing["days_before"]) == ("2027-01-16", 1, "person", 0)
-    assert make(reminders, "water the flowers", until_done=False).id and item_of(conn, 2)["todo"] == 0
+    once = make(reminders, "water the flowers", until_done=False)
+    assert item_of(conn, once.id)["todo"] == 0
 
 
 def test_a_firing_records_its_item_occurrence(setup):  # noqa: F811
@@ -316,8 +317,8 @@ def test_a_button_from_before_the_upgrade_closes_the_migrated_item(old, make_con
     outbox = Outbox(old, None, EventLog(old))
     for person, chat, message in (("owner", OWNER, 500), ("member", MEMBER, 600)):
         key = f"reminder:{firing}:{person}"
-        keyboard = [[{"text": label, "callback_data": f"{action}{firing}:{person}"}
-                     for label, action in (("✅ Done", "reminder_done:"), ("⏰ In an hour", "reminder_later:"))]]  # fmt: skip
+        labels = (("✅ Done", "reminder_done:"), ("⏰ In an hour", "reminder_later:"))
+        keyboard = [[{"text": label, "callback_data": f"{action}{firing}:{person}"} for label, action in labels]]
         outbox.enqueue_text(key, chat, "Reminder: pay the bill", reply_markup={"inline_keyboard": keyboard})
         delivered(old, key, message)
         for action in ("reminder_done:", "reminder_later:"):
@@ -350,7 +351,8 @@ def test_done_today_leaves_tomorrow_open(setup):  # noqa: F811
     at(clock, 2027, 1, 16, 10, 0, 1)
     reminders.fire_due()
     key, _, _, buttons = messages(conn)[-1]
-    assert key == "reminder:2:owner" and buttons == ["✅ Done", "⏰ In an hour"]
+    assert key == "reminder:2:owner"
+    assert buttons == ["✅ Done", "⏰ In an hour"]
     assert created.id in reminders._waiting()
     assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
 
