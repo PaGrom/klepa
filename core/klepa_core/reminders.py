@@ -47,6 +47,7 @@ LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it i
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
 REPEAT_SECONDS = 3600.0
+BY_KLEPA = "klepa:"  # reminder_firing.done_by of a thing Klepa marked done for this person (#255)
 MAX_REPEATS = 3  # the default; the person may choose another number, or none: until done (#200)
 EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for what is not urgent)
 DONE = "reminder_done:"
@@ -220,22 +221,89 @@ class Reminders:
         return None
 
     def of(self, person: str) -> list[dict[str, object]]:
-        """The person's active reminders: theirs, and those set for them."""
+        """The person's active reminders, and those whose time came and nobody marked done: theirs, and those set
+        for them. `waits_done_since` is when the oldest unmarked time came."""
         items = []
-        for row in self._visible(person):
+        waiting = self._waiting()
+        for row in self._visible(person, ("active", "done")):
+            if row["state"] == "done" and int(row["id"]) not in waiting:
+                continue
             rule = Rule.from_json(row["rule"])
-            items.append(
-                {
-                    "id": int(row["id"]),
-                    "text": row["text"],
-                    "when": None if row["next_due"] is None else self._local(float(row["next_due"])).isoformat(),
-                    "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
-                    "for": [self.members[p].name for p in json.loads(row["recipients"]) if p in self.members],
-                    "from": self._name(str(row["created_by"])),
-                    "again": {"every": row["again_every"], "times": row["again_times"]} if row["until_done"] else None,
-                }
-            )
+            item: dict[str, object] = {
+                "id": int(row["id"]),
+                "text": row["text"],
+                "when": None if row["next_due"] is None else self._local(float(row["next_due"])).isoformat(),
+                "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
+                "for": [self.members[p].name for p in json.loads(row["recipients"]) if p in self.members],
+                "from": self._name(str(row["created_by"])),
+                "again": {"every": row["again_every"], "times": row["again_times"]} if row["until_done"] else None,
+            }
+            if int(row["id"]) in waiting:
+                item["waits_done_since"] = self._local(waiting[int(row["id"])]).isoformat()
+            items.append(item)
         return items
+
+    def _waiting(self) -> dict[int, float]:
+        """Reminder -> when its latest time came, when nobody marked it done yet and it can be (until done, its ✅ was
+        sent, not cancelled). Older unmarked times are over: the latest stands for the thing (#255 I1)."""
+        return {
+            int(row[0]): float(row[1])
+            for row in self.conn.execute(
+                "SELECT f.reminder_id, f.due_at FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+                "WHERE r.until_done = 1 AND r.state != 'cancelled' AND f.state = 'sent' AND f.done_at IS NULL "
+                "AND f.id = (SELECT g.id FROM reminder_firing g WHERE g.reminder_id = f.reminder_id "
+                "ORDER BY g.due_at DESC, g.id DESC LIMIT 1)"
+            )
+        }
+
+    def mark_done(self, person: str, reminder: int, *, undo: bool = False) -> dict[str, object]:
+        """Klepa marks a thing done when a file or the person's words show it (the owner, 2026-12-14: "she decides,
+        and only tells me"): its latest time comes no more, marked for all as by the person, who is one it goes to or
+        the one who set it. `undo` opens what Klepa marked again, never a person's ✅, and it comes again in an hour
+        with its button. What it was and when it came, for the model's one line."""
+        row = self._own(person, reminder)
+        now = self.clock()
+        latest = self.conn.execute(
+            "SELECT id, due_at, repeats, done_by, done_at FROM reminder_firing "
+            "WHERE reminder_id = ? AND state = 'sent' ORDER BY due_at DESC, id DESC LIMIT 1",
+            (reminder,),
+        ).fetchone()
+        with transaction(self.conn):
+            if undo:
+                if latest is None or latest["done_at"] is None:
+                    raise ReminderRefused("nothing of it was marked done")
+                if not str(latest["done_by"] or "").startswith(BY_KLEPA):
+                    raise ReminderRefused("a person marked it done; Klepa does not open that")
+                self.conn.execute(
+                    "UPDATE reminder_firing SET done_by = NULL, done_at = NULL, next_repeat_at = ? WHERE id = ?",
+                    (now + REPEAT_SECONDS, latest["id"]),
+                )
+                self.events.log("reminder_marked", {"reminder": reminder, "firing": int(latest["id"]), "kind": "open"})
+            else:
+                if latest is None or int(reminder) not in self._waiting():
+                    raise ReminderRefused("nothing of it waits to be marked done")
+                firing = int(latest["id"])
+                self._close(firing, int(latest["repeats"]), json.loads(row["recipients"]), person, now, by_klepa=True)
+                self._withdraw(reminder)  # a repeat not yet left would come with a ✅ that no longer works
+                self.events.log("reminder_marked", {"reminder": reminder, "firing": firing, "kind": "done"})
+        return {"text": str(row["text"]), "came": self._local(float(latest["due_at"])).isoformat()}
+
+    def _close(
+        self, firing: int, repeats: int, recipients: list[str], person: str, now: float, *, by_klepa: bool = False
+    ) -> None:
+        """Done, for every recipient: no more repeats, its buttons spent, each one's message says who did it. Klepa's
+        mark keeps its maker in `done_by` (`klepa:<person>`), so only it may be undone."""
+        self.conn.execute(
+            "UPDATE reminder_firing SET done_by = ?, done_at = ?, next_repeat_at = NULL WHERE id = ?",
+            (BY_KLEPA + person if by_klepa else person, now, firing),
+        )
+        self.conn.execute(
+            "UPDATE button_action SET used_at = ? WHERE used_at IS NULL AND (action = ? OR action = ?)",
+            (str(now), f"{DONE}{firing}", f"{LATER}{firing}"),
+        )
+        for recipient in recipients:
+            if recipient in self.members:
+                self._mark_message(firing, repeats, recipient, ("done", person))
 
     def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
         """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
@@ -726,17 +794,7 @@ class Reminders:
             if not spent:
                 return False
             if kind == DONE:
-                self.conn.execute(
-                    "UPDATE reminder_firing SET done_by = ?, done_at = ?, next_repeat_at = NULL WHERE id = ?",
-                    (person, now, firing),
-                )
-                self.conn.execute(
-                    "UPDATE button_action SET used_at = ? WHERE used_at IS NULL AND (action = ? OR action = ?)",
-                    (str(now), f"{DONE}{firing}", f"{LATER}{firing}"),
-                )
-                for recipient in json.loads(row["recipients"]):
-                    if recipient in self.members:
-                        self._mark_message(firing, int(row["repeats"]), recipient, ("done", person))
+                self._close(firing, int(row["repeats"]), json.loads(row["recipients"]), person, now)
             else:
                 self.conn.execute(
                     "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (now + REPEAT_SECONDS, firing)
