@@ -9,6 +9,8 @@ The functions here run inside the caller's transaction and open none.
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from datetime import date, datetime, timedelta
 
@@ -32,8 +34,8 @@ def new_item(
     space_id: str,
     created_by: str,
     text: str,
-    on_date: date,
-    rule: Rule,
+    on_date: date | None,
+    rule: Rule | None,
     todo: bool,
     source: str = "person",
     fact: tuple[str, int] | None = None,
@@ -48,8 +50,8 @@ def new_item(
             space_id,
             created_by,
             text.strip(),
-            on_date.isoformat(),
-            rule.to_json(),
+            None if on_date is None else on_date.isoformat(),
+            None if rule is None else rule.to_json(),
             int(todo),
             None if fact is None else fact[0],
             None if fact is None else fact[1],
@@ -78,10 +80,12 @@ def close(
         conn.execute("UPDATE item SET state = 'done', updated_at = ? WHERE id = ? AND state = 'open'", (now, item))
 
 
-def reopen(conn: sqlite3.Connection, item: int, occurrence: str) -> None:
+def reopen(conn: sqlite3.Connection, item: int, occurrence: str, now: float | None = None) -> None:
     conn.execute("DELETE FROM item_done WHERE item_id = ? AND occurrence = ?", (item, occurrence))
     if _once(conn, item):
         conn.execute("UPDATE item SET state = 'open' WHERE id = ? AND state = 'done'", (item,))
+    if now is not None:  # #260
+        conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
 
 
 def done_row(conn: sqlite3.Connection, item: int, occurrence: str) -> sqlite3.Row | None:
@@ -128,12 +132,23 @@ def _dated(value: object, start: date, rule: Rule) -> tuple[date, int]:
     return start, 0
 
 
-def came_last(conn: sqlite3.Connection, reminder: int, now: float) -> None:
-    """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do."""
-    row = conn.execute("SELECT item_id, rule, until_done FROM reminder WHERE id = ?", (reminder,)).fetchone()
-    if row is None or row["item_id"] is None or row["until_done"]:
+def came_last(conn: sqlite3.Connection, reminder: int, now: float, today: date) -> None:
+    """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other
+    reminder of its item is still to come and its day has come (the final review's C1: a flight reminded two evenings
+    before stays open for the second and until its day)."""
+    row = conn.execute(
+        "SELECT r.item_id, r.rule, r.until_done, i.on_date FROM reminder r JOIN item i ON i.id = r.item_id "
+        "WHERE r.id = ?",
+        (reminder,),
+    ).fetchone()
+    if row is None or row["until_done"] or Rule.from_json(str(row["rule"])).kind != "once":
         return
-    if Rule.from_json(str(row["rule"])).kind == "once":
+    if row["on_date"] is not None and date.fromisoformat(str(row["on_date"])) > today:
+        return
+    others = conn.execute(
+        "SELECT 1 FROM reminder WHERE item_id = ? AND id <> ? AND state = 'active'", (row["item_id"], reminder)
+    ).fetchone()
+    if others is None:
         set_state(conn, int(row["item_id"]), "done", now)
 
 
@@ -269,3 +284,152 @@ def _matter_for(
     )
     made[(evidence, space)] = matter
     return matter
+
+
+# ---- matters for the model (matters PR 2/4) ----------------------------------------------------------------------
+TITLE_CHARS = 100
+NOTES_CHARS = 1000
+_WORD = re.compile(r"\w{2,}")
+
+
+def gist(text: str) -> str:
+    """What a title or a line is of, its case, spaces, punctuation and emoji aside."""
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def visible_spaces(person: str) -> tuple[str, str]:
+    return ("shared", f"personal:{person}")
+
+
+def matter_visible(row: sqlite3.Row | None, person: str) -> bool:
+    return row is not None and str(row["space_id"]) in visible_spaces(person)
+
+
+def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
+    """§5.9 call 1: a shared matter's items are the family's; a personal matter's are its owner's; a loose item is its
+    creator's and its reminders' recipients'."""
+    if item["matter_id"] is not None:
+        matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
+        return matter_visible(matter, person)
+    if item["created_by"] == person:
+        return True
+    return any(
+        person in json.loads(row[0])
+        for row in conn.execute("SELECT recipients FROM reminder WHERE item_id = ?", (item["id"],))
+    )
+
+
+def new_matter(conn: sqlite3.Connection, *, space_id: str, title: str, notes: str, created_by: str, now: float) -> int:
+    cursor = conn.execute(
+        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at) "
+        "VALUES (?, ?, ?, 'open', ?, ?, ?)",
+        (space_id, title.strip(), notes.strip(), created_by, now, now),
+    )
+    return int(cursor.lastrowid or 0)
+
+
+def same_title(conn: sqlite3.Connection, space_id: str, title: str) -> int | None:
+    wanted = gist(title)
+    for row in conn.execute("SELECT id, title FROM matter WHERE space_id = ? AND state = 'open'", (space_id,)):
+        if gist(str(row["title"])) == wanted:
+            return int(row["id"])
+    return None
+
+
+def update_matter(
+    conn: sqlite3.Connection,
+    matter: int,
+    *,
+    title: str | None = None,
+    notes: str | None = None,
+    state: str | None = None,
+    now: float,
+) -> None:
+    for column, value in (("title", title), ("notes", notes), ("state", state)):
+        if value is not None:
+            conn.execute(f"UPDATE matter SET {column} = ? WHERE id = ?", (value.strip(), matter))
+    conn.execute("UPDATE matter SET updated_at = ? WHERE id = ?", (now, matter))
+
+
+def link_record(conn: sqlite3.Connection, matter: int, evidence_id: str, added_by: str, now: float) -> bool:
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (?, ?, ?, ?)",
+        (matter, evidence_id, added_by, now),
+    )
+    return cursor.rowcount == 1
+
+
+def records_of(conn: sqlite3.Connection, matter: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT e.id, COALESCE(e.label, e.original_name, e.id) AS label FROM matter_record m "
+        "JOIN evidence e ON e.id = m.evidence_id WHERE m.matter_id = ? ORDER BY m.added_at, e.id",
+        (matter,),
+    ).fetchall()
+
+
+def title_of(conn: sqlite3.Connection, matter: sqlite3.Row) -> str:
+    """Its title, or, for one the v31 migration named by a record's id, that record's name now (#260)."""
+    for record in records_of(conn, int(matter["id"])):
+        if record["id"] == matter["title"]:
+            return str(record["label"])
+    return str(matter["title"])
+
+
+def open_matters(conn: sqlite3.Connection, person: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM matter WHERE state = 'open' AND space_id IN (?, ?) ORDER BY updated_at DESC, id DESC",
+        visible_spaces(person),
+    ).fetchall()
+
+
+def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> list[sqlite3.Row]:
+    """Open matters the person sees, by how many of the query's words their title, notes, records' names and open
+    items hold; the most recently touched first among equals. A search for the model, never a decision."""
+    words = {word.casefold() for word in _WORD.findall(query)}
+    scored = []
+    for matter in open_matters(conn, person):
+        parts = [str(matter["title"]), str(matter["notes"])]
+        parts += [str(record["label"]) for record in records_of(conn, int(matter["id"]))]
+        parts += [
+            str(row[0])
+            for row in conn.execute("SELECT text FROM item WHERE matter_id = ? AND state = 'open'", (matter["id"],))
+        ]
+        haystack = " ".join(parts).casefold()
+        score = sum(word in haystack for word in words)
+        if score:
+            scored.append((-score, -float(matter["updated_at"]), -int(matter["id"]), matter))
+    return [entry[3] for entry in sorted(scored, key=lambda entry: entry[:3])][:limit]
+
+
+def items_of(conn: sqlite3.Connection, matter: int | None, person: str) -> list[sqlite3.Row]:
+    """Open items of a matter, or the loose open items the person sees."""
+    if matter is not None:
+        return conn.execute(
+            "SELECT * FROM item WHERE matter_id = ? AND state = 'open' ORDER BY on_date, id", (matter,)
+        ).fetchall()
+    rows = conn.execute("SELECT * FROM item WHERE matter_id IS NULL AND state = 'open' ORDER BY on_date, id").fetchall()
+    return [row for row in rows if item_visible(conn, person, row)]
+
+
+_UNSET = object()
+
+
+def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: object) -> None:
+    """Columns of the item, as given: text, on_date, at_time, end_date, rule, todo, matter_id, space_id, fact_key,
+    fact_version."""
+    allowed = {"text", "on_date", "at_time", "end_date", "rule", "todo", "matter_id", "space_id", "fact_key",
+               "fact_version"}  # fmt: skip
+    for column, value in fields.items():
+        if column not in allowed:
+            raise ValueError(f"no such item column: {column}")
+        conn.execute(f"UPDATE item SET {column} = ? WHERE id = ?", (value, item))
+    conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
+
+
+def same_item(conn: sqlite3.Connection, person: str, text: str, on_date: date | None) -> int | None:
+    """An open item the person sees, of the same thing on the same day: asked again, most likely a change."""
+    wanted, day = gist(text), None if on_date is None else on_date.isoformat()
+    for row in conn.execute("SELECT * FROM item WHERE state = 'open' AND on_date IS ? ORDER BY id", (day,)):
+        if gist(str(row["text"])) == wanted and item_visible(conn, person, row):
+            return int(row["id"])
+    return None

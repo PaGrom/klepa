@@ -846,6 +846,8 @@ SCHEMA_V31 = (
     "ALTER TABLE reminder ADD COLUMN days_before INTEGER NOT NULL DEFAULT 0 CHECK (days_before >= 0)",
     "ALTER TABLE reminder_firing ADD COLUMN item_occurrence TEXT",
 )
+# matters PR 2/4: the reminders an item's drop took, so its undo brings back those only
+SCHEMA_V32 = ("ALTER TABLE reminder ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0 CHECK (dropped IN (0, 1))",)
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1060,6 +1062,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (31)")
         current = 31
+    if current < 32:
+        with transaction(conn):
+            for statement in SCHEMA_V32:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (32)")
+        current = 32
     return current
 
 

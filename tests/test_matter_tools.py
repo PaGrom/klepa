@@ -1,0 +1,138 @@
+"""The matter tools (matters PR 2/4): matters finds and shows things, matter makes and keeps them."""
+
+from datetime import date, time
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.host.tools import ToolRefused
+from klepa_core.recurrence import Rule
+from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_plan_tools import box  # noqa: F401  (a fixture)
+from test_tools import store
+
+
+def owner(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "things", 10)
+
+
+def member(box):  # noqa: F811
+    turn(box, MEMBER, "run-2", "things", 20)
+
+
+def test_matter_makes_one_and_a_second_with_the_same_title_is_already_there(box):  # noqa: F811
+    owner(box)
+    assert call(box, "matter", {"title": "Trip to Belgrade"})["id"] == "m1"
+    again = call(box, "matter", {"title": "trip to  BELGRADE!"})
+    assert (again["status"], again["id"]) == ("already there", "m1")
+
+
+def test_a_private_matter_is_the_persons_and_the_other_member_cannot_see_it(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "My doctor", "private": True})
+    assert box[0].conn.execute("SELECT space_id FROM matter").fetchone()[0] == "personal:owner"
+    member(box)
+    assert call(box, "matters", {}, run_id="run-2")["matters"] == []
+    with pytest.raises(ToolRefused, match="no such matter"):
+        call(box, "matter", {"id": "m1", "title": "Mine now"}, run_id="run-2")
+
+
+def test_a_shared_matter_links_only_shared_records_and_a_personal_one_also_the_owners(box):  # noqa: F811
+    conn = box[0].conn
+    store(conn, "ev-mine", "owner", "blood.pdf", private=True)
+    store(conn, "ev-ours", "owner", "bill.pdf")
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    with pytest.raises(ToolRefused, match="a family thing takes only family records"):
+        call(box, "matter", {"id": "m1", "title": "House", "records": ["ev-mine"]})
+    call(box, "matter", {"id": "m1", "title": "House", "records": ["ev-ours"]})
+    call(box, "matter", {"title": "Health", "private": True, "records": ["ev-mine", "ev-ours"]})
+    linked = conn.execute("SELECT matter_id, evidence_id FROM matter_record ORDER BY 1, 2").fetchall()
+    assert [tuple(row) for row in linked] == [(1, "ev-ours"), (2, "ev-mine"), (2, "ev-ours")]
+
+
+def test_matters_finds_by_title_notes_record_label_and_item_text_most_recent_first(box):  # noqa: F811
+    conn = box[0].conn
+    store(conn, "ev-t", "owner", "tickets.pdf")
+    conn.execute("UPDATE evidence SET label = 'Belgrade tickets' WHERE id = 'ev-t'")
+    owner(box)
+    call(box, "matter", {"title": "Car insurance"})
+    call(box, "matter", {"title": "Spring trip", "records": ["ev-t"]})
+    call(box, "matter", {"title": "House", "notes": "the plumber from belgrade street"})
+    call(box, "matter", {"title": "Vet"})
+    conn.execute("UPDATE matter SET updated_at = id")
+    found = call(box, "matters", {"query": "Belgrade"})["matters"]
+    assert [item["id"] for item in found] == ["m3", "m2"]
+
+
+def test_matters_without_query_lists_open_matters_and_loose_items_with_their_reminders(box):  # noqa: F811
+    tools = box[0]
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    tools.reminders.create(
+        creator="owner", recipients=["owner"], text="call the landlord", rule=Rule("once"), start=date(2027, 1, 20),
+        at=time(9), exact=True, night_ok=False, private=False, run_id=None,
+    )  # fmt: skip
+    listed = call(box, "matters", {})
+    assert [item["title"] for item in listed["matters"]] == ["House"]
+    loose = listed["loose"]
+    assert [(item["id"], item["text"], item["date"]) for item in loose] == [("i1", "call the landlord", "2027-01-20")]
+    reminder = loose[0]["reminders"][0]
+    assert (reminder["days_before"], reminder["time"], reminder["for"]) == (0, "09:00", ["Owner"])
+    assert reminder["next"]["date"] == "2027-01-20"
+    assert loose[0]["waits_done"] is None
+
+
+def test_matters_by_id_returns_the_matter_in_full(box):  # noqa: F811
+    conn = box[0].conn
+    store(conn, "ev-p", "owner", "policy.pdf")
+    owner(box)
+    call(box, "matter", {"title": "Car insurance", "notes": "Allianz, renews in March", "records": ["ev-p"]})
+    whole = call(box, "matters", {"id": "m1"})["matter"]
+    assert (whole["id"], whole["title"], whole["notes"]) == ("m1", "Car insurance", "Allianz, renews in March")
+    assert whole["records"] == [{"id": "ev-p", "label": "policy.pdf"}]
+    assert whole["items"] == []
+
+
+def test_a_matter_titled_with_its_record_id_shows_the_records_name(box):  # noqa: F811
+    """#260: a matter the v31 migration named by an id, its record having neither label nor name then."""
+    conn = box[0].conn
+    store(conn, "ev-1", "owner", "policy.pdf")
+    conn.execute("UPDATE evidence SET label = 'Car insurance' WHERE id = 'ev-1'")
+    conn.execute(
+        "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'ev-1', 'open', 'owner', 1, 1)"
+    )
+    conn.execute("INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (1, 'ev-1', 'klepa', 1)")
+    owner(box)
+    assert call(box, "matters", {})["matters"][0]["title"] == "Car insurance"
+
+
+def test_close_and_reopen_a_matter(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Trip"})
+    assert call(box, "matter", {"id": "m1", "title": "Trip", "close": True})["status"] == "closed"
+    assert call(box, "matters", {})["matters"] == []
+    assert call(box, "matter", {"id": "m1", "title": "Trip", "close": False})["status"] == "open"
+    assert [item["id"] for item in call(box, "matters", {})["matters"]] == ["m1"]
+
+
+def test_an_item_id_given_for_a_matter_is_refused_with_what_to_use(box):  # noqa: F811
+    owner(box)
+    with pytest.raises(ToolRefused, match="i3 is an item; a matter's id starts with m"):
+        call(box, "matter", {"id": "i3", "title": "x"})
+
+
+def test_the_list_shows_how_each_reminder_comes_again(box):  # noqa: F811
+    """Ported from the retired reminders tool (#200): the cadence is part of what the model sees."""
+    owner(box)
+    call(box, "plan", {"text": "pay the bill", "date": "2027-01-20", "remind": [{}]})
+    call(box, "plan", {"text": "dog pill", "date": "2027-01-21",
+                       "remind": [{"comes_again": {"every": "day", "until_done": True}}]})  # fmt: skip
+    call(box, "plan", {"text": "call grandma", "date": "2027-01-22", "todo": False, "remind": [{}]})
+    loose = call(box, "matters", {})["loose"]
+    assert {item["text"]: item["reminders"][0]["comes_again"] for item in loose} == {
+        "pay the bill": {"every": "hour", "times": 3},
+        "dog pill": {"every": "day", "times": None},
+        "call grandma": None,
+    }

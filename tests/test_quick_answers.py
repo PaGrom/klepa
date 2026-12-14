@@ -204,6 +204,6 @@ def test_a_yes_or_no_may_come_as_a_word(mem):  # noqa: F811
     """The owner's test (2026-12-04): the model passed night as "true" and gave up when it was refused."""
     from klepa_core.host.tools import TOOLS
 
-    [remind] = [tool for tool in TOOLS if tool.name == "remind"]
-    assert remind.check({"text": "x", "date": "2027-01-15", "night": "true"})["night"] is True
-    assert remind.check({"text": "x", "date": "2027-01-15", "night": "false"})["night"] is False
+    [plan] = [tool for tool in TOOLS if tool.name == "plan"]
+    assert plan.check({"text": "x", "date": "2027-01-15", "night": "true"})["night"] is True
+    assert plan.check({"text": "x", "date": "2027-01-15", "night": "false"})["night"] is False
