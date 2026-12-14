@@ -229,7 +229,9 @@ def test_mode_defaults_and_set(core_db):
 def test_config_week_summary_when_empty(make_config):
     from helpers import BASE_CONFIG
 
-    assert make_config().week_summary_when_empty is True
+    assert make_config().week_summary_when_empty is False  # an empty week sends nothing unless asked (owner, 12-14)
+    on = make_config(text=BASE_CONFIG + "\n[reminders]\nweek_summary_when_empty = true\n")
+    assert on.week_summary_when_empty is True
     with pytest.raises(ConfigError, match=r"reminders\.week_summary_when_empty must be true or false"):
         make_config(text=BASE_CONFIG + '\n[reminders]\nweek_summary_when_empty = "yes"\n')
 

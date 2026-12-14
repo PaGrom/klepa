@@ -249,6 +249,31 @@ async def test_a_start_without_network_is_tried_again_on_the_next_send(fake_tg, 
     assert len(fake_tg.settings) == 1
 
 
+async def test_a_start_without_an_answer_is_tried_again_soon_without_a_send(fake_tg, topics_for):
+    """Family trial 2026-12-14: the local Bot API server was not up at Core's start; the first sends came within the
+    retry gate and went without tabs. Now the start is tried again on its own, sooner at first."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    fake_tg.fail("setMySettings", drop=True, times=2)
+    stop = asyncio.Event()
+    starting = asyncio.create_task(topics.keep_starting(stop, first_retry=0.01))
+    await asyncio.wait_for(starting, 5)
+    assert topics.started
+    assert topics.enabled
+    assert len(fake_tg.settings) == 1
+
+
+async def test_keep_starting_ends_on_stop(fake_tg, topics_for):
+    topics = topics_for(fake_tg)
+    fake_tg.fail("setMySettings", drop=True, times=100)
+    stop = asyncio.Event()
+    starting = asyncio.create_task(topics.keep_starting(stop, first_retry=0.01))
+    await asyncio.sleep(0.1)
+    stop.set()
+    await asyncio.wait_for(starting, 2)
+    assert not topics.started
+
+
 async def test_a_first_start_that_telegram_refuses_is_told(fake_tg, topics_for):
     """setMySettings answered ok, but getMe says the tabs are still off: refused, not the owner's choice."""
     fake_tg.topics_allowed = False  # Telegram does not turn them on

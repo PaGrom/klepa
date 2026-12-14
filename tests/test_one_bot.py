@@ -257,6 +257,36 @@ async def test_the_first_status_line_waits_for_the_gateway():
     assert len(bot.sent) == 1
 
 
+async def test_the_first_status_line_waits_for_the_tabs():
+    """Family trial 2026-12-14: sent before the tabs started, the line landed in the plain chat."""
+    import asyncio
+
+    from klepa_core.app import _first_status
+    from klepa_core.host.supervisor import GatewayState
+
+    class Bot:
+        supervisor = type("S", (), {"state": GatewayState.RUNNING})()
+
+        def __init__(self):
+            self.sent = []
+
+        async def send_status(self, key):
+            self.sent.append(key)
+            return True
+
+        def queued(self, key):
+            return key in self.sent
+
+    tabs = type("T", (), {"started": False})()
+    bot = Bot()
+    task = asyncio.create_task(_first_status(bot, tabs, tick=0.01, patience=5.0)(asyncio.Event()))
+    await asyncio.sleep(0.05)
+    assert bot.sent == []
+    tabs.started = True
+    await asyncio.wait_for(task, 2)
+    assert bot.sent == ["status:system-tab"]
+
+
 async def test_a_slow_service_part_holds_up_nothing_and_runs_once(fake_tg, make_config, monkeypatch):
     """#232 M1, M2: the poller hands the service part its update without waiting, and only one loop takes it."""
     import asyncio

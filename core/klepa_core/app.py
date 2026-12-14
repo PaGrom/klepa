@@ -268,7 +268,7 @@ async def _check_documents_at_start(documents: DocumentsFolder, alerts: Alerts, 
 async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Alerts, events: EventLog) -> Topics:
     """The family bot's tabs (docs/architecture.md: Topics): turned on once, then read. The map is always there, so
     a message in a tab Core does not know never reaches the model, even when Telegram has not answered yet; a start
-    without an answer is tried again on a later send."""
+    without an answer is tried again on its own (`keep_starting`) and on a later send."""
     names = {CHAT: cfg.locale.text("topic_chat")}
     if cfg.service_in_family:  # one-bot mode: the owner's System tab
         names[SERVICE] = cfg.locale.text("topic_service")
@@ -293,17 +293,22 @@ FIRST_STATUS = "status:system-tab"
 FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it the line says what is wrong
 
 
-def _first_status(bot: ServiceBot, *, tick: float = 1.0, patience: float = FIRST_STATUS_PATIENCE_SECONDS) -> Loop:
+def _first_status(
+    bot: ServiceBot, topics: Topics | None = None, *, tick: float = 1.0, patience: float = FIRST_STATUS_PATIENCE_SECONDS
+) -> Loop:
     """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
     start and the owner has somewhere to write. It waits for the gateway to pass its start gate, or it would say
-    "Needs attention" about a start that is going well (the final review's I1)."""
+    "Needs attention" about a start that is going well (the final review's I1), and for the tabs to start, or it
+    lands in the plain chat (family trial 2026-12-14)."""
 
     async def send(stop: asyncio.Event) -> None:
         if bot.queued(FIRST_STATUS):
             return
         loop = asyncio.get_running_loop()
         deadline = loop.time() + patience
-        while bot.supervisor is not None and bot.supervisor.state is not GatewayState.RUNNING:
+        while (bot.supervisor is not None and bot.supervisor.state is not GatewayState.RUNNING) or (
+            topics is not None and not topics.started
+        ):
             if stop.is_set() or loop.time() >= deadline:
                 break
             await sleep_or_stop(stop, tick)
@@ -1014,6 +1019,7 @@ async def run_service(
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
                     ("week", week.run),
+                    ("topics_start", topics.keep_starting),  # returns at once when the start has answered
                     (
                         "beacon",
                         Beacon(cfg, conn, events, host_state=_gate_of(host), thread=_system_tab(cfg, topics)).run,
@@ -1022,7 +1028,7 @@ async def run_service(
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
                     if cfg.service_in_family:  # the System tab is there from the first start, with a status line
-                        side_loops.append(("system_tab", _first_status(service_bot)))
+                        side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     restore_forget = _restore_forget(cfg, host, conn, events)

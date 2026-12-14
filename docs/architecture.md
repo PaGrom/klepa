@@ -559,7 +559,9 @@ health, below).
   allows_users_to_create_topics=false)` and records that it did. After that it only reads `getMe().has_topics_enabled`:
   an owner who turns topics off in BotFather keeps them off. A first turn-on that Telegram refuses (an error, or
   `getMe` still saying off) raises `topics_unavailable`, and Core sends without tabs. A start with no answer (Core
-  came up before the network) is tried again on a send a minute later.
+  came up before the network, or before its own Bot API server) is tried again on its own after 2 s, doubling up to a
+  minute (`topics_start`), and on a send a minute later. In one-bot mode the first status line waits for that answer,
+  so it opens the System tab instead of landing in the plain chat.
 - **The guard needs no start.** Telling a known tab from an unknown one only reads the stored ids, so it works even
   while the start waits for the network.
 - **One tab per chat, even at once.** The family outbox, the host's answers and its typing may ask for a new chat's
@@ -742,7 +744,8 @@ sequenceDiagram
     C->>G: the gateway with the new model, through its start gate
 ```
 
-**The daily line.** Once a day (09:00 by default) the bot sends one line: the host's state; the last intake; the newest snapshot's
+**The daily line.** Once a day (09:00 by default; skipped when a status line went out less than 12 hours before, such
+as the first start's one: `alert_state` `status_line`) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
 and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
 readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
@@ -1683,7 +1686,7 @@ sequenceDiagram
 Code: `klepa_core/week.py`, the week turn in `klepa_core/host/reader.py`, `write_week`, `week` and `week_summary` in `klepa_core/host/tools.py`; design `2026-12-06-klepa-stage4b-this-week-design.md` (the owner's choices of 2026-12-06); spec 6.3. Stage 4b, part 3.
 
 - **What a week holds** for a person, Monday to Sunday: each occurrence of a reminder (active, or a once-only that fired) with the person among its recipients, naming the others it goes to; each current date fact (not superseded, hidden or in conflict) in the shared space or the person's own, with its record's label or file name, said once when one record gives the same day twice; a date someone asked to be reminded at (`date:reminder…`, kept in an imported note) is no deadline, here, in the digest's candidates, in a later binding or in a workflow's record date; and, in the Monday summary, firings of the week before from reminders "until done" (not cancelled) that nobody marked done. Another person's private items never appear. A date fact with a reminder bound to it in the same week is said once, by that reminder, which then names the fact's record (the owner, 2026-12-07).
-- **Monday at 09:00** a daily job (`week_summary`, after a downtime caught up the same day, never on a later day) queues one `week_summary` row per person and week (`UNIQUE(person_id, week_start)`) with the items and Core's template, unless the person's mode is `off`, or `skip_empty` with nothing in the week. The mode is the person's choice (`week_pref`), else `[reminders] week_summary_when_empty` (default true: `on`).
+- **Monday at 09:00** a daily job (`week_summary`, after a downtime caught up the same day, never on a later day) queues one `week_summary` row per person and week (`UNIQUE(person_id, week_start)`) with the items and Core's template, unless the person's mode is `off`, or `skip_empty` with nothing in the week. The mode is the person's choice (`week_pref`), else `[reminders] week_summary_when_empty` (default false: `skip_empty`, an empty week sends nothing).
 - **The turn:** the reader issues a queued summary before anything else, on the reader peer of the person's own space, with the week instruction ("# Klepa week", the family's language) and one tool, `write_week`; Core refuses any other, and `write_week` to anyone else. Its message lists the items by id, cleaned of Core's and the gateway's marks, and asks to say a thing once even when several items are it (one bill photographed twice, a reminder and the due date it is about) and to leave out an item that only says a reminder is set; every id is still listed to `write_week`. `write_week` keeps the text only when its ids are exactly the listed ones, each once, and the text has 1 to 3500 characters; a refusal says why, and the model may call again.
 - **One chance, then the template:** a reply without a kept text, a busy provider, 10 minutes of running, a restart, or no reader peer: the row fails and Core's template goes. A summary no turn took within 10 minutes of being queued goes as the template too. Without a background reader (no host, or no processing sandbox) the template goes at once.
 - **Sending:** Core's own loop sends what is ready every 30 s: the written text, else the template, once (outbox key `week_summary:<id>`), never in quiet hours. A summary still unsent when its Monday ends is dropped.
