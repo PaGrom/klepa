@@ -2,15 +2,17 @@
 person's own message with that text; their own words take the buttons away."""
 
 import json
+import re
 
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.answers import QuickAnswers
+from klepa_core.host.answers import QuickAnswers, answer_text
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
 from klepa_core.processing.jobs import Jobs
@@ -62,7 +64,8 @@ def press(journal, extra, index, *, update_id=77, chat=OWNER, message_id=900):
                                                     "message": {"message_id": message_id, "chat": {"id": chat}}}}],
         "t",
     )  # fmt: skip
-    return Classified("press", chat_id=chat, from_id=chat, message_id=message_id, callback_id="cb", data=data)
+    row_id = button_id(data)  # as intake reads it
+    return Classified("press", chat_id=chat, from_id=chat, message_id=message_id, callback_id="cb", data=row_id)
 
 
 def test_the_offered_answers_go_under_the_models_answer_as_buttons(setup):
@@ -207,3 +210,12 @@ def test_a_yes_or_no_may_come_as_a_word(mem):  # noqa: F811
     [plan] = [tool for tool in TOOLS if tool.name == "plan"]
     assert plan.check({"text": "x", "date": "2027-01-15", "night": "true"})["night"] is True
     assert plan.check({"text": "x", "date": "2027-01-15", "night": "false"})["night"] is False
+
+
+def test_an_answer_button_is_in_klepas_namespace_and_old_ones_still_resolve(setup):
+    answers, _, _, _, conn, _ = setup
+    extra = offered(answers, conn, ["Set it"])
+    data = extra.markup["inline_keyboard"][0][0]["callback_data"]
+    assert re.fullmatch(r"klepa:[0-9a-f]{32}", data)
+    assert answer_text(conn, {"data": data}) == "Set it"
+    assert answer_text(conn, {"data": button_id(data)}) == "Set it"

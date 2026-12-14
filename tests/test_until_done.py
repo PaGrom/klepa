@@ -2,6 +2,7 @@
 2026-12-04)."""
 
 import json
+import re
 from datetime import date, time
 
 from helpers import MEMBER, OWNER
@@ -54,6 +55,9 @@ def test_a_reminder_comes_with_done_and_later(setup):  # noqa: F811
         ["✅ Done", "⏰ In an hour"],
     )
     assert conn.execute("SELECT COUNT(*) FROM button_action WHERE outbound_key = ?", (key,)).fetchone()[0] == 2
+    payload = json.loads(conn.execute("SELECT payload FROM outbound WHERE idempotency_key = ?", (key,)).fetchone()[0])
+    datas = [b["callback_data"] for row in payload["reply_markup"]["inline_keyboard"] for b in row]
+    assert all(re.fullmatch(r"klepa:[0-9a-f]{32}", data) for data in datas)
 
 
 def test_one_set_without_repeats_comes_once_without_buttons(setup):  # noqa: F811

@@ -3,10 +3,12 @@ seconds, its edit when the reading ends, and cancel by button or by word."""
 
 import dataclasses
 import json
+import re
 
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers, job_of, record
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
@@ -63,7 +65,7 @@ def confirm(conn, key, telegram_message_id):
 
 def press_of(conn, key, telegram_message_id, *, chat_id=OWNER, index=0):
     markup = outbound(conn, key)[2]["reply_markup"]
-    data = markup["inline_keyboard"][index][0]["callback_data"]
+    data = button_id(markup["inline_keyboard"][index][0]["callback_data"])  # as intake reads it
     return Classified(
         "press", chat_id=chat_id, from_id=chat_id, message_id=telegram_message_id, callback_id="cb", data=data
     )
@@ -89,8 +91,10 @@ def test_a_longer_reading_gets_listening_with_a_cancel_button_as_a_reply_to_the_
     assert (method, state, payload["text"], payload["reply_to"]) == ("sendMessage", "PENDING", "🎧 listening…", 10)
     [[button]] = payload["reply_markup"]["inline_keyboard"]
     assert button["text"] == "Cancel"
-    assert len(button["callback_data"]) == 32  # 128 random bits
-    action = conn.execute("SELECT action, chat_id FROM button_action WHERE id=?", (button["callback_data"],)).fetchone()
+    assert re.fullmatch(r"klepa:[0-9a-f]{32}", button["callback_data"])  # 128 random bits, in Klepa's namespace
+    action = conn.execute(
+        "SELECT action, chat_id FROM button_action WHERE id=?", (button_id(button["callback_data"]),)
+    ).fetchone()
     assert (action["action"], action["chat_id"]) == (f"cancel:{message}", OWNER)
     attachments.tick()
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 1  # once

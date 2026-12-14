@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import MEMBER, OWNER, host_peers
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.messages import OwnMessages
@@ -53,19 +54,19 @@ def propose(wf, chat=OWNER, run_id="run-1", text="remember how to do bills: name
 
 
 def buttons_of(conn, chat):
-    """The buttons Core sent alone to a chat, by their text: their callback data."""
+    """The buttons Core sent alone to a chat, by their text: their row ids."""
     found = {}
     for row in conn.execute("SELECT payload FROM outbound WHERE chat_id = ? ORDER BY id", (chat,)):
         markup = json.loads(row[0]).get("reply_markup") or {}
         for line in markup.get("inline_keyboard", []):
             for button in line:
-                found[button["text"]] = button["callback_data"]
+                found[button["text"]] = button_id(button["callback_data"])
     return found
 
 
 def press(wf, data, person):
     box = wf[0]
-    row = box.conn.execute("SELECT * FROM button_action WHERE id = ?", (data,)).fetchone()
+    row = box.conn.execute("SELECT * FROM button_action WHERE id = ?", (button_id(data),)).fetchone()
     return box.workflow_buttons.pressed(row, person)
 
 

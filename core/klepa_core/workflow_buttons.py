@@ -17,6 +17,8 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
+from klepa_core.buttons import callback_data
+
 from .config import Member
 from .db import transaction
 from .gatekeeper.outbox import Outbox
@@ -99,7 +101,9 @@ class WorkflowButtons:
         return None if member is None else member.telegram_id
 
     def _markup(self, buttons: list[Button]) -> dict[str, Any]:
-        return {"inline_keyboard": [[{"text": label, "callback_data": data}] for data, _, label in buttons]}
+        return {
+            "inline_keyboard": [[{"text": label, "callback_data": callback_data(data)}] for data, _, label in buttons]
+        }
 
     def _register(self, key: str, chat_id: int, buttons: list[Button]) -> None:
         for data, action, _ in buttons:
