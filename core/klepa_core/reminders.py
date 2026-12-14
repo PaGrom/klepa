@@ -273,7 +273,7 @@ class Reminders:
                 if latest is None or latest["done_at"] is None:
                     raise ReminderRefused("nothing of it was marked done")
                 if not str(latest["done_by"] or "").startswith(BY_KLEPA):
-                    raise ReminderRefused("marked done by a person: only they can say it was not")
+                    raise ReminderRefused("a person marked it done; Klepa does not open that")
                 self.conn.execute(
                     "UPDATE reminder_firing SET done_by = NULL, done_at = NULL, next_repeat_at = ? WHERE id = ?",
                     (now + REPEAT_SECONDS, latest["id"]),

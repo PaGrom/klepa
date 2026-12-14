@@ -886,7 +886,7 @@ def test_undo_never_opens_what_a_person_pressed(box):
     reminder, firing = waiting(box[0].conn, recipients=("owner", "member"))
     box[0].conn.execute("UPDATE reminder_firing SET done_by = 'member', done_at = 5 WHERE id = ?", (firing,))
     turn(box, OWNER, "run-1", "I did not pay that", 10)
-    with pytest.raises(ToolRefused, match="marked done by a person"):
+    with pytest.raises(ToolRefused, match="a person marked it done"):
         call(box, "mark_done", {"id": reminder, "undo": True})
 
 
