@@ -389,3 +389,11 @@ def test_move_carries_the_item_date(setup):  # noqa: F811
     created = make(reminders)
     reminders.move("owner", created.id, date(2027, 1, 20), None)
     assert item_of(conn, created.id)["on_date"] == "2027-01-20"
+
+
+def test_v31_drops_the_old_columns(conn):
+    reminder = {row[1] for row in conn.execute("PRAGMA table_info(reminder)")}
+    firing = {row[1] for row in conn.execute("PRAGMA table_info(reminder_firing)")}
+    assert not {"fact_key", "fact_version"} & reminder
+    assert not {"done_by", "done_at"} & firing
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

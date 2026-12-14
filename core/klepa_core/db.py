@@ -841,12 +841,19 @@ SCHEMA_V31 = (
         evidence TEXT,
         PRIMARY KEY (item_id, occurrence))""",
     "CREATE INDEX item_matter ON item(matter_id)",
+    "CREATE INDEX item_fact ON item(fact_key) WHERE fact_key IS NOT NULL",
     "ALTER TABLE reminder ADD COLUMN item_id INTEGER REFERENCES item(id)",
     "ALTER TABLE reminder ADD COLUMN days_before INTEGER NOT NULL DEFAULT 0 CHECK (days_before >= 0)",
     "ALTER TABLE reminder_firing ADD COLUMN item_occurrence TEXT",
 )
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
-SCHEMA_V31_DROP: tuple[str, ...] = ()
+SCHEMA_V31_DROP: tuple[str, ...] = (
+    "DROP INDEX reminder_fact",
+    "ALTER TABLE reminder DROP COLUMN fact_key",
+    "ALTER TABLE reminder DROP COLUMN fact_version",
+    "ALTER TABLE reminder_firing DROP COLUMN done_by",
+    "ALTER TABLE reminder_firing DROP COLUMN done_at",
+)
 
 
 def migrate(conn: sqlite3.Connection) -> int:

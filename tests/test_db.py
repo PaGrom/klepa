@@ -336,15 +336,16 @@ def test_v16_keeps_habits_and_takes_a_reminding_one(tmp_path):
         (2, "reminding"),
     ]
     columns = [row[1] for row in conn.execute("PRAGMA table_info(reminder_firing)")]
-    assert {"repeats", "next_repeat_at", "done_by", "done_at"} <= set(columns)
+    assert {"repeats", "next_repeat_at"} <= set(columns)  # done moved to item_done in schema 31
+    assert {"done_by", "done_at"} <= {row[1] for row in conn.execute("PRAGMA table_info(item_done)")}
 
 
 def test_v17_binds_reminders_to_facts_and_keeps_deadline_offers(core_db):
     """Stage 4b part 2: a reminder knows its deadline's fact; a digest per space, an offer per fact in it."""
     _, conn, _ = core_db
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] >= 17
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(reminder)")}
-    assert {"fact_key", "fact_version"} <= columns
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(item)")}
+    assert {"fact_key", "fact_version"} <= columns  # on the reminder's item since schema 31
     digest = "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('shared', 'queued', '[]', 1)"
     conn.execute(digest)
     with pytest.raises(sqlite3.IntegrityError):
