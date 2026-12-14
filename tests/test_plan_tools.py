@@ -1194,3 +1194,17 @@ def test_done_on_a_past_open_month_names_the_next_one_too(box):
     at(box, 2027, 2, 17, 12, 0, 0)
     answer = call(box, "done", {"id": "i1"})
     assert (answer["occurrence"], answer["next_open"]) == ("2027-01-20", "2027-02-20")
+
+
+# ---- the owner's check of 2026-12-14: a reminder names its reader, an appointment gets ✅ ----------------------------
+def test_the_model_writes_a_reminder_for_its_reader():
+    [plan] = [tool for tool in TOOLS if tool.name == "plan"]
+    text = plan.spec()["inputSchema"]["properties"]["text"]["description"]
+    assert "whoever gets it" in text
+    assert "never their name" in text
+    assert "no today or tomorrow" in text
+
+
+def test_the_model_is_told_an_appointment_is_no_to_do():
+    [plan] = [tool for tool in TOOLS if tool.name == "plan"]
+    assert "false for an appointment, a visit, a class or a flight" in plan.spec()["description"]

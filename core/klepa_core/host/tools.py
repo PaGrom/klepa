@@ -772,6 +772,7 @@ def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any
             str(params["date"]),
             None if params.get("time") is None else str(params["time"]),
             [str(item) for item in params.get("also", [])],
+            bool(params.get("todo", True)),
         )
     except OfferRefused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1434,10 +1435,11 @@ TOOLS: tuple[Tool, ...] = (
         {
             "fact": {"type": "string"},
             "line": {"type": "string", "description": "One line, what ends when"},
-            "text": {"type": "string", "description": "What to remind of, as an action"},
+            "text": {"type": "string", "description": "What to remind of"},
             "date": {"type": "string", "description": "YYYY-MM-DD, when to remind"},
             "time": {"type": "string", "description": "HH:MM, else 09:00"},
             "also": {"type": "array", "items": {"type": "string"}, "description": "The same deadline's other facts"},
+            "todo": {"type": "boolean"},
         },
         ("fact", "line", "text", "date"),
         _offer_deadline,

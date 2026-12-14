@@ -106,9 +106,18 @@ class Deadlines:
 
     # ---- the digest's tool -------------------------------------------------------------------------------------------
     def offer(
-        self, digest: int, fact: str, line: str, text: str, date: str, time: str | None, also: Sequence[str]
+        self,
+        digest: int,
+        fact: str,
+        line: str,
+        text: str,
+        date: str,
+        time: str | None,
+        also: Sequence[str],
+        todo: bool = True,
     ) -> int:
-        """One deadline offered with a reminder's text and moment, checked and kept until the turn ends."""
+        """One deadline offered with a reminder's text and moment, checked and kept until the turn ends. `todo` false:
+        an appointment or event, whose reminder comes once without ✅ and ⏰ (the owner's check of 2026-12-14)."""
         row = self.conn.execute("SELECT * FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
         if row is None or row["state"] != "running":
             raise OfferRefused("the digest is over")
@@ -149,7 +158,7 @@ class Deadlines:
             raise OfferRefused(f"time: in quiet hours; pick one from {end} to {begin}")
         cursor = self.conn.execute(
             "INSERT INTO deadline_offer(digest_id, space_id, fact_key, fact_version, also, line, text, remind_date, "
-            "remind_time, deadline, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', ?)",
+            "remind_time, deadline, state, created_at, todo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', ?, ?)",
             (
                 digest,
                 row["space_id"],
@@ -162,6 +171,7 @@ class Deadlines:
                 at,
                 deadline,
                 self.clock(),
+                int(todo),
             ),
         )
         self.events.log("deadline_offered", {"digest": digest})
@@ -314,6 +324,7 @@ class Deadlines:
                 run_id=None,
                 fact=(str(item["fact_key"]), int(item["fact_version"])),
                 source="document",
+                until_done=bool(item["todo"]),
             )
         except ReminderRefused as exc:  # told, never silent
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
