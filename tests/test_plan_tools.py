@@ -1104,3 +1104,93 @@ def test_a_reminder_without_buttons_waits_for_nothing(box):
     waiting(box[0].conn, until_done=0)
     turn(box, OWNER, "run-1", "what is on", 10)
     assert loose(box)[0]["waits_done"] is None
+
+
+# ---- the final review of matters PR 2/4 ------------------------------------------------------------------------------
+def test_an_event_gets_every_reminder_and_stays_listed_until_its_day(box):
+    """C1: the first reminder of a flight closed it, the second never came and the flight left the list."""
+    owner(box)
+    evenings = [{"days_before": 2, "part": "evening"}, {"days_before": 1, "part": "evening"}]
+    call(box, "plan", {"text": "flight", "date": "2027-03-05", "time": "07:40", "todo": False, "remind": evenings})
+    at(box, 2027, 3, 3, 19, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert [item["id"] for item in loose(box)] == ["i1"]
+    at(box, 2027, 3, 4, 19, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(box[0].conn, "SELECT state FROM item") == [("open",)]
+
+
+def test_an_event_closes_when_its_last_reminder_comes_on_its_day(box):
+    owner(box)
+    call(box, "plan", {"text": "call grandma", "date": "2027-01-20", "time": "18:00", "todo": False, "remind": [{}]})
+    at(box, 2027, 1, 20, 18, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(box[0].conn, "SELECT state FROM item") == [("done",)]
+
+
+def test_a_newer_occurrence_done_early_still_ends_the_older_ones_repeats(box):
+    """I2: February done before it came; when its time passes, January's daily nagging ends (§5.9.3)."""
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "time": "10:00",
+                       "repeat": {"kind": "monthly", "day": 20},
+                       "remind": [{"comes_again": {"every": "day", "until_done": True}}]})  # fmt: skip
+    at(box, 2027, 1, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 2, 17, 12, 0, 0)
+    call(box, "done", {"id": "i1", "date": "2027-02-20"})
+    at(box, 2027, 2, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+    box[0].reminders.repeat_due()
+    at(box, 2027, 2, 21, 10, 0, 1)
+    assert box[0].reminders.repeat_due() == 0
+
+
+def test_a_change_never_refuses_after_it_wrote(box):
+    """I3: how a missed reminder comes again cannot change; the rest of the change stands and the answer says so."""
+    owner(box)
+    call(box, "plan", {"text": "pay the bill", "date": "2027-01-20", "time": "10:00", "remind": [{}]})
+    at(box, 2027, 1, 22, 10, 0, 0)
+    box[0].reminders.fire_due()  # two days late: missed
+    answer = call(box, "plan", {"id": "i1", "text": "pay the gas bill", "todo": False})
+    assert answer["status"] == "changed"
+    assert answer["reminders"][0]["status"] == "unchanged"
+    assert "missed" in answer["reminders"][0]["why"]
+    assert rows(box[0].conn, "SELECT text, todo FROM item") == [("pay the gas bill", 0)]
+
+
+def test_a_drop_undone_brings_back_a_reminder_still_waiting_for_its_tick(box):
+    """I4: it came and waited for ✅ when dropped; the undo puts it back waiting, and it comes again."""
+    owner(box)
+    call(box, "plan", {"text": "pay the bill", "date": "2027-01-20", "time": "10:00", "remind": [{}]})
+    at(box, 2027, 1, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 1, 20, 10, 30)
+    call(box, "drop", {"id": "i1"})
+    assert "passed" not in call(box, "drop", {"id": "i1", "undo": True})
+    assert rows(box[0].conn, "SELECT state, dropped FROM reminder") == [("done", 0)]
+    assert loose(box)[0]["waits_done"] == "2027-01-20"
+    at(box, 2027, 1, 20, 11, 30, 1)
+    assert box[0].reminders.repeat_due() == 1
+
+
+def test_the_author_is_told_when_another_member_takes_their_reminder_off_an_item(box):
+    """I5 (#266): a member's plan(id, remind) on a shared item removes the owner's reminder: the owner hears."""
+    owner(box)
+    call(box, "matter", {"title": "House bills"})
+    call(box, "plan", {"matter": "m1", "text": "pay the bill", "date": "2027-02-20", "time": "10:00", "remind": [{}]})
+    turn(box, MEMBER, "run-2", "remind me instead", 20)
+    call(box, "plan", {"id": "i1", "remind": [{"for": "me"}]}, run_id="run-2")
+    assert texts(box[0].conn, "reminder_cancelled") == [(OWNER, "Member cancelled your reminder: pay the bill")]
+
+
+def test_done_on_a_past_open_month_names_the_next_one_too(box):
+    """I1 (a ruling): §5.9.3 closes the latest open month first; the answer names the next open one, so a receipt for
+    it can be marked with its date."""
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "time": "10:00",
+                       "repeat": {"kind": "monthly", "day": 20}, "remind": [{}]})  # fmt: skip
+    at(box, 2027, 1, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 2, 17, 12, 0, 0)
+    answer = call(box, "done", {"id": "i1"})
+    assert (answer["occurrence"], answer["next_open"]) == ("2027-01-20", "2027-02-20")

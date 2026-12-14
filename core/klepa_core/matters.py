@@ -132,12 +132,23 @@ def _dated(value: object, start: date, rule: Rule) -> tuple[date, int]:
     return start, 0
 
 
-def came_last(conn: sqlite3.Connection, reminder: int, now: float) -> None:
-    """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do."""
-    row = conn.execute("SELECT item_id, rule, until_done FROM reminder WHERE id = ?", (reminder,)).fetchone()
-    if row is None or row["item_id"] is None or row["until_done"]:
+def came_last(conn: sqlite3.Connection, reminder: int, now: float, today: date) -> None:
+    """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other
+    reminder of its item is still to come and its day has come (the final review's C1: a flight reminded two evenings
+    before stays open for the second and until its day)."""
+    row = conn.execute(
+        "SELECT r.item_id, r.rule, r.until_done, i.on_date FROM reminder r JOIN item i ON i.id = r.item_id "
+        "WHERE r.id = ?",
+        (reminder,),
+    ).fetchone()
+    if row is None or row["until_done"] or Rule.from_json(str(row["rule"])).kind != "once":
         return
-    if Rule.from_json(str(row["rule"])).kind == "once":
+    if row["on_date"] is not None and date.fromisoformat(str(row["on_date"])) > today:
+        return
+    others = conn.execute(
+        "SELECT 1 FROM reminder WHERE item_id = ? AND id <> ? AND state = 'active'", (row["item_id"], reminder)
+    ).fetchone()
+    if others is None:
         set_state(conn, int(row["item_id"]), "done", now)
 
 

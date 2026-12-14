@@ -667,7 +667,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for reminder in reminders.on_item(item):
                 answers.append(_cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS))
         for reminder in plan["gone"]:
-            reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False)
+            reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=caller.person_id)
         for reminder, entry in plan["cadence"]:
             answers.append(
                 _cadence(reminders, caller, reminder, entry.every if entry.until_done else "never", entry.times)
@@ -683,8 +683,12 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 def _cadence(
     reminders: Reminders, caller: Caller, reminder: sqlite3.Row, every: str, times: int | None
 ) -> dict[str, Any]:
-    """How a reminder comes again, changed in place; the answer says when that applies (#200)."""
-    meaning = reminders.set_again(_actor(caller, reminder), int(reminder["id"]), every, times)
+    """How a reminder comes again, changed in place; the answer says when that applies (#200). One that cannot change
+    (missed, or done) is told, never refused: the item's change is written by then (the final review's I3)."""
+    try:
+        meaning = reminders.set_again(_actor(caller, reminder), int(reminder["id"]), every, times)
+    except ReminderRefused as exc:
+        return {"status": "unchanged", "reminder": int(reminder["id"]), "why": str(exc)}
     applies = {"now": "now: the last one comes again", "stopped": "now: it comes no more"}.get(
         meaning, "from its next time"
     )
