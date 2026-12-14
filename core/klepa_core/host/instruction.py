@@ -18,6 +18,8 @@ MOVE_REMINDER, CANCEL_REMINDER = "klepa__move_reminder", "klepa__cancel_reminder
 COMES_AGAIN = "klepa__comes_again"
 MARK_DONE = "klepa__mark_done"  # Klepa closes what a file or the person's words show done (the owner, 2026-12-14)
 REMINDING = (REMIND, REMINDERS, MOVE_REMINDER, CANCEL_REMINDER, COMES_AGAIN, MARK_DONE)  # stage 4a; #200
+MATTERS, MATTER = "klepa__matters", "klepa__matter"  # matters PR 2/4
+MATTERING = (MATTERS, MATTER)
 OFFER_ANSWERS = "klepa__offer_answers"  # quick answers (the owner, 2026-12-04)
 LABEL_RECORD = "klepa__label_record"  # a record's name in the person's words (part c of #137)
 WEEK, WEEK_SUMMARY = "klepa__week", "klepa__week_summary"  # stage 4b part 3: the week, and the Monday summary's mode
@@ -31,6 +33,7 @@ TOOLS = (
     VIEW_DRAFT,
     *MEMORY,
     *REMINDING,
+    *MATTERING,
     OFFER_ANSWERS,
     LABEL_RECORD,
     WEEK,

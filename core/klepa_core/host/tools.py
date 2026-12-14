@@ -1551,7 +1551,7 @@ STEP_SCHEMA: dict[str, Any] = {
 }
 FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type": "string"}}
 
-TOOLS = (
+TOOLS: tuple[Tool, ...] = (
     Tool(
         "search",
         "Find the family's stored records (files, photos, voice messages) by words in their names, captions and "
@@ -1916,6 +1916,10 @@ TOOLS = (
         removes=lambda params: not params.get("undo", False),
     ),
 )
+
+from .matter_tools import MATTER_TOOLS  # noqa: E402  (it builds on the names above)
+
+TOOLS = (*TOOLS, *MATTER_TOOLS)
 
 
 def specs(tools: Iterable[Tool] = TOOLS) -> list[dict[str, Any]]:
