@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -185,8 +185,8 @@ class Week:
 
     def _deadlines(self, person: str, start: date, end: date) -> list[WeekItem]:
         rows = self.conn.execute(
-            "SELECT f.key, f.field_value, f.statement, f.quote, f.source_evidence_id, e.label, e.original_name FROM fact f "
-            "LEFT JOIN evidence e ON e.id = f.source_evidence_id "
+            "SELECT f.key, f.field_value, f.statement, f.quote, f.source_evidence_id, e.label, e.original_name "
+            "FROM fact f LEFT JOIN evidence e ON e.id = f.source_evidence_id "
             "WHERE f.space_id IN ('shared', ?) AND f.superseded_by IS NULL AND f.status != 'hidden' "
             "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
             "AND f.field_value GLOB ? AND f.field_value >= ? AND f.field_value <= ? ORDER BY f.field_value, f.id",
