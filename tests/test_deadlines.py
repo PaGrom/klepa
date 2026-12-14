@@ -4,6 +4,7 @@ bound to its fact (design 2026-12-05-klepa-stage4b-deadlines-design.md)."""
 
 import asyncio
 import json
+import re
 from datetime import time
 from zoneinfo import ZoneInfo
 
@@ -389,6 +390,8 @@ def test_the_digest_text_is_cleaned(dl):
 # ---- offers sent and pressed --------------------------------------------------------------------------------------
 from test_until_done import delivered, edits  # noqa: E402
 
+WIRE = r"klepa:[0-9a-f]{32}"
+
 
 def sends(conn, prefix="deadline"):
     rows = conn.execute(
@@ -399,7 +402,9 @@ def sends(conn, prefix="deadline"):
     out = []
     for row in rows:
         payload = json.loads(row["payload"])
-        buttons = [b["text"] for line in payload.get("reply_markup", {}).get("inline_keyboard", []) for b in line]
+        keyboard = [b for line in payload.get("reply_markup", {}).get("inline_keyboard", []) for b in line]
+        assert all(re.fullmatch(WIRE, b["callback_data"]) for b in keyboard), keyboard  # Klepa's namespace (#274)
+        buttons = [b["text"] for b in keyboard]
         out.append((row["idempotency_key"], row["chat_id"], payload["text"], buttons))
     return out
 

@@ -10,10 +10,9 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from klepa_core.buttons import button_id, callback_data
-
 from . import __version__, releases
 from .aio import sleep_or_stop, until_stopped
+from .buttons import button_id, callback_data
 from .config import Config, ConfigError
 from .db import owner_service_chat, transaction
 from .events import EventLog, utc_now_iso

@@ -11,6 +11,7 @@ from fakereaders import processing_config, processing_section
 from helpers import BASE_CONFIG, MEMBER, OWNER, free_port, query, wait_until, with_host, with_service_bot
 from klepa_core import db
 from klepa_core.app import init_layout
+from klepa_core.buttons import button_id
 from klepa_core.processing.sandbox import sandbox_available
 from test_acceptance_stage1c import alerts, running, stand, start_core
 
@@ -119,14 +120,16 @@ async def test_a_text_after_a_voice_note_reaches_the_host_after_it(cfg, fake_tg)
         assert both.endswith("\n\nwhat did I say?")
 
 
-async def test_cancel_by_the_button_stops_the_reading_and_core_edits_its_answer(cfg, fake_tg):
+@pytest.mark.parametrize("wire", ["as_sent", "bare"])
+async def test_cancel_by_the_button_stops_the_reading_and_core_edits_its_answer(cfg, fake_tg, wire):
+    """`bare`: a button sent before the klepa: prefix, pressed through the whole gatekeeper (#274)."""
     async with stand(cfg) as s:
         await running(cfg)
         fake_tg.add_voice(OWNER, b"SLOW a long story")
         await wait_until(lambda: sent(fake_tg, LISTENING), timeout=10)
         [interim] = sent(fake_tg, LISTENING)
         button = interim["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
-        fake_tg.press(OWNER, interim["message"], button)
+        fake_tg.press(OWNER, interim["message"], button if wire == "as_sent" else button_id(button))
         await wait_until(lambda: (interim["message"]["message_id"], CANCELLED) in edits(fake_tg), timeout=10)
         assert fake_tg.answered[-1].get("text") is None  # the press was taken
         assert query(cfg, "SELECT state FROM job")[0]["state"] == "cancelled"

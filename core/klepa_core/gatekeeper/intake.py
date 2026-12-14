@@ -10,8 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from klepa_core.buttons import button_id
-
+from ..buttons import button_id
 from ..config import Member
 
 

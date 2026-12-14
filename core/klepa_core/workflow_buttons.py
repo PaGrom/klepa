@@ -17,8 +17,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from klepa_core.buttons import callback_data
-
+from .buttons import callback_data
 from .config import Member
 from .db import transaction
 from .gatekeeper.outbox import Outbox

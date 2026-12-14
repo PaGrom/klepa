@@ -14,12 +14,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from klepa_core.buttons import button_id
-
 from .. import blocked
 from ..aio import sleep_or_stop, until_stopped, wake_or_stop
 from ..alerts import Alerts
 from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
+from ..buttons import button_id
 from ..config import Config, Member
 from ..events import EventLog, utc_now_iso
 from ..evidence import EvidenceStore, IncomingFile, ingest_key

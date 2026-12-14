@@ -26,8 +26,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
-from klepa_core.buttons import callback_data
-
+from ..buttons import callback_data
 from ..db import transaction
 from ..deadlines import ACTION as DEADLINE_ACTION
 from ..deadlines import FACT_ACTION, Deadlines

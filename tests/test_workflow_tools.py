@@ -1,6 +1,7 @@
 """Stage 5: the workflows tool, its approval cards and the run button, as the model and the family use them."""
 
 import json
+import re
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -60,6 +61,7 @@ def buttons_of(conn, chat):
         markup = json.loads(row[0]).get("reply_markup") or {}
         for line in markup.get("inline_keyboard", []):
             for button in line:
+                assert re.fullmatch(r"klepa:[0-9a-f]{32}", button["callback_data"])  # Klepa's namespace (#274)
                 found[button["text"]] = button_id(button["callback_data"])
     return found
 
