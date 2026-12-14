@@ -310,6 +310,7 @@ class Deadlines:
                 private=str(item["space_id"]) != "shared",
                 run_id=None,
                 fact=(str(item["fact_key"]), int(item["fact_version"])),
+                source="document",
             )
         except ReminderRefused as exc:  # told, never silent
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})

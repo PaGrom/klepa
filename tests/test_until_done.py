@@ -120,7 +120,7 @@ def test_done_by_one_closes_it_for_both(setup):  # noqa: F811
         ),
         (MEMBER, [[{"text": "✓ Done", "disabled": {}, "style": "success"}, {"text": "⏰ In an hour", "disabled": {}}]]),
     ]
-    assert conn.execute("SELECT done_by FROM reminder_firing").fetchone()[0] == "member"
+    assert conn.execute("SELECT done_by FROM item_done").fetchone()[0] == "member"
     at(clock, 2027, 1, 15, 12)
     assert reminders.repeat_due() == 0
     assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "owner") is False  # spent
@@ -149,7 +149,7 @@ def test_only_a_recipient_may_press(setup):  # noqa: F811
     at(clock, 2027, 1, 15, 10, 0, 1)
     reminders.fire_due()
     assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "member") is False
-    assert conn.execute("SELECT done_by FROM reminder_firing").fetchone()[0] is None
+    assert conn.execute("SELECT COUNT(*) FROM item_done").fetchone()[0] == 0
 
 
 def test_a_cancel_stops_the_repeats(setup):  # noqa: F811

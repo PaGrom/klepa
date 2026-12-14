@@ -300,3 +300,25 @@ def at_schema_30(path):
             setattr(module, name, statements)
     conn.execute("DELETE FROM schema_version WHERE version >= 31")
     return conn
+
+
+def item_for(conn, reminder: int) -> int:
+    """The item a reminder hangs on, for a reminder a test wrote by hand (Core's own `create` makes it)."""
+    from datetime import date as _date
+
+    from klepa_core import matters
+    from klepa_core.recurrence import Rule
+
+    row = conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    item = matters.new_item(
+        conn,
+        space_id=row["space_id"],
+        created_by=row["created_by"],
+        text=row["text"],
+        on_date=_date.fromisoformat(row["start_date"]),
+        rule=Rule.from_json(row["rule"]),
+        todo=bool(row["until_done"]),
+        now=1.0,
+    )
+    conn.execute("UPDATE reminder SET item_id = ? WHERE id = ?", (item, reminder))
+    return item

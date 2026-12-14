@@ -6,7 +6,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from helpers import MEMBER, OWNER
+from helpers import MEMBER, OWNER, item_for
+from klepa_core import matters
 from klepa_core.events import EventLog
 from klepa_core.host.tools import ToolRefused
 from klepa_core.reminders import Reminders
@@ -787,9 +788,10 @@ def waiting(conn, text="pay the house bill", *, recipients=("owner",), state="do
         (json.dumps(list(recipients)), text, json.dumps({"kind": "once", "every": 1, "weekdays": [], "day": None,
                                                          "month": None}), state, until_done),
     ).lastrowid  # fmt: skip
+    item_for(conn, reminder)
     firing = conn.execute(
-        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats) "
-        "VALUES (?, 1, '2027-01-10T09:00:00+01:00', 1799568000.0, 'sent', 1, 3)",
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats, "
+        "item_occurrence) VALUES (?, 1, '2027-01-10T09:00:00+01:00', 1799568000.0, 'sent', 1, 3, '2027-01-10')",
         (reminder,),
     ).lastrowid
     return reminder, firing
@@ -820,8 +822,10 @@ def test_klepa_marks_a_thing_done_when_the_person_shows_it(box):
     turn(box, OWNER, "run-1", "here is the receipt", 10)
     answer = call(box, "mark_done", {"id": reminder})
     assert answer["status"] == "done"
-    row = box[0].conn.execute("SELECT done_by, done_at, next_repeat_at FROM reminder_firing WHERE id = ?", (firing,))
-    assert tuple(row.fetchone()) == ("klepa:owner", NOW, None)  # Klepa's mark, so it alone may be undone
+    row = box[0].conn.execute("SELECT done_by, done_at FROM item_done").fetchone()
+    assert tuple(row) == ("klepa:owner", NOW)
+    repeat = box[0].conn.execute("SELECT next_repeat_at FROM reminder_firing WHERE id = ?", (firing,)).fetchone()
+    assert repeat[0] is None  # Klepa's mark, so it alone may be undone
     unused = "SELECT COUNT(*) FROM button_action WHERE action LIKE ? AND used_at IS NULL"
     assert box[0].conn.execute(unused, (f"%:{firing}",)).fetchone()[0] == 0  # its buttons no longer work
     assert call(box, "reminders", {})["reminders"] == []  # a once-only with nothing open is no longer listed
@@ -834,8 +838,7 @@ def test_a_thing_marked_done_by_mistake_opens_again(box):
     turn(box, OWNER, "run-1", "here is the receipt", 10)
     call(box, "mark_done", {"id": reminder})
     assert call(box, "mark_done", {"id": reminder, "undo": True})["status"] == "open"
-    row = box[0].conn.execute("SELECT done_by, done_at FROM reminder_firing WHERE id = ?", (firing,)).fetchone()
-    assert tuple(row) == (None, None)
+    assert box[0].conn.execute("SELECT COUNT(*) FROM item_done").fetchone()[0] == 0
     assert call(box, "reminders", {})["reminders"][0]["waits_done_since"] == "2027-01-10T09:00:00+01:00"
 
 
@@ -867,8 +870,8 @@ def test_only_the_latest_time_of_a_repeat_is_marked(box):
     conn = box[0].conn
     reminder, october = waiting(conn)
     november = conn.execute(
-        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats) "
-        "VALUES (?, 1, '2027-01-12T09:00:00+01:00', 1799740800.0, 'sent', 1, 3)",
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats, "
+        "item_occurrence) VALUES (?, 1, '2027-01-12T09:00:00+01:00', 1799740800.0, 'sent', 1, 3, '2027-01-12')",
         (reminder,),
     ).lastrowid
     turn(box, OWNER, "run-1", "here is the receipt", 10)
@@ -876,15 +879,17 @@ def test_only_the_latest_time_of_a_repeat_is_marked(box):
     answer = call(box, "mark_done", {"id": reminder})
     assert answer["text"] == "pay the house bill"
     assert answer["came"] == "2027-01-12T09:00:00+01:00"
-    done = conn.execute("SELECT id FROM reminder_firing WHERE done_at IS NOT NULL").fetchall()
-    assert [row[0] for row in done] == [november]
+    done = conn.execute("SELECT occurrence FROM item_done").fetchall()
+    assert [row[0] for row in done] == ["2027-01-12"]
     assert october != november
 
 
 def test_undo_never_opens_what_a_person_pressed(box):
     """#255 I3b: the member pressed ✅; Klepa may not take that back."""
     reminder, firing = waiting(box[0].conn, recipients=("owner", "member"))
-    box[0].conn.execute("UPDATE reminder_firing SET done_by = 'member', done_at = 5 WHERE id = ?", (firing,))
+    item = box[0].conn.execute("SELECT item_id FROM reminder WHERE id = ?", (reminder,)).fetchone()[0]
+    matters.close(box[0].conn, item, "2027-01-10", "member", 5.0)
+    assert firing
     turn(box, OWNER, "run-1", "I did not pay that", 10)
     with pytest.raises(ToolRefused, match="a person marked it done"):
         call(box, "mark_done", {"id": reminder, "undo": True})

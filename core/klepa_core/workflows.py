@@ -593,6 +593,7 @@ class Runner:
                 private=str(row["space_id"]) != "shared",
                 run_id=None,
                 fact=(str(found["key"]), int(found["version"])),
+                source="workflow",
             )
         except ReminderRefused:
             return StepResult("remind", False, "refused")

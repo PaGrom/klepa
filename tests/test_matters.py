@@ -1,5 +1,6 @@
 """Matters and items: every reminder hangs on an item; done is the item occurrence's (design of 2026-12-14)."""
 
+import json
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
@@ -9,7 +10,7 @@ from klepa_core import matters
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.recurrence import Rule
-from klepa_core.reminders import Reminders
+from klepa_core.reminders import ReminderRefused, Reminders
 
 ZONE = ZoneInfo("Europe/Berlin")
 
@@ -273,3 +274,116 @@ def test_migration_fills_item_occurrence(old):
     migrated(old)
     rows = old.execute("SELECT reminder_id, item_occurrence FROM reminder_firing ORDER BY reminder_id").fetchall()
     assert [tuple(row) for row in rows] == [(bound, "2027-03-03"), (plain, "2027-02-04")]
+
+
+# ---- reminders on items: done is the item occurrence's --------------------------------------------------------------
+from helpers import MEMBER, OWNER  # noqa: E402
+from test_reminders import at, make, setup  # noqa: E402, F401  (setup is a fixture)
+from test_until_done import button, delivered, edits, messages  # noqa: E402
+
+
+def test_create_makes_a_loose_item(setup):  # noqa: F811
+    reminders, conn, _, _ = setup
+    created = make(reminders, start=date(2027, 1, 16))
+    thing = item_of(conn, created.id)
+    assert (thing["matter_id"], thing["text"], thing["space_id"]) == (None, "pay the bill", "shared")
+    assert (thing["on_date"], thing["todo"], thing["source"], thing["days_before"]) == ("2027-01-16", 1, "person", 0)
+    assert make(reminders, "water the flowers", until_done=False).id and item_of(conn, 2)["todo"] == 0
+
+
+def test_a_firing_records_its_item_occurrence(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    created = make(reminders)
+    conn.execute("UPDATE reminder SET days_before = 2 WHERE id = ?", (created.id,))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    assert conn.execute("SELECT item_occurrence FROM reminder_firing").fetchone()[0] == "2027-01-17"
+
+
+def test_a_button_from_before_the_upgrade_closes_the_migrated_item(old, make_config):
+    cfg = make_config()
+    reminder = old.execute(
+        "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+        "state, created_at, fired_until, next_due, until_done) VALUES ('shared', 'owner', '[\"owner\", \"member\"]', "
+        "'pay the bill', ?, '2027-01-15', '10:00', 1, 0, 'done', 1, 1, NULL, 1)",
+        (Rule("once").to_json(),),
+    ).lastrowid
+    firing = old.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats, "
+        "next_repeat_at) VALUES (?, 1, '2027-01-15T10:00:00+01:00', 1, 'sent', 1, 0, 99)",
+        (reminder,),
+    ).lastrowid
+    outbox = Outbox(old, None, EventLog(old))
+    for person, chat, message in (("owner", OWNER, 500), ("member", MEMBER, 600)):
+        key = f"reminder:{firing}:{person}"
+        keyboard = [[{"text": label, "callback_data": f"{action}{firing}:{person}"}
+                     for label, action in (("✅ Done", "reminder_done:"), ("⏰ In an hour", "reminder_later:"))]]  # fmt: skip
+        outbox.enqueue_text(key, chat, "Reminder: pay the bill", reply_markup={"inline_keyboard": keyboard})
+        delivered(old, key, message)
+        for action in ("reminder_done:", "reminder_later:"):
+            old.execute(
+                "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (f"{action}{firing}:{person}", f"{action}{firing}", chat, key, 9e9),
+            )
+    migrated(old)
+    members = {member.person_id: member for member in cfg.members}
+    clock = lambda: datetime(2027, 1, 15, 10, 30, tzinfo=ZONE).timestamp()  # noqa: E731
+    reminders = Reminders(
+        old, Outbox(old, None, EventLog(old), clock=clock), cfg.locale, members, ZONE, (time(23), time(8)), True,
+        EventLog(old), clock=clock,
+    )  # fmt: skip
+    assert reminders.marked(button(old, f"reminder:{firing}:member", "reminder_done:"), "member") is True
+    thing = item_of(old, reminder)
+    assert matters.done_row(old, thing["id"], "2027-01-15")["done_by"] == "member"
+    assert thing["state"] == "done"
+    assert any(chat == OWNER and "✓ Member" in json.dumps(markup, ensure_ascii=False) for chat, markup in edits(old))
+
+
+def test_done_today_leaves_tomorrow_open(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    created = make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    assert reminders.marked(button(conn, "reminder:1:owner", "reminder_done:"), "owner") is True
+    assert created.id not in reminders._waiting()
+    at(clock, 2027, 1, 16, 10, 0, 1)
+    reminders.fire_due()
+    key, _, _, buttons = messages(conn)[-1]
+    assert key == "reminder:2:owner" and buttons == ["✅ Done", "⏰ In an hour"]
+    assert created.id in reminders._waiting()
+    assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
+
+
+def test_undo_reopens_a_one_off_item(setup):  # noqa: F811
+    reminders, conn, clock, _ = setup
+    created = make(reminders)
+    pressed = make(reminders, "call the bank")
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.mark_done("owner", created.id)
+    assert item_of(conn, created.id)["state"] == "done"
+    reminders.mark_done("owner", created.id, undo=True)
+    assert item_of(conn, created.id)["state"] == "open"
+    again = conn.execute("SELECT next_repeat_at FROM reminder_firing WHERE reminder_id = ?", (created.id,))
+    assert again.fetchone()[0] == clock() + 3600
+    delivered(conn, "reminder:2:owner", 501)
+    assert reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner") is True
+    with pytest.raises(ReminderRefused, match="a person marked it done; Klepa does not open that"):
+        reminders.mark_done("owner", pressed.id, undo=True)
+
+
+def test_cancel_and_restore_carry_the_item(setup):  # noqa: F811
+    reminders, conn, _, _ = setup
+    created = make(reminders, start=date(2027, 1, 16))
+    reminders.cancel("owner", created.id)
+    assert item_of(conn, created.id)["state"] == "cancelled"
+    reminders.restore("owner", created.id)
+    assert item_of(conn, created.id)["state"] == "open"
+
+
+def test_move_carries_the_item_date(setup):  # noqa: F811
+    reminders, conn, _, _ = setup
+    created = make(reminders)
+    reminders.move("owner", created.id, date(2027, 1, 20), None)
+    assert item_of(conn, created.id)["on_date"] == "2027-01-20"
