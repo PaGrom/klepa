@@ -293,7 +293,7 @@ def at_schema_30(path):
     for name in names:
         setattr(module, name, ())
     try:
-        with mock.patch("klepa_core.matters.migrate_reminders", lambda conn: None):
+        with mock.patch("klepa_core.matters.migrate_reminders", return_value=None):
             module.migrate(conn)
     finally:
         for name, statements in zip(names, saved, strict=True):

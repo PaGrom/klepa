@@ -391,9 +391,9 @@ def test_schema_23_adds_the_test_space(tmp_path, make_config):
 
 def at_schema_22(path):
     """A db migrated up to 22, as an install or a snapshot from before stage 4c's full path."""
-    import klepa_core.db as module
-
     from unittest import mock
+
+    import klepa_core.db as module
 
     conn = db.connect(path)
     names = [*(f"SCHEMA_V{n}" for n in range(23, 32)), "SCHEMA_V31_DROP"]
@@ -401,7 +401,7 @@ def at_schema_22(path):
     for name in names:
         setattr(module, name, ())
     try:
-        with mock.patch("klepa_core.matters.migrate_reminders", lambda conn: None):
+        with mock.patch("klepa_core.matters.migrate_reminders", return_value=None):
             db.migrate(conn)
     finally:
         for name, statements in zip(names, saved, strict=True):

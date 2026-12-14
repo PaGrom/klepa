@@ -1,4 +1,4 @@
-"""Matters and items: every reminder hangs on an item; done is the item occurrence's (design 2026-12-14-klepa-matters)."""
+"""Matters and items: every reminder hangs on an item; done is the item occurrence's (design of 2026-12-14)."""
 
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
@@ -113,7 +113,6 @@ def test_bind_fact_puts_the_item_on_the_deadline(conn, reminders):
 def old(tmp_path, make_config):
     """A db at schema 30 with its members, filled the way the test install was."""
     from helpers import at_schema_30
-
     from klepa_core import db
 
     conn = at_schema_30(tmp_path / "old.db")
