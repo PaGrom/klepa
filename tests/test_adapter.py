@@ -959,3 +959,102 @@ async def test_a_spooled_message_goes_to_the_replay_and_is_acknowledged(channel)
 async def test_a_spooled_message_without_a_replay_is_not_acknowledged(server):
     _, adapter, _, _ = server
     assert (await adapter.send("spooled", facts={"text": "hi"}))[1]["ok"] is False
+
+
+# ---- 1b-2b final review fixes ----
+
+
+async def test_only_a_message_core_already_took_is_called_a_repeat(server):
+    _, adapter, _, _ = server
+
+    def signed(seq, boot_id=None):
+        body = json.dumps({"type": "heartbeat", "boot_id": boot_id or adapter.boot_id, "seq": seq}).encode()
+        return body, sign_body(KEY, body)
+
+    assert (await adapter.post(*signed(500)))[0] == 200
+    assert (await adapter.post(*signed(500)))[1]["error"] == "repeat"  # Core has it: a resend is delivered
+    assert (await adapter.post(*signed(5)))[1]["error"] == "stale"  # never taken: not delivered
+
+
+async def test_a_failed_send_reported_before_the_reply_keeps_the_row_open(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_sent", run_id="run-1", success=False)  # the reply's message was held up and resent
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+    assert not answered(conn, row)
+
+
+async def test_a_failed_send_without_a_run_reopens_the_row_its_session_closed_last(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    await adapter.send("turn_sent", session_key=CHANNEL_IDS["session_key"], success=False)
+    assert not answered(conn, row)
+
+
+async def test_a_failed_send_without_a_run_reopens_nothing_long_answered(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    conn.execute("UPDATE host_run SET ended_at = ended_at - 600")
+    await adapter.send("turn_sent", session_key=CHANNEL_IDS["session_key"], success=False)
+    assert answered(conn, row)
+
+
+async def test_a_resumed_run_under_another_id_claims_the_one_row_whose_run_died(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "one")
+    cut = channel_row(adapter_server, journal, 2, 11, "two")
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES ('run-old', 'boot-dead-0', ?, ?, 1, ?, 1, 1e12)",
+        (MEMBER, MEMBER, cut),
+    )
+    assert (await resumed_turn(adapter, "3f2ee4b8-uuid"))["outcome"] == "pass"
+    taken = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = '3f2ee4b8-uuid'").fetchone()[0]
+    assert taken == cut
+
+
+async def test_a_refused_resume_is_blocked_with_the_promise_of_an_answer(channel):
+    adapter_server, adapter, _, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "one")
+    turn = await resumed_turn(adapter, "99")
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("hold"))
+
+
+async def test_a_channel_run_whose_prompt_is_no_rows_text_is_refused_not_given_the_newest(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "a longer text of the person")
+    assert (await channel_turn(adapter, "run-1", "short"))["outcome"] == "block"
+    assert conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-1'").fetchone()[0] is None
+
+
+async def test_a_spooled_row_is_never_a_strangers_newest(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    conn.execute("UPDATE host_message SET spooled_at = 1 WHERE id = ?", (row,))
+    assert (await channel_turn(adapter, "run-1", "a joined prompt longer than any row"))["outcome"] == "block"
+
+
+async def test_a_replay_admitted_after_its_rpc_timed_out_is_live_again(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    adapter_server.turns.ended("replay-1")  # the CLI gave up; the gateway ran it all the same
+    ids = {"chat_id": str(MEMBER), "session_key": CHANNEL_IDS["session_key"]}
+    await adapter.send("prompt_built", run_id="replay-1", **ids)
+    assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "pass"
+    assert conn.execute("SELECT ended_at FROM host_run WHERE run_id = 'replay-1'").fetchone()[0] is None
+
+
+async def test_a_failed_send_naming_only_its_chat_reopens_that_chats_last_answer(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    await adapter.send("turn_sent", chat_id=str(MEMBER), success=False)
+    assert not answered(conn, row)

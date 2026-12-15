@@ -884,7 +884,7 @@ test("a resent message Core answers 409 for, by its own seq, is one Core already
     calls += 1;
     if (calls === 1) throw new Error("timed out"); // Core took it, its answer was lost
     const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-    const reply = Buffer.from(JSON.stringify({ ok: false, error: "sequence", boot_id: message.boot_id, seq: message.seq }));
+    const reply = Buffer.from(JSON.stringify({ ok: false, error: "repeat", boot_id: message.boot_id, seq: message.seq }));
     return { status: 409, body: reply, signature: sign(KEY, reply) };
   };
   const { link: one, cleanup } = link(post);
@@ -981,5 +981,42 @@ test("a spool without a folder, or a message without a chat or an id, writes not
     assert.equal(existsSync(join(dir, "..", "1-2.json")), false);
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+test("a resend Core calls stale was never taken: it is not delivered", async () => {
+  let calls = 0;
+  const post: Post = async (_socket, body) => {
+    calls += 1;
+    if (calls === 1) throw new Error("timed out");
+    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+    const reply = Buffer.from(JSON.stringify({ ok: false, error: "stale", boot_id: message.boot_id, seq: message.seq }));
+    return { status: 409, body: reply, signature: sign(KEY, reply) };
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    await retries.send(one, "turn_reply", { run_id: "r1", error: false });
+    await retries.flush();
+    assert.equal(retries.size, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a failed send with no run is reported by its session and chat", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const key = "agent:main:telegram:direct:42";
+    await hooks.message_sent({ content: "words", success: false, to: "42" }, { sessionKey: key, conversationId: "42" });
+    await hooks.message_sent({ content: "words", success: false }, {});
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.chat_id, m.content]),
+      [["turn_sent", undefined, key, "42", undefined]],
+    );
+  } finally {
+    cleanup();
   }
 });

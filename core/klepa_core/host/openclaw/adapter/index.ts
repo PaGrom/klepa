@@ -116,6 +116,7 @@ export interface HookFacts {
   content?: unknown;
   timestamp?: unknown;
   conversationId?: unknown;
+  to?: unknown;
   threadId?: unknown;
   providerUpdate?: unknown;
   historyMessages?: unknown;
@@ -339,7 +340,7 @@ export class CoreLink {
     if (!isRecord(answer) || answer.boot_id !== this.bootId || answer.seq !== message.seq) {
       throw new Error("Core's answer belongs to another message");
     }
-    if (again && reply.status === 409 && answer.error === "sequence") return answer;
+    if (again && reply.status === 409 && answer.error === "repeat") return answer; // Core has it; "stale" it never took
     if (reply.status !== 200) throw new Error(`Core refused the message (${reply.status})`);
     return answer;
   }
@@ -845,9 +846,14 @@ export function hookHandlers(
     // Core reopens the person's message, and its replay answers it.
     async message_sent(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const runId = text(event?.runId ?? ctx?.runId);
-      if (event?.success !== false || runId === undefined) return undefined;
+      if (event?.success !== false) return undefined;
+      // OpenClaw's Telegram reply path names no run, only the session and the chat (1b-2b review I4)
+      const sessionKey = text(ctx?.sessionKey ?? event?.sessionKey);
+      const chatId = text(ctx?.conversationId ?? event?.to);
+      if (runId === undefined && sessionKey === undefined && chatId === undefined) return undefined;
+      const fields = runId !== undefined ? { run_id: runId } : { session_key: sessionKey, chat_id: chatId };
       try {
-        await retries.send(link, "turn_sent", { run_id: runId, success: false });
+        await retries.send(link, "turn_sent", { ...fields, success: false });
       } catch (error) {
         warn(`turn_sent: ${why(error)}`);
       }

@@ -857,6 +857,7 @@ SCHEMA_V34 = ("ALTER TABLE host_message ADD COLUMN missed_at REAL",)
 SCHEMA_V35 = (
     "ALTER TABLE host_message ADD COLUMN spooled_at REAL",
     "ALTER TABLE host_message ADD COLUMN replayed_at REAL",
+    "ALTER TABLE host_run ADD COLUMN send_failed_at REAL",  # OpenClaw failed to send the run's reply
     # a write tool's answer for the message its run answers, by the tool and a digest of its arguments: a second run
     # of that message (OpenClaw's resume, Core's replay) gets it again and writes nothing (spec 7, review N3)
     """CREATE TABLE host_tool_effect (

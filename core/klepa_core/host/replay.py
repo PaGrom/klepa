@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -55,6 +56,15 @@ def session_key(chat_id: int, thread: int | None) -> str:
 def thread_of(message: dict[str, Any]) -> int | None:
     thread = message.get("message_thread_id")
     return thread if message.get("is_topic_message") is True and isinstance(thread, int) else None
+
+
+def _spool_order(path: Path) -> tuple[int, int]:
+    """<chat>-<message id>.json by its numbers, so message 9 comes before message 10; a bad name last."""
+    chat, _, message = path.stem.rpartition("-")
+    try:
+        return int(chat), int(message)
+    except ValueError:
+        return sys.maxsize, sys.maxsize
 
 
 class Replay:
@@ -106,7 +116,7 @@ class Replay:
         if self.spool_dir is None or not self.spool_dir.is_dir():
             return 0
         taken = 0
-        for path in sorted(self.spool_dir.glob("*.json")):
+        for path in sorted(self.spool_dir.glob("*.json"), key=_spool_order):  # in the order the messages came
             if path.name.startswith("."):
                 continue  # still being written
             try:
@@ -169,6 +179,8 @@ class Replay:
         if boot is None or not isinstance(text, str) or not text:
             return  # nothing Core can say again: the ledger tells it lost
         run_id = f"{REPLAY_PREFIX}{row_id}"
+        if not self._model_saw(row_id, boot):  # whether it was forwarded is lost: never the person's own words
+            self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
         params = {
             "message": text,
@@ -184,6 +196,19 @@ class Replay:
             self.events.log("replay_failed", {"error": type(exc).__name__})
             return
         self.events.log("message_replayed", {"chat_id": int(row["chat_id"])})
+
+    def _model_saw(self, row_id: int, boot: str) -> bool:
+        """Whether a run of the row reached the model, which marks a forwarded text (the plugin's llm_input): its
+        reply failed to send, or a gateway died under it. A blocked or never-run message's framing is lost
+        (1b-2b review I5)."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM host_run WHERE host_message_id = ? AND (send_failed_at IS NOT NULL "
+                "OR (ended_at IS NULL AND boot_id != ?))",
+                (row_id, boot),
+            ).fetchone()
+            is not None
+        )
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

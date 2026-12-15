@@ -52,7 +52,7 @@ from .queue import HostQueue
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
-from .turns import Prompt, Turn, TurnRegistry
+from .turns import Prompt, Turn, TurnRegistry, chat_of_session
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -101,19 +101,26 @@ class BootSequence:
         self._retired: deque[str] = deque(maxlen=keep)
 
     def accept(self, boot_id: str, seq: int) -> bool:
+        return self.refusal(boot_id, seq) is None
+
+    def refusal(self, boot_id: str, seq: int) -> str | None:
+        """None when the message passes; "repeat" when Core already took this one (a resend: it was delivered);
+        "stale" when it is too far behind or of a replaced boot (never taken)."""
         if boot_id != self.boot_id:
             if boot_id in self._retired:
-                return False
+                return "stale"
             if self.boot_id is not None:
                 self._retired.append(self.boot_id)
             self.boot_id, self._top, self._seen = boot_id, -1, set()
-        if seq in self._seen or seq <= self._top - self.window:
-            return False
+        if seq in self._seen:
+            return "repeat"
+        if seq <= self._top - self.window:
+            return "stale"
         self._seen.add(seq)
         self._top = max(self._top, seq)
         if len(self._seen) > 2 * self.window:
             self._seen = {old for old in self._seen if old > self._top - self.window}
-        return True
+        return None
 
 
 class AdapterServer:
@@ -221,9 +228,10 @@ class AdapterServer:
         ):
             self._rejected("malformed")
             return self._reply(400, {"ok": False, "error": "malformed"})
-        if not self.boots.accept(boot_id, seq):
+        refusal = self.boots.refusal(boot_id, seq)
+        if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
-            return self._reply(409, {"ok": False, "error": "sequence", "boot_id": boot_id, "seq": seq})
+            return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
         answer = handler(boot_id, message)
         if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
             answer = await answer
@@ -396,9 +404,14 @@ class AdapterServer:
         """Channel mode: OpenClaw failed to send a run's reply, after its end closed the person's message (a gateway
         restart: the 1b-2b live capture). The message is open again, and the replay answers it."""
         run_id = message.get("run_id")
-        if not self.channel or not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+        if not self.channel or message.get("success") is not False:
             return {"ok": True}
-        if message.get("success") is False and self.turns.reopen(run_id) is not None:
+        if isinstance(run_id, str) and _RUN_ID.match(run_id):
+            reopened = self.turns.reopen(run_id)
+        else:  # OpenClaw's Telegram reply path names the session, not the run (1b-2b review I4)
+            chat = chat_of_session(message.get("session_key")) or self._member(message.get("chat_id"))
+            reopened = None if chat is None else self.turns.reopen_session(chat)
+        if reopened is not None:
             self.events.log("turn_reopened", None)
         return {"ok": True}
 
@@ -446,8 +459,8 @@ class AdapterServer:
         if turn.registered and turn.probe:
             self.supervisor.on_probe_turn(turn.host_message_id)
             text = PROBE_BLOCK
-        elif self.supervisor.turns_blocked():
-            text = self.locale.text("hold")
+        elif self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
+            text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
             return {"outcome": "pass"}
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)

@@ -224,3 +224,29 @@ async def test_a_replay_the_gateway_refused_ends_its_run_and_is_not_tried_again(
     assert run["ended_at"] is not None  # the ledger tells it lost in its time
     logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
     assert "hello" not in (logged[0] or "")
+
+
+async def test_a_replayed_message_no_run_saw_is_never_taken_for_the_persons_own_words(stand):
+    await stand.replay.take(facts("forwarded words, perhaps"))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert stand.row()["forwarded"] == 1  # its run never reached the model, which would have said
+
+
+async def test_a_replayed_message_whose_reply_was_lost_keeps_what_its_run_saw(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.conn.execute("UPDATE host_run SET send_failed_at = ? WHERE run_id = 'run-1'", (stand.clock(),))
+    stand.later(10)
+    await stand.replay.tick()
+    assert stand.row()["forwarded"] == 0
+
+
+async def test_the_spool_is_taken_in_the_order_the_messages_came(stand):
+    for message_id in (10, 9):
+        (stand.spool / f"{MEMBER}-{message_id}.json").write_text(
+            json.dumps(facts(f"m{message_id}", message_id=message_id))
+        )
+    await stand.replay.drain()
+    order = [row[0] for row in stand.conn.execute("SELECT message_id FROM host_message ORDER BY id")]
+    assert order == [9, 10]

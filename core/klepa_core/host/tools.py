@@ -164,6 +164,7 @@ class Caller:
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
+    attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
 
 
 @dataclass(frozen=True)
@@ -327,8 +328,8 @@ class ToolBox:
         if once is not None:
             done = self.conn.execute(
                 "SELECT result FROM host_tool_effect WHERE host_message_id = ? AND tool = ? AND arguments_sha256 = ? "
-                "AND run_id != ?",  # within one run a call may undo another and be made again
-                (*once, caller.run_id),
+                "AND run_id != ?",  # within one attempt of a run a call may undo another and be made again
+                (*once, caller.attempt),
             ).fetchone()
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
                 return json.loads(done[0])
@@ -341,7 +342,7 @@ class ToolBox:
                 "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET result = excluded.result, "
                 "run_id = excluded.run_id, done_at = excluded.done_at",
-                (*once, json.dumps(result, ensure_ascii=False, default=str), caller.run_id, self.clock()),
+                (*once, json.dumps(result, ensure_ascii=False, default=str), caller.attempt, self.clock()),
             )
         if removing:  # done: the turn's one removal is used (a refused one, raised above, is not)
             self.conn.execute(
@@ -372,7 +373,7 @@ class ToolBox:
         now = self.clock()
         with transaction(self.conn):
             run = self.conn.execute(
-                "SELECT r.chat_id, r.sender_id, r.host_message_id, m.message_id FROM host_run r "
+                "SELECT r.chat_id, r.sender_id, r.host_message_id, r.registered_at, m.message_id FROM host_run r "
                 "LEFT JOIN host_message m ON m.id = r.host_message_id "
                 "WHERE r.run_id=? AND r.host_message_id IS NOT NULL AND r.expires_at > ?",
                 (run_id, now),
@@ -406,6 +407,7 @@ class ToolBox:
             message_id,
             call_id=call_id,
             row_id=int(run["host_message_id"]),
+            attempt=f"{run_id}@{run['registered_at']}",
         )
 
     @staticmethod
