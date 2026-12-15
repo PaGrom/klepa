@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import stat
+import types
 
 import pytest
 
@@ -1067,3 +1068,16 @@ async def test_a_reply_marks_that_core_heard_from_the_model(channel):
     await channel_turn(adapter, "run-1", "hi")
     await adapter.send("turn_reply", run_id="run-1", error=False)
     assert conn.execute("SELECT reached_model_at FROM host_run WHERE run_id = 'run-1'").fetchone()[0] is not None
+
+
+async def test_a_press_from_the_plugin_reaches_the_channel_intake(channel):
+    adapter_server, adapter, _, _ = channel
+    taken = []
+
+    async def press(facts):
+        taken.append(facts["callback_id"])
+        return True
+
+    adapter_server.intake = types.SimpleNamespace(press=press)
+    status, answer = await adapter.send("press", callback_id="cb1", data="klepa:" + "a" * 32, chat_id=str(MEMBER))
+    assert (status, answer["ok"], taken) == (200, True, ["cb1"])

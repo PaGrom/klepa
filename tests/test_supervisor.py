@@ -952,16 +952,49 @@ async def test_channel_opens_on_running_and_closes_when_the_heartbeat_goes_stale
     assert channel.opens == 2
 
 
-async def test_pause_closes_the_channel(make):
+async def test_pause_keeps_the_channel_open(make):
+    """1b-3: in one-bot mode the System tab's Resume comes through OpenClaw's channel; paused, Core answers the
+    family's messages itself (spec §7: a HOLD route needs no model), and turns stay blocked."""
     channel = FakeChannel()
     supervisor, _, _ = make(channel=channel)
     async with running(supervisor):
         await gate(supervisor)
         await wait_until(lambda: channel.is_open)
         supervisor.pause()
-        await wait_until(lambda: not channel.is_open)
         await asyncio.sleep(0.05)
-        assert channel.opens == 1
+        assert channel.is_open
+        assert supervisor.state is GatewayState.HOLD
+        assert not supervisor.may_release()
+    assert channel.opens == 1
+
+
+async def test_a_paused_core_opens_the_channel_on_a_fresh_heartbeat_and_closes_it_when_stale(make):
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, _, _ = make(mono=mono, channel=channel)
+    supervisor.pause()
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: channel.is_open)
+        assert supervisor.state is GatewayState.HOLD
+        mono.advance(16)
+        await wait_until(lambda: not channel.is_open)
+
+
+async def test_a_channel_lost_while_paused_keeps_the_pause(make):
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, _, _ = make(mono=mono, channel=channel)
+    supervisor.pause()
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: channel.is_open)
+        channel.status = False
+        mono.advance(31)
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: channel.closes >= 2)
+        await asyncio.sleep(0.05)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
 
 
 async def test_a_new_boot_closes_the_channel_before_its_gate(make):
@@ -1194,3 +1227,17 @@ async def test_a_failed_start_in_a_new_process_is_never_taken_for_a_gone_gateway
         mono.advance(16)  # the heartbeat goes stale: process-2 must confirm its stop, or be stopped
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
     assert supervisor.reason == "channel_stop_unconfirmed"
+
+
+def test_resume_starts_the_replay_window_of_what_the_pause_held(make, core_db):
+    _, conn, _ = core_db
+    supervisor, _, _ = make(channel=FakeChannel())
+    conn.execute(
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at, spooled_at) "
+        "VALUES ('text', 1, 10, 1, 0, 100.0, 100.0), ('text', 1, 11, 1, 0, 100.0, NULL)"
+    )
+    supervisor.pause()
+    supervisor.resume()
+    stamps = [row[0] for row in conn.execute("SELECT spooled_at FROM host_message ORDER BY message_id")]
+    assert stamps[0] > 1_000_000
+    assert stamps[1] is None

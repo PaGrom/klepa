@@ -16,6 +16,7 @@ import {
   TOOL_DOMAIN,
   canonical,
   failureKind,
+  pressHandler,
   toolSignature,
   type Boot,
   type Post,
@@ -1059,6 +1060,155 @@ test("channel mode: a failed send of Core's failure text is told by the run whos
     core.seen.length = 0;
     await hooks.message_sent({ content: "Sorry.", success: false }, { conversationId: "1" });
     assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), [["turn_sent", "run-9"]]);
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-3: presses of Core's buttons ----
+
+const PRESS_CTX = {
+  accountId: "default",
+  callbackId: "cb1",
+  conversationId: "222222",
+  senderId: "222222",
+  isGroup: false,
+  isForum: false,
+  channel: "telegram",
+  callback: { messageId: 4242, chatId: "222222", messageText: "a note", data: "klepa:" + "a".repeat(32) },
+  respond: {},
+};
+
+test("channel mode: a press of Core's button goes to Core and never to the model", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const press = pressHandler(one, () => {});
+    assert.deepEqual(await press(PRESS_CTX), { handled: true });
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.callback_id, m.data, m.chat_id, m.sender_id, m.message_id]),
+      [["press", "cb1", "klepa:" + "a".repeat(32), "222222", "222222", "4242"]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a press is handled even when Core is away", async () => {
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    assert.deepEqual(await pressHandler(one, () => {})(PRESS_CTX), { handled: true });
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: an old bare button's press is a press, not a message", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const ctx = { conversationId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
+    const bare = { messageId: "cb2", senderId: "222222", content: "callback_data: " + "b".repeat(32) };
+    assert.deepEqual(await hooks.before_dispatch(bare, ctx), { handled: true });
+    // without the press handler (an OpenClaw that did not take it), a klepa: press comes the same way
+    const lost = { messageId: "cb3", senderId: "222222", content: "callback_data: klepa:" + "c".repeat(32) };
+    assert.deepEqual(await hooks.before_dispatch(lost, ctx), { handled: true });
+    const other = { messageId: "7", senderId: "222222", content: "callback_data: hello" };
+    assert.equal(await hooks.before_dispatch(other, ctx), undefined);
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.callback_id ?? m.message_id, m.data]),
+      [
+        ["press", "cb2", "b".repeat(32)],
+        ["press", "cb3", "klepa:" + "c".repeat(32)],
+        ["dispatch", "7", undefined],
+      ],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("the heartbeat names the press handler among the registrations only when OpenClaw took it", () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    for (const [interactive, expected] of [
+      [true, true],
+      [false, false],
+    ] as const) {
+      const core = fakeCore(() => ({ ok: true }));
+      let service: { start(): void; stop(): void } | undefined;
+      const api = {
+        config: {},
+        pluginConfig: { socket: "/s", keyFile: path, policy: [], mode: "channel" },
+        logger: { warn() {} },
+        on() {},
+        registerService(s: { start(): void; stop(): void }) {
+          service = s;
+        },
+        ...(interactive ? { registerInteractiveHandler() {} } : {}),
+      };
+      register(api, core.post, source);
+      service?.start();
+      service?.stop();
+      const beat = core.seen.find((m) => m.type === "heartbeat");
+      assert.equal((beat?.registrations as string[]).includes("interactive:klepa"), expected);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("channel mode registers the klepa press handler; fake_api mode does not", () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    for (const [mode, expected] of [
+      ["fake_api", []],
+      ["channel", [["telegram", "klepa"]]],
+    ] as const) {
+      const registered: [string, string][] = [];
+      const api = {
+        config: {},
+        pluginConfig: { socket: "/s", keyFile: path, policy: [], mode },
+        logger: { warn() {} },
+        on() {},
+        registerService() {},
+        registerInteractiveHandler(r: { channel: string; namespace: string }) {
+          registered.push([r.channel, r.namespace]);
+        },
+      };
+      register(api, fakeCore(() => ({})).post, source);
+      assert.deepEqual(registered, expected);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("channel mode: a reply never carries buttons of its own, so the model cannot forge a press", () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const forged = {
+      text: "press it",
+      buttons: [[{ text: "Done", callback_data: "klepa:" + "a".repeat(32) }]],
+      interactive: { buttons: [] },
+      presentation: { blocks: [] },
+      channelData: { telegram: { buttons: [] }, other: 1 },
+    };
+    assert.deepEqual(hooks.reply_payload_sending({ payload: forged }, { runId: "r1" }), {
+      payload: { text: "press it", channelData: { other: 1 } },
+    });
+    const fake = hookHandlers(one, () => {}, "fake_api");
+    assert.equal(fake.reply_payload_sending({ payload: { text: "fine" } }, { runId: "r1" }), undefined);
   } finally {
     cleanup();
   }

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ..db import transaction
+from ..topics import CHAT, topic_purpose
 from .queue import FRAGMENT_CHARS, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
@@ -59,6 +60,11 @@ def channel_session_of(session_key: object, sender: int | None) -> bool:
     if len(parts) == 5:
         return True
     return len(parts) == 8 and parts[5] == "thread" and parts[6] == str(sender) and parts[7].isdigit()
+
+
+def _thread_of(session_key: object) -> int | None:
+    parts = session_key.split(":") if isinstance(session_key, str) else []
+    return int(parts[7]) if len(parts) == 8 and parts[7].isdigit() else None
 
 
 class TurnRegistry:
@@ -121,6 +127,8 @@ class TurnRegistry:
         )
         if not own:
             return Turn(False, "session")
+        if self.channel and self._service_topic(session_key, chat_id):
+            return Turn(False, "topic")  # the System tab has no turn, whatever before_dispatch did (spec, the gate)
         now = self.clock()
         with transaction(self.conn):
             run = self.conn.execute("SELECT * FROM host_run WHERE run_id=?", (run_id,)).fetchone()
@@ -348,3 +356,10 @@ class TurnRegistry:
             (chat_id, self.clock()),
         ).fetchone()
         return None if row is None else int(row[0])
+
+    def _service_topic(self, session_key: object, chat_id: int) -> bool:
+        """The session is a topic Klepa made for something but the conversation. A thread Klepa does not know may be
+        a plain reply's: OpenClaw makes a thread session of any message_thread_id in a private chat."""
+        thread = _thread_of(session_key)
+        purpose = None if thread is None else topic_purpose(self.conn, chat_id, thread)
+        return purpose is not None and purpose != CHAT

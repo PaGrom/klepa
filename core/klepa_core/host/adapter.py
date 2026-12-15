@@ -217,6 +217,7 @@ class AdapterServer:
             "turn_end": self._turn_end,
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
+            "press": self._press,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -306,6 +307,15 @@ class AdapterServer:
 
     async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
         return {"handled": await self.intake.dispatch(message)}
+
+    def _press(self, boot_id: str, message: dict[str, Any]) -> Any:
+        """Channel mode: a press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""
+        if not self.channel or self.intake is None:
+            return {"ok": False}
+        return self._take_press(message)
+
+    async def _take_press(self, message: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": await self.intake.press(message)}
 
     def _spooled(self, boot_id: str, message: dict[str, Any]) -> Any:
         """Channel mode: a message Core did not take while it was down, which the adapter kept (1b-2b). ok: Core has

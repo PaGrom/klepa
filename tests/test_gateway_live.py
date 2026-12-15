@@ -1584,3 +1584,21 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
         with closing(sqlite3.connect(f"file:{live.cfg.core_db_path}?mode=ro", uri=True)) as conn:
             rows = conn.execute("SELECT spooled_at IS NOT NULL, answered_at IS NOT NULL FROM host_message").fetchall()
         assert rows == [(1, 1)]  # the message came back from the spool, as one row, answered
+
+
+async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_model):
+    """1b-3: a press of Core's button (klepa:<id>) comes through the plugin's interactive handler, and an old bare
+    button's press through before_dispatch; Core's press path answers both (here: the button no longer works), and
+    neither reaches the model."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        message = {"message_id": 4242, "date": 1797320655, "chat": {"id": MEMBER, "type": "private"}, "text": "a note"}
+        expired = live.cfg.locale.text("button_expired")
+        live.telegram.press(MEMBER, message, "klepa:" + "a" * 32)
+        live.telegram.press(MEMBER, message, "b" * 32)
+        await wait_until(lambda: len([a for a in live.telegram.answered if a.get("text") == expired]) == 2, timeout=60)
+        await asyncio.sleep(5)
+        assert len(fake_model.requests) == asked
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0

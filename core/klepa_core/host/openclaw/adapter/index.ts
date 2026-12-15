@@ -102,6 +102,39 @@ export interface PluginApi {
   runtime?: { version?: string };
   on(hook: string, handler: (event: never, ctx: never) => unknown): void;
   registerService(service: Service): void;
+  // channel mode: presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
+  registerInteractiveHandler?(registration: {
+    channel: string;
+    namespace: string;
+    handler: (ctx: never) => unknown;
+  }): void;
+}
+
+// The press of an old button whose data was bare (before #273): OpenClaw makes it this text for the model (1b-3).
+// A klepa: one comes so too when OpenClaw did not take the press handler: never the model's either.
+const BARE_PRESS = /^callback_data: ((?:klepa:)?[0-9a-f]{32})$/;
+// What the heartbeat lists once OpenClaw has the press handler: Core's gate wants it in channel mode.
+export const PRESS_REGISTRATION = "interactive:klepa";
+
+/** Channel mode: a press of Core's button (`klepa:<id>`) goes to Core, and never on to the model, whatever Core says:
+ *  a press is a moment, not a message, so a press Core missed is not kept; the person presses again (1b-3). */
+export function pressHandler(link: CoreLink, warn: (reason: string) => void) {
+  return async (ctx: HookFacts | undefined): Promise<{ handled: true }> => {
+    const callback = isRecord(ctx?.callback) ? ctx.callback : {};
+    try {
+      await link.send("press", {
+        callback_id: text(ctx?.callbackId),
+        data: text(callback.data),
+        chat_id: text(callback.chatId ?? ctx?.conversationId),
+        sender_id: text(ctx?.senderId),
+        message_id: text(callback.messageId),
+        thread_id: text(ctx?.threadId),
+      });
+    } catch (error) {
+      warn(`press: ${why(error)}`);
+    }
+    return { handled: true };
+  };
 }
 
 // The fields this plugin reads from a hook's event and context. OpenClaw gives ids as strings; some may be absent.
@@ -121,6 +154,8 @@ export interface HookFacts {
   timestamp?: unknown;
   conversationId?: unknown;
   to?: unknown;
+  callbackId?: unknown;
+  callback?: unknown;
   threadId?: unknown;
   providerUpdate?: unknown;
   historyMessages?: unknown;
@@ -623,6 +658,18 @@ function recentReplies(): SentReply[] {
   return store[REPLIES];
 }
 
+/** A reply payload without the buttons OpenClaw would draw from it (buttons, interactive, presentation, and the
+ *  Telegram part of channelData). */
+function withoutControls(payload: Record<string, unknown>): Record<string, unknown> {
+  const { buttons: _b, interactive: _i, presentation: _p, ...rest } = payload;
+  if (isRecord(rest.channelData)) {
+    const { telegram: _t, ...data } = rest.channelData;
+    if (Object.keys(data).length > 0) rest.channelData = data;
+    else delete rest.channelData;
+  }
+  return rest;
+}
+
 /** The run whose recent reply in that chat held a failed send's text: the newest, or undefined. */
 function replyOf(chat: string | undefined, content: string | undefined): string | undefined {
   const replies = recentReplies();
@@ -725,6 +772,16 @@ export function hookHandlers(
   };
   return {
     async before_dispatch(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      const bare = channel && typeof event?.content === "string" ? BARE_PRESS.exec(event.content) : null;
+      if (bare !== null) {
+        // the message id OpenClaw gives a press is the callback's id: the button's message is unknown here
+        return await pressHandler(link, warn)({
+          callbackId: event?.messageId,
+          conversationId: ctx?.conversationId,
+          senderId: event?.senderId ?? ctx?.senderId,
+          callback: { data: bare[1] },
+        });
+      }
       try {
         const messageId = text(event?.messageId ?? ctx?.messageId);
         const facts: Record<string, Json | undefined> = {
@@ -849,8 +906,14 @@ export function hookHandlers(
         replies.push({ at: Date.now(), runId, chat, text: sent });
         if (replies.length > REPLIES_KEEP) replies.shift();
       }
-      if (!failed && blocked === null && !media) return undefined;
-      const { mediaUrl: _url, mediaUrls: _urls, ...rest } = payload;
+      // Core sends its own buttons itself: a reply's buttons could only be the model's, and a klepa: one would forge
+      // a press (1b-3), so channel mode sends none
+      const telegram = isRecord(payload.channelData) && isRecord(payload.channelData.telegram);
+      const drawn = "buttons" in payload || "interactive" in payload || "presentation" in payload || telegram;
+      const controls = channel && drawn;
+      if (!failed && blocked === null && !media && !controls) return undefined;
+      const { mediaUrl: _url, mediaUrls: _urls, ...kept } = payload;
+      const rest = controls ? withoutControls(kept) : kept;
       if (failed) return { payload: { ...rest, text: failure } };
       return { payload: blocked === null ? rest : { ...rest, text: blocked[1] } };
     },
@@ -972,6 +1035,19 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       registrations.push(name);
     } catch (error) {
       warn(`${name} was not registered: ${why(error)}`);
+    }
+  }
+  if (config.mode === "channel") {
+    try {
+      if (typeof api.registerInteractiveHandler !== "function") throw new Error("no interactive handlers");
+      api.registerInteractiveHandler({
+        channel: "telegram",
+        namespace: "klepa",
+        handler: pressHandler(link, warn) as (ctx: never) => unknown,
+      });
+      registrations.push(PRESS_REGISTRATION);
+    } catch (error) {
+      warn(`the press handler was not registered: ${why(error)}`);
     }
   }
   const sha256 = fileSha256(source);

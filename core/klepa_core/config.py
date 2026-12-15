@@ -504,9 +504,6 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             "host.mode = 'channel' needs the family bot on the own Bot API server (telegram.bot_api = 'local')"
         )
-    if host is not None and host.mode == "channel" and service_in_family:
-        # the System tab's updates come through Core's poller, which channel mode turns off (until phase 1b-6)
-        raise ConfigError("host.mode = 'channel' does not work with the one-bot service (service_bot.in_family) yet")
     return Config(
         bot_api=bot_api,
         bot_api_port=bot_api_port,

@@ -45,6 +45,8 @@ REQUIRED_HOOKS = frozenset(
 )
 # Channel mode (v3): what OpenClaw read and how each run ended reach Core through these as well.
 CHANNEL_HOOKS = frozenset({"message_received", "llm_input", "agent_end", "message_sent"})
+# The plugin lists this once OpenClaw took its press handler for klepa: buttons (1b-3)
+PRESS_REGISTRATION = "interactive:klepa"
 # What the adapter returns for the probe's turn, and what the host must then write to the probe's chat: the
 # host's "Your message could not be sent: …" (spike report, point 15) proves the turn was blocked.
 PROBE_BLOCK = "Klepa start probe: this turn is blocked on purpose."
@@ -396,6 +398,13 @@ class Supervisor:
         self._repairing = None
         if self._stopped:
             self._start_wanted = True  # a gateway Core stopped is started again
+        if self.channel is not None:  # what the pause held is replayed: its ten minutes start now (review of 1b-3)
+            self.conn.execute(
+                "UPDATE host_message SET spooled_at = ? WHERE spooled_at IS NOT NULL AND answered_at IS NULL "
+                "AND missed_at IS NULL AND replayed_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
+                (time.time(),),
+            )
         self._set(GatewayState.STARTING, "resumed")
 
     # ---- decisions -----------------------------------------------------------------------------------------------
@@ -530,12 +539,14 @@ class Supervisor:
 
     # ---- channel mode (v3 phase 1b, design §6) -------------------------------------------------------------------
     async def _sync_channel(self) -> None:
-        """The channel is open exactly while the gateway is RUNNING with a fresh heartbeat. It closes within a tick of
-        the heartbeat going stale, long before HOLD; a stop OpenClaw does not confirm stops the gateway itself."""
+        """The channel is open exactly while the plugin's heartbeat is fresh and the gateway is RUNNING, or paused by
+        the owner: paused, Core answers the family itself and turns stay blocked, and in one-bot mode Resume comes
+        through the channel (1b-3). It closes within a tick of the heartbeat going stale, long before HOLD; a stop
+        OpenClaw does not confirm stops the gateway itself."""
         channel = self.channel
         if channel is None:
             return
-        wanted = self.state is GatewayState.RUNNING and self.heartbeat_fresh() and not self.paused
+        wanted = self.heartbeat_fresh() and (self.state is GatewayState.RUNNING or self.paused)
         now = self.mono()
         if wanted and not channel.is_open:
             if now < self._channel_retry_at:
@@ -563,6 +574,8 @@ class Supervisor:
                 self.events.log("channel_lost", None)
                 if not await self._close_channel():
                     self._stop_reason = "channel_stop_unconfirmed"
+                    return
+                if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
                     return
                 self._channel_losses.append(now)
                 while now - self._channel_losses[0] > CHANNEL_LOSS_WINDOW_SECONDS:
