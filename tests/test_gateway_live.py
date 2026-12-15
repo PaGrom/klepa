@@ -1449,7 +1449,7 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
                 ]
                 is not None
             ),
-            timeout=20,
+            timeout=60,  # a turn closes after its reply: slower under -n 4
         )
         assert "turn_closed" in events(live.cfg)
 
