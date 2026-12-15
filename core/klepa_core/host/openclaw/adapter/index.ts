@@ -37,6 +37,7 @@ export const HOOKS = [
 // Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
 export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "message_sent"] as const;
 export const MODES = ["fake_api", "channel"] as const;
+const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 export type Mode = (typeof MODES)[number];
 // OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
 // person reads, and a notice Core took for an answer would make it refuse the recovered turn that really answers.
@@ -975,7 +976,8 @@ export function hookHandlers(
         // OpenClaw says success for a run whose provider call failed: that error is the last assistant message's
         // (1b-4 review C1). A job sends nothing (deliver: false), so no reply hook tells Core; its end does, by the
         // error's kind only, as the error's text may carry what the model read.
-        const lastError = assistantError(event?.messages);
+        // only a job's: a person's failed turn ends with its reply, which closes its row (re-review R1)
+        const lastError = runId?.startsWith(JOB_RUN) ? assistantError(event?.messages) : undefined;
         const success = event?.success === true && lastError === undefined;
         await retries.send(link, "turn_end", {
           run_id: runId,
