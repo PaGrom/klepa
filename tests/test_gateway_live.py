@@ -1552,8 +1552,12 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
 
 
 async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_args, fake_model, monkeypatch):
-    """Core fails a message at before_dispatch (down, or too slow): the adapter spools it, the gate blocks its turn,
-    and once Core takes messages again the spool comes back and Core's replay answers it. One answer."""
+    """Core fails a message at before_dispatch (down, or too slow): the adapter spools it, and once Core takes messages
+    again the spool comes back. Either OpenClaw's own run claims it (the push came before its turn_start) or the gate
+    blocked that run and Core's replay answers it. One answer either way."""
+    import sqlite3
+    from contextlib import closing
+
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     down = {"on": False}
     real = AdapterServer._channel_dispatch
@@ -1577,4 +1581,6 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
         await asyncio.sleep(20)
         assert len(answers_to(live, "while core was away")) == 1
         assert list(live.cfg.spool_dir.glob("*.json")) == []
-        assert "message_replayed" in events(live.cfg)
+        with closing(sqlite3.connect(f"file:{live.cfg.core_db_path}?mode=ro", uri=True)) as conn:
+            rows = conn.execute("SELECT spooled_at IS NOT NULL, answered_at IS NOT NULL FROM host_message").fetchall()
+        assert rows == [(1, 1)]  # the message came back from the spool, as one row, answered

@@ -1,7 +1,15 @@
 // Tests of the adapter plugin, run by Node's own test runner: node --test tests/adapter/adapter.test.ts
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,22 +56,41 @@ function keyFile(): { dir: string; path: string } {
 }
 
 /** Core in a box: answers each message with `answer(message)`, signed and echoing (boot_id, seq). */
-function fakeCore(answer: (message: Record<string, unknown>) => Record<string, unknown>, status = 200) {
+function fakeCore(
+  answer: (message: Record<string, unknown>) => Record<string, unknown>,
+  status = 200,
+) {
   const seen: Record<string, unknown>[] = [];
   const post: Post = async (_socket, body, signature) => {
     assert.equal(signature, sign(KEY, body));
-    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+    const message = JSON.parse(body.toString("utf8")) as Record<
+      string,
+      unknown
+    >;
     seen.push(message);
-    const reply = Buffer.from(JSON.stringify({ ...answer(message), boot_id: message.boot_id, seq: message.seq }));
+    const reply = Buffer.from(
+      JSON.stringify({
+        ...answer(message),
+        boot_id: message.boot_id,
+        seq: message.seq,
+      }),
+    );
     return { status, body: reply, signature: sign(KEY, reply) };
   };
   return { post, seen };
 }
 
-function link(post: Post, boot: Boot = newBoot()): { link: CoreLink; cleanup: () => void } {
+function link(
+  post: Post,
+  boot: Boot = newBoot(),
+): { link: CoreLink; cleanup: () => void } {
   const { dir, path } = keyFile();
   return {
-    link: new CoreLink({ socket: "/unused", keyFile: path, policy: [], mode: "fake_api" }, post, boot),
+    link: new CoreLink(
+      { socket: "/unused", keyFile: path, policy: [], mode: "fake_api" },
+      post,
+      boot,
+    ),
     cleanup: () => rmSync(dir, { recursive: true }),
   };
 }
@@ -79,36 +106,74 @@ test("a signature is the HMAC of the exact bytes, compared in full", () => {
 });
 
 test("the config needs the socket, the key file and the policy keys", () => {
-  assert.deepEqual(readConfig({ socket: "/s", keyFile: "/k", policy: ["a.b"] }), {
-    socket: "/s",
-    keyFile: "/k",
-    policy: ["a.b"],
-    mode: "fake_api",
-  });
-  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel" }).mode, "channel");
-  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "both" }), /mode/);
+  assert.deepEqual(
+    readConfig({ socket: "/s", keyFile: "/k", policy: ["a.b"] }),
+    {
+      socket: "/s",
+      keyFile: "/k",
+      policy: ["a.b"],
+      mode: "fake_api",
+    },
+  );
+  assert.equal(
+    readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel" })
+      .mode,
+    "channel",
+  );
+  assert.throws(
+    () => readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "both" }),
+    /mode/,
+  );
   assert.throws(() => readConfig(undefined), /missing/);
   assert.throws(() => readConfig({ keyFile: "/k", policy: [] }), /socket/);
   assert.throws(() => readConfig({ socket: "/s", policy: [] }), /keyFile/);
-  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [1] }), /policy/);
+  assert.throws(
+    () => readConfig({ socket: "/s", keyFile: "/k", policy: [1] }),
+    /policy/,
+  );
 });
 
 test("a reply is parsed from its raw bytes", () => {
   const raw = Buffer.from(
-    'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Klepa-Signature: abc\r\nContent-Length: 2\r\n\r\n{}',
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Klepa-Signature: abc\r\nContent-Length: 2\r\n\r\n{}",
   );
-  assert.deepEqual(parseReply(raw), { status: 200, body: Buffer.from("{}"), signature: "abc" });
-  assert.throws(() => parseReply(Buffer.from("HTTP/1.1 200 OK\r\n")), /no header/);
-  assert.throws(() => parseReply(Buffer.from("garbage\r\n\r\n{}")), /status line/);
-  assert.throws(() => parseReply(Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}")), /cut short/);
-  assert.throws(() => parseReply(Buffer.from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")), /chunked/);
+  assert.deepEqual(parseReply(raw), {
+    status: 200,
+    body: Buffer.from("{}"),
+    signature: "abc",
+  });
+  assert.throws(
+    () => parseReply(Buffer.from("HTTP/1.1 200 OK\r\n")),
+    /no header/,
+  );
+  assert.throws(
+    () => parseReply(Buffer.from("garbage\r\n\r\n{}")),
+    /status line/,
+  );
+  assert.throws(
+    () =>
+      parseReply(Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}")),
+    /cut short/,
+  );
+  assert.throws(
+    () =>
+      parseReply(
+        Buffer.from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"),
+      ),
+    /chunked/,
+  );
 });
 
 test("a message carries its type, boot and sequence, whatever the fields say", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    await one.send("heartbeat", { type: "turn_start", boot_id: "x", seq: 99, registrations: [] });
+    await one.send("heartbeat", {
+      type: "turn_start",
+      boot_id: "x",
+      seq: 99,
+      registrations: [],
+    });
     await one.send("dispatch", { sender_id: "5" });
     assert.equal(core.seen[0]?.type, "heartbeat");
     assert.equal(core.seen[0]?.boot_id, one.bootId);
@@ -147,14 +212,29 @@ test("registrations in one process share one boot and one sequence", async () =>
 });
 
 test("an answer that is not Core's is refused", async () => {
-  const unsigned: Post = async () => ({ status: 200, body: Buffer.from("{}"), signature: "" });
+  const unsigned: Post = async () => ({
+    status: 200,
+    body: Buffer.from("{}"),
+    signature: "",
+  });
   const forged: Post = async (_socket, body) => {
-    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-    const reply = Buffer.from(JSON.stringify({ boot_id: message.boot_id, seq: message.seq }));
-    return { status: 200, body: reply, signature: sign(Buffer.alloc(32, 8), reply) };
+    const message = JSON.parse(body.toString("utf8")) as Record<
+      string,
+      unknown
+    >;
+    const reply = Buffer.from(
+      JSON.stringify({ boot_id: message.boot_id, seq: message.seq }),
+    );
+    return {
+      status: 200,
+      body: reply,
+      signature: sign(Buffer.alloc(32, 8), reply),
+    };
   };
   const other: Post = async () => {
-    const reply = Buffer.from(JSON.stringify({ boot_id: "someone-else", seq: 1 }));
+    const reply = Buffer.from(
+      JSON.stringify({ boot_id: "someone-else", seq: 1 }),
+    );
     return { status: 200, body: reply, signature: sign(KEY, reply) };
   };
   for (const [post, error] of [
@@ -174,17 +254,32 @@ test("an answer that is not Core's is refused", async () => {
 
 test("before_dispatch claims a message only when Core answers for it", async () => {
   const warnings: string[] = [];
-  const answers: Record<string, unknown>[] = [{ handled: true, text: "stage 1" }, { handled: true }, { handled: false }];
+  const answers: Record<string, unknown>[] = [
+    { handled: true, text: "stage 1" },
+    { handled: true },
+    { handled: false },
+  ];
   const core = fakeCore(() => answers.shift() ?? {});
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, (reason) => warnings.push(reason));
-    const event = { senderId: "222222", messageId: "7", sessionKey: "agent:main:telegram:direct:222222" };
-    assert.deepEqual(await hooks.before_dispatch(event, {}), { handled: true, text: "stage 1" });
+    const event = {
+      senderId: "222222",
+      messageId: "7",
+      sessionKey: "agent:main:telegram:direct:222222",
+    };
+    assert.deepEqual(await hooks.before_dispatch(event, {}), {
+      handled: true,
+      text: "stage 1",
+    });
     assert.deepEqual(await hooks.before_dispatch(event, {}), { handled: true });
     assert.equal(await hooks.before_dispatch(event, {}), undefined);
     assert.deepEqual(
-      { sender: core.seen[0]?.sender_id, message: core.seen[0]?.message_id, type: core.seen[0]?.type },
+      {
+        sender: core.seen[0]?.sender_id,
+        message: core.seen[0]?.message_id,
+        type: core.seen[0]?.type,
+      },
       { sender: "222222", message: "7", type: "dispatch" },
     );
     assert.deepEqual(warnings, []);
@@ -202,7 +297,10 @@ test("without Core, before_dispatch claims nothing and before_agent_run blocks",
   try {
     const hooks = hookHandlers(one, (reason) => warnings.push(reason));
     assert.equal(await hooks.before_dispatch({ senderId: "1" }, {}), undefined);
-    assert.equal(await hooks.before_prompt_build({}, { runId: "r" }), undefined);
+    assert.equal(
+      await hooks.before_prompt_build({}, { runId: "r" }),
+      undefined,
+    );
     assert.deepEqual(await hooks.before_agent_run({}, { runId: "r" }), {
       outcome: "block",
       reason: "klepa-unreachable",
@@ -226,13 +324,36 @@ test("the turn hooks report the run and pass on Core's decision", async () => {
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    const ctx = { runId: "run-1", chatId: "222222", senderId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
-    assert.deepEqual(await hooks.before_prompt_build({}, ctx), { systemPrompt: "I", toolsAllow: [] });
-    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "block", reason: "klepa", message: "not now" });
-    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" });
-    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "block", reason: "klepa", message: UNREACHABLE });
+    const ctx = {
+      runId: "run-1",
+      chatId: "222222",
+      senderId: "222222",
+      sessionKey: "agent:main:telegram:direct:222222",
+    };
+    assert.deepEqual(await hooks.before_prompt_build({}, ctx), {
+      systemPrompt: "I",
+      toolsAllow: [],
+    });
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), {
+      outcome: "block",
+      reason: "klepa",
+      message: "not now",
+    });
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), {
+      outcome: "pass",
+    });
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), {
+      outcome: "block",
+      reason: "klepa",
+      message: UNREACHABLE,
+    });
     assert.deepEqual(
-      [core.seen[0]?.type, core.seen[0]?.run_id, core.seen[0]?.chat_id, core.seen[0]?.session_key],
+      [
+        core.seen[0]?.type,
+        core.seen[0]?.run_id,
+        core.seen[0]?.chat_id,
+        core.seen[0]?.session_key,
+      ],
       ["prompt_built", "run-1", "222222", "agent:main:telegram:direct:222222"],
     );
     assert.equal(core.seen[1]?.type, "turn_start");
@@ -242,17 +363,30 @@ test("the turn hooks report the run and pass on Core's decision", async () => {
 });
 
 test("before_agent_run reports its prompt's digest and length to Core, never its text", async () => {
-  const answers: Record<string, unknown>[] = [{ ok: true, instruction: "I", tools_allow: [] }, { outcome: "pass" }];
+  const answers: Record<string, unknown>[] = [
+    { ok: true, instruction: "I", tools_allow: [] },
+    { outcome: "pass" },
+  ];
   const core = fakeCore(() => answers.shift() ?? { outcome: "pass" });
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    const ctx = { runId: "run-1", chatId: "222222", senderId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
+    const ctx = {
+      runId: "run-1",
+      chatId: "222222",
+      senderId: "222222",
+      sessionKey: "agent:main:telegram:direct:222222",
+    };
     const prompt = "caf\u00e9 \u{1F600}";
     await hooks.before_prompt_build({}, ctx);
-    assert.deepEqual(await hooks.before_agent_run({ prompt } as never, ctx), { outcome: "pass" });
+    assert.deepEqual(await hooks.before_agent_run({ prompt } as never, ctx), {
+      outcome: "pass",
+    });
     await hooks.before_agent_run({}, ctx);
-    assert.equal(core.seen[1]?.prompt_sha256, createHash("sha256").update(prompt, "utf8").digest("hex"));
+    assert.equal(
+      core.seen[1]?.prompt_sha256,
+      createHash("sha256").update(prompt, "utf8").digest("hex"),
+    );
     assert.equal(core.seen[1]?.prompt_units, 7);
     assert.ok(!JSON.stringify(core.seen[1]).includes("caf"));
     assert.equal(core.seen[2]?.prompt_sha256, undefined);
@@ -265,11 +399,18 @@ test("a run whose prompt lacks Core's instruction never reaches the model, whate
   // Core answered prompt_built after the plugin gave up waiting, or without an instruction: Core may have marked the
   // run, but its prompt has no instruction, so the plugin blocks it without asking.
   const warnings: string[] = [];
-  const core = fakeCore((message) => (message.type === "turn_start" ? { outcome: "pass" } : { ok: true }));
+  const core = fakeCore((message) =>
+    message.type === "turn_start" ? { outcome: "pass" } : { ok: true },
+  );
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, (reason) => warnings.push(reason));
-    const ctx = { runId: "run-x", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    const ctx = {
+      runId: "run-x",
+      chatId: "1",
+      senderId: "1",
+      sessionKey: "agent:main:telegram:direct:1",
+    };
     assert.equal(await hooks.before_prompt_build({}, ctx), undefined);
     assert.deepEqual(await hooks.before_agent_run({}, ctx), {
       outcome: "block",
@@ -299,8 +440,14 @@ test("ids from the hook context win over the event's, and numbers become strings
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    await hookHandlers(one, () => {}).before_prompt_build({ senderId: 1, runId: "event" }, { senderId: 222222 });
-    assert.deepEqual([core.seen[0]?.sender_id, core.seen[0]?.run_id], ["222222", "event"]);
+    await hookHandlers(one, () => {}).before_prompt_build(
+      { senderId: 1, runId: "event" },
+      { senderId: 222222 },
+    );
+    assert.deepEqual(
+      [core.seen[0]?.sender_id, core.seen[0]?.run_id],
+      ["222222", "event"],
+    );
   } finally {
     cleanup();
   }
@@ -312,7 +459,9 @@ test("configuration values are read by dotted keys", () => {
     agents: {
       defaults: {
         model: { primary: "anthropic/claude-sonnet-5" },
-        models: { "anthropic/claude-sonnet-5": { agentRuntime: { id: "openclaw" } } },
+        models: {
+          "anthropic/claude-sonnet-5": { agentRuntime: { id: "openclaw" } },
+        },
       },
     },
   };
@@ -320,7 +469,10 @@ test("configuration values are read by dotted keys", () => {
   assert.equal(lookup(config, "gateway.reload.missing"), undefined);
   assert.equal(lookup(config, "toString"), undefined);
   assert.equal(primaryModel(config), "anthropic/claude-sonnet-5");
-  assert.equal(primaryModel({ agents: { defaults: { model: "anthropic/x" } } }), "anthropic/x");
+  assert.equal(
+    primaryModel({ agents: { defaults: { model: "anthropic/x" } } }),
+    "anthropic/x",
+  );
   assert.equal(runtimeOf(config), "openclaw");
   assert.equal(runtimeOf({}), undefined);
 });
@@ -329,14 +481,29 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
   const api = {
     config: {
       tools: { profile: "minimal" },
-      agents: { defaults: { model: { primary: "anthropic/m" }, models: { "anthropic/m": { agentRuntime: { id: "openclaw" } } } } },
+      agents: {
+        defaults: {
+          model: { primary: "anthropic/m" },
+          models: { "anthropic/m": { agentRuntime: { id: "openclaw" } } },
+        },
+      },
     },
     logger: { warn() {} },
     runtime: { version: "2026.10.33" },
     on() {},
     registerService() {},
   };
-  const fields = heartbeatFields(api, { socket: "/s", keyFile: "/k", policy: ["tools.profile", "tools.missing"], mode: "fake_api" }, ["before_dispatch"], "f".repeat(64));
+  const fields = heartbeatFields(
+    api,
+    {
+      socket: "/s",
+      keyFile: "/k",
+      policy: ["tools.profile", "tools.missing"],
+      mode: "fake_api",
+    },
+    ["before_dispatch"],
+    "f".repeat(64),
+  );
   assert.deepEqual(fields, {
     registrations: ["before_dispatch"],
     plugin_sha256: "f".repeat(64),
@@ -356,7 +523,11 @@ test("warnings repeat at most once a minute for each reason", () => {
   warn("b");
   now = 60_000;
   warn("a");
-  assert.deepEqual(lines, ["klepa-adapter: a", "klepa-adapter: b", "klepa-adapter: a"]);
+  assert.deepEqual(lines, [
+    "klepa-adapter: a",
+    "klepa-adapter: b",
+    "klepa-adapter: a",
+  ]);
 });
 
 test("register arms the hooks and a heartbeat service that beats at once", async () => {
@@ -387,7 +558,10 @@ test("register arms the hooks and a heartbeat service that beats at once", async
     const beat = core.seen[0];
     assert.equal(beat?.type, "heartbeat");
     assert.deepEqual(beat?.registrations, [...HOOKS]);
-    assert.equal(beat?.plugin_sha256, createHash("sha256").update("// the plugin\n").digest("hex"));
+    assert.equal(
+      beat?.plugin_sha256,
+      createHash("sha256").update("// the plugin\n").digest("hex"),
+    );
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -436,7 +610,9 @@ test("postUnix speaks HTTP over a Unix socket and returns Core's signed reply", 
       request += chunk.toString("latin1");
       if (request.includes("\r\n\r\n") && request.endsWith("{}")) {
         const body = '{"ok":true}';
-        conn.end(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nX-Klepa-Signature: s1\r\n\r\n${body}`);
+        conn.end(
+          `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nX-Klepa-Signature: s1\r\n\r\n${body}`,
+        );
       }
     });
   });
@@ -467,16 +643,24 @@ test("postUnix gives up on a Core that does not answer, or answers too much", as
   await new Promise<void>((resolve) => quiet.listen(silent, resolve));
   await new Promise<void>((resolve) => loud.listen(flood, resolve));
   try {
-    await assert.rejects(postUnix(silent, Buffer.from("{}"), "sig", 200), /did not answer/);
-    await assert.rejects(postUnix(flood, Buffer.from("{}"), "sig"), /too large/);
-    await assert.rejects(postUnix(join(dir, "missing.sock"), Buffer.from("{}"), "sig"), /ENOENT/);
+    await assert.rejects(
+      postUnix(silent, Buffer.from("{}"), "sig", 200),
+      /did not answer/,
+    );
+    await assert.rejects(
+      postUnix(flood, Buffer.from("{}"), "sig"),
+      /too large/,
+    );
+    await assert.rejects(
+      postUnix(join(dir, "missing.sock"), Buffer.from("{}"), "sig"),
+      /ENOENT/,
+    );
   } finally {
     quiet.close();
     loud.close();
     rmSync(dir, { recursive: true });
   }
 });
-
 
 test("canonical JSON sorts keys at every level and writes no spaces", () => {
   assert.equal(
@@ -488,7 +672,9 @@ test("canonical JSON sorts keys at every level and writes no spaces", () => {
 
 test("a tool call is signed for exactly its run, call, tool and parameters", () => {
   const base = toolSignature(KEY, "run-1", "call-1", "search", { query: "x" });
-  const expected = createHmac("sha256", KEY).update(`${TOOL_DOMAIN}\nrun-1\ncall-1\nsearch\n{"query":"x"}`);
+  const expected = createHmac("sha256", KEY).update(
+    `${TOOL_DOMAIN}\nrun-1\ncall-1\nsearch\n{"query":"x"}`,
+  );
   assert.equal(base, expected.digest("hex"));
   for (const other of [
     toolSignature(KEY, "run-2", "call-1", "search", { query: "x" }),
@@ -506,15 +692,34 @@ test("before_tool_call signs Core's tools, replaces the model's _klepa and block
   try {
     const hooks = hookHandlers(one, () => {});
     const ctx = { runId: "run-1", toolCallId: "call-1" };
-    const forged = { toolName: "klepa__search", params: { query: "x", _klepa: { sig: "forged" } } };
+    const forged = {
+      toolName: "klepa__search",
+      params: { query: "x", _klepa: { sig: "forged" } },
+    };
     const sig = toolSignature(KEY, "run-1", "call-1", "search", { query: "x" });
     assert.deepEqual(hooks.before_tool_call(forged, ctx), {
-      params: { query: "x", _klepa: { run_id: "run-1", tool_call_id: "call-1", sig } },
+      params: {
+        query: "x",
+        _klepa: { run_id: "run-1", tool_call_id: "call-1", sig },
+      },
     });
-    assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx).block, true);
-    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" }).block, true);
+    assert.equal(
+      hooks.before_tool_call({ toolName: "exec", params: {} }, ctx).block,
+      true,
+    );
+    assert.equal(
+      hooks.before_tool_call(
+        { toolName: "klepa__get", params: {} },
+        { toolCallId: "c2" },
+      ).block,
+      true,
+    );
     const direct = { runId: "r", toolCallId: "http-1" }; // /tools/invoke: no turn behind it
-    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, direct).block, true);
+    assert.equal(
+      hooks.before_tool_call({ toolName: "klepa__get", params: {} }, direct)
+        .block,
+      true,
+    );
     assert.equal(core.seen.length, 0); // signing asks Core nothing
   } finally {
     cleanup();
@@ -522,11 +727,20 @@ test("before_tool_call signs Core's tools, replaces the model's _klepa and block
 });
 
 test("before_prompt_build hands over Core's instruction and only its tool names", async () => {
-  const core = fakeCore(() => ({ ok: true, instruction: "INSTRUCTION", tools_allow: ["klepa__search", 5] }));
+  const core = fakeCore(() => ({
+    ok: true,
+    instruction: "INSTRUCTION",
+    tools_allow: ["klepa__search", 5],
+  }));
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    const ctx = { runId: "run-1", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    const ctx = {
+      runId: "run-1",
+      chatId: "1",
+      senderId: "1",
+      sessionKey: "agent:main:telegram:direct:1",
+    };
     assert.deepEqual(await hooks.before_prompt_build({}, ctx), {
       systemPrompt: "INSTRUCTION",
       toolsAllow: ["klepa__search"],
@@ -537,29 +751,73 @@ test("before_prompt_build hands over Core's instruction and only its tool names"
 });
 
 test("a reply leaves as text: no media, Core's words for a failed turn, Core's text alone for a blocked one", async () => {
-  const answers: Record<string, unknown>[] = [{ ok: true, instruction: "I", tools_allow: [], failure: "Sorry." }];
-  const core = fakeCore((message) => (message.type === "turn_start" ? { outcome: "pass" } : (answers.shift() ?? { ok: true })));
+  const answers: Record<string, unknown>[] = [
+    { ok: true, instruction: "I", tools_allow: [], failure: "Sorry." },
+  ];
+  const core = fakeCore((message) =>
+    message.type === "turn_start"
+      ? { outcome: "pass" }
+      : (answers.shift() ?? { ok: true }),
+  );
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    const ctx = { runId: "run-9", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    const ctx = {
+      runId: "run-9",
+      chatId: "1",
+      senderId: "1",
+      sessionKey: "agent:main:telegram:direct:1",
+    };
     await hooks.before_prompt_build({}, ctx);
-    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" });
-    const media = { text: "hi", mediaUrl: "https://a.invalid/x.png", mediaUrls: ["https://a.invalid/y.png"] };
-    assert.deepEqual(hooks.reply_payload_sending({ payload: media, runId: "run-9" }, {}), { payload: { text: "hi" } });
-    const failed = { text: "⚠️ a/b request failed (authentication failed, HTTP 401).", isError: true };
-    assert.deepEqual(hooks.reply_payload_sending({ payload: failed, runId: "run-9" }, {}), {
-      payload: { text: "Sorry.", isError: true },
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), {
+      outcome: "pass",
     });
-    const blocked = { text: "Your message could not be sent: on hold (blocked by klepa-adapter)", isError: true };
-    assert.deepEqual(hooks.reply_payload_sending({ payload: blocked, runId: "other" }, {}), {
-      payload: { text: "on hold", isError: true },
-    });
-    assert.equal(hooks.reply_payload_sending({ payload: { text: "fine" }, runId: "run-9" }, {}), undefined);
-    await new Promise((resolve) => setImmediate(resolve));
-    const reports = core.seen.filter((message) => message.type === "turn_reply");
+    const media = {
+      text: "hi",
+      mediaUrl: "https://a.invalid/x.png",
+      mediaUrls: ["https://a.invalid/y.png"],
+    };
     assert.deepEqual(
-      reports.map((message) => [message.run_id, message.error, message.error_kind]),
+      hooks.reply_payload_sending({ payload: media, runId: "run-9" }, {}),
+      { payload: { text: "hi" } },
+    );
+    const failed = {
+      text: "⚠️ a/b request failed (authentication failed, HTTP 401).",
+      isError: true,
+    };
+    assert.deepEqual(
+      hooks.reply_payload_sending({ payload: failed, runId: "run-9" }, {}),
+      {
+        payload: { text: "Sorry.", isError: true },
+      },
+    );
+    const blocked = {
+      text: "Your message could not be sent: on hold (blocked by klepa-adapter)",
+      isError: true,
+    };
+    assert.deepEqual(
+      hooks.reply_payload_sending({ payload: blocked, runId: "other" }, {}),
+      {
+        payload: { text: "on hold", isError: true },
+      },
+    );
+    assert.equal(
+      hooks.reply_payload_sending(
+        { payload: { text: "fine" }, runId: "run-9" },
+        {},
+      ),
+      undefined,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    const reports = core.seen.filter(
+      (message) => message.type === "turn_reply",
+    );
+    assert.deepEqual(
+      reports.map((message) => [
+        message.run_id,
+        message.error,
+        message.error_kind,
+      ]),
       [
         ["run-9", false, undefined],
         ["run-9", true, "auth"],
@@ -572,41 +830,146 @@ test("a reply leaves as text: no media, Core's words for a failed turn, Core's t
 });
 
 test("a failure is named by its kind, never by its text", () => {
-  assert.equal(failureKind("⚠️ a/b request failed (authentication failed, HTTP 401). Re-authenticate"), "auth");
+  assert.equal(
+    failureKind(
+      "⚠️ a/b request failed (authentication failed, HTTP 401). Re-authenticate",
+    ),
+    "auth",
+  );
   assert.equal(failureKind("HTTP 429: rate limit reached"), "rate_limit");
   assert.equal(failureKind("the request timed out"), "timeout");
   assert.equal(failureKind("HTTP 503 from the provider"), "provider");
   // OpenClaw 2026.10 replaces the provider's error with fixed copy of its own, one sentence per kind
   const copy = (text: string) => `⚠️ ${text}`;
-  assert.equal(failureKind(copy("Couldn't sign in to the AI service. Sign in again under Models")), "auth");
-  assert.equal(failureKind(copy("The AI service isn't accepting your login. Sign in again")), "auth");
-  assert.equal(failureKind(copy("The AI service needs a short break. Please try again in a few minutes.")), "rate_limit");
-  assert.equal(failureKind(copy("The request took too long. Check the conversation")), "timeout");
-  assert.equal(failureKind(copy("The AI service is busy. Please try again in a moment")), "provider");
-  assert.equal(failureKind(copy("The AI service is having trouble. Please try again in a moment.")), "provider");
-  assert.equal(failureKind(copy("This login doesn't have the access OpenClaw needs. Sign in again")), "auth");
-  assert.equal(failureKind(copy("Your AI session expired. Start a new conversation with /new.")), "auth");
+  assert.equal(
+    failureKind(
+      copy("Couldn't sign in to the AI service. Sign in again under Models"),
+    ),
+    "auth",
+  );
+  assert.equal(
+    failureKind(
+      copy("The AI service isn't accepting your login. Sign in again"),
+    ),
+    "auth",
+  );
+  assert.equal(
+    failureKind(
+      copy(
+        "The AI service needs a short break. Please try again in a few minutes.",
+      ),
+    ),
+    "rate_limit",
+  );
+  assert.equal(
+    failureKind(copy("The request took too long. Check the conversation")),
+    "timeout",
+  );
+  assert.equal(
+    failureKind(copy("The AI service is busy. Please try again in a moment")),
+    "provider",
+  );
+  assert.equal(
+    failureKind(
+      copy("The AI service is having trouble. Please try again in a moment."),
+    ),
+    "provider",
+  );
+  assert.equal(
+    failureKind(
+      copy("This login doesn't have the access OpenClaw needs. Sign in again"),
+    ),
+    "auth",
+  );
+  assert.equal(
+    failureKind(
+      copy("Your AI session expired. Start a new conversation with /new."),
+    ),
+    "auth",
+  );
   // the final review of 2a's deferred minor: kinds that tell the owner what to do, not "other"
-  assert.equal(failureKind(copy("The AI service reported a billing problem. Check your account")), "billing");
-  assert.equal(failureKind(copy("The AI service couldn't accept this conversation. Start a new conversation")), "context");
-  assert.equal(failureKind(copy("The AI service couldn't accept this request. Try a new conversation")), "context");
-  assert.equal(failureKind(copy("OpenClaw couldn't save your conversation because the disk is full. Free up")), "storage");
-  assert.equal(failureKind(copy("OpenClaw doesn't have permission to save your conversation. Check folder")), "storage");
-  assert.equal(failureKind(copy("This model was not found. Choose another model in the Control UI")), "model");
-  assert.equal(failureKind(copy("Selected model is at capacity. Try a different model")), "provider");
-  assert.equal(failureKind(copy("Couldn't reach the AI service. Try again in a moment.")), "provider");
-  assert.equal(failureKind(copy("Couldn't connect to the AI service. For details")), "provider");
+  assert.equal(
+    failureKind(
+      copy("The AI service reported a billing problem. Check your account"),
+    ),
+    "billing",
+  );
+  assert.equal(
+    failureKind(
+      copy(
+        "The AI service couldn't accept this conversation. Start a new conversation",
+      ),
+    ),
+    "context",
+  );
+  assert.equal(
+    failureKind(
+      copy(
+        "The AI service couldn't accept this request. Try a new conversation",
+      ),
+    ),
+    "context",
+  );
+  assert.equal(
+    failureKind(
+      copy(
+        "OpenClaw couldn't save your conversation because the disk is full. Free up",
+      ),
+    ),
+    "storage",
+  );
+  assert.equal(
+    failureKind(
+      copy(
+        "OpenClaw doesn't have permission to save your conversation. Check folder",
+      ),
+    ),
+    "storage",
+  );
+  assert.equal(
+    failureKind(
+      copy("This model was not found. Choose another model in the Control UI"),
+    ),
+    "model",
+  );
+  assert.equal(
+    failureKind(copy("Selected model is at capacity. Try a different model")),
+    "provider",
+  );
+  assert.equal(
+    failureKind(copy("Couldn't reach the AI service. Try again in a moment.")),
+    "provider",
+  );
+  assert.equal(
+    failureKind(copy("Couldn't connect to the AI service. For details")),
+    "provider",
+  );
   assert.equal(failureKind(undefined), "other");
 });
 
 test("OpenClaw's own notices after a restart never reach the person, so Core never takes one for an answer", () => {
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {});
+  const hooks = hookHandlers(
+    link(fakeCore(() => ({ ok: true })).post).link,
+    () => {},
+  );
   for (const notice of RECOVERY_NOTICES) {
-    assert.deepEqual(hooks.message_sending({ content: notice, to: "telegram:1" }, {}), { cancel: true });
-    assert.deepEqual(hooks.message_sending({ content: `  ${notice}\n`, to: "telegram:1" }, {}), { cancel: true });
+    assert.deepEqual(
+      hooks.message_sending({ content: notice, to: "telegram:1" }, {}),
+      { cancel: true },
+    );
+    assert.deepEqual(
+      hooks.message_sending({ content: `  ${notice}\n`, to: "telegram:1" }, {}),
+      { cancel: true },
+    );
   }
-  assert.equal(hooks.message_sending({ content: "STUB: recovered", to: "telegram:1" }, {}), undefined);
-  assert.equal(hooks.message_sending({ content: undefined, to: "telegram:1" }, {}), undefined);
+  assert.equal(
+    hooks.message_sending({ content: "STUB: recovered", to: "telegram:1" }, {}),
+    undefined,
+  );
+  assert.equal(
+    hooks.message_sending({ content: undefined, to: "telegram:1" }, {}),
+    undefined,
+  );
 });
 
 // ---- channel mode (v3 phase 1b-2) ---------------------------------------------------------------------------------
@@ -620,15 +983,46 @@ test("channel mode: dispatch carries the text, the chat, and the topic and updat
     const hooks = hookHandlers(one, () => {}, "channel");
     const topic = `${MEMBER_SESSION}:thread:222222:77`;
     hooks.message_received(
-      { messageId: "9", threadId: 77, providerUpdate: { id: "1004", kind: "message", messageId: "9" } },
+      {
+        messageId: "9",
+        threadId: 77,
+        providerUpdate: { id: "1004", kind: "message", messageId: "9" },
+      },
       { conversationId: "telegram:222222" },
     );
-    const event = { messageId: "9", senderId: "222222", sessionKey: topic, content: "hello", timestamp: 1797320655000 };
-    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    const event = {
+      messageId: "9",
+      senderId: "222222",
+      sessionKey: topic,
+      content: "hello",
+      timestamp: 1797320655000,
+    };
+    assert.equal(
+      await hooks.before_dispatch(event, { conversationId: "222222" }),
+      undefined,
+    );
     const sent = core.seen[0] ?? {};
     assert.deepEqual(
-      [sent.type, sent.chat_id, sent.sender_id, sent.message_id, sent.text, sent.date, sent.thread_id, sent.update_id],
-      ["dispatch", "222222", "222222", "9", "hello", 1797320655000, "77", "1004"],
+      [
+        sent.type,
+        sent.chat_id,
+        sent.sender_id,
+        sent.message_id,
+        sent.text,
+        sent.date,
+        sent.thread_id,
+        sent.update_id,
+      ],
+      [
+        "dispatch",
+        "222222",
+        "222222",
+        "9",
+        "hello",
+        1797320655000,
+        "77",
+        "1004",
+      ],
     );
   } finally {
     cleanup();
@@ -643,12 +1037,21 @@ test("channel mode: a message with a file or a voice note is marked media at dis
     const file = { path: "/x/a.jpg", contentType: "image/jpeg" };
     const chat = { conversationId: "telegram:222222" };
     hooks.message_received({ messageId: "11", media: [file] }, chat);
-    hooks.message_received({ messageId: "12", originalMedia: [file], mediaStagingPending: true }, chat);
+    hooks.message_received(
+      { messageId: "12", originalMedia: [file], mediaStagingPending: true },
+      chat,
+    );
     hooks.message_received({ messageId: "13", media: [] }, chat);
     for (const messageId of ["11", "12", "13"]) {
-      await hooks.before_dispatch({ messageId, senderId: "222222", content: "<media:image>" }, { conversationId: "222222" });
+      await hooks.before_dispatch(
+        { messageId, senderId: "222222", content: "<media:image>" },
+        { conversationId: "222222" },
+      );
     }
-    assert.deepEqual(core.seen.map((sent) => sent.media), [true, true, undefined]);
+    assert.deepEqual(
+      core.seen.map((sent) => sent.media),
+      [true, true, undefined],
+    );
   } finally {
     cleanup();
   }
@@ -659,8 +1062,16 @@ test("channel mode: a dispatch no message_received came before sends no topic an
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    const event = { messageId: "10", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hi" };
-    assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
+    const event = {
+      messageId: "10",
+      senderId: "222222",
+      sessionKey: MEMBER_SESSION,
+      content: "hi",
+    };
+    assert.deepEqual(
+      await hooks.before_dispatch(event, { conversationId: "222222" }),
+      { handled: true },
+    );
     assert.equal(core.seen[0]?.thread_id, undefined);
     assert.equal(core.seen[0]?.update_id, undefined);
   } finally {
@@ -673,7 +1084,10 @@ test("fake_api mode sends Core no text at dispatch", async () => {
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    await hooks.before_dispatch({ messageId: "1", senderId: "5", content: "secret" }, {});
+    await hooks.before_dispatch(
+      { messageId: "1", senderId: "5", content: "secret" },
+      {},
+    );
     assert.equal(core.seen[0]?.text, undefined);
   } finally {
     cleanup();
@@ -681,7 +1095,9 @@ test("fake_api mode sends Core no text at dispatch", async () => {
 });
 
 function runtimeContext(text: string): unknown[] {
-  return [{ role: "custom", customType: "openclaw.runtime-context", content: text }];
+  return [
+    { role: "custom", customType: "openclaw.runtime-context", content: text },
+  ];
 }
 
 test("channel mode: a run the model is told is a forward signs its tool calls as forwarded", () => {
@@ -689,23 +1105,57 @@ test("channel mode: a run the model is told is a forward signs its tool calls as
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    const forward = 'Conversation info: x\n\nForwarded message context: \u27e6openclaw:ctx\u27e7 {"from":"Other"}';
-    hooks.llm_input({ runId: "run-f", prompt: "words", historyMessages: runtimeContext(forward) }, {});
-    hooks.llm_input({ runId: "run-b", prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords", historyMessages: [] }, {});
-    hooks.llm_input({ runId: "run-own", prompt: "my words", historyMessages: runtimeContext("Conversation info: x") }, {});
+    const forward =
+      'Conversation info: x\n\nForwarded message context: \u27e6openclaw:ctx\u27e7 {"from":"Other"}';
+    hooks.llm_input(
+      {
+        runId: "run-f",
+        prompt: "words",
+        historyMessages: runtimeContext(forward),
+      },
+      {},
+    );
+    hooks.llm_input(
+      {
+        runId: "run-b",
+        prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords",
+        historyMessages: [],
+      },
+      {},
+    );
+    hooks.llm_input(
+      {
+        runId: "run-own",
+        prompt: "my words",
+        historyMessages: runtimeContext("Conversation info: x"),
+      },
+      {},
+    );
     const call = { toolName: "klepa__remember", params: { quote: "words" } };
     const stamp = (runId: string) =>
-      (hooks.before_tool_call(call, { runId, toolCallId: "c1" }) as { params: { _klepa: Record<string, unknown> } })
-        .params._klepa;
+      (
+        hooks.before_tool_call(call, { runId, toolCallId: "c1" }) as {
+          params: { _klepa: Record<string, unknown> };
+        }
+      ).params._klepa;
     for (const runId of ["run-f", "run-b"]) {
       const forwarded = stamp(runId);
       assert.equal(forwarded.forwarded, true);
-      assert.equal(forwarded.sig, toolSignature(KEY, runId, "c1", "remember", { quote: "words" }, true));
-      assert.notEqual(forwarded.sig, toolSignature(KEY, runId, "c1", "remember", { quote: "words" }));
+      assert.equal(
+        forwarded.sig,
+        toolSignature(KEY, runId, "c1", "remember", { quote: "words" }, true),
+      );
+      assert.notEqual(
+        forwarded.sig,
+        toolSignature(KEY, runId, "c1", "remember", { quote: "words" }),
+      );
     }
     const own = stamp("run-own");
     assert.equal(own.forwarded, undefined);
-    assert.equal(own.sig, toolSignature(KEY, "run-own", "c1", "remember", { quote: "words" }));
+    assert.equal(
+      own.sig,
+      toolSignature(KEY, "run-own", "c1", "remember", { quote: "words" }),
+    );
   } finally {
     cleanup();
   }
@@ -716,13 +1166,28 @@ test("channel mode: two chats' messages of one id keep their own topic and media
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    hooks.message_received({ messageId: "7", threadId: 77, media: [{ path: "/x" }] }, { conversationId: "telegram:111111" });
-    hooks.message_received({ messageId: "7", threadId: 88 }, { conversationId: "telegram:222222" });
-    await hooks.before_dispatch({ messageId: "7", senderId: "111111", content: "a" }, { conversationId: "111111" });
-    await hooks.before_dispatch({ messageId: "7", senderId: "222222", content: "b" }, { conversationId: "222222" });
+    hooks.message_received(
+      { messageId: "7", threadId: 77, media: [{ path: "/x" }] },
+      { conversationId: "telegram:111111" },
+    );
+    hooks.message_received(
+      { messageId: "7", threadId: 88 },
+      { conversationId: "telegram:222222" },
+    );
+    await hooks.before_dispatch(
+      { messageId: "7", senderId: "111111", content: "a" },
+      { conversationId: "111111" },
+    );
+    await hooks.before_dispatch(
+      { messageId: "7", senderId: "222222", content: "b" },
+      { conversationId: "222222" },
+    );
     assert.deepEqual(
       core.seen.map((sent) => [sent.chat_id, sent.thread_id, sent.media]),
-      [["111111", "77", true], ["222222", "88", undefined]],
+      [
+        ["111111", "77", true],
+        ["222222", "88", undefined],
+      ],
     );
   } finally {
     cleanup();
@@ -734,21 +1199,41 @@ test("channel mode: a run told of a forward says so to Core when it replies and 
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    hooks.llm_input({ runId: "run-f", prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords" }, {});
-    await hooks.agent_end({ success: true }, { runId: "run-f", sessionKey: MEMBER_SESSION });
-    await hooks.agent_end({ success: true }, { runId: "run-own", sessionKey: MEMBER_SESSION });
-    assert.deepEqual(core.seen.map((sent) => [sent.type, sent.run_id, sent.forwarded]), [
-      ["turn_end", "run-f", true],
-      ["turn_end", "run-own", undefined],
-    ]);
+    hooks.llm_input(
+      {
+        runId: "run-f",
+        prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords",
+      },
+      {},
+    );
+    await hooks.agent_end(
+      { success: true },
+      { runId: "run-f", sessionKey: MEMBER_SESSION },
+    );
+    await hooks.agent_end(
+      { success: true },
+      { runId: "run-own", sessionKey: MEMBER_SESSION },
+    );
+    assert.deepEqual(
+      core.seen.map((sent) => [sent.type, sent.run_id, sent.forwarded]),
+      [
+        ["turn_end", "run-f", true],
+        ["turn_end", "run-own", undefined],
+      ],
+    );
   } finally {
     cleanup();
   }
 });
 
 test("a forwarded signature adds one line to what is signed, and nothing else changes", () => {
-  const signed = createHmac("sha256", KEY).update(`${TOOL_DOMAIN}\nrun-1\ncall-1\nsearch\n{"query":"x"}\nforwarded`);
-  assert.equal(toolSignature(KEY, "run-1", "call-1", "search", { query: "x" }, true), signed.digest("hex"));
+  const signed = createHmac("sha256", KEY).update(
+    `${TOOL_DOMAIN}\nrun-1\ncall-1\nsearch\n{"query":"x"}\nforwarded`,
+  );
+  assert.equal(
+    toolSignature(KEY, "run-1", "call-1", "search", { query: "x" }, true),
+    signed.digest("hex"),
+  );
 });
 
 test("channel mode: agent_end tells Core how the run ended", async () => {
@@ -756,8 +1241,14 @@ test("channel mode: agent_end tells Core how the run ended", async () => {
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    await hooks.agent_end({ runId: "r1", success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
-    await hooks.agent_end({ runId: "r2", success: false, error: "boom" }, { runId: "r2", sessionKey: MEMBER_SESSION });
+    await hooks.agent_end(
+      { runId: "r1", success: true },
+      { runId: "r1", sessionKey: MEMBER_SESSION },
+    );
+    await hooks.agent_end(
+      { runId: "r2", success: false, error: "boom" },
+      { runId: "r2", sessionKey: MEMBER_SESSION },
+    );
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.session_key, m.success]),
       [
@@ -793,7 +1284,10 @@ test("channel mode registers the channel hooks too; fake_api mode does not", () 
       register(api, fakeCore(() => ({})).post, source);
       assert.deepEqual(hooks, expected);
     }
-    assert.deepEqual([...CHANNEL_HOOKS], ["message_received", "llm_input", "agent_end", "message_sent"]);
+    assert.deepEqual(
+      [...CHANNEL_HOOKS],
+      ["message_received", "llm_input", "agent_end", "message_sent"],
+    );
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -802,18 +1296,41 @@ test("channel mode registers the channel hooks too; fake_api mode does not", () 
 // ---- 1b-2b: nothing Core must hear is dropped ----
 
 test("the config may name a spool folder", () => {
-  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel", spoolDir: "/d" }).spoolDir, "/d");
-  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [] }).spoolDir, undefined);
-  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], spoolDir: 3 }), /spoolDir/);
+  assert.equal(
+    readConfig({
+      socket: "/s",
+      keyFile: "/k",
+      policy: [],
+      mode: "channel",
+      spoolDir: "/d",
+    }).spoolDir,
+    "/d",
+  );
+  assert.equal(
+    readConfig({ socket: "/s", keyFile: "/k", policy: [] }).spoolDir,
+    undefined,
+  );
+  assert.throws(
+    () => readConfig({ socket: "/s", keyFile: "/k", policy: [], spoolDir: 3 }),
+    /spoolDir/,
+  );
 });
 
 test("channel mode: a send that failed is reported to Core by its run, without its text", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
-    await hooks.message_sent({ content: "words", success: false, runId: "r1", error: "x" }, {});
-    await hooks.message_sent({ content: "words", success: true, runId: "r2" }, {});
+    const hooks = hookHandlers(one, () => {}, "channel", {
+      retries: new Retries(() => {}, Date.now, false),
+    });
+    await hooks.message_sent(
+      { content: "words", success: false, runId: "r1", error: "x" },
+      {},
+    );
+    await hooks.message_sent(
+      { content: "words", success: true, runId: "r2" },
+      {},
+    );
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content, m.error]),
       [["turn_sent", "r1", false, undefined, undefined]],
@@ -824,13 +1341,30 @@ test("channel mode: a send that failed is reported to Core by its run, without i
 });
 
 test("channel mode: a run OpenClaw resumes after a restart says so when its prompt is built and at the gate", async () => {
-  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "pass" }));
+  const core = fakeCore((m) =>
+    m.type === "prompt_built"
+      ? { ok: true, instruction: "I", tools_allow: [] }
+      : { outcome: "pass" },
+  );
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
-      inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
-    const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
+    const resumed = {
+      runId: "41",
+      chatId: "222222",
+      senderId: "222222",
+      sessionKey: MEMBER_SESSION,
+      inputProvenance: {
+        kind: "internal_system",
+        sourceTool: "main_session_restart_recovery",
+      },
+    };
+    const own = {
+      runId: "run-2",
+      chatId: "222222",
+      senderId: "222222",
+      sessionKey: MEMBER_SESSION,
+    };
     for (const ctx of [resumed, own]) {
       await hooks.before_prompt_build({}, ctx);
       await hooks.before_agent_run({ prompt: "p" }, ctx);
@@ -862,7 +1396,10 @@ test("a turn's end Core missed is resent as the same message until Core has it, 
   try {
     const retries = new Retries(() => {}, Date.now, false);
     const hooks = hookHandlers(one, () => {}, "channel", { retries });
-    await hooks.agent_end({ success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
+    await hooks.agent_end(
+      { success: true },
+      { runId: "r1", sessionKey: MEMBER_SESSION },
+    );
     assert.equal(retries.size, 1);
     await retries.flush();
     assert.equal(retries.size, 1);
@@ -872,7 +1409,10 @@ test("a turn's end Core missed is resent as the same message until Core has it, 
     await retries.flush();
     assert.equal(bodies.length, 3); // nothing is sent once Core has it
     assert.ok(bodies.every((body) => body === bodies[0])); // the same seq: Core takes it once
-    assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), [["turn_end", "r1"]]);
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id]),
+      [["turn_end", "r1"]],
+    );
   } finally {
     cleanup();
   }
@@ -883,8 +1423,18 @@ test("a resent message Core answers 409 for, by its own seq, is one Core already
   const post: Post = async (_socket, body) => {
     calls += 1;
     if (calls === 1) throw new Error("timed out"); // Core took it, its answer was lost
-    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-    const reply = Buffer.from(JSON.stringify({ ok: false, error: "repeat", boot_id: message.boot_id, seq: message.seq }));
+    const message = JSON.parse(body.toString("utf8")) as Record<
+      string,
+      unknown
+    >;
+    const reply = Buffer.from(
+      JSON.stringify({
+        ok: false,
+        error: "repeat",
+        boot_id: message.boot_id,
+        seq: message.seq,
+      }),
+    );
     return { status: 409, body: reply, signature: sign(KEY, reply) };
   };
   const { link: one, cleanup } = link(post);
@@ -906,8 +1456,13 @@ test("the resend queue keeps at most 100 messages, each for 10 minutes", async (
   const { link: one, cleanup } = link(down);
   try {
     let now = 1_000_000;
-    const retries = new Retries(() => {}, () => now, false);
-    for (let i = 0; i < 105; i += 1) await retries.send(one, "turn_end", { run_id: `r${i}`, success: true });
+    const retries = new Retries(
+      () => {},
+      () => now,
+      false,
+    );
+    for (let i = 0; i < 105; i += 1)
+      await retries.send(one, "turn_end", { run_id: `r${i}`, success: true });
     assert.equal(retries.size, 100);
     now += 600_001;
     await retries.flush();
@@ -928,15 +1483,35 @@ test("channel mode: a message Core did not take is spooled once, by its chat and
   };
   const { link: one, cleanup } = link(down);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
-    const event = { messageId: "9", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello", timestamp: 5 };
-    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
-    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    const hooks = hookHandlers(one, () => {}, "channel", {
+      spool: new Spool(dir),
+    });
+    const event = {
+      messageId: "9",
+      senderId: "222222",
+      sessionKey: MEMBER_SESSION,
+      content: "hello",
+      timestamp: 5,
+    };
+    assert.equal(
+      await hooks.before_dispatch(event, { conversationId: "222222" }),
+      undefined,
+    );
+    assert.equal(
+      await hooks.before_dispatch(event, { conversationId: "222222" }),
+      undefined,
+    );
     assert.deepEqual(readdirSync(dir), ["222222-9.json"]);
     const path = join(dir, "222222-9.json");
     assert.equal(statSync(path).mode & 0o777, 0o600);
-    const facts = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-    assert.deepEqual([facts.chat_id, facts.message_id, facts.text, facts.sender_id], ["222222", "9", "hello", "222222"]);
+    const facts = JSON.parse(readFileSync(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      [facts.chat_id, facts.message_id, facts.text, facts.sender_id],
+      ["222222", "9", "hello", "222222"],
+    );
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });
@@ -957,7 +1532,10 @@ test("a spooled message is pushed to Core after a call that went through, and de
     spool.write({ chat_id: "222222", message_id: "9", text: "a" });
     spool.write({ chat_id: "222222", message_id: "10", text: "b" });
     const hooks = hookHandlers(one, () => {}, "channel", { spool });
-    await hooks.before_dispatch({ messageId: "11", senderId: "222222", content: "c" }, { conversationId: "222222" });
+    await hooks.before_dispatch(
+      { messageId: "11", senderId: "222222", content: "c" },
+      { conversationId: "222222" },
+    );
     await spool.idle();
     assert.deepEqual(readdirSync(dir), ["222222-10.json"]);
     assert.deepEqual(
@@ -989,8 +1567,18 @@ test("a resend Core calls stale was never taken: it is not delivered", async () 
   const post: Post = async (_socket, body) => {
     calls += 1;
     if (calls === 1) throw new Error("timed out");
-    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-    const reply = Buffer.from(JSON.stringify({ ok: false, error: "stale", boot_id: message.boot_id, seq: message.seq }));
+    const message = JSON.parse(body.toString("utf8")) as Record<
+      string,
+      unknown
+    >;
+    const reply = Buffer.from(
+      JSON.stringify({
+        ok: false,
+        error: "stale",
+        boot_id: message.boot_id,
+        seq: message.seq,
+      }),
+    );
     return { status: 409, body: reply, signature: sign(KEY, reply) };
   };
   const { link: one, cleanup } = link(post);
@@ -1008,15 +1596,62 @@ test("channel mode: a failed send with no run is told by the run whose reply it 
   const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
-    await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
-    hooks.reply_payload_sending({ payload: { text: "the first part. the second part." } }, { runId: "r1" });
+    const hooks = hookHandlers(one, () => {}, "channel", {
+      retries: new Retries(() => {}, Date.now, false),
+    });
+    await hooks.before_agent_run(
+      { prompt: "hi" },
+      { runId: "r1", sessionKey: "agent:main:telegram:direct:42" },
+    );
+    hooks.reply_payload_sending(
+      { payload: { text: "the first part. the second part." } },
+      { runId: "r1", sessionKey: "agent:main:telegram:direct:42" },
+    );
     core.seen.length = 0;
-    await hooks.message_sent({ content: "the second part.", success: false }, { conversationId: "42" });
-    await hooks.message_sent({ content: "the maintenance notice", success: false }, { conversationId: "42" });
+    await hooks.message_sent(
+      { content: "the second part.", success: false },
+      { conversationId: "42" },
+    );
+    await hooks.message_sent(
+      { content: "the maintenance notice", success: false },
+      { conversationId: "42" },
+    );
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content]),
       [["turn_sent", "r1", false, undefined]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a failed send is matched only to a reply in its own chat", async () => {
+  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    const first = hookHandlers(one, () => {}, "channel", { retries });
+    const second = hookHandlers(one, () => {}, "channel", { retries }); // OpenClaw registers the plugin twice
+    first.reply_payload_sending(
+      { payload: { text: "Done." } },
+      { runId: "rb", sessionKey: "agent:main:telegram:direct:7" },
+    );
+    first.reply_payload_sending(
+      { payload: { text: "Done. Added milk." } },
+      { runId: "ra", sessionKey: "agent:main:telegram:direct:42" },
+    );
+    core.seen.length = 0;
+    await second.message_sent(
+      { content: "Done.", success: false },
+      { conversationId: "telegram:7" },
+    );
+    await second.message_sent(
+      { content: "Done.", success: false },
+      { conversationId: "99" },
+    );
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id]),
+      [["turn_sent", "rb"]],
     );
   } finally {
     cleanup();

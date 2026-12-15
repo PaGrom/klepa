@@ -1557,8 +1557,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
   (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The run keeps
   the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw's Telegram
-  reply path names no run: the plugin finds the run whose reply held the failed text among the last 50 replies of the
-  last ten minutes, kept in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
+  reply path names no run: the plugin finds the run whose reply in the same chat held the failed text, among the
+  gateway's last 50 replies of the last ten minutes, kept in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told: v2's old messages stay
