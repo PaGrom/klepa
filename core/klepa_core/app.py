@@ -449,6 +449,13 @@ def _host(
     `readable`: the kinds of original Core reads now, for the tools to tell a text that waits."""
     if cfg.host is None:
         return None
+    if cfg.host.mode == "channel" and botapi.mode(conn) != "local":  # review of 1b-1, I3
+        raise ConfigError(
+            "host.mode = 'channel': the family bot is on the cloud after a fallback; "
+            "move it back with klepa-core botapi use, or set host.mode = 'fake_api'"
+        )
+    if cfg.host.mode != "channel":
+        cfg.channel_token_path.unlink(missing_ok=True)  # left by an earlier channel mode: nobody else removes it
     host_token = ensure_host_token(cfg.host_token_path, bot_id(token))
     key = load_or_create_key(cfg.adapter_key_path)
     members = cfg.members_by_telegram_id()

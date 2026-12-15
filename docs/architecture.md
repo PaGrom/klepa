@@ -1480,8 +1480,8 @@ The service bot's line names the state. Resume passes the start gate again.
 
 In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
 to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above. `"channel"` is a preview: it
-needs `channel_preview = true` and Core's own gateway (`gateway = "launchd"`), and refuses the one-bot service until
-the System topic goes through the plugin. In channel mode:
+needs `channel_preview = true`, Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API
+server, and it refuses the one-bot service until the System topic goes through the plugin. In channel mode:
 
 - **Who polls.** Core never polls the family bot, since two pollers on one token conflict.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
@@ -1492,6 +1492,10 @@ the System topic goes through the plugin. In channel mode:
   `apiRoot` is fixed in its config. A dead server is told to the owner instead.
 - **Readiness.** It is `/startupz` and the hooks. OpenClaw's `/readyz` waits for the channel, which starts only
   after the gate.
+- **Closing.** A stop counts as done once `channels.status` shows it, or once the gateway process the channel ran in
+  is gone, since the token lived only in its memory. Core closes the channel when it stops itself, too.
+- **Failures.** A channel that will not start is tried again after 10 s and 20 s. On the third failure the host
+  stops with an alert, and repair takes over. Three losses of a running channel within 10 minutes do the same.
 - **The start gate's probes.** They are `agent` RPC runs (`deliver: false`), each on a session of its own that is
   deleted afterwards:
   - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks;

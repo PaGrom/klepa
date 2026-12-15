@@ -474,7 +474,7 @@ def test_channel_mode_gives_the_gateway_the_launcher_and_the_supervisor_its_gate
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
         'model = "anthropic/claude-x-1"\nmode = "channel"\nchannel_preview = true\n'
     )
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
     expect, control = app._gateway(cfg, b"k" * 32)
     assert isinstance(control, LaunchdGateway)
     assert control.channel_token == cfg.channel_token_path
@@ -500,3 +500,34 @@ def test_fake_api_mode_has_no_channel_gate(make_config, short_dir, tmp_path):
     assert isinstance(control, LaunchdGateway)
     assert control.channel_token is None
     assert app._channel(cfg, None) is None
+
+
+def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, short_dir, tmp_path):
+    # review I3: OpenClaw would poll the own server, which no longer holds the bot
+    import pytest
+
+    from klepa_core import botapi, db
+    from klepa_core.alerts import Alerts
+    from klepa_core.config import ConfigError
+    from klepa_core.events import EventLog
+    from klepa_core.gatekeeper.outbox import Outbox
+    from klepa_core.journal import InboundJournal
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\nchannel_preview = true\n'
+    )
+    cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "cloud", "fallback")
+    events = EventLog(conn)
+    journal = InboundJournal(tmp_path / "journal.db")
+    try:
+        alerts = Alerts(conn, None, events, cfg.locale)
+        with pytest.raises(ConfigError, match="cloud"):
+            app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset)
+    finally:
+        journal.close()
+        conn.close()

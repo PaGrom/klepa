@@ -496,6 +496,7 @@ def test_release_check_at_defaults_and_parses(make_config):
         make_config(text=BASE_CONFIG.replace('release_check_at = "off"', 'release_check_at = "soon"'))
 
 
+LOCAL = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)  # channel mode needs it
 HOST = '\n[host]\nsocket = "/tmp/klepa-no-such-dir/adapter.sock"\nprovider = "anthropic"\n'
 
 
@@ -507,11 +508,11 @@ def test_host_mode_defaults_to_fake_api(make_config):
 
 def test_channel_mode_needs_the_preview_flag(make_config):
     with pytest.raises(ConfigError, match=r"host\.channel_preview"):
-        make_config(text=BASE_CONFIG + HOST + 'mode = "channel"\n')
+        make_config(text=LOCAL + HOST + 'mode = "channel"\n')
 
 
 def test_channel_mode_with_the_preview_flag_parses(make_config):
-    cfg = make_config(text=BASE_CONFIG + HOST + 'mode = "channel"\nchannel_preview = true\n')
+    cfg = make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\n')
     assert cfg.host is not None
     assert (cfg.host.mode, cfg.host.channel_preview) == ("channel", True)
 
@@ -520,7 +521,7 @@ def test_channel_mode_refuses_one_bot(make_config):
     from helpers import in_family
 
     with pytest.raises(ConfigError, match="one-bot"):
-        make_config(text=in_family(BASE_CONFIG) + HOST + 'mode = "channel"\nchannel_preview = true\n')
+        make_config(text=in_family(LOCAL) + HOST + 'mode = "channel"\nchannel_preview = true\n')
 
 
 @pytest.mark.parametrize(
@@ -539,4 +540,13 @@ def test_the_channel_token_sits_with_the_other_keys(make_config):
 
 def test_channel_mode_needs_cores_own_gateway(make_config):
     with pytest.raises(ConfigError, match="launchd"):
-        make_config(text=BASE_CONFIG + HOST + 'mode = "channel"\nchannel_preview = true\ngateway = "external"\n')
+        make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\ngateway = "external"\n')
+
+
+def test_channel_mode_needs_the_own_bot_api_server(make_config):
+    with pytest.raises(ConfigError, match="bot_api"):
+        make_config(
+            text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "cloud"\n', 1)
+            + HOST
+            + 'mode = "channel"\nchannel_preview = true\n'
+        )

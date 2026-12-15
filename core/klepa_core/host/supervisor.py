@@ -137,10 +137,18 @@ class GatewayControl(Protocol):
         else None."""
 
 
+CHANNEL_START_TRIES = 3  # failed starts of the channel in a row before the host stops with an alert
+CHANNEL_RETRY_SECONDS = 10.0  # then 20 s: a channel that will not start is not asked every second
+CHANNEL_LOSSES = 3  # the channel stopping by itself this often within the window stops the host with an alert
+CHANNEL_LOSS_WINDOW_SECONDS = 600.0
+
+
 class ChannelControl(Protocol):
     """Channel mode's gate on the family bot's token (host/channel.py)."""
 
     is_open: bool
+
+    def scrub(self) -> None: ...
 
     async def open(self) -> bool: ...
 
@@ -274,6 +282,10 @@ class Supervisor:
         self.probe_key: str | None = None
         self.model_probe_key: str | None = None
         self._agent_probes = 0
+        self._channel_process: object | None = None  # the gateway process the channel was opened in
+        self._channel_failures = 0  # starts of the channel that failed in a row
+        self._channel_retry_at = float("-inf")
+        self._channel_losses: deque[float] = deque()  # when the channel stopped by itself (monotonic)
         self.mono = mono
         row = conn.execute("SELECT value FROM host_setting WHERE key='paused'").fetchone()
         self.paused = row is not None and row[0] == "1"
@@ -414,11 +426,15 @@ class Supervisor:
     async def run(self, stop: asyncio.Event) -> None:
         # Core's own gateway: load it, or reload it when Core's files for it changed; a current one keeps running.
         self._start_wanted = self.control.managed
-        if self.channel is not None and not await self.channel.close():
-            # Usually no gateway runs yet to confirm the stop; one that outlived Core may still poll with the token in
-            # memory. Either way it is stopped, quietly, before the start below (live run of 1b-1)
-            self.events.log("channel_stop_forced", {"at": "start"})
-            await self.control.stop()
+        try:
+            if self.channel is not None:
+                await self._channel_at_start()
+            await self._loop(stop)
+        finally:
+            if self.channel is not None:
+                self.channel.scrub()  # whatever ends Core, the token does not stay on disk
+
+    async def _loop(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             await self._sync_channel()
             if self._stop_reason is not None:
@@ -434,6 +450,9 @@ class Supervisor:
             else:
                 await self._watch()
             await sleep_or_stop(stop, self.timing.tick)
+        # Core stops: nothing polls the family bot until it is back, and its messages wait at Telegram (review I4)
+        if self.channel is not None and self.channel.is_open and not await self._close_channel():
+            await self.control.stop()
 
     async def _start_gateway(self) -> None:
         try:
@@ -515,21 +534,79 @@ class Supervisor:
         if channel is None:
             return
         wanted = self.state is GatewayState.RUNNING and self.heartbeat_fresh() and not self.paused
+        now = self.mono()
         if wanted and not channel.is_open:
-            self._channel_checked = self.mono()
-            await channel.open()
+            if now < self._channel_retry_at:
+                return
+            self._channel_checked = now
+            if await channel.open():
+                self._channel_failures = 0
+                try:
+                    self._channel_process = await self.control.process()
+                except GatewayUnknown:
+                    self._channel_process = None
+                return
+            self._channel_failures += 1
+            if self._channel_failures >= CHANNEL_START_TRIES:  # the owner hears of it, and repair takes over
+                self._channel_failures = 0
+                self._stop_reason = "channel_start"
+            else:
+                self._channel_retry_at = now + CHANNEL_RETRY_SECONDS * 2 ** (self._channel_failures - 1)
         elif not wanted and channel.is_open:
-            if not await channel.close():
+            if not await self._close_channel():
                 self._stop_reason = "channel_stop_unconfirmed"
-        elif wanted and self.mono() - self._channel_checked >= self.timing.channel_status:
-            self._channel_checked = self.mono()
+        elif wanted and now - self._channel_checked >= self.timing.channel_status:
+            self._channel_checked = now
             if await channel.running() is False:  # it stopped by itself: closed, and the gate decides again
                 self.events.log("channel_lost", None)
-                if not await channel.close():
+                if not await self._close_channel():
                     self._stop_reason = "channel_stop_unconfirmed"
+                    return
+                self._channel_losses.append(now)
+                while now - self._channel_losses[0] > CHANNEL_LOSS_WINDOW_SECONDS:
+                    self._channel_losses.popleft()
+                if len(self._channel_losses) >= CHANNEL_LOSSES:
+                    self._channel_losses.clear()
+                    self._stop_reason = "channel_lost"
                     return
                 self.gated_boot = None
                 self._set(GatewayState.STARTING, "channel_lost")
+
+    async def _channel_at_start(self) -> None:
+        """Core starts: no gateway it runs keeps the token. With none running the file is only removed (its launcher
+        removes it again); one that outlived Core is stopped quietly unless it confirms the stop (live run of 1b-1)."""
+        assert self.channel is not None
+        if self.control.managed:
+            try:
+                process = await self.control.process()
+            except GatewayUnknown:
+                process = "unknown"
+            if process is None:
+                self.channel.scrub()
+                return
+        if not await self.channel.close():
+            self.events.log("channel_stop_forced", {"at": "start"})
+            await self.control.stop()
+
+    async def _close_channel(self) -> bool:
+        """Close the channel: True once it is stopped, or the gateway process it ran in is gone, with the token in
+        its memory; the next process starts with the file deleted (review of 1b-1, I2)."""
+        assert self.channel is not None
+        if await self._channel_gateway_gone():
+            self.channel.scrub()
+            self.channel.is_open = False
+            self.events.log("channel_closed", {"gateway": "gone"})
+            return True
+        return await self.channel.close() or await self._channel_gateway_gone()
+
+    async def _channel_gateway_gone(self) -> bool:
+        if not self.control.managed:
+            return False
+        try:
+            process = await self.control.process()
+        except GatewayUnknown:
+            return False
+        return process is None or (self._channel_process is not None and process != self._channel_process)
 
     # ---- repair step 1 (spec 9.4) --------------------------------------------------------------------------------
     def _repairable(self) -> float | None:

@@ -71,13 +71,23 @@ def test_open_writes_the_token_privately_then_starts_the_channel(stand):
     assert gate.is_open
 
 
-def test_a_failed_start_leaves_no_token(stand):
+def test_a_failed_start_leaves_no_token_and_stops_what_it_may_have_started(stand):
+    # review I1: a CLI that timed out may still have started the channel
     gate, gateway, events, target = stand
     gateway.fail.add("channels.start")
     assert asyncio.run(gate.open()) is False
     assert not target.exists()
+    assert "channels.stop" in [method for method, _ in gateway.calls]
     assert not gate.is_open
-    assert events.logged[-1][0] == "channel_start_failed"
+    assert "channel_start_failed" in [kind for kind, _ in events.logged]
+
+
+def test_a_failed_start_whose_stop_is_unconfirmed_stays_tracked(stand):
+    gate, gateway, _, _ = stand
+    gateway.fail.add("channels.start")
+    gateway.running, gateway.stops_after = True, 10**6
+    assert asyncio.run(gate.open()) is False
+    assert gate.is_open  # the supervisor must still close it
 
 
 def test_close_deletes_first_then_stops_and_confirms(stand):

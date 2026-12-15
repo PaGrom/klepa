@@ -493,6 +493,11 @@ def load_config(path: Path) -> Config:
     if _is_test_folder(shared_folder):
         raise ConfigError(f"spaces.shared_folder must not be {TEST_FOLDER}, the self-check's own")
     host = _host(raw.get("host"), data_dir, name)
+    if host is not None and host.mode == "channel" and bot_api != "local":
+        # OpenClaw's apiRoot is the own server's address, fixed in its config (review of 1b-1, I3)
+        raise ConfigError(
+            "host.mode = 'channel' needs the family bot on the own Bot API server (telegram.bot_api = 'local')"
+        )
     if host is not None and host.mode == "channel" and service_in_family:
         # the System tab's updates come through Core's poller, which channel mode turns off (until phase 1b-6)
         raise ConfigError("host.mode = 'channel' does not work with the one-bot service (service_bot.in_family) yet")

@@ -74,9 +74,9 @@ class ChannelGate:
         write_new_atomically(self.token_file.parent, self.token_file.name, token, mode=0o600)
         try:
             await self.rpc("channels.start", {"channel": CHANNEL})
-        except Exception as exc:  # any failure: the token goes, and the next tick tries again
-            self.scrub()
+        except Exception as exc:  # the CLI may have failed after the gateway started the channel: it is stopped
             self.events.log("channel_start_failed", {"error": type(exc).__name__})
+            self.is_open = not await self.close()  # still open, as far as Core knows, until a stop is confirmed
             return False
         self.is_open = True
         self.events.log("channel_opened", None)

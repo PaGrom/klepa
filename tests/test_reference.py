@@ -371,7 +371,8 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
         'mode = "channel"\nchannel_preview = true\n'
     )
-    cfg = make_config(text=BASE_CONFIG + text)
+    local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
+    cfg = make_config(text=local + text)
     settings = ref.settings_of(cfg, b"k" * 32)
     assert settings.mode == "channel"
     assert settings.channel_token_path == cfg.channel_token_path

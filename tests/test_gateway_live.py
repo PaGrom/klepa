@@ -1365,7 +1365,23 @@ CHANNEL = 'mode = "channel"\nchannel_preview = true\n'
 def channel_base(fake_tg):
     """The family bot's local Bot API server is the fake Telegram: OpenClaw polls it with the real token."""
     port = fake_tg.url.rsplit(":", 1)[1]
-    return BASE_CONFIG.replace("[telegram]\n", f"[telegram]\nbot_api_port = {port}\n", 1)
+    return BASE_CONFIG.replace("[telegram]\n", f'[telegram]\nbot_api = "local"\nbot_api_port = {port}\n', 1)
+
+
+def on_own_server(cfg):
+    """The family bot is on the own Bot API server, as `klepa-core botapi use` leaves it."""
+    from klepa_core import botapi
+
+    conn = db.connect(cfg.core_db_path)
+    try:
+        botapi.set_mode(conn, "local", "use")
+    finally:
+        conn.close()
+
+
+def channel_stand(stand_args, fake_model):
+    base = channel_base(stand_args[2])
+    return live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=on_own_server)
 
 
 def events(cfg):
@@ -1376,7 +1392,7 @@ async def test_channel_stays_stopped_until_the_gate_then_a_text_reaches_the_plug
     stand_args, fake_model
 ):
     fake_tg = stand_args[2]
-    async with live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=channel_base(fake_tg)) as live:
+    async with channel_stand(stand_args, fake_model) as live:
         deadline = asyncio.get_running_loop().time() + 120
         while live.state() != "RUNNING":  # nobody polls the family bot before the gate: not Core, not OpenClaw
             assert "getUpdates" not in fake_tg.calls
@@ -1404,7 +1420,7 @@ async def test_a_silent_plugin_takes_the_token_and_stops_the_channel(stand_args,
     silent = asyncio.Event()
     fresh = Supervisor.heartbeat_fresh
     monkeypatch.setattr(Supervisor, "heartbeat_fresh", lambda self: not silent.is_set() and fresh(self))
-    async with live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=channel_base(fake_tg)) as live:
+    async with channel_stand(stand_args, fake_model) as live:
         await wait_until(lambda: "channel_opened" in events(live.cfg), timeout=120)
         await wait_until(lambda: "getUpdates" in fake_tg.calls, timeout=30)
         silent.set()
