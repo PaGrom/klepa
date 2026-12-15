@@ -52,29 +52,45 @@ def reset(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._r
     return answer.get("ok", True) is not False
 
 
+def _delete(runtime: Runtime, layout: HostLayout, key: str, run: Runner) -> bool:
+    """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder."""
+    deleted = rt.openclaw_json(
+        runtime,
+        layout,
+        "gateway",
+        "call",
+        "sessions.delete",
+        "--params",
+        json.dumps({"key": key, "deleteTranscript": True}),
+        run=run,
+    )
+    if deleted.get("ok", True) is False:
+        return False
+    state = (layout.host_dir / "state").resolve()
+    archived = deleted.get("archived")
+    for name in archived if isinstance(archived, list) else []:
+        path = Path(str(name)).resolve()
+        if path.is_relative_to(state) and ".deleted." in path.name:  # the gateway's own archive, nothing else
+            path.unlink(missing_ok=True)
+    return True
+
+
+def _sweep(layout: HostLayout) -> None:
+    """A delete cut short after the gateway's own (a timeout, a crash) left an archive no later delete names: Core is
+    the only one that deletes sessions in its gateway, so every .deleted. archive is swept."""
+    state = (layout.host_dir / "state").resolve()
+    for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
+        if path.resolve().is_relative_to(state) and not path.is_symlink():
+            path.unlink(missing_ok=True)
+
+
 def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
     """Forget one session of Core's own gateway: True once it was deleted with its transcript, its archive removed,
     and it was reset. A missing session is reset all the same; anything that fails fails the forget, to be tried
     again."""
     try:
-        deleted = rt.openclaw_json(
-            runtime,
-            layout,
-            "gateway",
-            "call",
-            "sessions.delete",
-            "--params",
-            json.dumps({"key": key, "deleteTranscript": True}),
-            run=run,
-        )
-        if deleted.get("ok", True) is False:
+        if not _delete(runtime, layout, key, run):
             return False
-        state = (layout.host_dir / "state").resolve()
-        archived = deleted.get("archived")
-        for name in archived if isinstance(archived, list) else []:
-            path = Path(str(name)).resolve()
-            if path.is_relative_to(state) and ".deleted." in path.name:  # the gateway's own archive, nothing else
-                path.unlink(missing_ok=True)
         reset = rt.openclaw_json(
             runtime,
             layout,
@@ -87,11 +103,30 @@ def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._
         )
         if reset.get("ok", True) is False:
             return False
-        # A forget cut short after the gateway's delete (a timeout, a crash) left an archive no later delete names:
-        # Core is the only one that deletes sessions in its gateway, so every .deleted. archive is swept.
-        for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
-            if path.resolve().is_relative_to(state) and not path.is_symlink():
-                path.unlink(missing_ok=True)
+        _sweep(layout)
+    except (rt.HostRuntimeError, OSError):
+        return False
+    return True
+
+
+JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
+
+
+def delete_jobs(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
+    """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
+    one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
+    try:
+        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}", run=run)
+        found = listed.get("sessions")
+        keys = [
+            str(item["key"])
+            for item in (found if isinstance(found, list) else [])
+            if isinstance(item, dict) and str(item.get("key", "")).startswith(JOB_SESSIONS)
+        ]
+        for key in keys:
+            if not _delete(runtime, layout, key, run):
+                return False
+        _sweep(layout)
     except (rt.HostRuntimeError, OSError):
         return False
     return True

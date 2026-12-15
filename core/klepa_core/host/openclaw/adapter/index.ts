@@ -37,6 +37,7 @@ export const HOOKS = [
 // Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
 export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "message_sent"] as const;
 export const MODES = ["fake_api", "channel"] as const;
+const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 export type Mode = (typeof MODES)[number];
 // OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
 // person reads, and a notice Core took for an answer would make it refuse the recovered turn that really answers.
@@ -159,6 +160,7 @@ export interface HookFacts {
   threadId?: unknown;
   providerUpdate?: unknown;
   historyMessages?: unknown;
+  messages?: unknown;
   media?: unknown;
   originalMedia?: unknown;
   mediaStagingPending?: unknown;
@@ -743,8 +745,26 @@ const BLOCK_WRAPPER = /^Your message could not be sent: ([\s\S]*?)(?: \(blocked 
 /** What kind of failure ended a turn, without its text. Until 2026.9 OpenClaw's error named the provider and the
  * cause ("HTTP 401"); since 2026.10 it is a fixed sentence of its own for each kind (its assistant-request failure
  * copy), and the real gateway's tests check those sentences at every OpenClaw release. */
+/** The error of a run's last assistant message, when the provider's call failed; undefined otherwise. */
+export function assistantError(messages: unknown): string | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message: unknown = messages[i];
+    if (!isRecord(message) || message.role !== "assistant") continue;
+    if (message.stopReason !== "error") return undefined;
+    return typeof message.errorMessage === "string" ? message.errorMessage : "";
+  }
+  return undefined;
+}
+
 export function failureKind(error: unknown): string {
   const text = typeof error === "string" ? error : "";
+  // a provider's raw error, as a failed job's last assistant message holds it, starts with its HTTP status (1b-4)
+  const status = /^(?:HTTP )?([1-5]\d\d)\b/.exec(text.trim())?.[1];
+  if (status === "401" || status === "403") return "auth";
+  if (status === "402") return "billing";
+  if (status === "429") return "rate_limit";
+  if (status !== undefined && status.startsWith("5")) return "provider";
   // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
   const access = /doesn't have the access OpenClaw needs|Your AI session expired/i;
@@ -953,10 +973,17 @@ export function hookHandlers(
     async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const runId = text(ctx?.runId ?? event?.runId);
+        // OpenClaw says success for a run whose provider call failed: that error is the last assistant message's
+        // (1b-4 review C1). A job sends nothing (deliver: false), so no reply hook tells Core; its end does, by the
+        // error's kind only, as the error's text may carry what the model read.
+        // only a job's: a person's failed turn ends with its reply, which closes its row (re-review R1)
+        const lastError = runId?.startsWith(JOB_RUN) ? assistantError(event?.messages) : undefined;
+        const success = event?.success === true && lastError === undefined;
         await retries.send(link, "turn_end", {
           run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
-          success: event?.success === true,
+          success,
+          error_kind: success ? undefined : failureKind(lastError ?? event?.error),
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
         });

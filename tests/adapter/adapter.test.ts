@@ -759,14 +759,50 @@ test("channel mode: agent_end tells Core how the run ended", async () => {
     const hooks = hookHandlers(one, () => {}, "channel");
     await hooks.agent_end({ runId: "r1", success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
     await hooks.agent_end({ runId: "r2", success: false, error: "boom" }, { runId: "r2", sessionKey: MEMBER_SESSION });
+    const limited = { runId: "r3", success: false, error: "HTTP 429: rate limit for the words of a record" };
+    await hooks.agent_end(limited, { runId: "r3", sessionKey: MEMBER_SESSION });
     assert.deepEqual(
-      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.success]),
+      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.success, m.error_kind]),
       [
-        ["turn_end", "r1", MEMBER_SESSION, true],
-        ["turn_end", "r2", MEMBER_SESSION, false],
+        ["turn_end", "r1", MEMBER_SESSION, true, undefined],
+        ["turn_end", "r2", MEMBER_SESSION, false, "other"],
+        ["turn_end", "r3", MEMBER_SESSION, false, "rate_limit"], // a job's end is its reply: the kind, never the text
       ],
     );
     assert.equal(core.seen[1]?.error, undefined); // OpenClaw's error text never goes to Core
+    assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a job whose provider call failed ends as a failure of its kind, whatever agent_end says", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const failed = (errorMessage: string) => ({
+      success: true, // OpenClaw's agent_end: no prompt error, so success (1b-4 review C1)
+      messages: [
+        { role: "user", content: "Find the facts of record ev1: the words of a record" },
+        { role: "assistant", content: [], stopReason: "error", errorMessage },
+      ],
+    });
+    await hooks.agent_end(failed("401 refused by the provider"), { runId: "job-1" });
+    await hooks.agent_end(failed("429 slow down"), { runId: "job-2" });
+    await hooks.agent_end(failed("529 busy"), { runId: "job-3" });
+    const answered = { success: true, messages: [{ role: "assistant", content: "ok", stopReason: "stop" }] };
+    await hooks.agent_end(answered, { runId: "job-4" });
+    // a person's run keeps OpenClaw's word: its failure comes with its reply, which closes its row (re-review R1)
+    await hooks.agent_end(failed("429 slow down"), { runId: "77", sessionKey: MEMBER_SESSION });
+    assert.deepEqual(core.seen.map((m) => [m.run_id, m.success, m.error_kind]), [
+      ["job-1", false, "auth"],
+      ["job-2", false, "rate_limit"],
+      ["job-3", false, "provider"],
+      ["job-4", true, undefined],
+      ["77", true, undefined],
+    ]);
+    assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
   } finally {
     cleanup();
   }

@@ -41,6 +41,7 @@ SAVE_IDLE_SECONDS = 20.0  # saved, and its tools quiet this long: the turn is ov
 DIGEST_IDLE_SECONDS = 120.0  # a digest's model thinks between offers: it runs once, so it is not cut off early
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
+LAUNCH_ALERT_AFTER = 3  # channel mode: launches in a row the gateway refused, before the owner hears of it
 BACKOFF_SECONDS = (60.0, 300.0, 1800.0)  # after the provider said it is busy
 RESET_ALERT_AFTER = 5  # failed resets of one peer before the owner is told
 PERSON_PAUSE_SECONDS = 60.0  # after a person's turn met a busy provider
@@ -57,6 +58,7 @@ class Gate(Protocol):
 
 
 Reset = Callable[[int], Awaitable[bool]]
+Launch = Callable[[int], Awaitable[bool]]  # channel mode: start a unit's job by its message id; False if not started
 
 
 @dataclass
@@ -67,6 +69,7 @@ class _Current:
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
     kind: str = "reading"  # "reading", "extraction", "digest" or "week"
+    launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
 
     @property
     def table(self) -> str:
@@ -98,6 +101,7 @@ class Reader:
         self.clock = clock
         self.current: _Current | None = None
         self.paused_until = 0.0
+        self._launch_failures = 0  # in a row: the gateway refusing every job is no unit's fault (1b-4 review I2)
         self._reset_after = 0.0  # a failed reset's back-off: not kept over a restart, which tries at once
         self._next_backfill = 0.0
         self._backoffs: dict[tuple[str, int], int] = {}  # a unit's back-offs in a row; a restart starts them anew
@@ -105,6 +109,8 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once per space
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
+        # channel mode (1b-4): no fake chat serves a unit, so Core starts each one as a job of the gateway's agent RPC
+        self.launch: Launch | None = None
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -228,6 +234,46 @@ class Reader:
             return
         if self._may_issue():
             self._issue()
+        current = self.current
+        if current is not None and self.launch is not None and not current.launched:
+            current.launched = True
+            if await self.launch(current.message_id):
+                self._launch_failures = 0
+            elif not self._job_ran(current):  # a job that ran though its CLI call failed is settled by what it did
+                self._launch_failed()
+                self._not_started(current)
+
+    def _job_ran(self, current: _Current) -> bool:
+        """The gateway ran the unit's job though its launch failed (the CLI gave up on the answer): its reply came, or
+        its tools ended the unit (1b-4 review I1)."""
+        if current.reply is not None:
+            return True
+        row = self.conn.execute(f"SELECT state FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
+        return row is None or row["state"] != "running"
+
+    def _launch_failed(self) -> None:
+        """Every unit waits after a refused launch, longer each time in a row; the owner hears of it once."""
+        self._launch_failures += 1
+        wait = BACKOFF_SECONDS[min(self._launch_failures, len(BACKOFF_SECONDS)) - 1]
+        self.paused_until = max(self.paused_until, self.clock() + wait)
+        if self._launch_failures == LAUNCH_ALERT_AFTER and self.alerts is not None:
+            self.alerts.raise_("jobs_not_starting")
+
+    def _not_started(self, current: _Current) -> None:
+        """Channel mode: the gateway did not take the unit's job. A turn the gateway never started, counted apart and
+        backed off; a week has its one chance (Core's template goes)."""
+        if current.kind == "week":
+            self._end(current, "failed")
+            return
+        row = self.conn.execute(f"SELECT uncounted FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
+        uncounted = (0 if row is None else int(row[0])) + 1
+        if uncounted >= UNCOUNTED_ATTEMPTS:
+            self._end(current, "failed", uncounted=uncounted)
+            if current.kind == "reading" and self.alerts is not None:
+                self.alerts.raise_("reading_stuck")
+            return
+        backoff = BACKOFF_SECONDS[min(uncounted, len(BACKOFF_SECONDS)) - 1]
+        self._end(current, "queued", uncounted=uncounted, not_before=self.clock() + backoff)
 
     def _settle(self) -> None:
         current = self.current

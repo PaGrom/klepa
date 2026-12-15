@@ -21,6 +21,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -1626,3 +1627,212 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         await asyncio.sleep(5)
         assert len(fake_model.requests) == asked
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
+
+
+# ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
+def channel_readers_stand(stand_args, fake_model, tmp_path, more=""):
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    base = channel_base(stand_args[2])
+    return live_stand(
+        *stand_args, model=fake_model, extra=CHANNEL + readers + more, base=base, before_start=on_own_server
+    )
+
+
+def intakes(monkeypatch):
+    """The channel intake Core makes, so a test can hand it a file as the poller's batch would: files over the
+    channel come in 1b-5."""
+    from klepa_core.host.intake import ChannelIntake
+
+    made = []
+    real = ChannelIntake.__init__
+
+    def keep(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(ChannelIntake, "__init__", keep)
+    return made
+
+
+async def journal_file(live, made, fields):
+    """A member's file message, journaled and settled as Core's poller would, never pushed to OpenClaw."""
+    await wait_until(lambda: made, timeout=60)
+    intake = made[0]
+    live.telegram.local_dir = live.cfg.data_dir / "botapi"  # the own Bot API server in --local mode gives a path
+    message = live.telegram.message(MEMBER, **fields)
+    update_id = 900_000 + message["message_id"]
+    intake.journal.append_batch([{"update_id": update_id, "message": message}], "test")
+    await intake.settle()
+    return message
+
+
+async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, fake_model, tmp_path, monkeypatch):
+    """1b-4: a photo's reading is a job of the agent RPC: the reader's instruction and tools, its text saved, nothing
+    sent to Telegram, and its session gone before the next unit."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    made = intakes(monkeypatch)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        for colour in ("olive", "navy"):
+            big = live.telegram._register_file(big_photo(colour), None, None) | {"width": 1280, "height": 960}
+            await journal_file(live, made, {"photo": [big]})
+        saved = "SELECT evidence_id, text FROM evidence_text WHERE saved_by_reading IS NOT NULL ORDER BY evidence_id"
+        await wait_until(lambda: len(query(live.cfg, saved)) == 2, timeout=180)
+        first, second = [row["evidence_id"] for row in query(live.cfg, saved)]
+        assert [row["text"] for row in query(live.cfg, saved)] == [f"the words on {first}", f"the words on {second}"]
+        later = [request for request in fake_model.requests if f"Read record {second}" in json.dumps(request.messages)]
+        assert later
+        assert all(first not in json.dumps(request.messages) for request in later)  # its own session, nothing earlier
+        assert not [text for text in live.sent() if "words on" in text]  # a job's reply reaches nobody
+        runs = [row["run_id"] for row in query(live.cfg, "SELECT run_id FROM host_run WHERE run_id LIKE 'job-%'")]
+        assert len(runs) >= 2
+        assert "job_launched" in events(live.cfg)
+        assert "turn_refused" not in events(live.cfg)
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}")
+        jobs = [s["key"] for s in listed.get("sessions", []) if "klepa-job" in s.get("key", "")]
+        assert len(jobs) <= 1  # only the last unit's, deleted before the next one
+
+
+async def answered_in_channel(live):
+    """The person's turn over a file, which comes over the channel in 1b-5: here its row is answered, as that turn
+    would, so the archive's work (which waits for people's files first) may start."""
+    import sqlite3
+    from contextlib import closing
+
+    await wait_until(lambda: query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'attachment'"), timeout=60)
+    with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
+        conn.execute("UPDATE host_message SET answered_at = ? WHERE kind = 'attachment'", (time.time(),))
+
+
+async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_by_jobs(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """1b-4: extraction and the deadline digest run as jobs of the agent RPC with their own instructions and tools;
+    Core sends the offer itself."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    deadline = now.date() + timedelta(days=60)
+    quote = f"Policy 4512 is valid until {deadline:%d.%m.%Y}."
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
+    seen = []
+
+    def script(request):
+        extraction = re.search(r"Find the facts of record (ev\w+)", request.human)
+        digest = re.search(r"fact:(\w+)", request.human) if "Deadlines found" in request.human else None
+        if extraction is not None:
+            if not request.tool_results:
+                return fakemodel.Call(
+                    "klepa__remember",
+                    {"statement": f"Policy 4512 is valid until {deadline.isoformat()}.", "quote": quote,
+                     "record": extraction.group(1), "page": 1, "about": "policy 4512", "about_type": "document",
+                     "field": "date", "what": "expiry", "value": deadline.isoformat()},
+                )  # fmt: skip
+            return fakemodel.Say("done")
+        if digest is not None:
+            seen.append(request.system)
+            if not request.tool_results:
+                return fakemodel.Call(
+                    "klepa__offer_deadline",
+                    {"fact": f"fact:{digest.group(1)}", "line": "Policy 4512 ends soon.", "text": "renew the policy",
+                     "date": (deadline - timedelta(days=30)).isoformat()},
+                )  # fmt: skip
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    made = intakes(monkeypatch)
+    more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
+        await channel_open(live)
+        document = live.telegram._register_file(quote.encode(), "policy.pdf", None) | {"mime_type": "application/pdf"}
+        await journal_file(live, made, {"document": document})
+        await answered_in_channel(live)
+        await wait_until(
+            lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM deadline_digest WHERE state = 'done'")[0]["n"] >= 1,
+            timeout=300,
+        )
+        [offer] = query(live.cfg, "SELECT line, state FROM deadline_offer")
+        assert (offer["line"], offer["state"]) == ("Policy 4512 ends soon.", "offered")
+        assert seen
+        assert all("# Klepa deadlines" in system for system in seen)
+        await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)
+        assert "ANSWERED" not in live.sent()
+        assert {"extraction_done", "digest_done", "job_launched"} <= set(events(live.cfg))
+
+
+async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model, tmp_path):
+    """1b-4: a queued Monday summary is a job of the agent RPC with the week's instruction and one tool; Core sends
+    the text it wrote."""
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
+    today = now.date().isoformat()
+    items = [{"id": f"r1@{today}", "kind": "reminder", "day": today, "time": "18:00", "text": "water the plants"}]
+    seen = []
+
+    def script(request):
+        if "The week of" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
+                return fakemodel.Call("klepa__write_week", {"text": "WEEK: plants at six", "ids": ids})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    more = f'\n[reminders]\nquiet_hours = "{quiet}"\nweek_summary_when_empty = false\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
+        await channel_open(live)
+        with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+                "VALUES ('member', ?, ?, 'TEMPLATE', 'queued', ?)",
+                (today, json.dumps(items), now.timestamp()),
+            )
+        await wait_until(lambda: "WEEK: plants at six" in live.sent(), timeout=180)
+        assert query(live.cfg, "SELECT state FROM week_summary")[0]["state"] == "sent"
+        assert seen
+        assert all("# Klepa week" in system for system in seen)
+        assert "TEMPLATE" not in live.sent()
+
+
+async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_args, fake_model, tmp_path, monkeypatch):
+    """1b-4 review C1: OpenClaw's agent_end says success for a run whose provider call failed (the error is the
+    assistant's last message), so the plugin reads the failure there: the extraction backs off, never ends done."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    deadline = datetime.now(ZoneInfo("Europe/Berlin")).date() + timedelta(days=60)
+    quote = f"Policy 4512 is valid until {deadline:%d.%m.%Y}."
+
+    def script(request):
+        if re.search(r"Find the facts of record (ev\w+)", request.human):
+            return fakemodel.Fail(401)
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    made = intakes(monkeypatch)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        document = live.telegram._register_file(quote.encode(), "policy.pdf", None) | {"mime_type": "application/pdf"}
+        await journal_file(live, made, {"document": document})
+        await answered_in_channel(live)
+        # its job ran: the row is done or failed, or queued again to wait its back-off
+        settled = "SELECT 1 FROM extraction WHERE state IN ('done', 'failed') OR (state = 'queued' AND not_before > 0)"
+        await wait_until(lambda: query(live.cfg, settled), timeout=240)
+        [row] = query(live.cfg, "SELECT state, attempts, not_before > 0 AS later FROM extraction")
+        # backed off: the owner must log in again, the record is not to blame
+        assert (row["state"], row["attempts"], row["later"]) == ("queued", 0, 1)

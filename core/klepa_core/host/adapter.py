@@ -52,7 +52,7 @@ from .queue import HostQueue
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
-from .turns import Prompt, Turn, TurnRegistry
+from .turns import JOB_PREFIX, Prompt, Turn, TurnRegistry
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -87,6 +87,12 @@ def _prompt(message: dict[str, Any]) -> Prompt | None:
     if isinstance(units, bool) or not isinstance(units, int) or units < 0:
         return None
     return Prompt(sha, units)
+
+
+def _reason(message: dict[str, Any]) -> str:
+    """The kind of a run's error as the plugin named it, or "other": never its text, which may carry words."""
+    error = message.get("error_kind")
+    return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
 
 
 class BootSequence:
@@ -338,6 +344,8 @@ class AdapterServer:
         resumed = self.channel and message.get("resumed") is True
         if sender_id is None or chat_id is None:  # Core's own replay: the agent RPC's hooks name no sender (nor chat)
             person = self.turns.replay_person(run_id, chat_id, sender_id)
+            if person is None and sender_id is None and chat_id is None:  # or Core's background job (1b-4)
+                person = self.turns.job_person(run_id, message.get("session_key"))
             if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
                 chat_id, sender_id = person
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
@@ -369,8 +377,7 @@ class AdapterServer:
         run_id, ok = message.get("run_id"), message.get("error") is False
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
-        error = message.get("error_kind")
-        reason = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
+        reason = _reason(message)
         if self.channel and message.get("forwarded") is True:  # signed by the plugin, as every message here
             self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
@@ -406,6 +413,12 @@ class AdapterServer:
             return {"ok": True}
         if message.get("forwarded") is True:
             self.turns.mark_forwarded(run_id)
+        if run_id.startswith(JOB_PREFIX):  # deliver: false runs no reply hook, so a job's end is its reply (1b-4)
+            ok = message.get("success") is True
+            replied = self.turns.replied(run_id, ok)
+            if replied is not None and replied[0] == "reading" and self.reader is not None:
+                self.reader.on_reply(replied[1], ok, None if ok else _reason(message))
+            return {"ok": True}
         if message.get("success") is True:
             self._closed(run_id, "no_reply")
         else:  # blocked or failed: no longer live, so its row is the replay's (1b-2b)

@@ -974,6 +974,111 @@ async def test_a_replay_run_on_another_persons_session_is_refused(channel):
     assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "block"
 
 
+def job_message(conn, peer):
+    """A background unit's message of a reader peer, as the reader issues it."""
+    cursor = conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (NULL, 'reading', ?, 1, ?, 1, 0)",
+        (peer, peer),
+    )
+    return int(cursor.lastrowid)
+
+
+class KindReader:
+    """A reader whose current unit is `kind`, for `peer`; it keeps the replies it hears."""
+
+    def __init__(self, peer, kind):
+        self.peer, self.kind, self.replies = peer, kind, []
+
+    def current_kind(self, sender):
+        return self.kind if sender == self.peer else None
+
+    def on_reply(self, host_message_id, ok, kind):
+        self.replies.append((host_message_id, ok, kind))
+
+
+# 1b-4: in channel mode a background unit is an agent-RPC job on its own session; its hooks name no chat or sender
+@pytest.mark.parametrize("kind", ["reading", "extraction", "digest", "week"])
+async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instruction_and_tools(channel, kind):
+    from helpers import reader_of
+    from klepa_core.host.instruction import (
+        DIGEST_TOOLS,
+        EXTRACTOR_TOOLS,
+        READER_TOOLS,
+        WEEK_TOOLS,
+        digest_instruction,
+        extractor_instruction,
+        reader_instruction,
+        week_instruction,
+    )
+
+    adapter_server, adapter, conn, _ = channel
+    peer = reader_of("shared", KEY)
+    adapter_server.reader = reader = KindReader(peer, kind)
+    message = job_message(conn, peer)
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-job:{message}"}
+    built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+    instruction, tools = {
+        "reading": (reader_instruction(), READER_TOOLS),
+        "extraction": (extractor_instruction(), EXTRACTOR_TOOLS),
+        "digest": (digest_instruction(adapter_server.locale.code), DIGEST_TOOLS),
+        "week": (week_instruction(adapter_server.locale.code), WEEK_TOOLS),
+    }[kind]
+    assert (built["instruction"], built["tools_allow"]) == (instruction, list(tools))
+    assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"
+    # deliver: false sends nothing, so OpenClaw runs no reply hook: the job's end is its reply to the reader
+    await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=True)
+    assert reader.replies == [(message, True, None)]
+
+
+@pytest.mark.parametrize(
+    ("error_kind", "reason"), [("rate_limit", "rate_limit"), (None, "other"), ("Bad Kind!", "other")]
+)
+async def test_a_failed_jobs_end_tells_the_reader_its_kind_and_closes_no_row(channel, error_kind, reason):
+    from helpers import reader_of
+
+    adapter_server, adapter, conn, _ = channel
+    peer = reader_of("shared", KEY)
+    adapter_server.reader = reader = KindReader(peer, "reading")
+    message = job_message(conn, peer)
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-job:{message}"}
+    await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False, error_kind=error_kind)
+    assert reader.replies == [(message, False, reason)]
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is None
+    assert "turn_failed" not in [r[0] for r in conn.execute("SELECT kind FROM event_log")]  # the reader's to tell
+
+
+@pytest.mark.parametrize(
+    "case", ["another_jobs_session", "a_persons_session", "no_registration", "a_persons_run", "a_replay_id"]
+)
+async def test_a_job_run_off_its_own_session_or_unregistered_is_refused(channel, case):
+    from helpers import reader_of
+
+    adapter_server, adapter, conn, journal = channel
+    peer = reader_of("shared", KEY)
+    adapter_server.reader = KindReader(peer, "reading")
+    message = job_message(conn, peer)
+    run_id = f"job-{message}"
+    if case != "no_registration":
+        adapter_server.turns.preregister(run_id, adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-job:{message}"}
+    if case == "another_jobs_session":
+        ids = {"session_key": f"agent:main:klepa-job:{message + 1}"}
+    elif case == "a_persons_session":
+        ids = {"session_key": f"agent:main:telegram:direct:{MEMBER}"}
+    elif case == "a_persons_run":  # a person's own run, named by its message id, on a job's session
+        channel_row(adapter_server, journal, 1, 10, "hi")
+        run_id, ids = "10", {**ids, "chat_id": str(MEMBER), "sender_id": str(MEMBER)}
+    elif case == "a_replay_id":  # a job's registration is never a replay's, nor the other way round
+        run_id = f"replay-{message}"
+        adapter_server.turns.preregister(run_id, adapter.boot_id, message)
+    built = (await adapter.send("prompt_built", run_id=run_id, **ids))[1]
+    assert "klepa__save_text" not in built.get("tools_allow", [])
+    assert (await adapter.send("turn_start", run_id=run_id, **ids))[1]["outcome"] == "block"
+
+
 async def test_a_run_without_a_sender_that_is_no_replay_is_still_refused(channel):
     adapter_server, adapter, _, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")

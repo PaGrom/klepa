@@ -297,6 +297,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_processing_unavailable": ("missing",),
     "alert_reading_stuck": (),
     "alert_reader_reset_failed": (),
+    "alert_jobs_not_starting": (),
     "alert_botapi_down": (),
     "alert_botapi_fallback": (),
     "alert_botapi_back": (),

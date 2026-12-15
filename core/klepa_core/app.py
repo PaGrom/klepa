@@ -43,6 +43,7 @@ from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
+from .host.jobs import JobLauncher
 from .host.ledger import Ledger
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
@@ -614,6 +615,33 @@ def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
     return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
 
 
+def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
+    """The gateway's agent RPC, off the event loop (a CLI call starts Node): Core's replays (1b-2b) and background jobs
+    (1b-4). The words go on the CLI's command line (it takes no other way), which `ps` shows to every local user of
+    the Mac: a call over the gateway's socket instead is an open issue. Its error names them, so callers log only the
+    error's kind."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def rpc(params: dict[str, object]) -> dict[str, object]:
+        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--timeout", "30000")
+        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=45)
+
+    return rpc
+
+
+def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
+    """Channel mode (1b-4): before a reader peer's next unit, every background job's session is deleted with its
+    transcript. Only one unit runs at a time, so each is over."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def reset(peer: int) -> bool:
+        return await asyncio.to_thread(sessions.delete_jobs, runtime, layout)
+
+    return reset
+
+
 def _replay(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
 ) -> Replay:
@@ -621,16 +649,10 @@ def _replay(
     adapter's spool folder, which only Core and the gateway (one user) read."""
     assert cfg.host is not None
     assert host.adapter is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
     cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.spool_dir.chmod(0o700)
     supervisor, adapter = host.supervisor, host.adapter
-
-    async def rpc(params: dict[str, object]) -> dict[str, object]:
-        # the person's words go on the gateway's command line, which only this user sees; its error names them, so
-        # Replay logs only the error's kind
-        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--timeout", "30000")
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=45)
+    rpc = _agent_rpc(cfg)
 
     def ready() -> bool:
         gate = supervisor.channel
@@ -802,13 +824,13 @@ def _drafts(
         album_quiet=cfg.album_quiet_seconds,
         pictures_dir=cfg.data_dir / "pictures",
     )
-    # channel mode has no fake chats for reader peers: readers come back as job one-shots (v3 phase 1b-4)
-    if cfg.host is not None and cfg.host.gateway == "launchd" and cfg.host.mode != "channel":
+    if cfg.host is not None and cfg.host.gateway == "launchd":
+        channel = cfg.host.mode == "channel"
         host.reader = Reader(
             conn,
             host.queue,
             host.supervisor,
-            _session_reset(cfg),
+            _job_reset(cfg) if channel else _session_reset(cfg),
             events,
             alerts=alerts,
             album_quiet=cfg.album_quiet_seconds,
@@ -816,6 +838,11 @@ def _drafts(
         host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
         if host.adapter is not None:
             host.adapter.reader = host.reader
+            if channel:  # no fake chat serves a unit: Core starts each as a job of the agent RPC (v3 phase 1b-4)
+                adapter = host.adapter
+                host.reader.launch = JobLauncher(
+                    adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events
+                )
     drafts = Drafts(
         conn,
         host.queue,
