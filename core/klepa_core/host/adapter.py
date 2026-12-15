@@ -137,6 +137,8 @@ class AdapterServer:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
+        self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
+        self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.tools = tools
         self.path = path
         self.key = key
@@ -217,7 +219,10 @@ class AdapterServer:
         if not self.boots.accept(boot_id, seq):
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": "sequence", "boot_id": boot_id, "seq": seq})
-        return self._reply(200, {**handler(boot_id, message), "boot_id": boot_id, "seq": seq})
+        answer = handler(boot_id, message)
+        if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
+            answer = await answer
+        return self._reply(200, {**answer, "boot_id": boot_id, "seq": seq})
 
     async def _tool_list(self, request: web.Request) -> web.Response:
         return web.json_response({"tools": self.tools.specs()})
@@ -268,16 +273,26 @@ class AdapterServer:
         return block if block.count("\n- ") else ""
 
     def _member(self, value: object) -> int | None:
-        """The Telegram id behind a stand-in the host's hook context gives; None for any other id (spec 4.5)."""
+        """The Telegram id behind a stand-in the host's hook context gives; None for any other id (spec 4.5). In
+        channel mode OpenClaw's hooks give real ids: a member's own, else None."""
+        if self.channel:
+            member = as_id(value)
+            return member if member in self.queue.members else None
         return self.queue.peers.telegram_id(as_id(value))
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         return {"ok": not problems, "problems": problems}
 
-    def _dispatch(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model."""
+    def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
+        """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. In channel
+        mode the message is one OpenClaw read: Core's gatekeeper takes it first (host/intake.py)."""
+        if self.channel and self.intake is not None:
+            return self._channel_dispatch(message)
         return {"handled": False}
+
+    async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
+        return {"handled": await self.intake.dispatch(message)}
 
     def _prompt_built(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id = message.get("run_id")

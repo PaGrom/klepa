@@ -49,11 +49,30 @@ def session_of(session_key: object, peer: int | None) -> bool:
     )
 
 
+def channel_session_of(session_key: object, sender: int | None) -> bool:
+    """Channel mode (v3): OpenClaw's session of the sender's own private chat, agent:main:telegram:direct:<id>, or of
+    one of its topics, agent:main:telegram:direct:<id>:thread:<id>:<topic> (the phase-1b live capture)."""
+    parts = session_key.split(":") if isinstance(session_key, str) else []
+    if sender is None or parts[:4] != ["agent", "main", "telegram", "direct"] or parts[4:5] != [str(sender)]:
+        return False
+    if len(parts) == 5:
+        return True
+    return len(parts) == 8 and parts[5] == "thread" and parts[6] == str(sender) and parts[7].isdigit()
+
+
 class TurnRegistry:
-    def __init__(self, conn: sqlite3.Connection, queue: HostQueue, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        queue: HostQueue,
+        *,
+        clock: Callable[[], float] = time.time,
+        channel: bool = False,
+    ) -> None:
         self.conn = conn
         self.queue = queue
         self.clock = clock
+        self.channel = channel  # v3: hook ids are real Telegram ids, and the session is OpenClaw's own
         conn.execute(
             "DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?",
             (clock() - KEEP_RUNS_SECONDS,),
@@ -80,7 +99,12 @@ class TurnRegistry:
             return Turn(False, "no_sender")
         if chat_id != sender_id:
             return Turn(False, "not_private")
-        if not session_of(session_key, self.queue.peers.host_id(sender_id)):
+        own = (
+            channel_session_of(session_key, sender_id)
+            if self.channel
+            else session_of(session_key, self.queue.peers.host_id(sender_id))
+        )
+        if not own:
             return Turn(False, "session")
         now = self.clock()
         with transaction(self.conn):

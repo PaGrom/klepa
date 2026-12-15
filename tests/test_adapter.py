@@ -679,3 +679,52 @@ async def test_a_session_that_only_looks_like_a_probe_is_no_probe(server):
     assert turn["outcome"] == "block"
     assert turn["message"] != PROBE_BLOCK
     assert supervisor._probe_turn is None
+
+
+# ---- channel mode (v3 phase 1b-2) -----------------------------------------------------------------------------------
+
+
+class StubIntake:
+    def __init__(self, handled):
+        self.handled = handled
+        self.seen = []
+
+    async def dispatch(self, facts):
+        self.seen.append(facts)
+        return self.handled
+
+
+@pytest.mark.parametrize("handled", [True, False])
+async def test_a_channel_message_goes_through_the_intake(server, handled):
+    adapter_server, adapter, _, _ = server
+    adapter_server.channel, adapter_server.intake = True, StubIntake(handled)
+    status, answer = await adapter.send(
+        "dispatch", sender_id=str(MEMBER), chat_id=str(MEMBER), message_id="10", text="hi"
+    )
+    assert (status, answer["handled"]) == (200, handled)
+    assert adapter_server.intake.seen[0]["text"] == "hi"
+
+
+async def test_a_channel_turn_on_the_members_own_session_reaches_the_model(server):
+    adapter_server, adapter, conn, journal = server
+    adapter_server.channel = adapter_server.turns.channel = True
+    message = {"message_id": 10, "date": 1, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "text": "hi"}
+    journal.append_batch([{"update_id": 1, "message": message}], "t")
+    adapter_server.queue.enqueue(1, MEMBER, 10, MEMBER, 1)
+    adapter_server.queue.handed_over(1, "hi")
+    ids = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f"agent:main:telegram:direct:{MEMBER}"}
+    built = (await adapter.send("prompt_built", run_id="run-1", **ids))[1]
+    assert built["tools_allow"]  # a person's turn gets Core's tools
+    sha, units = text_digest("hi")
+    status, turn = await adapter.send("turn_start", run_id="run-1", **ids, prompt_sha256=sha, prompt_units=units)
+    assert (status, turn["outcome"]) == (200, "pass")
+    row = conn.execute("SELECT chat_id, sender_id, host_message_id FROM host_run WHERE run_id = 'run-1'").fetchone()
+    assert tuple(row) == (MEMBER, MEMBER, 1)
+
+
+async def test_a_channel_turn_on_a_stand_in_is_refused(server):
+    adapter_server, adapter, _, journal = server
+    adapter_server.channel = adapter_server.turns.channel = True
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    _, turn = await adapter.turn_start("run-1", H_MEMBER)  # a fake_api turn: stand-ins are no members here
+    assert turn["outcome"] == "block"

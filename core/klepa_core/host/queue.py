@@ -607,6 +607,17 @@ class HostQueue:
             )
         )
 
+    def handed_over(self, host_message_id: int, text: str) -> None:
+        """Channel mode (v3): OpenClaw read the message itself and runs its turn, so it counts as issued, as when the
+        fake API served it, with its text's digest for the run that answers it. Once per message."""
+        now = self.clock()
+        self.conn.execute(
+            "INSERT INTO host_update(update_id, host_message_id, issued_at, acked_at) "
+            "SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM host_update WHERE host_message_id = ?)",
+            (self._next_update_id(now), host_message_id, now, now, host_message_id),
+        )
+        self.digests[host_message_id] = [text_digest(text)]
+
     def _next_update_id(self, now: float) -> int:
         last = self.conn.execute("SELECT COALESCE(MAX(update_id), 0) FROM host_update").fetchone()[0]
         return max(int(last) + 1, int(now))

@@ -1,0 +1,161 @@
+"""Channel mode (v3 phase 1b-2): a message OpenClaw read reaches Core through before_dispatch, goes through v2's own
+gatekeeper, and becomes a ledger row (a host_message) that one run of the sender's session claims."""
+
+import hashlib
+
+import pytest
+
+from helpers import MEMBER, STRANGER, host_peers
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.gatekeeper.receipts import ReceiptBatcher
+from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.intake import ChannelIntake, synthetic_update_id
+from klepa_core.host.queue import HostQueue
+from klepa_core.host.turns import Prompt, TurnRegistry, channel_session_of
+from klepa_core.topics import Topics
+
+NOW = 1_800_000_000.0
+SESSION = f"agent:main:telegram:direct:{MEMBER}"
+
+
+@pytest.fixture
+def intake(core_db):
+    cfg, conn, journal = core_db
+    events = EventLog(conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    outbox = Outbox(conn, None, events)
+    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
+    return ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW), conn, queue, gatekeeper
+
+
+def facts(text="hello", *, message_id=10, sender=MEMBER, chat=None, update_id="5001", thread_id=None):
+    return {
+        "sender_id": str(sender),
+        "chat_id": str(sender if chat is None else chat),
+        "message_id": str(message_id),
+        "session_key": SESSION,
+        "text": text,
+        "date": 1797320655000,
+        "update_id": update_id,
+        "thread_id": thread_id,
+    }
+
+
+def rows(conn):
+    return [tuple(row) for row in conn.execute("SELECT kind, chat_id, message_id, answered_at FROM host_message")]
+
+
+def sent(conn):
+    return [row[0] for row in conn.execute("SELECT idempotency_key FROM outbound ORDER BY rowid")]
+
+
+async def test_a_members_text_becomes_one_unanswered_text_row_and_the_turn_goes_on(intake):
+    channel, conn, queue, _ = intake
+    assert await channel.dispatch(facts("hello")) is False
+    assert rows(conn) == [("text", MEMBER, 10, None)]
+    (row_id,) = conn.execute("SELECT id FROM host_message").fetchone()
+    assert queue.digests[row_id] == [(hashlib.sha256(b"hello").hexdigest(), 5)]  # as v2's serve keeps them
+
+
+async def test_the_journal_keeps_the_message_as_telegram_would_have_sent_it(intake):
+    channel, _, _, gatekeeper = intake
+    await channel.dispatch(facts("hello", thread_id="77"))
+    update = gatekeeper.journal.get(5001)
+    assert update["message"]["text"] == "hello"
+    assert update["message"]["chat"] == {"id": MEMBER, "type": "private"}
+    assert (update["message"]["message_thread_id"], update["message"]["is_topic_message"]) == (77, True)
+    assert update["message"]["date"] == 1797320655
+
+
+@pytest.mark.parametrize("update_id", ["5001", None])
+async def test_the_same_message_twice_is_one_row_and_its_turn_still_goes_on(intake, update_id):
+    channel, conn, _, _ = intake
+    assert await channel.dispatch(facts(update_id=update_id)) is False
+    assert await channel.dispatch(facts(update_id=update_id)) is False  # OpenClaw's bounded replay
+    assert len(rows(conn)) == 1
+
+
+async def test_an_answered_message_seen_again_is_handled(intake):
+    channel, conn, _, _ = intake
+    await channel.dispatch(facts())
+    conn.execute("UPDATE host_message SET answered_at = 1")
+    assert await channel.dispatch(facts()) is True
+
+
+async def test_an_update_id_the_journal_holds_for_another_message_is_not_reused(intake):
+    channel, conn, _, gatekeeper = intake
+    await channel.dispatch(facts("first", message_id=10, update_id="5001"))
+    assert await channel.dispatch(facts("second", message_id=11, update_id="5001")) is False
+    assert gatekeeper.journal.get(synthetic_update_id(MEMBER, 11))["message"]["text"] == "second"
+    assert len(rows(conn)) == 2
+
+
+def test_a_synthetic_update_id_is_negative_and_one_per_message():
+    assert synthetic_update_id(MEMBER, 10) < 0
+    assert synthetic_update_id(MEMBER, 10) == synthetic_update_id(MEMBER, 10)
+    assert synthetic_update_id(MEMBER, 10) != synthetic_update_id(MEMBER, 11)
+
+
+async def test_a_strangers_message_is_handled_and_makes_no_row(intake):
+    channel, conn, _, _ = intake
+    assert await channel.dispatch(facts(sender=STRANGER)) is True
+    assert rows(conn) == []
+
+
+async def test_start_is_answered_by_core_and_handled(intake):
+    channel, conn, _, _ = intake
+    assert await channel.dispatch(facts("/start")) is True
+    assert rows(conn) == []
+    assert sent(conn) == [f"reply:{MEMBER}:10"]
+
+
+async def test_a_text_in_an_unknown_topic_gets_the_fixed_answer_and_is_handled(intake):
+    channel, conn, _, gatekeeper = intake
+    gatekeeper.topics = Topics(conn, None, {"chat": "Klepa"}, {MEMBER}, EventLog(conn))
+    conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', 5)", (MEMBER,))
+    assert await channel.dispatch(facts(thread_id="77")) is True
+    assert sent(conn) == [f"topic:{MEMBER}:10"]
+    assert await channel.dispatch(facts(message_id=11, update_id="5002", thread_id="5")) is False  # Klepa's own tab
+    assert rows(conn) == [("text", MEMBER, 11, None)]
+
+
+async def test_a_message_without_its_ids_is_handled_and_makes_no_row(intake):
+    channel, conn, _, _ = intake
+    assert await channel.dispatch(facts() | {"message_id": None}) is True
+    assert await channel.dispatch(facts() | {"sender_id": "x"}) is True
+    assert await channel.dispatch(facts() | {"text": None}) is True
+    assert rows(conn) == []
+
+
+def test_the_channel_session_is_the_senders_own_chat_or_one_of_its_topics():
+    assert channel_session_of(f"agent:main:telegram:direct:{MEMBER}", MEMBER)
+    assert channel_session_of(f"agent:main:telegram:direct:{MEMBER}:thread:{MEMBER}:77", MEMBER)
+    assert not channel_session_of(f"agent:main:telegram:direct:{STRANGER}", MEMBER)
+    assert not channel_session_of(f"agent:main:telegram:direct:{MEMBER}:thread:{STRANGER}:77", MEMBER)
+    assert not channel_session_of(f"agent:main:telegram:direct:{MEMBER}:thread:{MEMBER}", MEMBER)
+    assert not channel_session_of(f"agent:other:telegram:direct:{MEMBER}", MEMBER)
+    assert not channel_session_of(None, MEMBER)
+
+
+async def test_a_channel_run_on_the_senders_session_claims_the_row_by_its_prompt_digest(intake):
+    channel, conn, queue, _ = intake
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    await channel.dispatch(facts("first", message_id=10, update_id="5001"))
+    await channel.dispatch(facts("second", message_id=11, update_id="5002"))
+    turns.prompt_built("run-2", "boot", MEMBER, MEMBER)
+    prompt = Prompt(hashlib.sha256(b"second").hexdigest(), 6)
+    turn = turns.start("run-2", "boot", MEMBER, MEMBER, SESSION, prompt)
+    assert (turn.registered, turn.reason) == (True, "registered")
+    taken = conn.execute("SELECT message_id FROM host_message WHERE id = ?", (turn.host_message_id,)).fetchone()[0]
+    assert taken == 11
+
+
+async def test_a_channel_run_on_another_persons_session_is_refused(intake):
+    channel, conn, queue, _ = intake
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    await channel.dispatch(facts())
+    turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
+    turn = turns.start("run-1", "boot", MEMBER, MEMBER, f"agent:main:telegram:direct:{STRANGER}")
+    assert (turn.registered, turn.reason) == (False, "session")
