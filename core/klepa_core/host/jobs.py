@@ -36,7 +36,7 @@ class JobLauncher:
     async def __call__(self, host_message_id: int) -> bool:
         boot = self.boot()
         text = self.queue.background_text(host_message_id)
-        if boot is None or text is None:  # no gateway boot to register it on, or no unit: never started
+        if boot is None or not text:  # no gateway boot to register it on, or no unit: never started
             return False
         run_id = f"{JOB_PREFIX}{host_message_id}"
         self.turns.preregister(run_id, boot, host_message_id)  # before the call: its hooks may come before the answer

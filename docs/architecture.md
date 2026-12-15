@@ -1773,11 +1773,16 @@ OpenClaw differs:
 - **Whose run it is.** A job's hooks name no chat and no sender. Core takes them from its registration, and only on
   the job's own session: a `job-` run on another session, or one Core never registered, is refused. The run gets
   the unit's instruction and tools; a person's session never gets them.
+- **A gateway that refuses jobs.** After a refused launch every unit waits: 1, 5, then 30 minutes for refusals in a
+  row. On the third the owner gets `jobs_not_starting`. A launch whose call failed though the job ran (the CLI gave
+  up on the answer) is settled by what the job did.
 - **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
-  reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. The reader
-  settles the unit by it, as by a reply in fake_api mode.
-- **A clean session each time.** Before the reader issues the next unit, every `agent:main:klepa-job:` session is
-  deleted with its transcript (`sessions.delete`, no reset, which would make it again), so no unit sees an earlier
+  reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. OpenClaw's
+  `agent_end` says success for a run whose provider call failed, so the plugin reads the failure from the run's last
+  assistant message (its error starts with the HTTP status). The reader settles the unit by it, as by a reply in
+  fake_api mode: a busy provider or an expired login backs off, and is no attempt.
+- **A clean session each time.** Once a unit is settled, before anything else is issued, every
+  `agent:main:klepa-job:` session is deleted with its transcript (`sessions.delete`, no reset, which would make it again), so no unit sees an earlier
   one's record.
 
 ```mermaid
@@ -1799,7 +1804,7 @@ sequenceDiagram
     P->>C: turn_end {success, error_kind}
     C->>R: on_reply: the unit is settled
     Note over G: deliver false: nothing reaches Telegram
-    R->>C: before the next unit: delete every klepa-job session
+    R->>C: once it is settled: delete every klepa-job session
 ```
 
 Phase 1b ships as six PRs, with 1b-2 in two parts:

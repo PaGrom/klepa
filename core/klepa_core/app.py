@@ -617,8 +617,9 @@ def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
 
 def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
     """The gateway's agent RPC, off the event loop (a CLI call starts Node): Core's replays (1b-2b) and background jobs
-    (1b-4). The words go on the gateway's command line, which only this user sees; its error names them, so callers log
-    only the error's kind."""
+    (1b-4). The words go on the CLI's command line (it takes no other way), which `ps` shows to every local user of
+    the Mac: a call over the gateway's socket instead is an open issue. Its error names them, so callers log only the
+    error's kind."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 

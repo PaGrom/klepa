@@ -81,3 +81,16 @@ def test_no_launch_without_a_gateway_boot_or_a_units_text(unit, case):
     assert asyncio.run(run(message if case == "no_boot" else message + 100)) is False
     assert calls == []
     assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+
+
+def test_no_launch_of_an_empty_units_text(unit, monkeypatch):
+    """Review M3: a digest whose row is gone has the empty text: nothing to start."""
+    _conn, queue, _, message, _ = unit
+    calls = []
+
+    async def rpc(params):
+        calls.append(params)
+
+    monkeypatch.setattr(queue, "background_text", lambda host_message_id: "")
+    assert asyncio.run(launcher(unit, rpc)(message)) is False
+    assert calls == []

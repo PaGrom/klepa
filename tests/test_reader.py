@@ -288,6 +288,79 @@ def test_a_week_whose_launch_failed_has_had_its_one_chance(worker):
     assert conn.execute("SELECT state FROM week_summary").fetchone()[0] == "failed"
 
 
+def test_a_unit_whose_launch_failed_after_its_job_ran_is_settled_by_the_job(worker):
+    """Review I1: the CLI's answer failed (a timeout) but the gateway ran the job: what it did stands."""
+    reader, conn, _clock, _, _, _, _ = worker
+
+    async def launch(message):
+        reading = conn.execute("SELECT id FROM reading WHERE host_message_id = ?", (message,)).fetchone()[0]
+        saved(conn, reading, "p1")
+        reader.on_reply(message, ok=True, kind=None)
+        return False
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "done"}
+    assert tuple(conn.execute("SELECT uncounted, attempts FROM reading").fetchone()) == (0, 0)
+
+
+def test_a_week_whose_job_wrote_it_is_not_failed_by_a_late_launch_error(worker):
+    reader, conn, _clock, _, _, _, _ = worker
+
+    async def launch(message):
+        conn.execute("UPDATE week_summary SET state = 'sent'")  # write_week ran before the CLI gave up
+        return False
+
+    class Week:
+        pass
+
+    reader.launch, reader.week = launch, Week()
+    conn.execute(
+        "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+        "VALUES ('owner', '2026-12-14', '[]', 'x', 'queued', 0)"
+    )
+    asyncio.run(reader.step())
+    asyncio.run(reader.step())
+    assert conn.execute("SELECT state FROM week_summary").fetchone()[0] == "sent"
+
+
+def test_failed_launches_pause_every_unit_and_tell_the_owner_once(worker):
+    """Review I2: a gateway that refuses every job is no unit's fault: the reader waits as a whole, and says so."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, alerts, _ = worker
+    launches = []
+
+    async def launch(message):
+        launches.append(message)
+        return False
+
+    reader.launch = launch
+    for name in ("p1", "p2", "p3", "p4"):
+        photo(conn, name, "owner")
+        reader.queue_reading(name, 1)
+    asyncio.run(reader.step())
+    asyncio.run(reader.step())
+    assert len(launches) == 1  # the next unit waits too
+    for _ in range(reader_module.LAUNCH_ALERT_AFTER - 1):
+        clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+        asyncio.run(reader.step())
+    assert len(launches) == reader_module.LAUNCH_ALERT_AFTER
+    assert alerts.raised.count("jobs_not_starting") == 1
+
+    async def works(message):
+        launches.append(message)
+        return True
+
+    reader.launch = works
+    clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+    asyncio.run(reader.step())
+    assert len(launches) == reader_module.LAUNCH_ALERT_AFTER + 1  # one that works ends the wait
+
+
 def test_a_peer_whose_reset_failed_gets_no_reading(worker):
     reader, conn, clock, _, resets, alerts, _ = worker
     photo(conn, "p1", "owner")
@@ -492,10 +565,12 @@ def test_the_readers_alerts_are_known_to_the_owners_alerts_and_have_their_texts(
     alerts = Alerts(conn, None, EventLog(conn), load_locale("en"))
     assert alerts.raise_("reading_stuck") is False  # nobody to tell yet, but a known class
     assert alerts.raise_("reader_reset_failed") is False
+    assert alerts.raise_("jobs_not_starting") is False
     for code in ("en", "ru", "sr", "uk"):
         locale = load_locale(code)
         assert locale.service_text("alert_reading_stuck")
         assert locale.service_text("alert_reader_reset_failed")
+        assert locale.service_text("alert_jobs_not_starting")
 
 
 def tool_call(conn, message, seconds_ago, clock):
