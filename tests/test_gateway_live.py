@@ -26,7 +26,7 @@ import pytest
 
 import fakemodel
 from fakereaders import processing_config, processing_section
-from helpers import BASE_CONFIG, MEMBER, OWNER, free_port, query, wait_until, with_service_bot
+from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_port, query, wait_until, with_service_bot
 from klepa_core import app as core_app
 from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
@@ -1388,9 +1388,7 @@ def events(cfg):
     return [row["kind"] for row in query(cfg, "SELECT kind FROM event_log ORDER BY id")]
 
 
-async def test_channel_stays_stopped_until_the_gate_then_a_text_reaches_the_plugin_and_is_blocked(
-    stand_args, fake_model
-):
+async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_model):
     fake_tg = stand_args[2]
     async with channel_stand(stand_args, fake_model) as live:
         deadline = asyncio.get_running_loop().time() + 120
@@ -1405,12 +1403,88 @@ async def test_channel_stays_stopped_until_the_gate_then_a_text_reaches_the_plug
         assert stat.S_IMODE(live.cfg.channel_token_path.stat().st_mode) == 0o600
         await wait_until(lambda: "getUpdates" in fake_tg.calls, timeout=30)
         assert not list(query(live.cfg, "SELECT 1 FROM host_message WHERE kind IN ('probe','model_probe')"))
+
+
+# ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
+async def channel_open(live):
+    await wait_until(lambda: "channel_opened" in events(live.cfg), timeout=120)
+    await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
+
+
+def chat_topic(live):
+    """Klepa's own tab in the member's chat, when the stand's Telegram has tabs on: a text there is Klepa's."""
+    rows = query(live.cfg, "SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", MEMBER)
+    return int(rows[0]["thread_id"]) if rows else None
+
+
+async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_model):
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = chat_topic(live)
+        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        sent = live.telegram.add_text(MEMBER, "hello klepa", **topic)["message"]
+        await wait_until(lambda: any("ANSWER to hello klepa" in text for text in live.sent()), timeout=60)
+        answer = next(item for item in live.telegram.sent if "ANSWER to" in item["params"].get("text", ""))
+        assert answer["params"].get("message_thread_id") == thread
+        await wait_until(
+            lambda: (
+                query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0][
+                    "answered_at"
+                ]
+                is not None
+            ),
+            timeout=20,
+        )
+        assert "turn_closed" in events(live.cfg)
+
+
+async def test_channel_forwarded_text_is_not_the_persons_own(stand_args, fake_model):
+    permit = {
+        "statement": "the residence permit is valid until 2026-11-07",
+        "quote": "valid until 07.11.2026",
+        "about": "residence permit",
+        "about_type": "document",
+        "field": "date",
+        "value": "2026-11-07",
+    }
+
+    def script(request):
+        if "07.11.2026" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", permit)
+        return fakemodel.Say("RESULT: " + (request.tool_results[-1] if request.tool_results else "none"))
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = chat_topic(live)
+        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        origin = {"type": "user", "sender_user": {"id": 4242, "is_bot": False, "first_name": "Other"}, "date": 1}
+        sent = live.telegram.add_text(MEMBER, "the permit is valid until 07.11.2026", forward_origin=origin, **topic)
+        await wait_until(lambda: any("RESULT:" in text for text in live.sent()), timeout=60)
+        rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent["message"]["message_id"])
+        assert rows[0]["forwarded"] == 1
+        result = next(text for text in live.sent() if "RESULT:" in text)
+        assert "own message" in result, result  # refused: only the person's own message is a source
+        assert not query(live.cfg, "SELECT 1 FROM fact")
+
+
+async def test_channel_command_and_stranger_never_reach_the_model(stand_args, fake_model):
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
         asked = len(fake_model.requests)
-        fake_tg.add_text(MEMBER, "hello")
-        await wait_until(lambda: "turn_refused" in events(live.cfg), timeout=40)
+        live.telegram.add_text(MEMBER, "/start")
+        answered = f"SELECT 1 FROM outbound WHERE idempotency_key LIKE 'reply:{MEMBER}:%'"
+        await wait_until(lambda: query(live.cfg, answered), timeout=30)  # Core answered the command itself
+        live.telegram.add_text(STRANGER, "let me in")
+        await asyncio.sleep(3)  # apart: OpenClaw's debounce would join texts of one chat that come together
+        live.telegram.add_text(MEMBER, "after both")  # the first run after the two: neither went before it
+        await wait_until(lambda: len(fake_model.requests) > asked, timeout=60)
         await asyncio.sleep(2)
-        assert len(fake_model.requests) == asked  # blocked before the model
-        assert not [text for text in live.sent() if "hello" in text]
+        people = [request.human for request in fake_model.requests[asked:]]
+        assert people
+        assert all("after both" in human for human in people), people
+        assert not query(live.cfg, "SELECT 1 FROM host_message WHERE sender_id = ?", STRANGER)
 
 
 async def test_a_silent_plugin_takes_the_token_and_stops_the_channel(stand_args, fake_model, monkeypatch):

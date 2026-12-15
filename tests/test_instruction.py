@@ -1,6 +1,6 @@
 import math
 
-from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, TOOLS, instruction
+from klepa_core.host.instruction import CHANNEL_TOOLS, LANGUAGES, MAX_CHARS, OFFER_ANSWERS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
 
 TOKEN_BUDGET = 8000  # spec 10: instruction plus tool descriptions (owner: 7000 on 2026-12-04, 8000 on 2026-12-07)
@@ -207,3 +207,11 @@ def test_the_instruction_names_the_matter_tools_and_not_the_old_ones():
         old = ("remind", "reminders", "move_reminder", "cancel_reminder", "mark_done", "comes_again")
         assert not any(f"klepa__{name}" in text for name in old)
         assert len(text) <= 5000
+
+
+def test_the_channel_instruction_names_no_quick_answers_and_the_rest_stays():
+    channel = instruction("en", channel=True)
+    assert OFFER_ANSWERS not in channel
+    assert OFFER_ANSWERS in instruction("en")
+    assert channel == instruction("en").replace(f" Buttons: {OFFER_ANSWERS}.", "")
+    assert set(TOOLS) - set(CHANNEL_TOOLS) == {OFFER_ANSWERS}

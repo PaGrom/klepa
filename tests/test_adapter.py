@@ -728,3 +728,91 @@ async def test_a_channel_turn_on_a_stand_in_is_refused(server):
     issue(adapter_server, journal, 1, MEMBER, 10)
     _, turn = await adapter.turn_start("run-1", H_MEMBER)  # a fake_api turn: stand-ins are no members here
     assert turn["outcome"] == "block"
+
+
+CHANNEL_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f"agent:main:telegram:direct:{MEMBER}"}
+
+
+def channel_row(adapter_server, journal, update_id, message_id, text):
+    """A member's text as the channel intake leaves it: enqueued and handed over to OpenClaw's own turn."""
+    message = {"message_id": message_id, "date": 1, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "text": text}
+    journal.append_batch([{"update_id": update_id, "message": message}], "t")
+    adapter_server.queue.enqueue(update_id, MEMBER, message_id, MEMBER, 1)
+    sql = "SELECT id FROM host_message WHERE message_id = ?"
+    row_id = adapter_server.queue.conn.execute(sql, (message_id,)).fetchone()[0]
+    adapter_server.queue.handed_over(row_id, text)
+    return row_id
+
+
+async def channel_turn(adapter, run_id, text):
+    await adapter.send("prompt_built", run_id=run_id, **CHANNEL_IDS)
+    sha, units = text_digest(text)
+    return (await adapter.send("turn_start", run_id=run_id, **CHANNEL_IDS, prompt_sha256=sha, prompt_units=units))[1]
+
+
+def answered(conn, row_id):
+    return conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is not None
+
+
+@pytest.fixture
+def channel(server):
+    adapter_server, adapter, conn, journal = server
+    adapter_server.channel = adapter_server.turns.channel = True
+    return adapter_server, adapter, conn, journal
+
+
+@pytest.mark.parametrize("error", [False, True])
+async def test_a_channel_turns_reply_closes_its_row(channel, error):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    assert (await channel_turn(adapter, "run-1", "hi"))["outcome"] == "pass"
+    assert not answered(conn, row)
+    await adapter.send("turn_reply", run_id="run-1", error=error)  # an error's failure text went to the person
+    assert answered(conn, row)
+
+
+async def test_a_channel_turn_that_ends_without_a_reply_closes_its_row(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    status, _ = await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+    assert status == 200
+    assert answered(conn, row)
+    assert "turn_closed" in EventLog(conn).kinds()
+
+
+async def test_a_blocked_channel_turn_leaves_its_row_open(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.supervisor.turns_blocked = lambda: True
+    assert (await channel_turn(adapter, "run-1", "hi"))["outcome"] == "block"
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=False)
+    assert not answered(conn, row)  # nobody answered it: what comes next for it is the recovery's (1b-2b)
+
+
+async def test_a_second_channel_run_claims_the_next_row_not_the_closed_one(channel):
+    adapter_server, adapter, conn, journal = channel
+    first = channel_row(adapter_server, journal, 1, 10, "one")
+    second = channel_row(adapter_server, journal, 2, 11, "two")
+    await channel_turn(adapter, "run-1", "one")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    assert (await channel_turn(adapter, "run-2", "something else"))["outcome"] == "pass"  # an unknown prompt: oldest
+    taken = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-2'").fetchone()[0]
+    assert (answered(conn, first), taken) == (True, second)
+
+
+async def test_a_turn_end_in_fake_api_mode_changes_nothing(server):
+    adapter_server, adapter, conn, journal = server
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    await adapter.prompt_built("run-1", H_MEMBER)
+    await adapter.turn_start("run-1", H_MEMBER)
+    status, _ = await adapter.send("turn_end", run_id="run-1", session_key="x", success=True)
+    assert status == 200
+    assert conn.execute("SELECT answered_at FROM host_message").fetchone()[0] is None
+
+
+async def test_channel_tools_leave_out_the_buttons_that_ride_on_the_fake_api(channel):
+    _, adapter, _, _ = channel
+    built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
+    assert "klepa__offer_answers" not in built["tools_allow"]
+    assert "klepa__remember" in built["tools_allow"]

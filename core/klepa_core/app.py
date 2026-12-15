@@ -503,7 +503,7 @@ def _host(
         queue,
         events,
         cfg.locale,
-        instruction(cfg.locale.code),
+        instruction(cfg.locale.code, channel=cfg.host.mode == "channel"),
         tools,
         alerts=alerts,
     )

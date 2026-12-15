@@ -37,6 +37,7 @@ from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
 from .instruction import (
+    CHANNEL_TOOLS,
     DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
     READER_TOOLS,
@@ -205,6 +206,7 @@ class AdapterServer:
             "prompt_built": self._prompt_built,
             "turn_start": self._turn_start,
             "turn_reply": self._turn_reply,
+            "turn_end": self._turn_end,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -322,7 +324,7 @@ class AdapterServer:
         return {
             "ok": True,
             "instruction": self.instruction + self._habits(sender_id),
-            "tools_allow": [] if sender_id == self.queue.probe_peer else list(TOOLS),  # the probes need no tool
+            "tools_allow": [] if sender_id == self.queue.probe_peer else list(CHANNEL_TOOLS if self.channel else TOOLS),
             "failure": self.locale.text("turn_failed"),  # what a person reads instead of OpenClaw's error
         }
 
@@ -338,6 +340,8 @@ class AdapterServer:
             return {"ok": True}
         replied = self.turns.replied(run_id, ok)
         kind = None if replied is None else replied[0]
+        if self.channel and kind not in (None, "model_probe", "reading"):  # OpenClaw sent it: the row is answered
+            self._closed(run_id, "replied" if ok else "error")
         if replied is not None and kind == "model_probe":
             self.supervisor.on_model_probe_reply(replied[1], ok, None if ok else reason)
         elif replied is not None and kind == "reading":  # its reader decides; nobody waits for it
@@ -354,6 +358,20 @@ class AdapterServer:
             if reason == "model":
                 self.supervisor.model_gone()
         return {"ok": True}
+
+    def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Channel mode: a run is over. One that reached the model and sent nothing (its answer was no reply) closes
+        its row; a run that failed or was blocked does not end with success, and its row waits for recovery."""
+        run_id = message.get("run_id")
+        if not self.channel or not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+            return {"ok": True}
+        if message.get("success") is True:
+            self._closed(run_id, "no_reply")
+        return {"ok": True}
+
+    def _closed(self, run_id: str, outcome: str) -> None:
+        if self.turns.close(run_id, outcome != "error") is not None:
+            self.events.log("turn_closed", {"outcome": outcome})
 
     def _gate_probe(self, message: dict[str, Any]) -> str | None:
         """Which of the gate's probes in channel mode a run is, by its session: "probe", "model_probe" or None. The

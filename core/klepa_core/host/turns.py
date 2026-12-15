@@ -185,6 +185,29 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
 
+    def close(self, run_id: str, ok: bool = True) -> int | None:
+        """Channel mode (v3): OpenClaw sent the run's answer to Telegram itself, or the run ended with none to send. Its
+        message and the parts joined to it are answered and the run is over; the id of its message, or None for a run
+        that claimed none. A probe's or a reading's message is the supervisor's and the reader's to settle."""
+        now = self.clock()
+        self.conn.execute(
+            "UPDATE host_run SET ended_at = COALESCE(ended_at, ?), succeeded = COALESCE(succeeded, ?) WHERE run_id = ?",
+            (now, int(ok), run_id),
+        )
+        row = self.conn.execute(
+            "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND m.kind NOT IN ('probe', 'model_probe', 'reading')",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        message = int(row[0])
+        self.conn.execute(
+            "UPDATE host_message SET answered_at = ? WHERE (id = ? OR joined_to = ?) AND answered_at IS NULL",
+            (now, message, message),
+        )
+        return message
+
     def reply_target(self, chat_id: int) -> tuple[int, int] | None:
         """The person's message the newest live turn in a chat answers, as (its host_message id, its message id): an
         answer the host sends without a target replies to it (the owner's check of 2026-12-01: the gateway's queued

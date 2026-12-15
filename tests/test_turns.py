@@ -311,3 +311,34 @@ def test_tool_calls_go_with_their_run(core_db):
     registry.prompt_built("run-new", "boot", None, None)
     TurnRegistry(conn, queue, clock=clock)
     assert [row[0] for row in conn.execute("SELECT run_id FROM host_tool_call")] == ["run-new"]
+
+
+def test_close_answers_the_runs_message_and_its_joined_parts_and_ends_the_run(setup):
+    turns, queue, journal, _ = setup
+    issue(queue, journal, 1, MEMBER, 10, "one")
+    issue(queue, journal, 2, MEMBER, 11, "two")
+    first, second = (row[0] for row in queue.conn.execute("SELECT id FROM host_message ORDER BY id"))
+    queue.conn.execute("UPDATE host_message SET joined_to = ? WHERE id = ?", (first, second))
+    turns.prompt_built("run-1", BOOT, MEMBER, MEMBER)
+    turns.start("run-1", BOOT, MEMBER, MEMBER, key(MEMBER), prompt_of("one"))
+    assert turns.close("run-1") == first
+    answered = [row[0] is not None for row in queue.conn.execute("SELECT answered_at FROM host_message ORDER BY id")]
+    assert answered == [True, True]
+    run = queue.conn.execute("SELECT ended_at, succeeded FROM host_run WHERE run_id = 'run-1'").fetchone()
+    assert run["ended_at"] is not None
+    assert run["succeeded"] == 1
+
+
+def test_close_leaves_a_probes_message_to_the_supervisor(setup):
+    turns, queue, _, _ = setup
+    queue.add_probe()
+    probe = queue.conn.execute("SELECT id FROM host_message WHERE kind = 'probe'").fetchone()[0]
+    queue.conn.execute("INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('p', ?, ?, 0)",
+                       (BOOT, probe))  # fmt: skip
+    assert turns.close("p") is None
+    assert queue.conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (probe,)).fetchone()[0] is None
+
+
+def test_close_of_an_unknown_run_is_none(setup):
+    turns, *_ = setup
+    assert turns.close("run-x") is None
