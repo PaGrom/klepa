@@ -1132,6 +1132,23 @@ test("channel mode: an old bare button's press is a press, not a message", async
   }
 });
 
+test("channel mode: an old bare button's press in a topic names its chat and topic", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const ctx = { conversationId: "222222:topic:77", sessionKey: "agent:main:telegram:direct:222222:thread:222222:77" };
+    const pressed = { messageId: "cb4", senderId: "222222", content: "callback_data: " + "d".repeat(32) };
+    assert.deepEqual(await hooks.before_dispatch(pressed, ctx), { handled: true });
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.chat_id, m.thread_id]),
+      [["press", "222222", "77"]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("the heartbeat names the press handler among the registrations only when OpenClaw took it", () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
@@ -1209,6 +1226,30 @@ test("channel mode: a reply never carries buttons of its own, so the model canno
     });
     const fake = hookHandlers(one, () => {}, "fake_api");
     assert.equal(fake.reply_payload_sending({ payload: { text: "fine" } }, { runId: "r1" }), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a message in a topic names its chat and topic, as OpenClaw writes a topic's conversation", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const session = "agent:main:telegram:direct:44941651:thread:44941651:1256386";
+    for (const conversationId of ["44941651:topic:1256386", "telegram:44941651:topic:1256386"]) {
+      await hooks.before_dispatch(
+        { messageId: "668", senderId: "44941651", content: "hello" },
+        { conversationId, sessionKey: session },
+      );
+    }
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "dispatch").map((m) => [m.chat_id, m.thread_id]),
+      [
+        ["44941651", "1256386"],
+        ["44941651", "1256386"],
+      ],
+    );
   } finally {
     cleanup();
   }

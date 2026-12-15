@@ -307,16 +307,16 @@ def topic_table(conn, *rows):
 
 
 async def test_a_known_topic_lost_from_the_plugins_memory_comes_from_the_session_key(intake):
-    channel, conn, _, gatekeeper = intake
-    topic_table(conn, (MEMBER, "service", 77))
+    channel, _, _, gatekeeper = intake
+    topic_table(gatekeeper.journal.conn, (MEMBER, "service", 77))  # Topics keeps its table beside the journal
     await channel.dispatch({**facts("hello"), "session_key": f"{SESSION}:thread:{MEMBER}:77"})
     message = gatekeeper.journal.get(5001)["message"]
     assert (message["message_thread_id"], message["is_topic_message"]) == (77, True)
 
 
 async def test_a_thread_core_does_not_know_is_no_topic(intake):
-    channel, conn, _, gatekeeper = intake
-    topic_table(conn)
+    channel, _, _, gatekeeper = intake
+    topic_table(gatekeeper.journal.conn)
     await channel.dispatch({**facts("hello"), "session_key": f"{SESSION}:thread:{MEMBER}:78"})
     assert "message_thread_id" not in gatekeeper.journal.get(5001)["message"]
 
@@ -366,14 +366,10 @@ async def test_journaled_presses_left_new_are_finished_at_the_start(pressed):
 # A thread Core does not know may be a plain reply's: OpenClaw makes a thread session of any message_thread_id
 @pytest.mark.parametrize(("purpose", "registered"), [("chat", True), ("service", False), (None, True)])
 async def test_the_system_tab_has_no_turns_whatever_the_dispatch_did(intake, purpose, registered):
-    channel, conn, queue, _ = intake
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
-        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
-    )  # as Topics makes it
-    if purpose is not None:
-        conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, 77)", (MEMBER, purpose))
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    channel, conn, queue, gatekeeper = intake
+    topics = gatekeeper.journal.conn  # Topics keeps its table beside the journal, not in core.db (the test Klepa)
+    topic_table(topics, *([(MEMBER, purpose, 77)] if purpose is not None else []))
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True, topics=topics)
     await channel.dispatch(facts("hello", thread_id="77"))
     if purpose != "chat":  # as if the System tab's text had come through as a chat's
         conn.execute("UPDATE host_message SET answered_at = NULL")
@@ -423,3 +419,10 @@ async def test_one_bot_the_owners_press_on_a_system_tab_button_goes_to_the_servi
             break
         await asyncio.sleep(0.02)
     assert served == ["klepa:" + "d" * 32]
+
+
+async def test_a_dispatch_core_cannot_read_is_logged_never_dropped_unseen(intake):
+    channel, conn, _, _ = intake
+    assert await channel.dispatch({**facts("hello"), "chat_id": f"{MEMBER}:topic:77"}) is True
+    assert rows(conn) == []
+    assert "channel_dispatch_unread" in [row[0] for row in conn.execute("SELECT kind FROM event_log")]

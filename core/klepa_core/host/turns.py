@@ -75,10 +75,12 @@ class TurnRegistry:
         *,
         clock: Callable[[], float] = time.time,
         channel: bool = False,
+        topics: sqlite3.Connection | None = None,
     ) -> None:
         self.conn = conn
         self.queue = queue
         self.clock = clock
+        self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
         self.channel = channel  # v3: hook ids are real Telegram ids, and the session is OpenClaw's own
         conn.execute(
             "DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?",
@@ -361,5 +363,7 @@ class TurnRegistry:
         """The session is a topic Klepa made for something but the conversation. A thread Klepa does not know may be
         a plain reply's: OpenClaw makes a thread session of any message_thread_id in a private chat."""
         thread = _thread_of(session_key)
-        purpose = None if thread is None else topic_purpose(self.conn, chat_id, thread)
+        if thread is not None and self.topics is None:
+            return True  # Klepa's topics unknown here: no turn on a thread at all (fail closed)
+        purpose = None if thread is None or self.topics is None else topic_purpose(self.topics, chat_id, thread)
         return purpose is not None and purpose != CHAT

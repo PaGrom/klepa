@@ -18,6 +18,7 @@ import pwd
 import re
 import secrets
 import signal
+import sqlite3
 import stat
 import subprocess
 from pathlib import Path
@@ -1413,17 +1414,32 @@ async def channel_open(live):
 
 
 def chat_topic(live):
-    """Klepa's own tab in the member's chat, when the stand's Telegram has tabs on: a text there is Klepa's."""
-    rows = query(live.cfg, "SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", MEMBER)
-    return int(rows[0]["thread_id"]) if rows else None
+    """Klepa's own tab in the member's chat, when the stand's Telegram has tabs on: a text there is Klepa's. Topics keep
+    their table beside the inbound journal, not in core.db (a query of core.db found none, and the topic went
+    untested until the test Klepa's tabs showed OpenClaw's <chat>:topic:<topic> conversation, 2026-12-15)."""
+    if not live.cfg.journal_path.exists():
+        return None
+    with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn:
+        try:
+            row = conn.execute(
+                "SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", (MEMBER,)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+    return None if row is None else int(row[0])
 
 
 async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_model):
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
-        thread = chat_topic(live)
-        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        thread = 777  # Klepa's tab, as the fake_api era made it: OpenClaw's answers make none
+        live.telegram.topics[thread] = MEMBER
+        with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (MEMBER, thread)
+            )
+        topic = {"message_thread_id": thread, "is_topic_message": True}
         sent = live.telegram.add_text(MEMBER, "hello klepa", **topic)["message"]
         await wait_until(lambda: any("ANSWER to hello klepa" in text for text in live.sent()), timeout=60)
         answer = next(item for item in live.telegram.sent if "ANSWER to" in item["params"].get("text", ""))
@@ -1435,7 +1451,7 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
                 ]
                 is not None
             ),
-            timeout=20,
+            timeout=60,  # a turn closes after its reply: slower under -n 4
         )
         assert "turn_closed" in events(live.cfg)
 
