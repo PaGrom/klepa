@@ -159,3 +159,11 @@ async def test_a_channel_run_on_another_persons_session_is_refused(intake):
     turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
     turn = turns.start("run-1", "boot", MEMBER, MEMBER, f"agent:main:telegram:direct:{STRANGER}")
     assert (turn.registered, turn.reason) == (False, "session")
+
+
+async def test_a_channel_photo_is_answered_unsupported_and_handled(intake):
+    channel, conn, _, gatekeeper = intake
+    assert await channel.dispatch(facts("<media:image>") | {"media": True}) is True
+    assert rows(conn) == []
+    assert sent(conn) == [f"reply:{MEMBER}:10"]
+    assert "text" not in gatekeeper.journal.get(5001)["message"]  # no file Core could read: until 1b-5

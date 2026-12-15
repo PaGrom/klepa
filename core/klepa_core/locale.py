@@ -28,6 +28,7 @@ TEXT_KEYS = (
     "hold",
     "held_dropped",
     "turn_failed",
+    "message_lost",
     "original_failed",
     "migrated_by",
     "reminder_fire",
@@ -134,6 +135,7 @@ TEXT_KEYS = (
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "cancelled_named": ("what",),
     "original_failed": ("name",),
+    "message_lost": ("quote",),
     "draft_built": ("n",),
     "draft_name": ("date",),
     "draft_name_version": ("date", "version"),

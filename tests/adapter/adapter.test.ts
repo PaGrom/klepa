@@ -633,6 +633,24 @@ test("channel mode: dispatch carries the text, the chat, and the topic and updat
   }
 });
 
+test("channel mode: a message with a file or a voice note is marked media at dispatch", async () => {
+  const core = fakeCore(() => ({ handled: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const file = { path: "/x/a.jpg", contentType: "image/jpeg" };
+    hooks.message_received({ messageId: "11", media: [file] }, {});
+    hooks.message_received({ messageId: "12", originalMedia: [file], mediaStagingPending: true }, {});
+    hooks.message_received({ messageId: "13", media: [] }, {});
+    for (const messageId of ["11", "12", "13"]) {
+      await hooks.before_dispatch({ messageId, senderId: "222222", content: "<media:image>" }, { conversationId: "222222" });
+    }
+    assert.deepEqual(core.seen.map((sent) => sent.media), [true, true, undefined]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: a dispatch no message_received came before sends no topic and no update id", async () => {
   const core = fakeCore(() => ({ handled: true }));
   const { link: one, cleanup } = link(core.post);

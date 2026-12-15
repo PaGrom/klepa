@@ -1503,3 +1503,17 @@ async def test_a_silent_plugin_takes_the_token_and_stops_the_channel(stand_args,
         fake_tg.calls.clear()
         await asyncio.sleep(5)
         assert "getUpdates" not in fake_tg.calls  # the channel stopped: nobody polls the family bot
+
+
+async def test_channel_photo_is_answered_unsupported_and_never_reaches_the_model(stand_args, fake_model):
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        thread = chat_topic(live)
+        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), **topic)  # no channel file is read yet (1b-5)
+        unsupported = live.cfg.locale.text("unsupported")
+        await wait_until(lambda: unsupported in live.sent(), timeout=60)
+        await asyncio.sleep(2)
+        assert len(fake_model.requests) == asked
+        assert not query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'text'")

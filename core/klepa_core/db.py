@@ -850,6 +850,8 @@ SCHEMA_V31 = (
 SCHEMA_V32 = ("ALTER TABLE reminder ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0 CHECK (dropped IN (0, 1))",)
 # the owner's check of 2026-12-14: an appointment offered from a document comes once, without ✅ and ⏰
 SCHEMA_V33 = ("ALTER TABLE deadline_offer ADD COLUMN todo INTEGER NOT NULL DEFAULT 1 CHECK (todo IN (0, 1))",)
+# v3 phase 1b-2: a channel message no run answered, told to the person once (host/ledger.py)
+SCHEMA_V34 = ("ALTER TABLE host_message ADD COLUMN missed_at REAL",)
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1076,6 +1078,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (33)")
         current = 33
+    if current < 34:
+        with transaction(conn):
+            for statement in SCHEMA_V34:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (34)")
+        current = 34
     return current
 
 

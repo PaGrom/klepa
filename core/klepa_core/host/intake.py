@@ -93,8 +93,9 @@ class ChannelIntake:
             "date": seconds,
             "chat": {"id": chat, "type": "private"},  # OpenClaw takes no group (groupPolicy disabled)
             "from": {"id": sender, "is_bot": False},
-            "text": text,
         }
+        if facts.get("media") is not True:  # a file, a voice note, a sticker: none Core can read yet (1b-5)
+            message["text"] = text
         thread = as_id(facts.get("thread_id"))
         if thread is not None:
             message |= {"message_thread_id": thread, "is_topic_message": True}

@@ -43,6 +43,7 @@ from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
+from .host.ledger import Ledger
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
@@ -1101,6 +1102,9 @@ async def run_service(
                     gateway = supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     side_loops.append(("silence", silence.run))
+                    if cfg.host is not None and cfg.host.mode == "channel":  # v3: a lost message is told to the person
+                        ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running)
+                        side_loops.append(("ledger", ledger.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

@@ -107,6 +107,9 @@ export interface HookFacts {
   threadId?: unknown;
   providerUpdate?: unknown;
   historyMessages?: unknown;
+  media?: unknown;
+  originalMedia?: unknown;
+  mediaStagingPending?: unknown;
   success?: unknown;
   error?: unknown;
 }
@@ -384,6 +387,13 @@ const KEEP_SEEN = 200;
 interface Seen {
   thread_id?: string;
   update_id?: string;
+  media?: boolean;
+}
+
+/** Channel mode: the message came with a file, a photo, a voice note or a sticker. Core reads none yet (1b-5). */
+function withMedia(event: HookFacts | undefined): boolean {
+  const some = (value: unknown) => Array.isArray(value) && value.length > 0;
+  return some(event?.media) || some(event?.originalMedia) || event?.mediaStagingPending === true;
 }
 
 /** Channel mode: what message_received saw of a message, by its id, for before_dispatch, which sees less (the
@@ -470,6 +480,7 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
             date: typeof event?.timestamp === "number" ? event.timestamp : undefined,
             thread_id: seen?.thread_id,
             update_id: seen?.update_id,
+            media: seen?.media === true ? true : undefined,
           });
         }
         const answer = await link.send("dispatch", facts);
@@ -574,7 +585,7 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
       const update = isRecord(event?.providerUpdate) ? text(event.providerUpdate.id) : undefined;
       const seen = seenMessages();
       seen.delete(messageId);
-      seen.set(messageId, { thread_id: text(event?.threadId), update_id: update });
+      seen.set(messageId, { thread_id: text(event?.threadId), update_id: update, media: withMedia(event) });
       for (const oldest of seen.keys()) {
         if (seen.size <= KEEP_SEEN) break;
         seen.delete(oldest);
