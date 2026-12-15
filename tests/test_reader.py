@@ -222,6 +222,72 @@ def test_a_turn_the_gateway_never_starts_counts_apart_and_ends_held_with_an_aler
     assert conn.execute("SELECT attempts FROM reading").fetchone()[0] == 0
 
 
+# 1b-4: in channel mode Core starts each unit itself, through the gateway's agent RPC
+def test_a_launched_unit_is_launched_once_and_ends_with_its_turn(worker):
+    reader, conn, _clock, _, _, _, _ = worker
+    launched = []
+
+    async def launch(message):
+        launched.append(message)
+        return True
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    asyncio.run(reader.step())
+    reading, message = conn.execute("SELECT id, host_message_id FROM reading").fetchone()
+    assert launched == [message]
+    saved(conn, reading, "p1")
+    reader.on_reply(message, ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "done"}
+
+
+def test_a_unit_whose_launch_failed_counts_apart_backs_off_and_ends_held_with_an_alert(worker):
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, alerts, _ = worker
+    launches = []
+
+    async def launch(message):
+        launches.append(message)
+        return False
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "queued"}
+    assert tuple(conn.execute("SELECT uncounted, attempts FROM reading").fetchone()) == (1, 0)
+    asyncio.run(reader.step())
+    assert len(launches) == 1  # backed off: not tried again at once
+    for _ in range(reader_module.UNCOUNTED_ATTEMPTS - 1):
+        clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+        asyncio.run(reader.step())
+    assert len(launches) == reader_module.UNCOUNTED_ATTEMPTS
+    assert states(conn) == {"p1#1": "failed"}
+    assert "reading_stuck" in alerts.raised
+
+
+def test_a_week_whose_launch_failed_has_had_its_one_chance(worker):
+    reader, conn, _clock, _, _, _, _ = worker
+
+    async def launch(message):
+        return False
+
+    class Week:
+        pass
+
+    reader.launch, reader.week = launch, Week()
+    conn.execute(
+        "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+        "VALUES ('owner', '2026-12-14', '[]', 'x', 'queued', 0)"
+    )
+    asyncio.run(reader.step())
+    assert conn.execute("SELECT state FROM week_summary").fetchone()[0] == "failed"
+
+
 def test_a_peer_whose_reset_failed_gets_no_reading(worker):
     reader, conn, clock, _, resets, alerts, _ = worker
     photo(conn, "p1", "owner")

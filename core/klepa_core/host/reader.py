@@ -57,6 +57,7 @@ class Gate(Protocol):
 
 
 Reset = Callable[[int], Awaitable[bool]]
+Launch = Callable[[int], Awaitable[bool]]  # channel mode: start a unit's job by its message id; False if not started
 
 
 @dataclass
@@ -67,6 +68,7 @@ class _Current:
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
     kind: str = "reading"  # "reading", "extraction", "digest" or "week"
+    launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
 
     @property
     def table(self) -> str:
@@ -105,6 +107,8 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once per space
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
+        # channel mode (1b-4): no fake chat serves a unit, so Core starts each one as a job of the gateway's agent RPC
+        self.launch: Launch | None = None
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -228,6 +232,27 @@ class Reader:
             return
         if self._may_issue():
             self._issue()
+        current = self.current
+        if current is not None and self.launch is not None and not current.launched:
+            current.launched = True
+            if not await self.launch(current.message_id):
+                self._not_started(current)
+
+    def _not_started(self, current: _Current) -> None:
+        """Channel mode: the gateway did not take the unit's job. A turn the gateway never started, counted apart and
+        backed off; a week has its one chance (Core's template goes)."""
+        if current.kind == "week":
+            self._end(current, "failed")
+            return
+        row = self.conn.execute(f"SELECT uncounted FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
+        uncounted = (0 if row is None else int(row[0])) + 1
+        if uncounted >= UNCOUNTED_ATTEMPTS:
+            self._end(current, "failed", uncounted=uncounted)
+            if current.kind == "reading" and self.alerts is not None:
+                self.alerts.raise_("reading_stuck")
+            return
+        backoff = BACKOFF_SECONDS[min(uncounted, len(BACKOFF_SECONDS)) - 1]
+        self._end(current, "queued", uncounted=uncounted, not_before=self.clock() + backoff)
 
     def _settle(self) -> None:
         current = self.current
