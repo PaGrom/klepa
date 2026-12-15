@@ -401,3 +401,41 @@ def test_the_restore_forget_runs_only_with_cores_own_gateway(core_db, monkeypatc
     queue.held = lambda: False
     assert app._restore_forget(other, host, conn, EventLog(conn)) is None
     assert queue.held() is False
+
+
+class Jobs(Gateway):
+    """The gateway with sessions listed: Core's background jobs and others (1b-4)."""
+
+    def __init__(self, keys, *, delete_code=0, delete=None):
+        super().__init__(delete, delete_code=delete_code)
+        self.keys = keys
+
+    def __call__(self, argv, *, env=None, timeout=600.0, input=None):
+        if argv[argv.index("call") + 1] == "sessions.list":
+            self.calls.append(("sessions.list", json.loads(argv[argv.index("--params") + 1])))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"sessions": [{"key": k} for k in self.keys]}), "")
+        return super().__call__(argv, env=env, timeout=timeout, input=input)
+
+
+def test_delete_jobs_deletes_every_job_session_with_its_transcript_and_no_reset(tmp_path):
+    from klepa_core.host.sessions import delete_jobs
+
+    runtime, layout, sessions = setup(tmp_path)
+    archive = sessions / "abc.jsonl.deleted.2026-12-15T20-47-27.424Z.fd9e.zst"
+    archive.write_bytes(b"a page")
+    jobs = ["agent:main:klepa-job:7", "agent:main:klepa-job:8"]
+    gateway = Jobs([*jobs, KEY, "agent:main:klepa-probe:ab"], delete={"ok": True, "archived": [str(archive)]})
+    assert delete_jobs(runtime, layout, run=gateway) is True
+    assert gateway.calls == [
+        ("sessions.list", {}),
+        *[("sessions.delete", {"key": key, "deleteTranscript": True}) for key in jobs],
+    ]  # no reset: it would make the session again (1b-4 discovery)
+    assert not archive.exists()
+
+
+def test_delete_jobs_with_none_listed_is_done_and_a_failed_delete_fails(tmp_path):
+    from klepa_core.host.sessions import delete_jobs
+
+    runtime, layout, _ = setup(tmp_path)
+    assert delete_jobs(runtime, layout, run=Jobs([KEY])) is True
+    assert delete_jobs(runtime, layout, run=Jobs(["agent:main:klepa-job:7"], delete_code=1)) is False
