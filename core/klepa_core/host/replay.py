@@ -142,7 +142,9 @@ class Replay:
         now = self.clock()
         rows: list[sqlite3.Row] = self.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'text' AND m.answered_at IS NULL AND m.missed_at IS NULL "
-            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND m.replayed_at IS NULL AND m.created_at > ? "
+            # ten minutes from the message, or from when Core got it back (the spool, or Resume after a pause)
+            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND m.replayed_at IS NULL "
+            "AND MAX(m.created_at, COALESCE(m.spooled_at, 0)) > ? "
             # no live run of this gateway holds it
             "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
             "AND r.expires_at > ? AND r.boot_id = ?) AND ("

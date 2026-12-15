@@ -31,6 +31,17 @@ START_FIRST_RETRY_SECONDS = (
 )
 
 
+def topic_purpose(conn: sqlite3.Connection, chat_id: int, thread_id: int) -> str | None:
+    """What Klepa made the chat's topic for, or None: not Klepa's topic, or no topics were ever made."""
+    try:
+        row = conn.execute(
+            "SELECT purpose FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return str(row[0]) if row is not None else None
+
+
 class Topics:
     def __init__(
         self, conn: sqlite3.Connection, api: BotApi, names: dict[str, str], members: set[int], events: EventLog

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from ..db import transaction
-from ..topics import CHAT
+from ..topics import CHAT, topic_purpose
 from .queue import FRAGMENT_CHARS, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
@@ -127,8 +127,8 @@ class TurnRegistry:
         )
         if not own:
             return Turn(False, "session")
-        if self.channel and not self._chat_topic(session_key, chat_id):
-            return Turn(False, "topic")  # the System tab or a topic Klepa did not make: never a turn (spec, the gate)
+        if self.channel and self._service_topic(session_key, chat_id):
+            return Turn(False, "topic")  # the System tab has no turn, whatever before_dispatch did (spec, the gate)
         now = self.clock()
         with transaction(self.conn):
             run = self.conn.execute("SELECT * FROM host_run WHERE run_id=?", (run_id,)).fetchone()
@@ -357,15 +357,9 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None else int(row[0])
 
-    def _chat_topic(self, session_key: object, chat_id: int) -> bool:
-        """The session is the private chat's own, or Klepa's chat topic in it."""
+    def _service_topic(self, session_key: object, chat_id: int) -> bool:
+        """The session is a topic Klepa made for something but the conversation. A thread Klepa does not know may be
+        a plain reply's: OpenClaw makes a thread session of any message_thread_id in a private chat."""
         thread = _thread_of(session_key)
-        if thread is None:
-            return True
-        try:
-            row = self.conn.execute(
-                "SELECT purpose FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread)
-            ).fetchone()
-        except sqlite3.OperationalError:  # no topics were ever made
-            return False
-        return row is not None and row[0] == CHAT
+        purpose = None if thread is None else topic_purpose(self.conn, chat_id, thread)
+        return purpose is not None and purpose != CHAT

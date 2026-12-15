@@ -309,3 +309,15 @@ async def test_a_spooled_message_waits_while_a_run_of_that_chat_is_live(stand):
     stand.later(SPOOL_GRACE_SECONDS)
     await stand.replay.tick()
     assert [call["message"] for call in stand.calls] == ["while core was away"]
+
+
+async def test_a_message_held_by_a_long_pause_is_replayed_after_resume(stand):
+    """Review of 1b-3, N1: paused, the intake marks the row spooled; Resume stamps it again, and the replay's ten
+    minutes run from then, not from the message."""
+    row_id = await stand.message()
+    stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))
+    stand.later(3600)  # an hour's pause
+    stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))  # Resume
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert [call["message"] for call in stand.calls] == ["hello"]

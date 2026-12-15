@@ -298,11 +298,27 @@ async def test_paused_a_members_text_is_kept_for_after_resume_and_never_starts_a
     assert queue.digests == {}
 
 
-async def test_a_topic_lost_from_the_plugins_memory_comes_from_the_session_key(intake):
-    channel, _, _, gatekeeper = intake
+def topic_table(conn, *rows):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
+        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
+    )  # as Topics makes it
+    conn.executemany("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", rows)
+
+
+async def test_a_known_topic_lost_from_the_plugins_memory_comes_from_the_session_key(intake):
+    channel, conn, _, gatekeeper = intake
+    topic_table(conn, (MEMBER, "service", 77))
     await channel.dispatch({**facts("hello"), "session_key": f"{SESSION}:thread:{MEMBER}:77"})
     message = gatekeeper.journal.get(5001)["message"]
     assert (message["message_thread_id"], message["is_topic_message"]) == (77, True)
+
+
+async def test_a_thread_core_does_not_know_is_no_topic(intake):
+    channel, conn, _, gatekeeper = intake
+    topic_table(conn)
+    await channel.dispatch({**facts("hello"), "session_key": f"{SESSION}:thread:{MEMBER}:78"})
+    assert "message_thread_id" not in gatekeeper.journal.get(5001)["message"]
 
 
 async def test_a_quick_answer_from_before_the_switch_is_not_taken(pressed):
@@ -347,8 +363,9 @@ async def test_journaled_presses_left_new_are_finished_at_the_start(pressed):
     assert [update_id for update_id, _ in seen] == [-(2**62) - 5]
 
 
-@pytest.mark.parametrize(("purpose", "registered"), [("chat", True), ("service", False), (None, False)])
-async def test_only_klepas_chat_topic_has_turns_whatever_the_dispatch_did(intake, purpose, registered):
+# A thread Core does not know may be a plain reply's: OpenClaw makes a thread session of any message_thread_id
+@pytest.mark.parametrize(("purpose", "registered"), [("chat", True), ("service", False), (None, True)])
+async def test_the_system_tab_has_no_turns_whatever_the_dispatch_did(intake, purpose, registered):
     channel, conn, queue, _ = intake
     conn.execute(
         "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "

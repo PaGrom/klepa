@@ -398,6 +398,13 @@ class Supervisor:
         self._repairing = None
         if self._stopped:
             self._start_wanted = True  # a gateway Core stopped is started again
+        if self.channel is not None:  # what the pause held is replayed: its ten minutes start now (review of 1b-3)
+            self.conn.execute(
+                "UPDATE host_message SET spooled_at = ? WHERE spooled_at IS NOT NULL AND answered_at IS NULL "
+                "AND missed_at IS NULL AND replayed_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
+                (time.time(),),
+            )
         self._set(GatewayState.STARTING, "resumed")
 
     # ---- decisions -----------------------------------------------------------------------------------------------
@@ -568,6 +575,8 @@ class Supervisor:
                 if not await self._close_channel():
                     self._stop_reason = "channel_stop_unconfirmed"
                     return
+                if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
+                    return
                 self._channel_losses.append(now)
                 while now - self._channel_losses[0] > CHANNEL_LOSS_WINDOW_SECONDS:
                     self._channel_losses.popleft()
@@ -576,8 +585,7 @@ class Supervisor:
                     self._stop_reason = "channel_lost"
                     return
                 self.gated_boot = None
-                if not self.paused:  # paused, it stays HOLD: the channel opens again on the next tick
-                    self._set(GatewayState.STARTING, "channel_lost")
+                self._set(GatewayState.STARTING, "channel_lost")
 
     async def _channel_at_start(self) -> None:
         """Core starts: no gateway it runs keeps the token. With none running the file is only removed (its launcher

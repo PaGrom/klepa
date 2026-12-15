@@ -1227,3 +1227,17 @@ async def test_a_failed_start_in_a_new_process_is_never_taken_for_a_gone_gateway
         mono.advance(16)  # the heartbeat goes stale: process-2 must confirm its stop, or be stopped
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
     assert supervisor.reason == "channel_stop_unconfirmed"
+
+
+def test_resume_starts_the_replay_window_of_what_the_pause_held(make, core_db):
+    _, conn, _ = core_db
+    supervisor, _, _ = make(channel=FakeChannel())
+    conn.execute(
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at, spooled_at) "
+        "VALUES ('text', 1, 10, 1, 0, 100.0, 100.0), ('text', 1, 11, 1, 0, 100.0, NULL)"
+    )
+    supervisor.pause()
+    supervisor.resume()
+    stamps = [row[0] for row in conn.execute("SELECT spooled_at FROM host_message ORDER BY message_id")]
+    assert stamps[0] > 1_000_000
+    assert stamps[1] is None

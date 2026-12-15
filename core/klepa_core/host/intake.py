@@ -18,6 +18,7 @@ from typing import Any
 from ..buttons import button_id
 from ..gatekeeper.service import Gatekeeper
 from ..journal import InboundJournal
+from ..topics import topic_purpose
 from .adapter import as_id
 from .answers import ANSWER
 from .queue import HostQueue
@@ -83,8 +84,11 @@ class ChannelIntake:
         text = facts.get("text")
         if sender is None or chat is None or message_id is None or not isinstance(text, str):
             return True
-        if as_id(facts.get("thread_id")) is None:  # the plugin's memory of the update may be gone: the session says
-            facts = facts | {"thread_id": thread_of_session(facts.get("session_key"), chat)}
+        if as_id(facts.get("thread_id")) is None:  # the plugin's memory of the update may be gone: the session says,
+            # for a topic Klepa made (a plain reply's thread id makes a thread session too)
+            thread = thread_of_session(facts.get("session_key"), chat)
+            if thread is not None and topic_purpose(self.queue.conn, chat, thread) is not None:
+                facts = facts | {"thread_id": thread}
         update_id = as_id(facts.get("update_id"))
         if update_id is None or not self._same(update_id, chat, message_id):
             update_id = synthetic_update_id(chat, message_id)

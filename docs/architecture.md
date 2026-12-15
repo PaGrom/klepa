@@ -1716,10 +1716,13 @@ never reaches the model:
   taken: its text has no turn to go to.
 - **Pause keeps the channel open.** The channel is open while the plugin's heartbeat is fresh and the gateway is
   RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
-  the hold reply, starts no turn, and is marked spooled: the replay answers it after Resume.
-- **The System tab has two walls.** The intake takes a message's topic from the plugin, or from OpenClaw's session
-  key when the plugin lost it, so the gatekeeper routes the tab's text to the service part. Behind it, the gate
-  refuses a run on any topic's session but Klepa's chat topic (`topic`).
+  the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
+  its ten minutes run from when Core got a message back (the spool, or Resume), not from the message.
+- **The System tab has two walls.** The intake takes a message's topic from the plugin, or, for a topic Klepa made,
+  from OpenClaw's session key when the plugin lost it, so the gatekeeper routes the tab's text to the service part.
+  Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
+  (`topic`). A thread Klepa does not know may be a plain reply's: OpenClaw makes a thread session of any
+  `message_thread_id` in a private chat.
 - **At Core's start** a press or message journaled but left `new` goes through the gatekeeper once, and the service
   part's failures stop Core as the poller's do.
 - **No forged press.** A person's turn may call only Core's tools, so OpenClaw's `message` tool is out of reach, and
