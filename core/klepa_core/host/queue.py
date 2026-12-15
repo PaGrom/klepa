@@ -637,6 +637,37 @@ class HostQueue:
         last = self.conn.execute("SELECT COALESCE(MAX(update_id), 0) FROM host_update").fetchone()[0]
         return max(int(last) + 1, int(now))
 
+    def background_text(self, host_message_id: int) -> str | None:
+        """A background unit's text (a reading, an extraction, a deadline digest or a Monday summary), as the fake Bot
+        API serves it and as channel mode hands it to the gateway's agent RPC (1b-4); None for anything else."""
+        reading = self.conn.execute(
+            "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if reading is not None:
+            return reading_text(str(reading["evidence_id"]), int(reading["page"]))
+        extraction = self.conn.execute(  # stage 3b: a background turn is a reading or an extraction
+            "SELECT evidence_id FROM extraction WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if extraction is not None:
+            listing = None
+            if self.workflows_listing is not None:  # stage 5: the sender's document workflows
+                sender = self.conn.execute(
+                    "SELECT authenticated_subject FROM evidence WHERE id = ?", (extraction["evidence_id"],)
+                ).fetchone()
+                listing = None if sender is None else self.workflows_listing(str(sender[0]))
+            return extraction_text(str(extraction["evidence_id"]), listing)
+        week = self.conn.execute(  # stage 4b part 3: or a Monday summary
+            "SELECT id FROM week_summary WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if week is not None and self.week_text is not None:
+            return self.week_text(int(week["id"]))
+        digest = self.conn.execute(  # stage 4b part 2: or a deadline digest
+            "SELECT id FROM deadline_digest WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if digest is not None and self.digest_text is not None:
+            return self.digest_text(int(digest["id"]))
+        return None
+
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:
         """The served message: message_id, from, chat, date and text, nothing else (spec 4.5), from and to the
         sender's stand-in."""
@@ -647,36 +678,10 @@ class HostQueue:
         if row["kind"] in PROBE_KINDS:
             name, text = PROBE_NAME, PROBE_TEXT if row["kind"] == "probe" else MODEL_PROBE_TEXT
         elif row["kind"] == "reading":
-            reading = self.conn.execute(
-                "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (row["id"],)
-            ).fetchone()
-            if reading is not None:
-                name, text = READING_NAME, reading_text(str(reading["evidence_id"]), int(reading["page"]))
-            else:  # stage 3b: a background turn is a reading or an extraction
-                extraction = self.conn.execute(
-                    "SELECT evidence_id FROM extraction WHERE host_message_id=?", (row["id"],)
-                ).fetchone()
-                if extraction is not None:
-                    listing = None
-                    if self.workflows_listing is not None:  # stage 5: the sender's document workflows
-                        sender = self.conn.execute(
-                            "SELECT authenticated_subject FROM evidence WHERE id = ?", (extraction["evidence_id"],)
-                        ).fetchone()
-                        listing = None if sender is None else self.workflows_listing(str(sender[0]))
-                    name, text = READING_NAME, extraction_text(str(extraction["evidence_id"]), listing)
-                else:  # stage 4b part 2: or a deadline digest
-                    digest = self.conn.execute(
-                        "SELECT id FROM deadline_digest WHERE host_message_id=?", (row["id"],)
-                    ).fetchone()
-                    week = self.conn.execute(  # stage 4b part 3: or a Monday summary
-                        "SELECT id FROM week_summary WHERE host_message_id=?", (row["id"],)
-                    ).fetchone()
-                    if week is not None and self.week_text is not None:
-                        name, text = READING_NAME, self.week_text(int(week["id"]))
-                    elif digest is None or self.digest_text is None:  # superseded by a newer attempt
-                        return None
-                    else:
-                        name, text = READING_NAME, self.digest_text(int(digest["id"]))
+            background = self.background_text(int(row["id"]))
+            if background is None:  # superseded by a newer attempt
+                return None
+            name, text = READING_NAME, background
         elif row["kind"] == "attachment":
             member = self.members.get(sender_id)
             if member is None:

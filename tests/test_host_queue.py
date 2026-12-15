@@ -420,6 +420,26 @@ def test_a_reading_is_served_from_its_spaces_reader_peer_and_retired_when_over(s
     assert queue.waiting_chats() == []  # a reader chat never gets the hold text
 
 
+def test_a_background_units_text_is_what_the_fake_api_serves_and_none_for_others(setup):
+    """1b-4: in channel mode Core hands a background unit's text to the gateway's agent RPC itself."""
+    from helpers import reader_of
+
+    queue, _, conn, _ = setup
+    peer = reader_of("shared")
+    record(conn, "rec-1", chat_id=OWNER, message_id=1)
+    reading = conn.execute(
+        "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES ('rec-1', 2, 'shared', 'queued', 0)"
+    ).lastrowid
+    message = queue.add_reading(reading, peer)
+    [update] = queue.serve(None, 100, everything)
+    assert queue.background_text(message) == update["message"]["text"]
+    assert "rec-1" in update["message"]["text"]
+    queue.enqueue(1, OWNER, 10, OWNER, 1)
+    person = conn.execute("SELECT id FROM host_message WHERE kind = 'text'").fetchone()[0]
+    assert queue.background_text(person) is None  # a person's message is no background unit
+    assert queue.background_text(99999) is None
+
+
 def test_a_photo_and_a_scan_are_marked_as_read_in_the_background(setup):
     """Stage 2c-2: a photo is a picture whose text comes later; a PDF's scanned pages too."""
     queue, _, conn, _ = setup
