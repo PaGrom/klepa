@@ -896,7 +896,7 @@ async def test_a_resumed_run_without_an_open_row_of_its_id_is_refused(channel):
 
 
 async def test_a_resumed_run_cannot_take_a_row_a_live_run_holds(channel):
-    adapter_server, adapter, conn, journal = channel
+    adapter_server, adapter, _, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "one")
     adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
     assert (await resumed_turn(adapter, "10"))["outcome"] == "block"
