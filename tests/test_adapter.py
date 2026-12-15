@@ -986,25 +986,6 @@ async def test_a_failed_send_reported_before_the_reply_keeps_the_row_open(channe
     assert not answered(conn, row)
 
 
-async def test_a_failed_send_without_a_run_reopens_the_row_its_session_closed_last(channel):
-    adapter_server, adapter, conn, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "hi")
-    await channel_turn(adapter, "run-1", "hi")
-    await adapter.send("turn_reply", run_id="run-1", error=False)
-    await adapter.send("turn_sent", session_key=CHANNEL_IDS["session_key"], success=False)
-    assert not answered(conn, row)
-
-
-async def test_a_failed_send_without_a_run_reopens_nothing_long_answered(channel):
-    adapter_server, adapter, conn, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "hi")
-    await channel_turn(adapter, "run-1", "hi")
-    await adapter.send("turn_reply", run_id="run-1", error=False)
-    conn.execute("UPDATE host_run SET ended_at = ended_at - 600")
-    await adapter.send("turn_sent", session_key=CHANNEL_IDS["session_key"], success=False)
-    assert answered(conn, row)
-
-
 async def test_a_resumed_run_under_another_id_claims_the_one_row_whose_run_died(channel):
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "one")
@@ -1051,10 +1032,20 @@ async def test_a_replay_admitted_after_its_rpc_timed_out_is_live_again(channel):
     assert conn.execute("SELECT ended_at FROM host_run WHERE run_id = 'replay-1'").fetchone()[0] is None
 
 
-async def test_a_failed_send_naming_only_its_chat_reopens_that_chats_last_answer(channel):
+async def test_a_failed_send_that_names_no_run_reopens_nothing(channel):
     adapter_server, adapter, conn, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "hi")
     await channel_turn(adapter, "run-1", "hi")
     await adapter.send("turn_reply", run_id="run-1", error=False)
-    await adapter.send("turn_sent", chat_id=str(MEMBER), success=False)
-    assert not answered(conn, row)
+    await adapter.send("turn_sent", session_key=CHANNEL_IDS["session_key"], chat_id=str(MEMBER), success=False)
+    assert answered(conn, row)  # a hold notice's failed send must not bring back an answered message
+
+
+async def test_a_reply_coming_after_its_failed_send_never_counts_as_success(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert conn.execute("SELECT ended_at FROM host_run WHERE run_id = 'run-1'").fetchone()[0] is not None
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    assert conn.execute("SELECT succeeded FROM host_run WHERE run_id = 'run-1'").fetchone()[0] == 0

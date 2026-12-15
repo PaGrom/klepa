@@ -17,7 +17,6 @@ from ..db import transaction
 from .queue import FRAGMENT_CHARS, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
-REOPEN_WITHIN_SECONDS = 120.0  # a failed send that names no run is one of a run that ended this long before
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
 
@@ -60,15 +59,6 @@ def channel_session_of(session_key: object, sender: int | None) -> bool:
     if len(parts) == 5:
         return True
     return len(parts) == 8 and parts[5] == "thread" and parts[6] == str(sender) and parts[7].isdigit()
-
-
-def chat_of_session(session_key: object) -> int | None:
-    """Channel mode: the private chat of OpenClaw's session of it or of one of its topics, or None."""
-    parts = session_key.split(":") if isinstance(session_key, str) else []
-    if len(parts) < 5 or not parts[4].isdigit():
-        return None
-    chat = int(parts[4])
-    return chat if channel_session_of(session_key, chat) else None
 
 
 class TurnRegistry:
@@ -283,8 +273,9 @@ class TurnRegistry:
         The run keeps it, so its reply or end coming later (resent, or read first) closes nothing. The id of the
         reopened message, or None when the run closed none."""
         self.conn.execute(
-            "UPDATE host_run SET send_failed_at = COALESCE(send_failed_at, ?), succeeded = 0 WHERE run_id = ?",
-            (self.clock(), run_id),
+            "UPDATE host_run SET send_failed_at = COALESCE(send_failed_at, ?), ended_at = COALESCE(ended_at, ?), "
+            "succeeded = 0 WHERE run_id = ?",
+            (self.clock(), self.clock(), run_id),
         )
         row = self.conn.execute(
             "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
@@ -299,20 +290,14 @@ class TurnRegistry:
         )
         return message
 
-    def reopen_session(self, chat_id: int, within: float = REOPEN_WITHIN_SECONDS) -> int | None:
-        """Channel mode: a failed send that names only its session (OpenClaw's Telegram reply path gives no run id):
-        the message that chat's run closed last, a little before, is open again."""
-        row = self.conn.execute(
-            "SELECT r.run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.chat_id = ? "
-            "AND r.ended_at >= ? AND m.kind = 'text' AND m.answered_at IS NOT NULL ORDER BY r.ended_at DESC LIMIT 1",
-            (chat_id, self.clock() - within),
-        ).fetchone()
-        return None if row is None else self.reopen(str(row[0]))
-
     def replied(self, run_id: str, ok: bool) -> tuple[str, int] | None:
         """A turn that reached the model replied, with the model's answer or with its error: the kind and the id of the
         message it answers, or None for a run Core never saw."""
-        self.conn.execute("UPDATE host_run SET ended_at=?, succeeded=? WHERE run_id=?", (self.clock(), int(ok), run_id))
+        self.conn.execute(  # a reply whose send already failed is no success (1b-2b re-review)
+            "UPDATE host_run SET ended_at=?, succeeded = CASE WHEN send_failed_at IS NULL THEN ? ELSE 0 END "
+            "WHERE run_id=?",
+            (self.clock(), int(ok), run_id),
+        )
         row = self.conn.execute(
             "SELECT m.kind, m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id=?",
             (run_id,),

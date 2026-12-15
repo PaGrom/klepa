@@ -1004,17 +1004,19 @@ test("a resend Core calls stale was never taken: it is not delivered", async () 
   }
 });
 
-test("channel mode: a failed send with no run is reported by its session and chat", async () => {
-  const core = fakeCore(() => ({ ok: true }));
+test("channel mode: a failed send with no run is told by the run whose reply it was, else not at all", async () => {
+  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
-    const key = "agent:main:telegram:direct:42";
-    await hooks.message_sent({ content: "words", success: false, to: "42" }, { sessionKey: key, conversationId: "42" });
-    await hooks.message_sent({ content: "words", success: false }, {});
+    await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
+    hooks.reply_payload_sending({ payload: { text: "the first part. the second part." } }, { runId: "r1" });
+    core.seen.length = 0;
+    await hooks.message_sent({ content: "the second part.", success: false }, { conversationId: "42" });
+    await hooks.message_sent({ content: "the maintenance notice", success: false }, { conversationId: "42" });
     assert.deepEqual(
-      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.chat_id, m.content]),
-      [["turn_sent", undefined, key, "42", undefined]],
+      core.seen.map((m) => [m.type, m.run_id, m.success, m.content]),
+      [["turn_sent", "r1", false, undefined]],
     );
   } finally {
     cleanup();

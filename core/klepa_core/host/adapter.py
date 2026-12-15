@@ -52,7 +52,7 @@ from .queue import HostQueue
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
-from .turns import Prompt, Turn, TurnRegistry, chat_of_session
+from .turns import Prompt, Turn, TurnRegistry
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -406,12 +406,9 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not self.channel or message.get("success") is not False:
             return {"ok": True}
-        if isinstance(run_id, str) and _RUN_ID.match(run_id):
-            reopened = self.turns.reopen(run_id)
-        else:  # OpenClaw's Telegram reply path names the session, not the run (1b-2b review I4)
-            chat = chat_of_session(message.get("session_key")) or self._member(message.get("chat_id"))
-            reopened = None if chat is None else self.turns.reopen_session(chat)
-        if reopened is not None:
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+            return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
+        if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)
         return {"ok": True}
 

@@ -56,6 +56,10 @@ export const RETRY_EVERY_MS = 2_000;
 export const RETRY_KEEP = 100;
 export const RETRY_FOR_MS = 600_000;
 export const SPOOL_PUSH = 10; // spooled messages pushed after each call that went through
+// A failed send that names no run (OpenClaw's Telegram reply path) is matched to the run whose reply held its text:
+// the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
+export const REPLIES_KEEP = 50;
+export const REPLIES_FOR_MS = 600_000;
 // OpenClaw's own run after a gateway restart, which resumes an interrupted turn (the phase-1b-2b live capture)
 const RESTART_RECOVERY = "main_session_restart_recovery";
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
@@ -678,6 +682,13 @@ export function hookHandlers(
   keeping: Keeping = {},
 ) {
   const channel = mode === "channel";
+  const replies: { at: number; runId: string; text: string }[] = [];
+  const replyOf = (content: string | undefined): string | undefined => {
+    const now = Date.now();
+    while (replies.length > 0 && now - (replies[0]?.at ?? now) > REPLIES_FOR_MS) replies.shift();
+    if (content === undefined) return undefined;
+    return replies.findLast((reply) => reply.text.includes(content))?.runId;
+  };
   const retries = keeping.retries ?? new Retries(warn);
   const spool = keeping.spool ?? new Spool(undefined);
   const pushSpool = () => {
@@ -786,6 +797,10 @@ export function hookHandlers(
       const payload = event?.payload;
       if (!isRecord(payload)) return undefined;
       const runId = text(event?.runId ?? ctx?.runId);
+      if (channel && runId !== undefined && typeof payload.text === "string" && payload.text.length > 0) {
+        replies.push({ at: Date.now(), runId, text: payload.text });
+        if (replies.length > REPLIES_KEEP) replies.shift();
+      }
       const failure = failureStore()[FAILURE];
       // OpenClaw sends its English error whatever errorPolicy says; for a turn that reached the model the person
       // reads Core's words instead. A turn this plugin blocked keeps Core's own text, without OpenClaw's wrapper.
@@ -845,15 +860,14 @@ export function hookHandlers(
     // OpenClaw may fail to send a run's reply after the run ended (a gateway restart: the phase-1b-2b live capture).
     // Core reopens the person's message, and its replay answers it.
     async message_sent(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const runId = text(event?.runId ?? ctx?.runId);
       if (event?.success !== false) return undefined;
-      // OpenClaw's Telegram reply path names no run, only the session and the chat (1b-2b review I4)
-      const sessionKey = text(ctx?.sessionKey ?? event?.sessionKey);
-      const chatId = text(ctx?.conversationId ?? event?.to);
-      if (runId === undefined && sessionKey === undefined && chatId === undefined) return undefined;
-      const fields = runId !== undefined ? { run_id: runId } : { session_key: sessionKey, chat_id: chatId };
+      // OpenClaw's Telegram reply path names no run: the run whose reply held the text (1b-2b review I4). A send
+      // that was no run's reply (a hold notice) is told to no one, so no answered message comes back.
+      const content = typeof event?.content === "string" && event.content.length > 0 ? event.content : undefined;
+      const runId = text(event?.runId ?? ctx?.runId) ?? replyOf(content);
+      if (runId === undefined) return undefined;
       try {
-        await retries.send(link, "turn_sent", { ...fields, success: false });
+        await retries.send(link, "turn_sent", { run_id: runId, success: false });
       } catch (error) {
         warn(`turn_sent: ${why(error)}`);
       }
