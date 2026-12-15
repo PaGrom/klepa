@@ -334,6 +334,9 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         raise ConfigError("host.channel_preview must be true or false")
     if mode == "channel" and not channel_preview:
         raise ConfigError("host.mode = 'channel' is a preview: it needs host.channel_preview = true")
+    if mode == "channel" and gateway != "launchd":
+        # Core gives the token to, and takes it from, the gateway it runs itself (design §6)
+        raise ConfigError("host.mode = 'channel' needs Core's own gateway (host.gateway = 'launchd')")
     return HostConfig(
         api_port=api_port,
         proxy_port=proxy_port,

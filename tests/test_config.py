@@ -535,3 +535,8 @@ def test_the_channel_token_sits_with_the_other_keys(make_config):
     cfg = make_config(text=BASE_CONFIG + HOST)
     assert cfg.channel_token_path == cfg.keys_dir / "channel-bot.token"
     assert cfg.channel_token_path != cfg.host_token_path
+
+
+def test_channel_mode_needs_cores_own_gateway(make_config):
+    with pytest.raises(ConfigError, match="launchd"):
+        make_config(text=BASE_CONFIG + HOST + 'mode = "channel"\nchannel_preview = true\ngateway = "external"\n')

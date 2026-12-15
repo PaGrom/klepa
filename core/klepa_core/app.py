@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import fcntl
 import functools
+import json
 import logging
 import os
 import resource
@@ -33,9 +34,11 @@ from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
 from .host import reference, sessions
+from .host import runtime as rt
 from .host.adapter import AdapterServer
 from .host.answers import QuickAnswers
 from .host.api import HostApi
+from .host.channel import ChannelGate
 from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
@@ -464,6 +467,7 @@ def _host(
         control=control,
         timing=timing,
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
+        channel=_channel(cfg, events),
     )
     host_outbox = HostOutbox(
         conn, api, supervisor, queue, turns, outbox, events, cfg.locale, timing=timing, alerts=alerts
@@ -574,6 +578,20 @@ def _offer_models_when_gone(
     bot.on_model_chosen = pick
     supervisor.on_model_gone = gone
     supervisor.model_offered = functools.partial(model_offered, cfg)
+
+
+def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
+    """Channel mode (v3 phase 1b): the gate on the family bot's token, which only Core gives OpenClaw."""
+    assert cfg.host is not None
+    if cfg.host.mode != "channel":
+        return None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
+        args = ("gateway", "call", method, "--params", json.dumps(params))
+        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=30)
+
+    return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
 
 
 def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayControl | None]:
@@ -702,7 +720,8 @@ def _drafts(
         album_quiet=cfg.album_quiet_seconds,
         pictures_dir=cfg.data_dir / "pictures",
     )
-    if cfg.host is not None and cfg.host.gateway == "launchd":
+    # channel mode has no fake chats for reader peers: readers come back as job one-shots (v3 phase 1b-4)
+    if cfg.host is not None and cfg.host.gateway == "launchd" and cfg.host.mode != "channel":
         host.reader = Reader(
             conn,
             host.queue,
@@ -1075,9 +1094,12 @@ async def run_service(
                                 set_agent=lambda enabled: botapi.set_agent(enabled, instance=cfg.instance),
                                 pause=functools.partial(_sleep_unless, stop),
                             )
+                            watch.may_fall_back = cfg.host is None or cfg.host.mode != "channel"
                             botapi_watch = tasks.create_task(watch.run(stop))
-                        # Family intake: when it fails, Core stops and launchd starts it again.
-                        tasks.create_task(gatekeeper.poll_forever(stop))
+                        # Family intake: when it fails, Core stops and launchd starts it again. In channel mode
+                        # OpenClaw polls the family bot, and a second poller on one token would conflict.
+                        if cfg.host is None or cfg.host.mode != "channel":
+                            tasks.create_task(gatekeeper.poll_forever(stop))
                         tasks.create_task(gatekeeper.copy_forever(stop))
                         tasks.create_task(outbox.run(stop))
                         # Everything else must never take intake down.

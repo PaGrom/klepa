@@ -463,3 +463,40 @@ def test_the_owners_press_on_a_release_starts_the_upgrade_job_for_this_config(ma
     monkeypatch.setattr(upgrade_job, "start", lambda cfg, path, version: started.append((path, version)))
     app._start_upgrade(cfg)("0.4.0")
     assert started == [(cfg.source, "0.4.0")]
+
+
+def test_channel_mode_gives_the_gateway_the_launcher_and_the_supervisor_its_gate(make_config, short_dir, tmp_path):
+    from klepa_core import db
+    from klepa_core.events import EventLog
+    from klepa_core.host.channel import ChannelGate
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\nchannel_preview = true\n'
+    )
+    cfg = make_config(text=BASE_CONFIG + section)
+    expect, control = app._gateway(cfg, b"k" * 32)
+    assert isinstance(control, LaunchdGateway)
+    assert control.channel_token == cfg.channel_token_path
+    assert expect is not None
+    assert expect.policy["channels.telegram.tokenFile"] == str(cfg.channel_token_path)
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    try:
+        gate = app._channel(cfg, EventLog(conn))
+        assert isinstance(gate, ChannelGate)
+        assert (gate.token_source, gate.token_file) == (cfg.token_file, cfg.channel_token_path)
+    finally:
+        conn.close()
+
+
+def test_fake_api_mode_has_no_channel_gate(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\n'
+    )
+    cfg = make_config(text=BASE_CONFIG + section)
+    _, control = app._gateway(cfg, b"k" * 32)
+    assert isinstance(control, LaunchdGateway)
+    assert control.channel_token is None
+    assert app._channel(cfg, None) is None

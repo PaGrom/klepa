@@ -304,3 +304,18 @@ def test_leave_on_a_named_instance_stops_its_own_core(make_config):
     assert any(t.endswith("/klepa.family.botapi") for t in targets)
     assert any(t.endswith("klepa.family.core.plist") for t in targets)
     assert not any(t.endswith("/klepa.core") or t.endswith("/klepa.botapi") for t in targets)
+
+
+def test_channel_mode_tells_of_a_dead_server_but_never_falls_back(watch):
+    # OpenClaw's apiRoot is fixed in its config in channel mode (v3 phase 1b): moving the bot would leave it polling
+    # a server that has logged the bot out
+    w, conn, clock, alerts, server = watch
+    w.may_fall_back = False
+    server.state = "down"
+    assert not step(w)
+    clock.advance(121)
+    assert not step(w)
+    clock.advance(3600)
+    assert not step(w)
+    assert alerts.raised == ["botapi_down"]
+    assert botapi.mode(conn) == "local"

@@ -89,6 +89,7 @@ class HostTiming:
     drop_after: float = 600.0  # a held send is dropped with Core's apology after ten minutes
     not_polling: float = 300.0  # RUNNING, but the host has not polled for this long: an alert
     process_check: float = 2.0  # how often Core asks launchd about its own gateway's process
+    channel_status: float = 30.0  # channel mode: how often Core asks OpenClaw whether its Telegram channel runs
     tick: float = 1.0
     # Repair step 1 (spec 9.4): Core restarts its own gateway when it is STOPPED, or held because its adapter fell
     # silent, at most this many times within the window; then it is the owner's.
@@ -133,6 +134,18 @@ class GatewayControl(Protocol):
     def login_state(self) -> str | None:
         """ "busy" while the owner's host login holds OpenClaw's state, "stopped" once after it stopped the gateway,
         else None."""
+
+
+class ChannelControl(Protocol):
+    """Channel mode's gate on the family bot's token (host/channel.py)."""
+
+    is_open: bool
+
+    async def open(self) -> bool: ...
+
+    async def close(self) -> bool: ...
+
+    async def running(self) -> bool | None: ...
 
 
 class NoGatewayControl:
@@ -210,6 +223,7 @@ class Supervisor:
         control: GatewayControl | None = None,
         timing: HostTiming | None = None,
         on_hold: Callable[[], object] | None = None,
+        channel: ChannelControl | None = None,
         mono: Callable[[], float] = time.monotonic,
     ) -> None:
         self.conn = conn
@@ -226,6 +240,9 @@ class Supervisor:
         self.control: GatewayControl = control or NoGatewayControl()
         self.timing = timing or HostTiming()
         self.on_hold = on_hold
+        # Channel mode (v3 phase 1b): OpenClaw has the family bot's token only while the gate stands (host/channel.py)
+        self.channel = channel
+        self._channel_checked = float("-inf")
         self.mono = mono
         row = conn.execute("SELECT value FROM host_setting WHERE key='paused'").fetchone()
         self.paused = row is not None and row[0] == "1"
@@ -366,7 +383,11 @@ class Supervisor:
     async def run(self, stop: asyncio.Event) -> None:
         # Core's own gateway: load it, or reload it when Core's files for it changed; a current one keeps running.
         self._start_wanted = self.control.managed
+        if self.channel is not None and not await self.channel.close():
+            # a gateway that outlived Core's restart may still poll with the token in memory: it is stopped
+            self._stop_reason = "channel_stop_unconfirmed"
         while not stop.is_set():
+            await self._sync_channel()
             if self._stop_reason is not None:
                 reason, self._stop_reason = self._stop_reason, None
                 await self._fail(reason)
@@ -443,7 +464,8 @@ class Supervisor:
                 if self.alerts is not None:
                     self.alerts.raise_("host_silent")
             elif (
-                now - max(self.last_poll or 0.0, self.running_since or now) > self.timing.not_polling
+                self.channel is None  # in channel mode nothing polls Core: _sync_channel watches the channel
+                and now - max(self.last_poll or 0.0, self.running_since or now) > self.timing.not_polling
                 and self.alerts is not None
             ):
                 self.alerts.raise_("host_not_polling")
@@ -451,6 +473,30 @@ class Supervisor:
             return
         if self.state in (GatewayState.HOLD, GatewayState.STOPPED) and self.on_hold is not None:
             self.on_hold()
+
+    # ---- channel mode (v3 phase 1b, design §6) -------------------------------------------------------------------
+    async def _sync_channel(self) -> None:
+        """The channel is open exactly while the gateway is RUNNING with a fresh heartbeat. It closes within a tick of
+        the heartbeat going stale, long before HOLD; a stop OpenClaw does not confirm stops the gateway itself."""
+        channel = self.channel
+        if channel is None:
+            return
+        wanted = self.state is GatewayState.RUNNING and self.heartbeat_fresh() and not self.paused
+        if wanted and not channel.is_open:
+            self._channel_checked = self.mono()
+            await channel.open()
+        elif not wanted and channel.is_open:
+            if not await channel.close():
+                self._stop_reason = "channel_stop_unconfirmed"
+        elif wanted and self.mono() - self._channel_checked >= self.timing.channel_status:
+            self._channel_checked = self.mono()
+            if await channel.running() is False:  # it stopped by itself: closed, and the gate decides again
+                self.events.log("channel_lost", None)
+                if not await channel.close():
+                    self._stop_reason = "channel_stop_unconfirmed"
+                    return
+                self.gated_boot = None
+                self._set(GatewayState.STARTING, "channel_lost")
 
     # ---- repair step 1 (spec 9.4) --------------------------------------------------------------------------------
     def _repairable(self) -> float | None:
