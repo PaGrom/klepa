@@ -1529,12 +1529,73 @@ sequenceDiagram
     C->>G: not confirmed: stop the gateway (host_failed)
 ```
 
-Phase 1b ships as six PRs:
+#### A person's message in channel mode
+
+OpenClaw reads the message, and Core learns of it only from the plugin's `before_dispatch`:
+
+- **The facts.** `message_received` comes first, and the plugin keeps what only it carries: the topic, Telegram's
+  `update_id`, and whether the message has a file. `before_dispatch` sends Core the sender, the chat, the message id,
+  the text, the date and those kept facts over the signed socket.
+- **The gatekeeper.** Core rebuilds the update Telegram sent, journals it, and runs its own gatekeeper on it, so
+  members, strangers, commands, unknown topics and the cancel word keep their rules. Core answers what it handles
+  itself, and `before_dispatch` then claims the message: no run starts. A message with a file, a photo, a voice note
+  or a sticker is answered "unsupported" until 1b-5.
+- **The ledger row.** A member's text is a `host_message`, one per (chat, message id). Core marks it handed over and
+  keeps its text's SHA-256. OpenClaw joins texts that come close together into one run. The joined run's message
+  id is the last one, so it is one row.
+- **The run.** OpenClaw's session is the sender's own chat or one of its topics. `before_agent_run` passes a run of
+  that session that claims an open row, by its prompt's digest or else the oldest. Channel turns get Core's tools but
+  `offer_answers`, whose buttons ride on the fake API's way out (1b-6).
+- **Forwarded text.** The plugin's `llm_input` sees OpenClaw's "forwarded" context. It signs `forwarded` into the
+  stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. A forwarded text is never the
+  person's own words.
+- **Closing.** OpenClaw sends the answer itself. Its `turn_reply`, the failure text included, closes the row and the
+  parts joined to it. So does `agent_end` with success and no reply. A blocked run leaves the row open.
+- **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
+  in its tab (`message_lost`), and marked `missed_at`. The owner hears of it from the silence alert. Time with the
+  gateway down or the Mac asleep does not count. Recovery comes in 1b-2b.
+
+```mermaid
+sequenceDiagram
+    participant T as Bot API server
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant C as Core
+    participant M as Model
+    T->>G: getUpdates: a member's text
+    G->>P: message_received (topic, update_id, media)
+    G->>P: before_dispatch (sender, chat, message id, text)
+    P->>C: dispatch (signed)
+    C->>C: journal the rebuilt update, gatekeeper.process
+    alt command, stranger, unknown topic, file
+        C->>T: Core's own answer (outbox)
+        C-->>P: handled: no run
+    else a member's text
+        C->>C: host_message row, handed over, text digest
+        C-->>P: not handled
+        G->>P: before_prompt_build, before_agent_run
+        P->>C: prompt_built, turn_start (session, prompt digest)
+        C->>C: the run claims the row
+        C-->>P: pass, Core's instruction and tools
+        G->>P: llm_input (forwarded?)
+        G->>M: the prompt
+        M-->>G: tool calls (signed by the plugin), answer
+        G->>T: sendMessage in the message's topic
+        G->>P: reply_payload_sending
+        P->>C: turn_reply → the row is answered
+        G->>P: agent_end
+        P->>C: turn_end (success with no reply closes the row too)
+    end
+    Note over C: every 30 s: an open row ten minutes on, no live run<br/>→ message_lost to the person, missed_at
+```
+
+Phase 1b ships as six PRs, with 1b-2 in two parts:
 
 | PR | What | State |
 |---|---|---|
-| 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | this PR |
-| 1b-2 | The message ledger and spool; `before_agent_run` admits a run with a ledger receipt; switching back safely | |
+| 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | done |
+| 1b-2 | Messages through Core's gatekeeper into the ledger; runs claim and close their rows; misses told | this PR |
+| 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | |
 | 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | |
 | 1b-4 | Readers, extraction and digests as `agent` RPC job one-shots | |
 | 1b-5 | Files: cloned from OpenClaw's media paths, `<file>` blocks stripped | |

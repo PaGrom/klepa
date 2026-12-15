@@ -130,7 +130,7 @@ Optional. With it, members' text goes to an agent host behind the gatekeeper ([a
 | `model` | none | The one model the gateway may use, `anthropic/<id>` or `openai/<id>`: one the account offers, as `host models` lists them. Klepa names no model of its own and picks none: until it is set, Core starts no gateway and says so. |
 | `runtime_dir` | `~/Library/Application Support/Klepa/openclaw` | Where `host install` puts Node, OpenClaw and the adapter plugin. |
 | `mode` | `"fake_api"` | How the gateway reaches Telegram. `"fake_api"`: through Core's fake Bot API, as described here. `"channel"` (v3, a preview): OpenClaw polls the family bot itself through the own Bot API server, and Core gives it the bot's token only while the plugin and the start gate stand (architecture: Channel mode). It needs `channel_preview = true`, `gateway = "launchd"` and the family bot on the own Bot API server (`telegram.bot_api = "local"`, moved there with `klepa-core botapi use`), and it does not work with the one-bot service yet. |
-| `channel_preview` | `false` | `true` lets `mode = "channel"` run while it is a preview. People's turns are all still blocked in it. |
+| `channel_preview` | `false` | `true` lets `mode = "channel"` run while it is a preview. A member's text reaches the model; files, presses and readings do not work in it yet. |
 
 At its first `run` or `host install` with this section Core makes two secrets, each 0600 in `keys/`: `host-bot.token`, the host's fake family bot token, and `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at both files; neither goes into chats, logs or the repository.
 
