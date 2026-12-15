@@ -338,6 +338,8 @@ class AdapterServer:
         resumed = self.channel and message.get("resumed") is True
         if sender_id is None or chat_id is None:  # Core's own replay: the agent RPC's hooks name no sender (nor chat)
             person = self.turns.replay_person(run_id, chat_id, sender_id)
+            if person is None and sender_id is None and chat_id is None:  # or Core's background job (1b-4)
+                person = self.turns.job_person(run_id, message.get("session_key"))
             if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
                 chat_id, sender_id = person
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)

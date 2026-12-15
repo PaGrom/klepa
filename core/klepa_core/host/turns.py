@@ -18,8 +18,14 @@ from ..topics import CHAT, topic_purpose
 from .queue import FRAGMENT_CHARS, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
+JOB_PREFIX = "job-"  # channel mode: Core's background jobs through the agent RPC (1b-4)
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
+
+
+def job_key(host_message_id: int) -> str:
+    """The gateway's session of one background job: its own, deleted after it (spec §11)."""
+    return f"agent:main:klepa-job:{host_message_id}"
 
 
 class Prompt(NamedTuple):
@@ -116,19 +122,24 @@ class TurnRegistry:
         *,
         resumed: bool = False,
     ) -> Turn:
+        job = False
         if sender_id is None or chat_id is None:  # the agent RPC's hooks name no sender, and in a topic no chat either
             person = self.replay_person(run_id, chat_id, sender_id)
+            if person is None and sender_id is None and chat_id is None:  # or Core's background job (1b-4)
+                person = self.job_person(run_id, session_key)
+                job = person is not None
             if person is not None:
                 chat_id, sender_id = person
         if sender_id is None:
             return Turn(False, "no_sender")
         if chat_id != sender_id:
             return Turn(False, "not_private")
-        own = (
-            channel_session_of(session_key, sender_id)
-            if self.channel
-            else session_of(session_key, self.queue.peers.host_id(sender_id))
-        )
+        if job:  # job_person matched the run to its own job session
+            own = True
+        elif self.channel:
+            own = channel_session_of(session_key, sender_id)
+        else:
+            own = session_of(session_key, self.queue.peers.host_id(sender_id))
         if not own:
             return Turn(False, "session")
         if self.channel and self._service_topic(session_key, chat_id):
@@ -260,12 +271,29 @@ class TurnRegistry:
         on is checked against the person as for any turn."""
         if not self.channel or not run_id.startswith(REPLAY_PREFIX):
             return None
-        row = self.conn.execute(
-            "SELECT chat_id, sender_id FROM host_run WHERE run_id = ? AND host_message_id IS NOT NULL", (run_id,)
+        row = self.conn.execute(  # a person's message: never a background unit's (1b-4)
+            "SELECT r.chat_id, r.sender_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            "WHERE r.run_id = ? AND m.kind NOT IN ('probe', 'model_probe', 'reading')",
+            (run_id,),
         ).fetchone()
         if row is None or row[0] is None or row[1] is None:
             return None
         if chat_id not in (None, int(row[0])) or sender_id not in (None, int(row[1])):
+            return None
+        return int(row[0]), int(row[1])
+
+    def job_person(self, run_id: str, session_key: object) -> tuple[int, int] | None:
+        """Channel mode (1b-4): the reader peer a background job Core registered is for, as (chat, sender). The agent
+        RPC's hooks name neither, so only Core's own registration of a `job-` run on a background unit counts, and only
+        on that unit's own session."""
+        if not self.channel or not run_id.startswith(JOB_PREFIX):
+            return None
+        row = self.conn.execute(
+            "SELECT r.chat_id, r.sender_id, r.host_message_id FROM host_run r "
+            "JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? AND m.kind = 'reading'",
+            (run_id,),
+        ).fetchone()
+        if row is None or row[0] is None or row[1] is None or session_key != job_key(int(row[2])):
             return None
         return int(row[0]), int(row[1])
 
