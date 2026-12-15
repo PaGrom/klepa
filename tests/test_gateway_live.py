@@ -1436,7 +1436,9 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
         thread = 777  # Klepa's tab, as the fake_api era made it: OpenClaw's answers make none
         live.telegram.topics[thread] = MEMBER
         with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
-            conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (MEMBER, thread))
+            conn.execute(
+                "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (MEMBER, thread)
+            )
         topic = {"message_thread_id": thread, "is_topic_message": True}
         sent = live.telegram.add_text(MEMBER, "hello klepa", **topic)["message"]
         await wait_until(lambda: any("ANSWER to hello klepa" in text for text in live.sent()), timeout=60)

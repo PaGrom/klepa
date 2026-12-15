@@ -789,6 +789,7 @@ export function hookHandlers(
         return await pressHandler(link, warn)({
           callbackId: event?.messageId,
           conversationId: ctx?.conversationId,
+          threadId: topicOf(ctx?.conversationId),
           senderId: event?.senderId ?? ctx?.senderId,
           callback: { data: pressed[1] },
         });
