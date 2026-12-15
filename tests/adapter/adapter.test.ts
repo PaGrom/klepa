@@ -776,6 +776,35 @@ test("channel mode: agent_end tells Core how the run ended", async () => {
   }
 });
 
+test("channel mode: a run whose provider call failed ends as a failure of its kind, whatever agent_end says", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const failed = (errorMessage: string) => ({
+      success: true, // OpenClaw's agent_end: no prompt error, so success (1b-4 review C1)
+      messages: [
+        { role: "user", content: "Find the facts of record ev1: the words of a record" },
+        { role: "assistant", content: [], stopReason: "error", errorMessage },
+      ],
+    });
+    await hooks.agent_end(failed("401 refused by the provider"), { runId: "j1" });
+    await hooks.agent_end(failed("429 slow down"), { runId: "j2" });
+    await hooks.agent_end(failed("529 busy"), { runId: "j3" });
+    const answered = { success: true, messages: [{ role: "assistant", content: "ok", stopReason: "stop" }] };
+    await hooks.agent_end(answered, { runId: "j4" });
+    assert.deepEqual(core.seen.map((m) => [m.run_id, m.success, m.error_kind]), [
+      ["j1", false, "auth"],
+      ["j2", false, "rate_limit"],
+      ["j3", false, "provider"],
+      ["j4", true, undefined],
+    ]);
+    assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode registers the channel hooks too; fake_api mode does not", () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");

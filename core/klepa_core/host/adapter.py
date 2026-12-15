@@ -89,11 +89,11 @@ def _prompt(message: dict[str, Any]) -> Prompt | None:
     return Prompt(sha, units)
 
 
-
 def _reason(message: dict[str, Any]) -> str:
     """The kind of a run's error as the plugin named it, or "other": never its text, which may carry words."""
     error = message.get("error_kind")
     return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
+
 
 class BootSequence:
     """Within a boot each seq passes once, and one far behind the newest never does: messages sent at the same moment

@@ -1807,3 +1807,32 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
         assert seen
         assert all("# Klepa week" in system for system in seen)
         assert "TEMPLATE" not in live.sent()
+
+
+async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_args, fake_model, tmp_path, monkeypatch):
+    """1b-4 review C1: OpenClaw's agent_end says success for a run whose provider call failed (the error is the
+    assistant's last message), so the plugin reads the failure there: the extraction backs off, never ends done."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    deadline = datetime.now(ZoneInfo("Europe/Berlin")).date() + timedelta(days=60)
+    quote = f"Policy 4512 is valid until {deadline:%d.%m.%Y}."
+
+    def script(request):
+        if re.search(r"Find the facts of record (ev\w+)", request.human):
+            return fakemodel.Fail(401)
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    made = intakes(monkeypatch)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        document = live.telegram._register_file(quote.encode(), "policy.pdf", None) | {"mime_type": "application/pdf"}
+        await journal_file(live, made, {"document": document})
+        await answered_in_channel(live)
+        # its job ran: the row is done or failed, or queued again to wait its back-off
+        settled = "SELECT 1 FROM extraction WHERE state IN ('done', 'failed') OR (state = 'queued' AND not_before > 0)"
+        await wait_until(lambda: query(live.cfg, settled), timeout=240)
+        [row] = query(live.cfg, "SELECT state, attempts, not_before > 0 AS later FROM extraction")
+        # backed off: the owner must log in again, the record is not to blame
+        assert (row["state"], row["attempts"], row["later"]) == ("queued", 0, 1)
