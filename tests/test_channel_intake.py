@@ -204,3 +204,10 @@ async def test_a_missed_row_is_never_claimed_and_an_unknown_prompt_takes_the_new
     turn = turns.start("run-1", "boot", MEMBER, MEMBER, SESSION, Prompt("0" * 64, 3))
     taken = conn.execute("SELECT message_id FROM host_message WHERE id = ?", (turn.host_message_id,)).fetchone()[0]
     assert taken == 12
+
+
+async def test_a_replay_of_a_message_told_lost_is_handled(intake):
+    channel, conn, _, _ = intake
+    await channel.dispatch(facts())
+    conn.execute("UPDATE host_message SET missed_at = 1")  # the person was asked to send it again
+    assert await channel.dispatch(facts()) is True

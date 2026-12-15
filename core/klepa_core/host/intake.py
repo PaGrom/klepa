@@ -63,7 +63,7 @@ class ChannelIntake:
                 await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
             row = self.queue.conn.execute(
                 "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND kind = 'text' "
-                "AND answered_at IS NULL",
+                "AND answered_at IS NULL AND missed_at IS NULL",  # told lost: the person sends it again
                 (chat, message_id),
             ).fetchone()
             if row is None:

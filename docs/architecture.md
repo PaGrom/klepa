@@ -1544,15 +1544,20 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   keeps its text's SHA-256. OpenClaw joins texts that come close together into one run. The joined run's message
   id is the last one, so it is one row.
 - **The run.** OpenClaw's session is the sender's own chat or one of its topics. `before_agent_run` passes a run of
-  that session that claims an open row, by its prompt's digest or else the oldest. Channel turns get Core's tools but
+  that session that claims an open row: the one whose text its prompt is, else the newest. After a Core restart the
+  digest of an open row's text comes back from the journal, so a run never takes an older row only because Core
+  forgot it. Channel turns get Core's tools but
   `offer_answers`, whose buttons ride on the fake API's way out (1b-6).
 - **Forwarded text.** The plugin's `llm_input` sees OpenClaw's "forwarded" context. It signs `forwarded` into the
-  stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. A forwarded text is never the
-  person's own words.
+  stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. The plugin also says
+  `forwarded` in the run's `turn_reply` and `turn_end`, so a forward the run made no tool call for still counts for
+  the runs after it. A forwarded text is never the person's own words.
 - **Closing.** OpenClaw sends the answer itself. Its `turn_reply`, the failure text included, closes the row and the
   parts joined to it. So does `agent_end` with success and no reply. A blocked run leaves the row open.
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
-  in its tab (`message_lost`), and marked `missed_at`. The owner hears of it from the silence alert. Time with the
+  in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
+  replay of it is handled. Rows older than a day, or whose run finished, are never told: v2's old messages stay
+  quiet at the switchover. The owner hears of it from the silence alert. Time with the
   gateway down or the Mac asleep does not count. Recovery comes in 1b-2b.
 
 ```mermaid
