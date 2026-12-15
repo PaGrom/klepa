@@ -398,6 +398,13 @@ function withMedia(event: HookFacts | undefined): boolean {
 
 /** Channel mode: what message_received saw of a message, by its id, for before_dispatch, which sees less (the
  * topic, the Telegram update id). Both registrations of a process share it. */
+/** A message's key among what message_received saw: Telegram numbers messages per chat. message_received's context
+ * names the chat `telegram:<id>`, before_dispatch's `<id>`. */
+function seenKey(chat: unknown, messageId: string): string {
+  const id = text(chat);
+  return `${id === undefined ? "" : id.replace(/^telegram:/, "")}:${messageId}`;
+}
+
 function seenMessages(): Map<string, Seen> {
   const store = globalThis as unknown as Record<symbol, Map<string, Seen> | undefined>;
   store[SEEN] ??= new Map();
@@ -473,7 +480,7 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
         };
         if (channel) {
           // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
-          const seen = messageId === undefined ? undefined : seenMessages().get(messageId);
+          const seen = messageId === undefined ? undefined : seenMessages().get(seenKey(ctx?.conversationId, messageId));
           Object.assign(facts, {
             chat_id: text(ctx?.conversationId),
             text: typeof event?.content === "string" ? event.content : undefined,
@@ -566,7 +573,8 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
         // How the model answered, for Core: the gate's model probe passes on an answer, a person's failed turn alerts
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
-        link.send("turn_reply", { run_id: runId, error, error_kind: error ? failureKind(payload.text) : undefined }).catch(
+        const forwarded = channel && forwardedRuns().has(runId) ? true : undefined; // later runs see it too
+        link.send("turn_reply", { run_id: runId, error, error_kind: error ? failureKind(payload.text) : undefined, forwarded }).catch(
           (problem: unknown) => warn(`turn_reply: ${why(problem)}`),
         );
       }
@@ -584,8 +592,9 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
       if (messageId === undefined) return undefined;
       const update = isRecord(event?.providerUpdate) ? text(event.providerUpdate.id) : undefined;
       const seen = seenMessages();
-      seen.delete(messageId);
-      seen.set(messageId, { thread_id: text(event?.threadId), update_id: update, media: withMedia(event) });
+      const key = seenKey(ctx?.conversationId, messageId);
+      seen.delete(key);
+      seen.set(key, { thread_id: text(event?.threadId), update_id: update, media: withMedia(event) });
       for (const oldest of seen.keys()) {
         if (seen.size <= KEEP_SEEN) break;
         seen.delete(oldest);
@@ -600,10 +609,13 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
     },
     async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
+        const runId = text(ctx?.runId ?? event?.runId);
         await link.send("turn_end", {
-          run_id: text(ctx?.runId ?? event?.runId),
+          run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
           success: event?.success === true,
+          // a forward the run made no tool call for is still nobody's own words for the runs after it
+          forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
         });
       } catch (error) {
         warn(`turn_end: ${why(error)}`);

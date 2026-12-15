@@ -334,6 +334,8 @@ class AdapterServer:
             return {"ok": False}
         error = message.get("error_kind")
         reason = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
+        if self.channel and message.get("forwarded") is True:  # signed by the plugin, as every message here
+            self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
         if probe is not None:  # channel mode: the gate's model probe, which no chat of a person carries
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
@@ -365,6 +367,8 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not self.channel or not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        if message.get("forwarded") is True:
+            self.turns.mark_forwarded(run_id)
         if message.get("success") is True:
             self._closed(run_id, "no_reply")
         return {"ok": True}

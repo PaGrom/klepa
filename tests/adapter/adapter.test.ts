@@ -639,9 +639,10 @@ test("channel mode: a message with a file or a voice note is marked media at dis
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
     const file = { path: "/x/a.jpg", contentType: "image/jpeg" };
-    hooks.message_received({ messageId: "11", media: [file] }, {});
-    hooks.message_received({ messageId: "12", originalMedia: [file], mediaStagingPending: true }, {});
-    hooks.message_received({ messageId: "13", media: [] }, {});
+    const chat = { conversationId: "telegram:222222" };
+    hooks.message_received({ messageId: "11", media: [file] }, chat);
+    hooks.message_received({ messageId: "12", originalMedia: [file], mediaStagingPending: true }, chat);
+    hooks.message_received({ messageId: "13", media: [] }, chat);
     for (const messageId of ["11", "12", "13"]) {
       await hooks.before_dispatch({ messageId, senderId: "222222", content: "<media:image>" }, { conversationId: "222222" });
     }
@@ -703,6 +704,41 @@ test("channel mode: a run the model is told is a forward signs its tool calls as
     const own = stamp("run-own");
     assert.equal(own.forwarded, undefined);
     assert.equal(own.sig, toolSignature(KEY, "run-own", "c1", "remember", { quote: "words" }));
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: two chats' messages of one id keep their own topic and media", async () => {
+  const core = fakeCore(() => ({ handled: false }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    hooks.message_received({ messageId: "7", threadId: 77, media: [{ path: "/x" }] }, { conversationId: "telegram:111111" });
+    hooks.message_received({ messageId: "7", threadId: 88 }, { conversationId: "telegram:222222" });
+    await hooks.before_dispatch({ messageId: "7", senderId: "111111", content: "a" }, { conversationId: "111111" });
+    await hooks.before_dispatch({ messageId: "7", senderId: "222222", content: "b" }, { conversationId: "222222" });
+    assert.deepEqual(
+      core.seen.map((sent) => [sent.chat_id, sent.thread_id, sent.media]),
+      [["111111", "77", true], ["222222", "88", undefined]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a run told of a forward says so to Core when it replies and when it ends", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    hooks.llm_input({ runId: "run-f", prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords" }, {});
+    await hooks.agent_end({ success: true }, { runId: "run-f", sessionKey: MEMBER_SESSION });
+    await hooks.agent_end({ success: true }, { runId: "run-own", sessionKey: MEMBER_SESSION });
+    assert.deepEqual(core.seen.map((sent) => [sent.type, sent.run_id, sent.forwarded]), [
+      ["turn_end", "run-f", true],
+      ["turn_end", "run-own", undefined],
+    ]);
   } finally {
     cleanup();
   }

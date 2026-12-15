@@ -151,6 +151,8 @@ class TurnRegistry:
         fragments it joins (the gateway's own rule: a text of 4000 characters or more and the message of the next id);
         else, as a turn whose prompt Core cannot tell, the oldest. Only messages whose digests Core has count, from the
         oldest on: one served before Core restarted runs before the later ones (the review's I1)."""
+        if self.channel:
+            return self._channel_taken(waiting, prompt)
         if prompt is None:
             return 0
         known: list[tuple[sqlite3.Row, list[tuple[str, int]]]] = []
@@ -174,6 +176,24 @@ class TurnRegistry:
                         return index
                     previous = following
         return 0
+
+    def _channel_taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None) -> int:
+        """Channel mode: nothing serves an open row again, so a run takes the row whose text its prompt is, wherever it
+        stands; else the newest, which the run most likely answers. Never an older row only because Core forgot its
+        digest in a restart (the final review of 1b-2, C1): the digest comes back from the journal."""
+        if prompt is not None:
+            for index, row in enumerate(waiting):
+                if any(sha == prompt.sha256 for sha, _ in self.queue.channel_digests(row)):
+                    return index
+        return len(waiting) - 1
+
+    def mark_forwarded(self, run_id: str) -> None:
+        """Channel mode: the run was told its message is forwarded. The row then holds no words of the person's own,
+        for later runs too, whether or not this run called a tool (the final review of 1b-2, I2)."""
+        self.conn.execute(
+            "UPDATE host_message SET forwarded = 1 WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ?)",
+            (run_id,),
+        )
 
     def replied(self, run_id: str, ok: bool) -> tuple[str, int] | None:
         """A turn that reached the model replied, with the model's answer or with its error: the kind and the id of the

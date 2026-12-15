@@ -59,7 +59,7 @@ def test_a_ten_minute_old_unanswered_text_with_no_live_run_is_a_miss_once(ledger
     assert book.sweep() == 0
     ((key, payload),) = told(conn)
     assert key == f"lost:{MEMBER}:10"
-    assert payload["text"] == cfg.locale.text("message_lost").format(quote=QUOTE[:40].rstrip() + "…")
+    assert payload["text"] == cfg.locale.text("message_lost")  # replies to it: no word of it kept in core.db
     assert (payload["reply_to"], payload["thread"]) == (10, 77)
     assert conn.execute("SELECT missed_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is not None
     logged = conn.execute("SELECT kind, data FROM event_log WHERE kind = 'message_lost'").fetchall()
@@ -103,3 +103,19 @@ def test_the_time_the_gateway_is_down_or_the_mac_sleeps_does_not_count(ledger):
     assert book.sweep() == 0  # counted again from now
     later(clocks, MISS_SECONDS)
     assert book.sweep() == 1
+
+
+def test_an_old_row_or_one_whose_run_finished_is_never_a_miss(ledger):
+    book, queue, journal, conn, clocks, _, _ = ledger
+    old = row(queue, journal, 1, 10)
+    finished = row(queue, journal, 2, 11)
+    conn.execute("UPDATE host_message SET created_at = created_at - 30 * 86400 WHERE id = ?", (old,))  # from v2 days
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at, ended_at, succeeded) "
+        "VALUES ('r', 'b', ?, 0, 1, 1)",
+        (finished,),
+    )
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    assert book.sweep() == 0
+    assert told(conn) == []

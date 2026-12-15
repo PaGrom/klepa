@@ -816,3 +816,21 @@ async def test_channel_tools_leave_out_the_buttons_that_ride_on_the_fake_api(cha
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
     assert "klepa__offer_answers" not in built["tools_allow"]
     assert "klepa__remember" in built["tools_allow"]
+
+
+@pytest.mark.parametrize("kind", ["turn_reply", "turn_end"])
+async def test_a_forwarded_channel_run_marks_its_row_even_without_a_tool_call(channel, kind):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    extra = {"error": False} if kind == "turn_reply" else {"session_key": CHANNEL_IDS["session_key"], "success": True}
+    await adapter.send(kind, run_id="run-1", forwarded=True, **extra)
+    assert conn.execute("SELECT forwarded FROM host_message WHERE id = ?", (row,)).fetchone()[0] == 1
+
+
+async def test_a_channel_run_not_told_of_a_forward_leaves_its_row_the_persons_own(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False, forwarded="yes")
+    assert conn.execute("SELECT forwarded FROM host_message WHERE id = ?", (row,)).fetchone()[0] == 0

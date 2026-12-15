@@ -167,3 +167,40 @@ async def test_a_channel_photo_is_answered_unsupported_and_handled(intake):
     assert rows(conn) == []
     assert sent(conn) == [f"reply:{MEMBER}:10"]
     assert "text" not in gatekeeper.journal.get(5001)["message"]  # no file Core could read: until 1b-5
+
+
+async def test_after_a_restart_a_run_claims_its_own_row_not_an_older_open_one(intake):
+    channel, conn, queue, _ = intake
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    await channel.dispatch(facts("first", message_id=10, update_id="5001"))  # its run was blocked: still open
+    queue.digests.clear()  # Core restarted: what it kept in memory is gone
+    await channel.dispatch(facts("second", message_id=11, update_id="5002"))
+    turns.prompt_built("run-2", "boot", MEMBER, MEMBER)
+    turn = turns.start("run-2", "boot", MEMBER, MEMBER, SESSION, Prompt(hashlib.sha256(b"second").hexdigest(), 6))
+    taken = conn.execute("SELECT message_id FROM host_message WHERE id = ?", (turn.host_message_id,)).fetchone()[0]
+    assert taken == 11
+
+
+async def test_after_a_restart_the_older_rows_text_is_still_known(intake):
+    channel, conn, queue, _ = intake
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    await channel.dispatch(facts("first", message_id=10, update_id="5001"))
+    await channel.dispatch(facts("second", message_id=11, update_id="5002"))
+    queue.digests.clear()
+    turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
+    turn = turns.start("run-1", "boot", MEMBER, MEMBER, SESSION, Prompt(hashlib.sha256(b"first").hexdigest(), 5))
+    taken = conn.execute("SELECT message_id FROM host_message WHERE id = ?", (turn.host_message_id,)).fetchone()[0]
+    assert taken == 10
+
+
+async def test_a_missed_row_is_never_claimed_and_an_unknown_prompt_takes_the_newest(intake):
+    channel, conn, queue, _ = intake
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    await channel.dispatch(facts("first", message_id=10, update_id="5001"))
+    await channel.dispatch(facts("second", message_id=11, update_id="5002"))
+    await channel.dispatch(facts("third", message_id=12, update_id="5003"))
+    conn.execute("UPDATE host_message SET missed_at = 1 WHERE message_id = 10")  # told lost: the person resends it
+    turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
+    turn = turns.start("run-1", "boot", MEMBER, MEMBER, SESSION, Prompt("0" * 64, 3))
+    taken = conn.execute("SELECT message_id FROM host_message WHERE id = ?", (turn.host_message_id,)).fetchone()[0]
+    assert taken == 12

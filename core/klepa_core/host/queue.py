@@ -607,6 +607,19 @@ class HostQueue:
             )
         )
 
+    def channel_digests(self, row: sqlite3.Row) -> list[tuple[str, int]]:
+        """Channel mode: the digest of a handed-over row's text. After a Core restart it comes from the journal, which
+        keeps the update Core rebuilt for it."""
+        kept = self.digests.get(int(row["id"]))
+        if kept is not None:
+            return kept
+        message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
+        text = message.get("text")
+        if not isinstance(text, str):
+            return []
+        self.digests[int(row["id"])] = [text_digest(text)]
+        return self.digests[int(row["id"])]
+
     def handed_over(self, host_message_id: int, text: str) -> None:
         """Channel mode (v3): OpenClaw read the message itself and runs its turn, so it counts as issued, as when the
         fake API served it, with its text's digest for the run that answers it. Once per message."""
@@ -617,6 +630,8 @@ class HostQueue:
             (self._next_update_id(now), host_message_id, now, now, host_message_id),
         )
         self.digests[host_message_id] = [text_digest(text)]
+        while len(self.digests) > KEEP_DIGESTS:
+            del self.digests[next(iter(self.digests))]
 
     def _next_update_id(self, now: float) -> int:
         last = self.conn.execute("SELECT COALESCE(MAX(update_id), 0) FROM host_update").fetchone()[0]
@@ -780,7 +795,7 @@ class HostQueue:
         """The issued messages of a chat that have no answer yet, oldest first."""
         rows: list[sqlite3.Row] = self.conn.execute(
             "SELECT m.* FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.chat_id=? AND m.answered_at IS NULL ORDER BY m.id",
+            "WHERE m.chat_id=? AND m.answered_at IS NULL AND m.missed_at IS NULL ORDER BY m.id",
             (chat_id,),
         ).fetchall()
         return [

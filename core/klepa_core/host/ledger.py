@@ -23,11 +23,8 @@ from ..locale import Locale
 
 MISS_SECONDS = 600.0
 TICK_SECONDS = 30.0
-QUOTE_CHARS = 40
-
-
-def _quote(text: str) -> str:
-    return text if len(text) <= QUOTE_CHARS else text[:QUOTE_CHARS].rstrip() + "…"
+# a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
+LOOKBACK_SECONDS = 24 * 3600.0
 
 
 class Ledger:
@@ -66,8 +63,8 @@ class Ledger:
             "SELECT m.id, m.chat_id, m.message_id, m.source_update_id, m.created_at FROM host_message m "
             "WHERE m.kind = 'text' AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
             "AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
-            "AND r.expires_at > ? AND r.ended_at IS NULL)",
-            (now,),
+            "AND ((r.expires_at > ? AND r.ended_at IS NULL) OR r.succeeded = 1)) AND m.created_at > ?",
+            (now, now - LOOKBACK_SECONDS),
         ).fetchall()
         open_ids = {int(row["id"]) for row in rows}
         self._first_seen = {key: at for key, at in self._first_seen.items() if key in open_ids}
@@ -82,15 +79,13 @@ class Ledger:
 
     def _miss(self, row: sqlite3.Row, now: float) -> None:
         message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
-        said = message.get("text")
-        text = said if isinstance(said, str) else ""
         thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
         chat, message_id = int(row["chat_id"]), int(row["message_id"])
         self.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (now, row["id"]))
         self.outbox.enqueue_text(
             f"lost:{chat}:{message_id}",
             chat,
-            self.locale.text("message_lost").format(quote=_quote(text)),
+            self.locale.text("message_lost"),  # it replies to the message: core.db keeps no word of it
             reply_to=message_id,
             thread=thread if isinstance(thread, int) else None,
         )
