@@ -14,10 +14,14 @@
  *
  * Without Core nothing goes through: before_dispatch then claims nothing, and before_agent_run, which OpenClaw
  * treats as a gate that fails closed, blocks the turn. The plugin never logs what people wrote.
+ *
+ * Channel mode keeps what Core must hear (phase 1b-2b): a message Core did not take is spooled to a file in Core's
+ * folder and pushed again, and a run's reply, end and failed send are resent until Core has them.
  */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -31,7 +35,7 @@ export const HOOKS = [
   "message_sending",
 ] as const;
 // Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
-export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end"] as const;
+export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "message_sent"] as const;
 export const MODES = ["fake_api", "channel"] as const;
 export type Mode = (typeof MODES)[number];
 // OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
@@ -47,6 +51,13 @@ export const REQUEST_TIMEOUT_MS = 5_000;
 export const MAX_ANSWER_BYTES = 64 * 1024;
 export const SIGNATURE_HEADER = "x-klepa-signature";
 const WARN_EVERY_MS = 60_000;
+// A run's reply, end and failed send are resent until Core has them (#287): every 2 s, at most 100, each 10 minutes.
+export const RETRY_EVERY_MS = 2_000;
+export const RETRY_KEEP = 100;
+export const RETRY_FOR_MS = 600_000;
+export const SPOOL_PUSH = 10; // spooled messages pushed after each call that went through
+// OpenClaw's own run after a gateway restart, which resumes an interrupted turn (the phase-1b-2b live capture)
+const RESTART_RECOVERY = "main_session_restart_recovery";
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
 export const UNREACHABLE = "Klepa Core did not answer. Please try again in a few minutes.";
 
@@ -59,6 +70,7 @@ export interface AdapterConfig {
   keyFile: string; // the 0600 key both sides sign with
   policy: string[]; // dotted configuration keys whose values every heartbeat reports
   mode: Mode; // fake_api: Core serves the family's messages; channel: OpenClaw reads the family bot itself
+  spoolDir?: string; // channel mode: Core's folder for the messages Core did not take
 }
 
 export interface Reply {
@@ -112,6 +124,7 @@ export interface HookFacts {
   mediaStagingPending?: unknown;
   success?: unknown;
   error?: unknown;
+  inputProvenance?: unknown;
 }
 
 export function sign(key: Buffer, body: Buffer): string {
@@ -137,14 +150,19 @@ function text(value: unknown): string | undefined {
 
 export function readConfig(raw: unknown): AdapterConfig {
   if (!isRecord(raw)) throw new Error("klepa-adapter: the plugin config is missing");
-  const { socket, keyFile, policy, mode = "fake_api" } = raw;
+  const { socket, keyFile, policy, mode = "fake_api", spoolDir } = raw;
   if (typeof socket !== "string" || socket === "") throw new Error("klepa-adapter: config.socket is missing");
   if (typeof keyFile !== "string" || keyFile === "") throw new Error("klepa-adapter: config.keyFile is missing");
   if (!Array.isArray(policy) || !policy.every((key) => typeof key === "string" && key !== "")) {
     throw new Error("klepa-adapter: config.policy must list configuration keys");
   }
   if (!MODES.includes(mode as Mode)) throw new Error("klepa-adapter: config.mode must be fake_api or channel");
-  return { socket, keyFile, policy: [...policy], mode: mode as Mode };
+  if (spoolDir !== undefined && (typeof spoolDir !== "string" || spoolDir === "")) {
+    throw new Error("klepa-adapter: config.spoolDir must be a folder");
+  }
+  const config: AdapterConfig = { socket, keyFile, policy: [...policy], mode: mode as Mode };
+  if (spoolDir !== undefined) config.spoolDir = spoolDir;
+  return config;
 }
 
 /** Core's answer from the raw bytes of one HTTP/1.1 response that ends when Core closes the connection. */
@@ -300,18 +318,191 @@ export class CoreLink {
 
   /** Send one message and return Core's answer, or throw: unsigned, for another message, or refused. */
   async send(type: string, fields: Record<string, Json | undefined>): Promise<Answer> {
+    return this.deliver(this.prepare(type, fields));
+  }
+
+  /** One message, signed once: its seq is taken now, so sending it again is the same message, which Core takes once. */
+  prepare(type: string, fields: Record<string, Json | undefined>): Signed {
     const key = this.signingKey();
     this.boot.seq += 1;
     const seq = this.boot.seq;
     const body = Buffer.from(JSON.stringify({ ...fields, type, boot_id: this.bootId, seq }), "utf8");
-    const reply = await this.post(this.config.socket, body, sign(key, body));
+    return { seq, body, signature: sign(key, body) };
+  }
+
+  /** Core's answer to a signed message, or throw. Sent `again`, Core's 409 for its own seq says Core has it. */
+  async deliver(message: Signed, again = false): Promise<Answer> {
+    const key = this.signingKey();
+    const reply = await this.post(this.config.socket, message.body, message.signature);
     if (!signedBy(key, reply.body, reply.signature)) throw new Error("Core's answer is not signed with the key");
     const answer: unknown = JSON.parse(reply.body.toString("utf8"));
-    if (!isRecord(answer) || answer.boot_id !== this.bootId || answer.seq !== seq) {
+    if (!isRecord(answer) || answer.boot_id !== this.bootId || answer.seq !== message.seq) {
       throw new Error("Core's answer belongs to another message");
     }
+    if (again && reply.status === 409 && answer.error === "sequence") return answer;
     if (reply.status !== 200) throw new Error(`Core refused the message (${reply.status})`);
     return answer;
+  }
+}
+
+export interface Signed {
+  seq: number;
+  body: Buffer;
+  signature: string;
+}
+
+interface Pending {
+  link: CoreLink;
+  message: Signed;
+  since: number;
+}
+
+/**
+ * The messages Core must hear of a run, resent until it has them (#287): its reply, its end, a failed send. Each is
+ * signed once, so a resend is the same message and Core acts on it once. The oldest go first beyond RETRY_KEEP, and
+ * none is kept past RETRY_FOR_MS: Core's ledger then tells the person their message was lost.
+ */
+export class Retries {
+  private pending: Pending[] = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private flushing: Promise<void> | undefined;
+  private readonly warn: (reason: string) => void;
+  private readonly now: () => number;
+  private readonly timed: boolean;
+
+  constructor(warn: (reason: string) => void, now: () => number = Date.now, timed = true) {
+    this.warn = warn;
+    this.now = now;
+    this.timed = timed;
+  }
+
+  get size(): number {
+    return this.pending.length;
+  }
+
+  /** Send once now; a message Core did not take waits for the next try. */
+  async send(link: CoreLink, type: string, fields: Record<string, Json | undefined>): Promise<void> {
+    const message = link.prepare(type, fields);
+    try {
+      await link.deliver(message);
+    } catch (error) {
+      this.warn(`${type}: ${why(error)}, sent again later`);
+      this.pending.push({ link, message, since: this.now() });
+      if (this.pending.length > RETRY_KEEP) this.pending.splice(0, this.pending.length - RETRY_KEEP);
+      this.arm();
+    }
+  }
+
+  /** Try every waiting message once, oldest first; one flush at a time. */
+  async flush(): Promise<void> {
+    this.flushing ??= this.resend().finally(() => {
+      this.flushing = undefined;
+    });
+    return this.flushing;
+  }
+
+  private async resend(): Promise<void> {
+    const kept: Pending[] = [];
+    for (const item of this.pending.splice(0)) {
+      if (this.now() - item.since > RETRY_FOR_MS) continue;
+      try {
+        await item.link.deliver(item.message, true);
+      } catch {
+        kept.push(item);
+      }
+    }
+    this.pending.unshift(...kept); // before any that came while these were tried
+    this.arm();
+  }
+
+  private arm(): void {
+    if (!this.timed || this.timer !== undefined || this.pending.length === 0) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.flush();
+    }, RETRY_EVERY_MS);
+    this.timer.unref();
+  }
+}
+
+const RETRIES = Symbol.for("klepa-adapter.retries");
+
+/** One resend queue per process: both registrations' hooks share it. */
+export function processRetries(warn: (reason: string) => void): Retries {
+  const store = globalThis as unknown as Record<symbol, Retries | undefined>;
+  store[RETRIES] ??= new Retries(warn);
+  return store[RETRIES];
+}
+
+const SPOOL_NAME = /^[0-9-]{1,40}$/;
+
+/**
+ * Channel mode: the messages Core did not take at before_dispatch, one file each in Core's folder (spec 7, "service
+ * down"), named by chat and message id so one message is one file however often it comes. Written whole (a temporary
+ * name, then a rename) and readable by Core alone. Pushed again after a call that went through; Core also reads the
+ * folder itself, and deletes what it took.
+ */
+export class Spool {
+  private readonly dir: string | undefined;
+  private pushing: Promise<number> | undefined;
+
+  constructor(dir: string | undefined) {
+    this.dir = dir;
+  }
+
+  write(facts: Record<string, Json | undefined>): void {
+    const name = this.name(facts.chat_id, facts.message_id);
+    if (this.dir === undefined || name === undefined) return;
+    const path = join(this.dir, `${name}.json`);
+    const temporary = join(this.dir, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
+    writeFileSync(temporary, JSON.stringify(facts), { mode: 0o600, flag: "wx" });
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, path);
+  }
+
+  /** Push up to SPOOL_PUSH spooled messages; each Core took is deleted. One push at a time. */
+  push(link: CoreLink): Promise<number> {
+    this.pushing ??= this.send(link).finally(() => {
+      this.pushing = undefined;
+    });
+    return this.pushing;
+  }
+
+  /** The push under way, if any, has finished. */
+  async idle(): Promise<void> {
+    await this.pushing;
+  }
+
+  private async send(link: CoreLink): Promise<number> {
+    if (this.dir === undefined) return 0;
+    let taken = 0;
+    const names = readdirSync(this.dir).filter((name) => name.endsWith(".json")).sort();
+    for (const name of names.slice(0, SPOOL_PUSH)) {
+      const path = join(this.dir, name);
+      let facts: unknown;
+      try {
+        facts = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        continue; // Core took it meanwhile, or it is not whole: Core's own reading decides
+      }
+      if (!isRecord(facts)) continue;
+      const answer = await link.send("spooled", { facts: facts as Json });
+      if (answer.ok === true) {
+        try {
+          unlinkSync(path);
+        } catch {}
+        taken += 1;
+      }
+    }
+    return taken;
+  }
+
+  private name(chat: unknown, messageId: unknown): string | undefined {
+    const id = text(chat);
+    const message = text(messageId);
+    if (id === undefined || message === undefined) return undefined;
+    const name = `${id}-${message}`;
+    return /^-?\d+$/.test(id) && /^\d+$/.test(message) && SPOOL_NAME.test(name) ? name : undefined;
   }
 }
 
@@ -337,7 +528,14 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
     chat_id: text(ctx?.chatId ?? event?.chatId),
     sender_id: text(ctx?.senderId ?? event?.senderId),
     session_key: text(ctx?.sessionKey ?? event?.sessionKey),
+    resumed: resumedRun(ctx) || resumedRun(event) ? true : undefined,
   };
+}
+
+/** OpenClaw's own run that resumes a turn a gateway restart cut (the phase-1b-2b live capture). */
+function resumedRun(facts: HookFacts | undefined): boolean {
+  const provenance = facts?.inputProvenance;
+  return isRecord(provenance) && provenance.sourceTool === RESTART_RECOVERY;
 }
 
 /** What Core learns of a run's prompt, the text of the message it answers: its digest and its length, never the
@@ -467,8 +665,23 @@ export function failureKind(error: unknown): string {
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
 const UNSIGNED = "Klepa could not sign this call.";
 
-export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mode: Mode = "fake_api") {
+export interface Keeping {
+  retries?: Retries; // the run's messages Core must hear
+  spool?: Spool; // the messages Core did not take
+}
+
+export function hookHandlers(
+  link: CoreLink,
+  warn: (reason: string) => void,
+  mode: Mode = "fake_api",
+  keeping: Keeping = {},
+) {
   const channel = mode === "channel";
+  const retries = keeping.retries ?? new Retries(warn);
+  const spool = keeping.spool ?? new Spool(undefined);
+  const pushSpool = () => {
+    spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
+  };
   return {
     async before_dispatch(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
@@ -490,7 +703,14 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
             media: seen?.media === true ? true : undefined,
           });
         }
-        const answer = await link.send("dispatch", facts);
+        let answer: Answer;
+        try {
+          answer = await link.send("dispatch", facts);
+        } catch (error) {
+          if (channel && typeof facts.text === "string") spool.write(facts); // Core replays it once it is back
+          throw error;
+        }
+        if (channel) pushSpool();
         if (answer.handled !== true) return undefined;
         return typeof answer.text === "string" ? { handled: true, text: answer.text } : { handled: true };
       } catch (error) {
@@ -574,9 +794,8 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
         const forwarded = channel && forwardedRuns().has(runId) ? true : undefined; // later runs see it too
-        link.send("turn_reply", { run_id: runId, error, error_kind: error ? failureKind(payload.text) : undefined, forwarded }).catch(
-          (problem: unknown) => warn(`turn_reply: ${why(problem)}`),
-        );
+        const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text) : undefined, forwarded };
+        void retries.send(link, "turn_reply", fields);
       }
       const failed = payload.isError === true && failure !== undefined && passed;
       const blocked = typeof payload.text === "string" ? BLOCK_WRAPPER.exec(payload.text) : null;
@@ -610,7 +829,7 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
     async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const runId = text(ctx?.runId ?? event?.runId);
-        await link.send("turn_end", {
+        await retries.send(link, "turn_end", {
           run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
           success: event?.success === true,
@@ -619,6 +838,18 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mod
         });
       } catch (error) {
         warn(`turn_end: ${why(error)}`);
+      }
+      return undefined;
+    },
+    // OpenClaw may fail to send a run's reply after the run ended (a gateway restart: the phase-1b-2b live capture).
+    // Core reopens the person's message, and its replay answers it.
+    async message_sent(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      const runId = text(event?.runId ?? ctx?.runId);
+      if (event?.success !== false || runId === undefined) return undefined;
+      try {
+        await retries.send(link, "turn_sent", { run_id: runId, success: false });
+      } catch (error) {
+        warn(`turn_sent: ${why(error)}`);
       }
       return undefined;
     },
@@ -679,7 +910,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const config = readConfig(api.pluginConfig);
   const link = new CoreLink(config, post);
   const warn = quietLogger(api.logger);
-  const handlers = hookHandlers(link, warn, config.mode);
+  const spool = new Spool(config.mode === "channel" ? config.spoolDir : undefined);
+  const handlers = hookHandlers(link, warn, config.mode, { retries: processRetries(warn), spool });
   const registrations: string[] = [];
   for (const name of config.mode === "channel" ? [...HOOKS, ...CHANNEL_HOOKS] : HOOKS) {
     try {
@@ -694,6 +926,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const beat = () => {
     link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
       (answer) => {
+        if (config.mode === "channel") spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);
       },

@@ -29,6 +29,7 @@ TEXT_KEYS = (
     "held_dropped",
     "turn_failed",
     "message_lost",
+    "conversation_reset",
     "original_failed",
     "migrated_by",
     "reminder_fire",

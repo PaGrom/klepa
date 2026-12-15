@@ -4,8 +4,12 @@ Every member's text OpenClaw read is a ledger row (a host_message, host/intake.p
 it (TurnRegistry.close). A row still open ten minutes on, with no run of it alive, is a miss: Core tells the person,
 under their message and in its tab, that it got no answer, once. The owner hears of it from the silence alert
 (silence.py), which counts these rows too. Time with the gateway down does not count, nor time the Mac sleeps: the ten
-minutes run on the monotonic clock while the gateway runs, and on the wall clock as well. Recovery (1b-2b) will answer
-what can still be answered before it is a miss.
+minutes run on the monotonic clock while the gateway runs, and on the wall clock as well. Recovery (host/replay.py)
+answers what can still be answered before it is a miss; a replayed row has ten minutes more.
+
+A miss whose run died with the gateway may sit in a session OpenClaw gave up resuming (it tombstones it after three
+failed tries, and then sends only reminders the adapter cancels). Core resets that session, and tells the person their
+conversation starts afresh (spec 7, "tombstoned sessions").
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
@@ -40,6 +44,8 @@ class Ledger:
         clock: Callable[[], float] = time.time,
         mono: Callable[[], float] = time.monotonic,
         miss_after: float = MISS_SECONDS,
+        boot: Callable[[], str | None] = lambda: None,
+        reset: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self.conn = conn
         self.journal = journal
@@ -52,6 +58,9 @@ class Ledger:
         self.miss_after = miss_after
         self.tick_seconds = TICK_SECONDS
         self._first_seen: dict[int, float] = {}  # row id -> monotonic time this Core first saw it open
+        self.boot = boot  # the adapter's boot now: a run of another boot died with its gateway
+        self.reset = reset  # the gateway's sessions.reset of one session
+        self._resets: set[str] = set()  # sessions to reset, tried again until the gateway does
 
     def sweep(self) -> int:
         """Tell the misses not told yet; how many were told now."""
@@ -60,7 +69,7 @@ class Ledger:
             return 0
         now, mono = self.clock(), self.mono()
         rows = self.conn.execute(
-            "SELECT m.id, m.chat_id, m.message_id, m.source_update_id, m.created_at FROM host_message m "
+            "SELECT m.id, m.chat_id, m.message_id, m.source_update_id, m.created_at, m.replayed_at FROM host_message m "
             "WHERE m.kind = 'text' AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
             "AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
             "AND ((r.expires_at > ? AND r.ended_at IS NULL) OR r.succeeded = 1)) AND m.created_at > ?",
@@ -73,6 +82,8 @@ class Ledger:
             seen = self._first_seen.setdefault(int(row["id"]), mono)
             if mono - seen < self.miss_after or now - float(row["created_at"]) < self.miss_after:
                 continue
+            if row["replayed_at"] is not None and now - float(row["replayed_at"]) < self.miss_after:
+                continue  # a replay has its own ten minutes
             self._miss(row, now)
             missed += 1
         return missed
@@ -81,18 +92,43 @@ class Ledger:
         message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
         chat, message_id = int(row["chat_id"]), int(row["message_id"])
+        thread = thread if isinstance(thread, int) else None
+        died = self._died(int(row["id"]))
         self.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (now, row["id"]))
+        if died:  # its session may be tombstoned: start it afresh before the person writes again
+            base = f"agent:main:telegram:direct:{chat}"
+            self._resets.add(base if thread is None else f"{base}:thread:{chat}:{thread}")
         self.outbox.enqueue_text(
             f"lost:{chat}:{message_id}",
             chat,
-            self.locale.text("message_lost"),  # it replies to the message: core.db keeps no word of it
+            self.locale.text("conversation_reset" if died else "message_lost"),  # it replies: no word of it kept
             reply_to=message_id,
-            thread=thread if isinstance(thread, int) else None,
+            thread=thread,
         )
         self.events.log("message_lost", {"chat_id": chat})
         self._first_seen.pop(int(row["id"]), None)
 
+    def _died(self, row_id: int) -> bool:
+        """A run of the row died with its gateway: it never ended, and its boot is not the gateway's now."""
+        boot = self.boot()
+        if boot is None or self.reset is None:
+            return False
+        found = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND boot_id != ?", (row_id, boot)
+        ).fetchone()
+        return found is not None
+
+    async def reset_sessions(self) -> None:
+        """Reset the sessions of misses whose run died; one the gateway did not reset is tried at the next tick."""
+        if self.reset is None:
+            return
+        for key in sorted(self._resets):
+            if await self.reset(key):
+                self._resets.discard(key)
+                self.events.log("session_reset", None)
+
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self.sweep()
+            await self.reset_sessions()
             await sleep_or_stop(stop, self.tick_seconds)

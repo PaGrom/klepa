@@ -1,7 +1,7 @@
 // Tests of the adapter plugin, run by Node's own test runner: node --test tests/adapter/adapter.test.ts
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import {
   CoreLink,
   HOOKS,
   RECOVERY_NOTICES,
+  Retries,
+  Spool,
   TOOL_DOMAIN,
   canonical,
   failureKind,
@@ -791,7 +793,192 @@ test("channel mode registers the channel hooks too; fake_api mode does not", () 
       register(api, fakeCore(() => ({})).post, source);
       assert.deepEqual(hooks, expected);
     }
-    assert.deepEqual([...CHANNEL_HOOKS], ["message_received", "llm_input", "agent_end"]);
+    assert.deepEqual([...CHANNEL_HOOKS], ["message_received", "llm_input", "agent_end", "message_sent"]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+// ---- 1b-2b: nothing Core must hear is dropped ----
+
+test("the config may name a spool folder", () => {
+  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel", spoolDir: "/d" }).spoolDir, "/d");
+  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [] }).spoolDir, undefined);
+  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], spoolDir: 3 }), /spoolDir/);
+});
+
+test("channel mode: a send that failed is reported to Core by its run, without its text", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    await hooks.message_sent({ content: "words", success: false, runId: "r1", error: "x" }, {});
+    await hooks.message_sent({ content: "words", success: true, runId: "r2" }, {});
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id, m.success, m.content, m.error]),
+      [["turn_sent", "r1", false, undefined, undefined]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a run OpenClaw resumes after a restart says so when its prompt is built and at the gate", async () => {
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "pass" }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
+      inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
+    const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
+    for (const ctx of [resumed, own]) {
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt: "p" }, ctx);
+    }
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id, m.resumed]),
+      [
+        ["prompt_built", "41", true],
+        ["turn_start", "41", true],
+        ["prompt_built", "run-2", undefined],
+        ["turn_start", "run-2", undefined],
+      ],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a turn's end Core missed is resent as the same message until Core has it, then dropped", async () => {
+  let down = true;
+  const bodies: string[] = [];
+  const core = fakeCore(() => ({ ok: true }));
+  const flaky: Post = async (socket, body, signature) => {
+    bodies.push(body.toString("utf8"));
+    if (down) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(flaky);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    const hooks = hookHandlers(one, () => {}, "channel", { retries });
+    await hooks.agent_end({ success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
+    assert.equal(retries.size, 1);
+    await retries.flush();
+    assert.equal(retries.size, 1);
+    down = false;
+    await retries.flush();
+    assert.equal(retries.size, 0);
+    await retries.flush();
+    assert.equal(bodies.length, 3); // nothing is sent once Core has it
+    assert.ok(bodies.every((body) => body === bodies[0])); // the same seq: Core takes it once
+    assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), [["turn_end", "r1"]]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a resent message Core answers 409 for, by its own seq, is one Core already has", async () => {
+  let calls = 0;
+  const post: Post = async (_socket, body) => {
+    calls += 1;
+    if (calls === 1) throw new Error("timed out"); // Core took it, its answer was lost
+    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+    const reply = Buffer.from(JSON.stringify({ ok: false, error: "sequence", boot_id: message.boot_id, seq: message.seq }));
+    return { status: 409, body: reply, signature: sign(KEY, reply) };
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    await retries.send(one, "turn_reply", { run_id: "r1", error: false });
+    assert.equal(retries.size, 1);
+    await retries.flush();
+    assert.equal(retries.size, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("the resend queue keeps at most 100 messages, each for 10 minutes", async () => {
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    let now = 1_000_000;
+    const retries = new Retries(() => {}, () => now, false);
+    for (let i = 0; i < 105; i += 1) await retries.send(one, "turn_end", { run_id: `r${i}`, success: true });
+    assert.equal(retries.size, 100);
+    now += 600_001;
+    await retries.flush();
+    assert.equal(retries.size, 0);
+  } finally {
+    cleanup();
+  }
+});
+
+function spoolDir(): string {
+  return mkdtempSync(join(tmpdir(), "klepa-spool-"));
+}
+
+test("channel mode: a message Core did not take is spooled once, by its chat and id, for Core alone", async () => {
+  const dir = spoolDir();
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
+    const event = { messageId: "9", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello", timestamp: 5 };
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    assert.deepEqual(readdirSync(dir), ["222222-9.json"]);
+    const path = join(dir, "222222-9.json");
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    const facts = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    assert.deepEqual([facts.chat_id, facts.message_id, facts.text, facts.sender_id], ["222222", "9", "hello", "222222"]);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a spooled message is pushed to Core after a call that went through, and deleted once Core took it", async () => {
+  const dir = spoolDir();
+  const taken = new Set(["222222-9"]);
+  const core = fakeCore((m) => {
+    if (m.type !== "spooled") return { handled: false };
+    const facts = m.facts as Record<string, unknown>;
+    return { ok: taken.has(`${facts.chat_id}-${facts.message_id}`) };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const spool = new Spool(dir);
+    spool.write({ chat_id: "222222", message_id: "9", text: "a" });
+    spool.write({ chat_id: "222222", message_id: "10", text: "b" });
+    const hooks = hookHandlers(one, () => {}, "channel", { spool });
+    await hooks.before_dispatch({ messageId: "11", senderId: "222222", content: "c" }, { conversationId: "222222" });
+    await spool.idle();
+    assert.deepEqual(readdirSync(dir), ["222222-10.json"]);
+    assert.deepEqual(
+      core.seen.map((m) => m.type),
+      ["dispatch", "spooled", "spooled"],
+    );
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a spool without a folder, or a message without a chat or an id, writes nothing", () => {
+  const dir = spoolDir();
+  try {
+    new Spool(undefined).write({ chat_id: "1", message_id: "2", text: "x" });
+    const spool = new Spool(dir);
+    spool.write({ chat_id: "1", text: "x" });
+    spool.write({ chat_id: "../1", message_id: "2", text: "x" });
+    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(existsSync(join(dir, "..", "1-2.json")), false);
   } finally {
     rmSync(dir, { recursive: true });
   }

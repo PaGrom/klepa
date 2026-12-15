@@ -50,6 +50,7 @@ from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader, session_key
+from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
 from .host.supervisor import Expectations, GatewayControl, GatewayState, HostTiming, Supervisor
@@ -606,6 +607,48 @@ def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
     return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
 
 
+def _replay(
+    cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
+) -> Replay:
+    """Channel mode (v3 phase 1b-2b): Core's replay of what OpenClaw lost, through the gateway's agent RPC, and the
+    adapter's spool folder, which only Core and the gateway (one user) read."""
+    assert cfg.host is not None
+    assert host.adapter is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg.spool_dir.chmod(0o700)
+    supervisor, adapter = host.supervisor, host.adapter
+
+    async def rpc(params: dict[str, object]) -> dict[str, object]:
+        # the person's words go on the gateway's command line, which only this user sees; its error names them, so
+        # Replay logs only the error's kind
+        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--timeout", "30000")
+        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=45)
+
+    def ready() -> bool:
+        gate = supervisor.channel
+        return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+
+    return Replay(
+        conn, adapter.intake, adapter.turns, journal, rpc, events, ready, lambda: adapter.boots.boot_id,
+        spool_dir=cfg.spool_dir,
+    )  # fmt: skip
+
+
+def _ledger_parts(
+    cfg: Config, host: HostParts | None
+) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[bool]] | None]:
+    """Channel mode: the gateway's boot now, and the reset of a session whose cut turn OpenClaw gave up (1b-2b)."""
+    if cfg.host is None or host is None or host.adapter is None:
+        return (lambda: None), None
+    runtime, layout, adapter = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter
+
+    async def reset(key: str) -> bool:
+        return await asyncio.to_thread(sessions.reset, runtime, layout, key)
+
+    return (lambda: adapter.boots.boot_id), reset
+
+
 def _agent_probes(
     cfg: Config,
 ) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
@@ -1002,6 +1045,7 @@ async def run_service(
                     and cfg.host.mode == "channel"
                 ):
                     host.adapter.intake = ChannelIntake(gatekeeper, journal, host.queue)  # v3: OpenClaw read it
+                    host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
                 full_path = None
@@ -1103,8 +1147,12 @@ async def run_service(
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     side_loops.append(("silence", silence.run))
                     if cfg.host is not None and cfg.host.mode == "channel":  # v3: a lost message is told to the person
-                        ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running)
+                        boot, reset_session = _ledger_parts(cfg, host)
+                        ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
+                                        boot=boot, reset=reset_session)  # fmt: skip
                         side_loops.append(("ledger", ledger.run))
+                        if host is not None and host.adapter is not None and host.adapter.replay is not None:
+                            side_loops.append(("replay", host.adapter.replay.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

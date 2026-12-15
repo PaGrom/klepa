@@ -1,0 +1,194 @@
+"""Channel mode (v3 phase 1b-2b): Core answers a person's message that no run of OpenClaw's can answer any more.
+
+Three ways a member's text is left without a run that can answer it (spec 7):
+
+- Core was down when OpenClaw read it. The adapter kept it in Core's spool folder, one file per message; it pushes
+  the files after each call that goes through, and Core reads the folder itself every few seconds. Either way the
+  message goes through the channel intake like any other, so one message is one row however often it comes.
+- Its run ended without an answer the person got: the gate held it, or OpenClaw failed to send the reply (the
+  adapter's turn_sent reopens the row).
+- Its run died with the gateway. OpenClaw resumes such a turn itself after a restart, under the message's id, so Core
+  waits RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
+
+Such a row is replayed once, while the gateway runs with its channel open: Core registers the run first, so nothing
+else claims the row meanwhile, then asks the gateway's agent RPC to run the journaled text on the person's own
+session, with delivery on. A row with no run that was never spooled is not replayed: OpenClaw may still hold it
+behind the same person's long turn, and two runs of it would show a refusal. The ledger tells the person when a row
+is ten minutes old with no answer (host/ledger.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from ..aio import sleep_or_stop
+from ..events import EventLog
+from ..journal import InboundJournal
+from .adapter import as_id
+from .intake import ChannelIntake
+from .ledger import MISS_SECONDS
+from .turns import REPLAY_PREFIX, TurnRegistry
+
+log = logging.getLogger(__name__)
+
+TICK_SECONDS = 5.0
+RESUME_WINDOW_SECONDS = 120.0  # OpenClaw resumes a cut turn within this after the gateway is ready (spec 7)
+SPOOL_GRACE_SECONDS = 15.0  # a spooled message's own run may still be on its way
+ENDED_GRACE_SECONDS = 5.0  # a failed send is reported a little after the run's end
+
+Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+def session_key(chat_id: int, thread: int | None) -> str:
+    """The person's own session in OpenClaw: their private chat, or a topic of it."""
+    base = f"agent:main:telegram:direct:{chat_id}"
+    return base if thread is None else f"{base}:thread:{chat_id}:{thread}"
+
+
+def thread_of(message: dict[str, Any]) -> int | None:
+    thread = message.get("message_thread_id")
+    return thread if message.get("is_topic_message") is True and isinstance(thread, int) else None
+
+
+class Replay:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        intake: ChannelIntake,
+        turns: TurnRegistry,
+        journal: InboundJournal,
+        rpc: Rpc,
+        events: EventLog,
+        ready: Callable[[], bool],
+        boot: Callable[[], str | None],
+        *,
+        spool_dir: Path | None = None,
+        clock: Callable[[], float] = time.time,
+        mono: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.conn = conn
+        self.intake = intake
+        self.turns = turns
+        self.journal = journal
+        self.rpc = rpc
+        self.events = events
+        self.ready = ready  # the gateway runs, and its channel is open
+        self.boot = boot  # the adapter's boot now: the gateway process
+        self.spool_dir = spool_dir
+        self.clock = clock
+        self.mono = mono
+        self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
+
+    async def take(self, facts: dict[str, Any]) -> bool:
+        """A spooled message: through the intake, as OpenClaw would have dispatched it. Its row is marked spooled,
+        unless a run already claimed it. True: Core has it, and the entry may go."""
+        await self.intake.dispatch(facts)
+        chat, message_id = as_id(facts.get("chat_id")), as_id(facts.get("message_id"))
+        if chat is None or message_id is None:
+            return True  # nothing to answer: the intake took what it could
+        self.conn.execute(
+            "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE chat_id = ? AND message_id = ? "
+            "AND kind = 'text' AND answered_at IS NULL AND missed_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
+            (self.clock(), chat, message_id),
+        )
+        return True
+
+    async def drain(self) -> int:
+        """Read the spool folder: each whole entry goes through take() and is deleted. How many were taken."""
+        if self.spool_dir is None or not self.spool_dir.is_dir():
+            return 0
+        taken = 0
+        for path in sorted(self.spool_dir.glob("*.json")):
+            if path.name.startswith("."):
+                continue  # still being written
+            try:
+                facts = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                facts = None
+            if isinstance(facts, dict) and await self.take(facts):
+                taken += 1
+            else:
+                self.events.log("spool_dropped", None)
+            path.unlink(missing_ok=True)
+        return taken
+
+    def due(self) -> list[sqlite3.Row]:
+        """The rows to replay now: none while the gateway is not ready."""
+        boot = self.boot()
+        if not self.ready() or boot is None:
+            self._ready_since = None
+            return []
+        if self._ready_since is None or self._ready_since[0] != boot:
+            self._ready_since = (boot, self.mono())
+        window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
+        now = self.clock()
+        rows: list[sqlite3.Row] = self.conn.execute(
+            "SELECT m.* FROM host_message m WHERE m.kind = 'text' AND m.answered_at IS NULL AND m.missed_at IS NULL "
+            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND m.replayed_at IS NULL AND m.created_at > ? "
+            # no live run of this gateway holds it
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
+            "AND r.expires_at > ? AND r.boot_id = ?) AND ("
+            # a run of it ended without an answer the person got: blocked, or its reply never sent
+            "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at <= ?) "
+            # it came back from the spool, and no run of it came
+            "OR (m.spooled_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id)) "
+            # its run died with the gateway, and OpenClaw did not resume it in time
+            "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
+            "AND r.boot_id != ?))) ORDER BY m.id",
+            (
+                now - MISS_SECONDS,
+                now,
+                boot,
+                now - ENDED_GRACE_SECONDS,
+                now - SPOOL_GRACE_SECONDS,
+                int(window_over),
+                boot,
+            ),
+        ).fetchall()
+        return rows
+
+    async def tick(self) -> None:
+        await self.drain()
+        for row in self.due():
+            await self._replay(row)
+
+    async def _replay(self, row: sqlite3.Row) -> None:
+        boot = self.boot()
+        message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
+        text = message.get("text")
+        row_id = int(row["id"])
+        self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))
+        if boot is None or not isinstance(text, str) or not text:
+            return  # nothing Core can say again: the ledger tells it lost
+        run_id = f"{REPLAY_PREFIX}{row_id}"
+        self.turns.preregister(run_id, boot, row_id)
+        params = {
+            "message": text,
+            "sessionKey": session_key(int(row["chat_id"]), thread_of(message)),
+            "deliver": True,
+            "idempotencyKey": run_id,
+        }
+        try:
+            await self.rpc(params)
+        except Exception as exc:  # the gateway refused or did not answer: the ledger tells it lost in its time
+            log.warning("a replay failed: %s", type(exc).__name__)  # its text may carry a person's data
+            self.turns.ended(run_id)
+            self.events.log("replay_failed", {"error": type(exc).__name__})
+            return
+        self.events.log("message_replayed", {"chat_id": int(row["chat_id"])})
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await self.tick()
+            except Exception:  # one bad tick must not end Core's other loops
+                log.exception("the replay tick failed")
+            await sleep_or_stop(stop, TICK_SECONDS)

@@ -32,6 +32,26 @@ RESTORE_MARK = "restore_forget_sessions"  # set by a restore: people's sessions 
 SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 
 
+def reset(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+    """Start one session of Core's own gateway afresh, keeping its transcript: OpenClaw gave up resuming its cut turn
+    (a tombstone, 1b-2b). True once the gateway reset it."""
+    try:
+        answer = rt.openclaw_json(
+            runtime,
+            layout,
+            "gateway",
+            "call",
+            "sessions.reset",
+            "--params",
+            json.dumps({"key": key, "reason": "reset"}),
+            run=run,
+            timeout=30,
+        )
+    except (rt.HostRuntimeError, OSError):
+        return False
+    return answer.get("ok", True) is not False
+
+
 def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
     """Forget one session of Core's own gateway: True once it was deleted with its transcript, its archive removed,
     and it was reset. A missing session is reset all the same; anything that fails fails the forget, to be tried

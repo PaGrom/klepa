@@ -834,3 +834,128 @@ async def test_a_channel_run_not_told_of_a_forward_leaves_its_row_the_persons_ow
     await channel_turn(adapter, "run-1", "hi")
     await adapter.send("turn_reply", run_id="run-1", error=False, forwarded="yes")
     assert conn.execute("SELECT forwarded FROM host_message WHERE id = ?", (row,)).fetchone()[0] == 0
+
+
+# ---- 1b-2b: recovery ----
+
+
+async def test_a_failed_send_reopens_the_row_its_run_closed(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    assert answered(conn, row)
+    status, answer = await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert (status, answer["ok"]) == (200, True)
+    assert not answered(conn, row)  # the person got nothing: the replay answers it
+    assert "turn_reopened" in EventLog(conn).kinds()
+
+
+async def test_a_send_reported_without_a_failure_changes_nothing(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    await adapter.send("turn_sent", run_id="unknown", success=False)
+    assert answered(conn, row)
+
+
+async def test_a_blocked_channel_turn_ends_so_its_row_has_no_live_run(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.supervisor.turns_blocked = lambda: True
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=False)
+    ended, succeeded = conn.execute("SELECT ended_at, succeeded FROM host_run WHERE run_id = 'run-1'").fetchone()
+    assert (ended is not None, succeeded) == (True, 0)
+
+
+async def resumed_turn(adapter, run_id):
+    await adapter.send("prompt_built", run_id=run_id, resumed=True, **CHANNEL_IDS)
+    text = "[System] Your previous turn was interrupted"
+    sha, units = text_digest(text)
+    fields = dict(run_id=run_id, resumed=True, prompt_sha256=sha, prompt_units=units, **CHANNEL_IDS)
+    return (await adapter.send("turn_start", **fields))[1]
+
+
+async def test_a_resumed_run_claims_the_row_of_its_message_id_not_the_newest(channel):
+    adapter_server, adapter, conn, journal = channel
+    first = channel_row(adapter_server, journal, 1, 10, "one")
+    channel_row(adapter_server, journal, 2, 11, "two")
+    assert (await resumed_turn(adapter, "10"))["outcome"] == "pass"
+    taken = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = '10'").fetchone()[0]
+    assert taken == first
+
+
+async def test_a_resumed_run_without_an_open_row_of_its_id_is_refused(channel):
+    adapter_server, adapter, _, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "one")
+    assert (await resumed_turn(adapter, "99"))["outcome"] == "block"
+
+
+async def test_a_resumed_run_cannot_take_a_row_a_live_run_holds(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "one")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    assert (await resumed_turn(adapter, "10"))["outcome"] == "block"
+
+
+async def test_a_resumed_run_takes_its_id_over_from_another_chats_old_run(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "one")
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, ended_at) "
+        "VALUES ('10', 'old-boot', 42, 42, 1, 2)"
+    )
+    assert (await resumed_turn(adapter, "10"))["outcome"] == "pass"
+    assert tuple(conn.execute("SELECT host_message_id, chat_id FROM host_run WHERE run_id = '10'").fetchone()) == (
+        row,
+        MEMBER,
+    )
+
+
+async def test_a_preregistered_replay_run_is_admitted_on_its_persons_session_without_a_sender(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    ids = {"chat_id": str(MEMBER), "session_key": CHANNEL_IDS["session_key"]}  # the RPC's hooks carry no sender
+    built = (await adapter.send("prompt_built", run_id="replay-1", **ids))[1]
+    assert "klepa__remember" in built["tools_allow"]
+    turn = (await adapter.send("turn_start", run_id="replay-1", **ids))[1]
+    assert turn["outcome"] == "pass"
+    await adapter.send("turn_reply", run_id="replay-1", error=False)
+    assert answered(conn, row)
+
+
+async def test_a_run_without_a_sender_that_is_no_replay_is_still_refused(channel):
+    adapter_server, adapter, _, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    ids = {"chat_id": str(MEMBER), "session_key": CHANNEL_IDS["session_key"]}
+    await adapter.send("prompt_built", run_id="run-x", **ids)
+    assert (await adapter.send("turn_start", run_id="run-x", **ids))[1]["outcome"] == "block"
+
+
+class FakeReplay:
+    def __init__(self):
+        self.taken = []
+
+    async def take(self, facts):
+        self.taken.append(facts)
+        return facts.get("text") != "refuse"
+
+
+async def test_a_spooled_message_goes_to_the_replay_and_is_acknowledged(channel):
+    adapter_server, adapter, _, _ = channel
+    adapter_server.replay = FakeReplay()
+    status, answer = await adapter.send("spooled", facts={"chat_id": str(MEMBER), "message_id": "9", "text": "hi"})
+    assert (status, answer["ok"]) == (200, True)
+    assert (await adapter.send("spooled", facts={"text": "refuse"}))[1]["ok"] is False
+    assert (await adapter.send("spooled", facts="nonsense"))[1]["ok"] is False
+    assert len(adapter_server.replay.taken) == 2
+
+
+async def test_a_spooled_message_without_a_replay_is_not_acknowledged(server):
+    _, adapter, _, _ = server
+    assert (await adapter.send("spooled", facts={"text": "hi"}))[1]["ok"] is False

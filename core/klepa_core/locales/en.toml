@@ -14,6 +14,7 @@ hold = "I'm under maintenance right now. I saved your message and will answer la
 held_dropped = "I couldn't answer in time. Please send your message again."
 turn_failed = "I couldn't answer just now: something broke on my side, and the owner knows. Please ask again a bit later."
 message_lost = "I didn't get to answer this message. Please send it again."
+conversation_reset = "I didn't get to answer this message, and I started our conversation afresh. Please send it again."
 original_failed = "I couldn't send the file {name}. Please ask me again a bit later."
 interim_listening = "🎧 listening…"
 interim_reading = "📄 reading…"
