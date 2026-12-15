@@ -1481,7 +1481,7 @@ The service bot's line names the state. Resume passes the start gate again.
 In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
 to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above. `"channel"` is a preview: it
 needs `channel_preview = true`, Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API
-server, and it refuses the one-bot service until the System topic goes through the plugin. In channel mode:
+server. The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
 
 - **Who polls.** Core never polls the family bot, since two pollers on one token conflict.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
@@ -1694,14 +1694,56 @@ sequenceDiagram
     Note over C: a miss of a dead run's row: sessions.reset,<br/>conversation_reset to the person
 ```
 
+#### Presses and the System tab in channel mode
+
+Code: `klepa_core/host/intake.py` (`ChannelIntake.press`), the plugin's `pressHandler`. A press of Core's button
+never reaches the model:
+
+- **Buttons on.** Core's channel config sets `channels.telegram.capabilities.inlineButtons = "dm"`. With `"off"`,
+  OpenClaw answers a press and drops it.
+- **A `klepa:` press.** Core's buttons carry `klepa:<id>` (phase 1a). The plugin registers OpenClaw's interactive
+  handler for the namespace `klepa`, signs the press to Core (`press`: the callback's id, the data, the chat, the
+  sender, the button's message, the topic), and claims it whatever Core says. A press Core missed is not kept: the
+  person presses again.
+- **An old bare button** (before #273) has no namespace, so OpenClaw makes it the text `callback_data: <id>` for the
+  model. The plugin catches that text in `before_dispatch` and sends it as a press. OpenClaw gives such a press the
+  callback's id instead of the message's, so Core takes the button's own message from its outbox (the id is 128
+  random bits; the button is still used once).
+- **In Core** the press is rebuilt as the `callback_query` Telegram sent, journaled under its own update id, and run
+  through the gatekeeper: its press path checks the button's row, chat, message and expiry, and Core answers through
+  its outbox. In one-bot mode the owner's presses and texts in the System tab go to the service part as before
+  (`gatekeeper.service`), so Pause and Resume work there.
+- **No forged press.** A person's turn may call only Core's tools, so OpenClaw's `message` tool is out of reach, and
+  in channel mode a reply's buttons (`buttons`, `interactive`, `presentation`, `channelData.telegram`) are dropped:
+  only Core's outbox sends buttons.
+- **The toast.** OpenClaw answers the callback before any handler runs, so Core's own answer (such as "this button no
+  longer works") is refused by Telegram (#319).
+
+```mermaid
+sequenceDiagram
+    participant T as Bot API server
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant C as Core
+    T->>G: callback_query (data klepa:<id>)
+    G->>T: answerCallbackQuery
+    G->>P: interactive handler "klepa" (callback, sender, chat)
+    P->>C: press (signed)
+    P-->>G: handled: the model never sees it
+    C->>C: journal the rebuilt callback_query, gatekeeper.process
+    C->>C: the button's row: one use, its chat, its message, its expiry
+    C->>T: the action's own messages and edits (outbox)
+    Note over G,P: an old bare press: "callback_data: <id>" in before_dispatch,<br/>sent as a press and claimed
+```
+
 Phase 1b ships as six PRs, with 1b-2 in two parts:
 
 | PR | What | State |
 |---|---|---|
 | 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | done |
 | 1b-2 | Messages through Core's gatekeeper into the ledger; runs claim and close their rows; misses told | done |
-| 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | this PR |
-| 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | |
+| 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | done |
+| 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | this PR |
 | 1b-4 | Readers, extraction and digests as `agent` RPC job one-shots | |
 | 1b-5 | Files: cloned from OpenClaw's media paths, `<file>` blocks stripped | |
 | 1b-6 | The send allow-list, masking transforms, `channel_preview` lifted | |
