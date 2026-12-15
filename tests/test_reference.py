@@ -354,6 +354,8 @@ def test_channel_table_points_openclaw_at_the_local_bot_api():
     assert table["channels.telegram.allowFrom"] == ["111111", "222222"]  # the members' Telegram ids, no peers
     assert table["channels.telegram.dms"] == {}
     assert table["channels.telegram.mediaMaxMb"] == 2000
+    # presses reach the plugin only with buttons on: off, OpenClaw answers a press and drops it (1b-3)
+    assert table["channels.telegram.capabilities.inlineButtons"] == "dm"
     assert table["tools.message.crossContext.allowWithinProvider"] is False
     assert table["tools.message.crossContext.allowAcrossProviders"] is False
     assert all(table[f"tools.media.{kind}.enabled"] is False for kind in ("audio", "image", "video"))
@@ -376,6 +378,7 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
 def test_the_fake_api_table_keeps_its_shape():
     table = ref.table(dataclasses.replace(SETTINGS, readers=(2**51 + 7,)), LAYOUT)
     assert "channels.telegram.mediaMaxMb" not in table
+    assert table["channels.telegram.capabilities.inlineButtons"] == "off"
     assert "tools.message.crossContext.allowWithinProvider" not in table
     assert table["channels.telegram.dms"] == {str(2**51 + 7): {"historyLimit": 1}}
 

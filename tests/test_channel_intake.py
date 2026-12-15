@@ -211,3 +211,72 @@ async def test_a_replay_of_a_message_told_lost_is_handled(intake):
     await channel.dispatch(facts())
     conn.execute("UPDATE host_message SET missed_at = 1")  # the person was asked to send it again
     assert await channel.dispatch(facts()) is True
+
+
+# ---- 1b-3: presses of Core's buttons, as OpenClaw hands them to the plugin ----
+
+
+def press(data="klepa:" + "a" * 32, *, callback_id="cb1", message_id="4242", sender=MEMBER, thread_id=None):
+    return {
+        "callback_id": callback_id,
+        "data": data,
+        "chat_id": str(sender),
+        "sender_id": str(sender),
+        "message_id": message_id,
+        "thread_id": thread_id,
+    }
+
+
+@pytest.fixture
+def pressed(intake, monkeypatch):
+    channel, conn, _, gatekeeper = intake
+    seen = []
+
+    async def process(update_id, update):
+        seen.append((update_id, update))
+        gatekeeper.journal.mark(update_id, "done")
+
+    monkeypatch.setattr(gatekeeper, "process", process)
+    return channel, conn, seen
+
+
+async def test_a_press_goes_through_the_gatekeeper_as_telegram_sent_it(pressed):
+    channel, conn, seen = pressed
+    assert await channel.press(press(thread_id="77")) is True
+    [(update_id, update)] = seen
+    assert update_id < 0  # never one of Telegram's
+    callback = update["callback_query"]
+    assert (callback["id"], callback["data"], callback["from"]["id"]) == ("cb1", "klepa:" + "a" * 32, MEMBER)
+    assert callback["message"]["message_id"] == 4242
+    assert callback["message"]["chat"] == {"id": MEMBER, "type": "private"}
+    assert (callback["message"]["message_thread_id"], callback["message"]["is_topic_message"]) == (77, True)
+    assert conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0] == 0  # a press is no ledger row
+
+
+async def test_the_same_press_twice_is_taken_once(pressed):
+    channel, _, seen = pressed
+    await channel.press(press())
+    await channel.press(press())
+    assert len(seen) == 1
+
+
+async def test_an_old_bare_buttons_press_is_on_the_message_that_carries_the_button(pressed):
+    channel, conn, seen = pressed
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at, "
+        "telegram_message_id) VALUES ('k1', 'core', 'sendMessage', ?, '{}', 'CONFIRMED', 'x', 'x', 4242)",
+        (MEMBER,),
+    )
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, 'x', ?, 'k1', 1e12)",
+        ("b" * 32, MEMBER),
+    )
+    await channel.press(press("b" * 32, message_id=None, callback_id="cb2"))
+    assert seen[0][1]["callback_query"]["message"]["message_id"] == 4242
+
+
+async def test_a_press_without_an_id_or_a_chat_is_dropped(pressed):
+    channel, _, seen = pressed
+    assert await channel.press(press(callback_id=None)) is True
+    assert await channel.press({**press(), "chat_id": None}) is True
+    assert seen == []

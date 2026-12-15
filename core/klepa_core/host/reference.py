@@ -357,6 +357,9 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             "channels.telegram.dms": {},
             # a file over the limit makes OpenClaw tell the person in English, past every hook (spike round 3 #19)
             "channels.telegram.mediaMaxMb": 2000,
+            # presses of Core's buttons reach the plugin only with buttons on: off, OpenClaw answers a press and drops
+            # it (1b-3 live capture). The model's own buttons are refused klepa: data in before_tool_call.
+            "channels.telegram.capabilities.inlineButtons": "dm",
             # a person's turn writes to its own chat only (spike round 4 #24)
             "tools.message.crossContext.allowWithinProvider": False,
             "tools.message.crossContext.allowAcrossProviders": False,

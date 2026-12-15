@@ -517,11 +517,13 @@ def test_channel_mode_with_the_preview_flag_parses(make_config):
     assert (cfg.host.mode, cfg.host.channel_preview) == ("channel", True)
 
 
-def test_channel_mode_refuses_one_bot(make_config):
+def test_channel_mode_takes_one_bot(make_config):  # 1b-3: the System tab's updates come through the plugin
     from helpers import in_family
 
-    with pytest.raises(ConfigError, match="one-bot"):
-        make_config(text=in_family(LOCAL) + HOST + 'mode = "channel"\nchannel_preview = true\n')
+    cfg = make_config(text=in_family(LOCAL) + HOST + 'mode = "channel"\nchannel_preview = true\n')
+    assert cfg.service_in_family
+    assert cfg.host is not None
+    assert cfg.host.mode == "channel"
 
 
 @pytest.mark.parametrize(
