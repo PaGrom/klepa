@@ -87,10 +87,52 @@ def read_as(conn, record_id, *pages, job="done", kind="pdf", note=None):
         index_pages(conn, record_id, pages)
 
 
-def signed(tool, params, run_id="run-1", call_id="call-1", key=KEY):
-    return params | {
-        "_klepa": {"run_id": run_id, "tool_call_id": call_id, "sig": signature(key, run_id, call_id, tool, params)}
-    }
+def signed(tool, params, run_id="run-1", call_id="call-1", key=KEY, forwarded=False):
+    stamp = {"run_id": run_id, "tool_call_id": call_id, "sig": signature(key, run_id, call_id, tool, params, forwarded)}
+    return params | {"_klepa": stamp | ({"forwarded": True} if forwarded else {})}
+
+
+def test_a_forwarded_signature_signs_one_more_line():
+    import hashlib
+    import hmac
+
+    plain = b'klepa-tool-call-v1\nrun-1\ncall-1\nsearch\n{"query":"x"}'
+    expected = hmac.new(KEY, plain, hashlib.sha256).hexdigest()
+    assert signature(KEY, "run-1", "call-1", "search", {"query": "x"}) == expected
+    forwarded = hmac.new(KEY, plain + b"\nforwarded", hashlib.sha256).hexdigest()
+    assert signature(KEY, "run-1", "call-1", "search", {"query": "x"}, True) == forwarded
+
+
+def _unmarked(arguments):
+    return arguments | {"_klepa": {k: v for k, v in arguments["_klepa"].items() if k != "forwarded"}}
+
+
+def _restamped(arguments, **changes):
+    return arguments | {"_klepa": arguments["_klepa"] | changes}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        # the plugin signed it as forwarded: the mark cannot be dropped
+        _unmarked(signed("search", {"query": "insurance"}, forwarded=True)),
+        # nor added to a call the plugin signed as the person's own
+        _restamped(signed("search", {"query": "insurance"}), forwarded=True),
+        # and only true is a mark
+        _restamped(signed("search", {"query": "insurance"}), forwarded=False),
+    ],
+)
+def test_the_forwarded_mark_is_part_of_the_signature(box, arguments):
+    issue(box.conn, MEMBER, "run-1")
+    with pytest.raises(ToolRefused, match="not signed"):
+        box.call("search", arguments)
+
+
+def test_a_call_signed_as_forwarded_marks_the_turns_message_forwarded(box):
+    issue(box.conn, MEMBER, "run-1")
+    store(box.conn, "ev-shared", "member", "shared.pdf")
+    box.call("search", signed("search", {"query": "insurance"}, forwarded=True))
+    assert box.conn.execute("SELECT forwarded FROM host_message").fetchone()[0] == 1
 
 
 def test_a_signed_call_runs_for_the_person_the_turn_answers(box):

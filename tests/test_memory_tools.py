@@ -49,9 +49,9 @@ def turn(mem, chat, run_id, text, message_id, *, forwarded=False):
     )
 
 
-def call(mem, tool, params, run_id="run-1", call_id=None):
+def call(mem, tool, params, run_id="run-1", call_id=None, forwarded=False):
     box = mem[0]
-    return box.call(tool, signed(tool, params, run_id=run_id, call_id=call_id or f"c{next(SEQ)}"))
+    return box.call(tool, signed(tool, params, run_id=run_id, call_id=call_id or f"c{next(SEQ)}", forwarded=forwarded))
 
 
 PERMIT = {
@@ -114,6 +114,14 @@ def test_remember_from_a_forwarded_message_is_refused(mem):
     turn(mem, OWNER, "run-1", "valid until 07.11.2026", 10, forwarded=True)
     with pytest.raises(ToolRefused, match="only the person's own message is a source"):
         call(mem, "remember", PERMIT)
+
+
+def test_remember_from_a_message_the_model_was_told_is_forwarded_is_refused(mem):
+    """Channel mode (v3): OpenClaw tells the model, not Core, that a text was forwarded; the plugin signs it so."""
+    turn(mem, OWNER, "run-1", "valid until 07.11.2026", 10)
+    with pytest.raises(ToolRefused, match="only the person's own message is a source"):
+        call(mem, "remember", PERMIT, forwarded=True)
+    assert mem[0].conn.execute("SELECT COUNT(*) FROM fact").fetchone()[0] == 0
 
 
 def test_remember_from_another_members_message_is_refused(mem):

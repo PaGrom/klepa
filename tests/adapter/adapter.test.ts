@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  CHANNEL_HOOKS,
   CoreLink,
   HOOKS,
   RECOVERY_NOTICES,
@@ -60,7 +61,7 @@ function fakeCore(answer: (message: Record<string, unknown>) => Record<string, u
 function link(post: Post, boot: Boot = newBoot()): { link: CoreLink; cleanup: () => void } {
   const { dir, path } = keyFile();
   return {
-    link: new CoreLink({ socket: "/unused", keyFile: path, policy: [] }, post, boot),
+    link: new CoreLink({ socket: "/unused", keyFile: path, policy: [], mode: "fake_api" }, post, boot),
     cleanup: () => rmSync(dir, { recursive: true }),
   };
 }
@@ -80,7 +81,10 @@ test("the config needs the socket, the key file and the policy keys", () => {
     socket: "/s",
     keyFile: "/k",
     policy: ["a.b"],
+    mode: "fake_api",
   });
+  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel" }).mode, "channel");
+  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "both" }), /mode/);
   assert.throws(() => readConfig(undefined), /missing/);
   assert.throws(() => readConfig({ keyFile: "/k", policy: [] }), /socket/);
   assert.throws(() => readConfig({ socket: "/s", policy: [] }), /keyFile/);
@@ -330,7 +334,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
     on() {},
     registerService() {},
   };
-  const fields = heartbeatFields(api, { socket: "/s", keyFile: "/k", policy: ["tools.profile", "tools.missing"] }, ["before_dispatch"], "f".repeat(64));
+  const fields = heartbeatFields(api, { socket: "/s", keyFile: "/k", policy: ["tools.profile", "tools.missing"], mode: "fake_api" }, ["before_dispatch"], "f".repeat(64));
   assert.deepEqual(fields, {
     registrations: ["before_dispatch"],
     plugin_sha256: "f".repeat(64),
@@ -601,4 +605,140 @@ test("OpenClaw's own notices after a restart never reach the person, so Core nev
   }
   assert.equal(hooks.message_sending({ content: "STUB: recovered", to: "telegram:1" }, {}), undefined);
   assert.equal(hooks.message_sending({ content: undefined, to: "telegram:1" }, {}), undefined);
+});
+
+// ---- channel mode (v3 phase 1b-2) ---------------------------------------------------------------------------------
+
+const MEMBER_SESSION = "agent:main:telegram:direct:222222";
+
+test("channel mode: dispatch carries the text, the chat, and the topic and update id message_received saw", async () => {
+  const core = fakeCore(() => ({ handled: false }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const topic = `${MEMBER_SESSION}:thread:222222:77`;
+    hooks.message_received(
+      { messageId: "9", threadId: 77, providerUpdate: { id: "1004", kind: "message", messageId: "9" } },
+      { conversationId: "telegram:222222" },
+    );
+    const event = { messageId: "9", senderId: "222222", sessionKey: topic, content: "hello", timestamp: 1797320655000 };
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    const sent = core.seen[0] ?? {};
+    assert.deepEqual(
+      [sent.type, sent.chat_id, sent.sender_id, sent.message_id, sent.text, sent.date, sent.thread_id, sent.update_id],
+      ["dispatch", "222222", "222222", "9", "hello", 1797320655000, "77", "1004"],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a dispatch no message_received came before sends no topic and no update id", async () => {
+  const core = fakeCore(() => ({ handled: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const event = { messageId: "10", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hi" };
+    assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
+    assert.equal(core.seen[0]?.thread_id, undefined);
+    assert.equal(core.seen[0]?.update_id, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("fake_api mode sends Core no text at dispatch", async () => {
+  const core = fakeCore(() => ({ handled: false }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {});
+    await hooks.before_dispatch({ messageId: "1", senderId: "5", content: "secret" }, {});
+    assert.equal(core.seen[0]?.text, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+function runtimeContext(text: string): unknown[] {
+  return [{ role: "custom", customType: "openclaw.runtime-context", content: text }];
+}
+
+test("channel mode: a run the model is told is a forward signs its tool calls as forwarded", () => {
+  const core = fakeCore(() => ({}));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const forward = 'Conversation info: x\n\nForwarded message context: \u27e6openclaw:ctx\u27e7 {"from":"Other"}';
+    hooks.llm_input({ runId: "run-f", prompt: "words", historyMessages: runtimeContext(forward) }, {});
+    hooks.llm_input({ runId: "run-b", prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords", historyMessages: [] }, {});
+    hooks.llm_input({ runId: "run-own", prompt: "my words", historyMessages: runtimeContext("Conversation info: x") }, {});
+    const call = { toolName: "klepa__remember", params: { quote: "words" } };
+    const stamp = (runId: string) =>
+      (hooks.before_tool_call(call, { runId, toolCallId: "c1" }) as { params: { _klepa: Record<string, unknown> } })
+        .params._klepa;
+    for (const runId of ["run-f", "run-b"]) {
+      const forwarded = stamp(runId);
+      assert.equal(forwarded.forwarded, true);
+      assert.equal(forwarded.sig, toolSignature(KEY, runId, "c1", "remember", { quote: "words" }, true));
+      assert.notEqual(forwarded.sig, toolSignature(KEY, runId, "c1", "remember", { quote: "words" }));
+    }
+    const own = stamp("run-own");
+    assert.equal(own.forwarded, undefined);
+    assert.equal(own.sig, toolSignature(KEY, "run-own", "c1", "remember", { quote: "words" }));
+  } finally {
+    cleanup();
+  }
+});
+
+test("a forwarded signature adds one line to what is signed, and nothing else changes", () => {
+  const signed = createHmac("sha256", KEY).update(`${TOOL_DOMAIN}\nrun-1\ncall-1\nsearch\n{"query":"x"}\nforwarded`);
+  assert.equal(toolSignature(KEY, "run-1", "call-1", "search", { query: "x" }, true), signed.digest("hex"));
+});
+
+test("channel mode: agent_end tells Core how the run ended", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    await hooks.agent_end({ runId: "r1", success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
+    await hooks.agent_end({ runId: "r2", success: false, error: "boom" }, { runId: "r2", sessionKey: MEMBER_SESSION });
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.success]),
+      [
+        ["turn_end", "r1", MEMBER_SESSION, true],
+        ["turn_end", "r2", MEMBER_SESSION, false],
+      ],
+    );
+    assert.equal(core.seen[1]?.error, undefined); // OpenClaw's error text never goes to Core
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode registers the channel hooks too; fake_api mode does not", () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    for (const [mode, expected] of [
+      ["fake_api", [...HOOKS]],
+      ["channel", [...HOOKS, ...CHANNEL_HOOKS]],
+    ] as const) {
+      const hooks: string[] = [];
+      const api = {
+        config: {},
+        pluginConfig: { socket: "/s", keyFile: path, policy: [], mode },
+        logger: { warn() {} },
+        on(name: string) {
+          hooks.push(name);
+        },
+        registerService() {},
+      };
+      register(api, fakeCore(() => ({})).post, source);
+      assert.deepEqual(hooks, expected);
+    }
+    assert.deepEqual([...CHANNEL_HOOKS], ["message_received", "llm_input", "agent_end"]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

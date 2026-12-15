@@ -94,8 +94,13 @@ class ToolRefused(Exception):
         self.reason = reason or text
 
 
-def signature(key: bytes, run_id: str, call_id: str, tool: str, params: Mapping[str, Any]) -> str:
-    signed = b"\n".join([TOOL_DOMAIN, run_id.encode(), call_id.encode(), tool.encode(), canonical_json(params)])
+def signature(
+    key: bytes, run_id: str, call_id: str, tool: str, params: Mapping[str, Any], forwarded: bool = False
+) -> str:
+    """The adapter's signature of one call. In channel mode (v3) a call of a turn whose message the model was told is
+    forwarded signs one more line: the mark can be neither dropped nor added after the plugin signed."""
+    lines = [TOOL_DOMAIN, run_id.encode(), call_id.encode(), tool.encode(), canonical_json(params)]
+    signed = b"\n".join([*lines, b"forwarded"] if forwarded else lines)
     return hmac.new(key, signed, hashlib.sha256).hexdigest()
 
 
@@ -312,7 +317,10 @@ class ToolBox:
         return result
 
     def _authorize(self, name: str, klepa: object, params: dict[str, Any]) -> Caller:
-        if not isinstance(klepa, dict) or set(klepa) != {"run_id", "tool_call_id", "sig"}:
+        if not isinstance(klepa, dict) or set(klepa) - {"forwarded"} != {"run_id", "tool_call_id", "sig"}:
+            raise ToolRefused("the call is not signed")
+        forwarded = "forwarded" in klepa
+        if forwarded and klepa["forwarded"] is not True:  # only the mark itself: false is the call without it
             raise ToolRefused("the call is not signed")
         run_id, call_id, sig = klepa["run_id"], klepa["tool_call_id"], klepa["sig"]
         if not all(isinstance(value, str) for value in (run_id, call_id, sig)):
@@ -322,7 +330,7 @@ class ToolBox:
         if not _SIG.fullmatch(sig):
             raise ToolRefused("the call is not signed")
         try:
-            expected = signature(self.key, run_id, call_id, name, params)
+            expected = signature(self.key, run_id, call_id, name, params, forwarded)
         except (TypeError, ValueError, UnicodeError):
             raise ToolRefused("the call is not signed") from None
         if not hmac.compare_digest(expected, sig):
@@ -343,6 +351,12 @@ class ToolBox:
             )
             if used.rowcount != 1:
                 raise ToolRefused("the call was made already")
+            if forwarded:  # someone else's words from now on, for this call's own-words check and every later one
+                self.conn.execute(
+                    "UPDATE host_message SET forwarded = 1 WHERE id = (SELECT host_message_id FROM host_run "
+                    "WHERE run_id = ?)",
+                    (run_id,),
+                )
         if int(run["sender_id"]) in self.readers:
             return self._reading(run_id, int(run["chat_id"]), run["message_id"])
         person = self.members.get(int(run["sender_id"]))

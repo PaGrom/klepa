@@ -30,6 +30,10 @@ export const HOOKS = [
   "reply_payload_sending",
   "message_sending",
 ] as const;
+// Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
+export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end"] as const;
+export const MODES = ["fake_api", "channel"] as const;
+export type Mode = (typeof MODES)[number];
 // OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
 // person reads, and a notice Core took for an answer would make it refuse the recovered turn that really answers.
 export const RECOVERY_NOTICES: readonly string[] = [
@@ -46,7 +50,7 @@ const WARN_EVERY_MS = 60_000;
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
 export const UNREACHABLE = "Klepa Core did not answer. Please try again in a few minutes.";
 
-type HookName = (typeof HOOKS)[number];
+type HookName = (typeof HOOKS)[number] | (typeof CHANNEL_HOOKS)[number];
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Answer = Record<string, unknown>;
 
@@ -54,6 +58,7 @@ export interface AdapterConfig {
   socket: string; // Core's Unix socket
   keyFile: string; // the 0600 key both sides sign with
   policy: string[]; // dotted configuration keys whose values every heartbeat reports
+  mode: Mode; // fake_api: Core serves the family's messages; channel: OpenClaw reads the family bot itself
 }
 
 export interface Reply {
@@ -96,6 +101,14 @@ export interface HookFacts {
   systemPrompt?: unknown;
   prompt?: unknown;
   payload?: unknown;
+  content?: unknown;
+  timestamp?: unknown;
+  conversationId?: unknown;
+  threadId?: unknown;
+  providerUpdate?: unknown;
+  historyMessages?: unknown;
+  success?: unknown;
+  error?: unknown;
 }
 
 export function sign(key: Buffer, body: Buffer): string {
@@ -121,13 +134,14 @@ function text(value: unknown): string | undefined {
 
 export function readConfig(raw: unknown): AdapterConfig {
   if (!isRecord(raw)) throw new Error("klepa-adapter: the plugin config is missing");
-  const { socket, keyFile, policy } = raw;
+  const { socket, keyFile, policy, mode = "fake_api" } = raw;
   if (typeof socket !== "string" || socket === "") throw new Error("klepa-adapter: config.socket is missing");
   if (typeof keyFile !== "string" || keyFile === "") throw new Error("klepa-adapter: config.keyFile is missing");
   if (!Array.isArray(policy) || !policy.every((key) => typeof key === "string" && key !== "")) {
     throw new Error("klepa-adapter: config.policy must list configuration keys");
   }
-  return { socket, keyFile, policy: [...policy] };
+  if (!MODES.includes(mode as Mode)) throw new Error("klepa-adapter: config.mode must be fake_api or channel");
+  return { socket, keyFile, policy: [...policy], mode: mode as Mode };
 }
 
 /** Core's answer from the raw bytes of one HTTP/1.1 response that ends when Core closes the connection. */
@@ -220,8 +234,11 @@ export function toolSignature(
   toolCallId: string,
   tool: string,
   params: Record<string, unknown>,
+  forwarded = false,
 ): string {
-  const signed = [TOOL_DOMAIN, runId, toolCallId, tool, canonical(params)].join("\n");
+  // a call of a turn whose message was someone else's words says so under the signature (v3 phase 1b-2)
+  const lines = [TOOL_DOMAIN, runId, toolCallId, tool, canonical(params), ...(forwarded ? ["forwarded"] : [])];
+  const signed = lines.join("\n");
   return createHmac("sha256", key).update(signed, "utf8").digest("hex");
 }
 
@@ -274,8 +291,8 @@ export class CoreLink {
   }
 
   /** The signature Core checks on a call of one of its tools. */
-  signTool(runId: string, toolCallId: string, tool: string, params: Record<string, unknown>): string {
-    return toolSignature(this.signingKey(), runId, toolCallId, tool, params);
+  signTool(runId: string, toolCallId: string, tool: string, params: Record<string, unknown>, forwarded = false): string {
+    return toolSignature(this.signingKey(), runId, toolCallId, tool, params, forwarded);
   }
 
   /** Send one message and return Core's answer, or throw: unsigned, for another message, or refused. */
@@ -355,6 +372,46 @@ function instructedRuns(): Set<string> {
   return runSet(INSTRUCTED);
 }
 
+/** Channel mode: the runs whose message the model is told was forwarded, someone else's words. */
+function forwardedRuns(): Set<string> {
+  return runSet(FORWARDED);
+}
+
+const FORWARDED = Symbol.for("klepa-adapter.forwarded");
+const SEEN = Symbol.for("klepa-adapter.seen");
+const KEEP_SEEN = 200;
+
+interface Seen {
+  thread_id?: string;
+  update_id?: string;
+}
+
+/** Channel mode: what message_received saw of a message, by its id, for before_dispatch, which sees less (the
+ * topic, the Telegram update id). Both registrations of a process share it. */
+function seenMessages(): Map<string, Seen> {
+  const store = globalThis as unknown as Record<symbol, Map<string, Seen> | undefined>;
+  store[SEEN] ??= new Map();
+  return store[SEEN];
+}
+
+// OpenClaw tells the model a message was forwarded in one of two ways (the phase-1b live capture): a single forward
+// in its runtime-context message, a buffered batch of forwards with a header on each part of the prompt.
+const FORWARD_CONTEXT = "Forwarded message context:";
+const FORWARD_HEADER = /^\[Forwarded from /m;
+
+/** Whether the model is told this run's message was forwarded. */
+export function toldForwarded(prompt: unknown, history: unknown): boolean {
+  if (typeof prompt === "string" && FORWARD_HEADER.test(prompt)) return true;
+  if (!Array.isArray(history)) return false;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const message = history[i];
+    if (isRecord(message) && message.customType === "openclaw.runtime-context") {
+      return typeof message.content === "string" && message.content.includes(FORWARD_CONTEXT);
+    }
+  }
+  return false;
+}
+
 /** Remember a run, forgetting the oldest beyond `keep`: a busy gateway never forgets the runs it is still on. */
 export function remember(runs: Set<string>, runId: string, keep = KEEP_RUNS): void {
   runs.delete(runId);
@@ -393,15 +450,29 @@ export function failureKind(error: unknown): string {
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
 const UNSIGNED = "Klepa could not sign this call.";
 
-export function hookHandlers(link: CoreLink, warn: (reason: string) => void) {
+export function hookHandlers(link: CoreLink, warn: (reason: string) => void, mode: Mode = "fake_api") {
+  const channel = mode === "channel";
   return {
     async before_dispatch(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
-        const answer = await link.send("dispatch", {
+        const messageId = text(event?.messageId ?? ctx?.messageId);
+        const facts: Record<string, Json | undefined> = {
           sender_id: text(event?.senderId ?? ctx?.senderId),
-          message_id: text(event?.messageId ?? ctx?.messageId),
+          message_id: messageId,
           session_key: text(event?.sessionKey ?? ctx?.sessionKey),
-        });
+        };
+        if (channel) {
+          // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
+          const seen = messageId === undefined ? undefined : seenMessages().get(messageId);
+          Object.assign(facts, {
+            chat_id: text(ctx?.conversationId),
+            text: typeof event?.content === "string" ? event.content : undefined,
+            date: typeof event?.timestamp === "number" ? event.timestamp : undefined,
+            thread_id: seen?.thread_id,
+            update_id: seen?.update_id,
+          });
+        }
+        const answer = await link.send("dispatch", facts);
         if (answer.handled !== true) return undefined;
         return typeof answer.text === "string" ? { handled: true, text: answer.text } : { handled: true };
       } catch (error) {
@@ -456,8 +527,10 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void) {
       const params: Record<string, unknown> = isRecord(event?.params) ? { ...event.params } : {};
       delete params._klepa;
       try {
-        const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params);
-        return { params: { ...params, _klepa: { run_id: runId, tool_call_id: toolCallId, sig } } };
+        const forwarded = channel && forwardedRuns().has(runId);
+        const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params, forwarded);
+        const stamp = { run_id: runId, tool_call_id: toolCallId, sig, ...(forwarded ? { forwarded: true } : {}) };
+        return { params: { ...params, _klepa: stamp } };
       } catch (error) {
         warn(`tool call: ${why(error)}`);
         return { block: true, blockReason: UNSIGNED };
@@ -493,6 +566,38 @@ export function hookHandlers(link: CoreLink, warn: (reason: string) => void) {
       const { mediaUrl: _url, mediaUrls: _urls, ...rest } = payload;
       if (failed) return { payload: { ...rest, text: failure } };
       return { payload: blocked === null ? rest : { ...rest, text: blocked[1] } };
+    },
+    // Channel mode only (register() arms these hooks only then).
+    message_received(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      const messageId = text(event?.messageId ?? ctx?.messageId);
+      if (messageId === undefined) return undefined;
+      const update = isRecord(event?.providerUpdate) ? text(event.providerUpdate.id) : undefined;
+      const seen = seenMessages();
+      seen.delete(messageId);
+      seen.set(messageId, { thread_id: text(event?.threadId), update_id: update });
+      for (const oldest of seen.keys()) {
+        if (seen.size <= KEEP_SEEN) break;
+        seen.delete(oldest);
+      }
+      return undefined;
+    },
+    // Runs before the model is called: a tool call of this run comes later and is signed as forwarded.
+    llm_input(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      const runId = text(event?.runId ?? ctx?.runId);
+      if (runId !== undefined && toldForwarded(event?.prompt, event?.historyMessages)) remember(forwardedRuns(), runId);
+      return undefined;
+    },
+    async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      try {
+        await link.send("turn_end", {
+          run_id: text(ctx?.runId ?? event?.runId),
+          session_key: text(ctx?.sessionKey ?? event?.sessionKey),
+          success: event?.success === true,
+        });
+      } catch (error) {
+        warn(`turn_end: ${why(error)}`);
+      }
+      return undefined;
     },
 
   };
@@ -551,9 +656,9 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const config = readConfig(api.pluginConfig);
   const link = new CoreLink(config, post);
   const warn = quietLogger(api.logger);
-  const handlers = hookHandlers(link, warn);
+  const handlers = hookHandlers(link, warn, config.mode);
   const registrations: string[] = [];
-  for (const name of HOOKS) {
+  for (const name of config.mode === "channel" ? [...HOOKS, ...CHANNEL_HOOKS] : HOOKS) {
     try {
       api.on(name, handlers[name as HookName] as (event: never, ctx: never) => unknown);
       registrations.push(name);
