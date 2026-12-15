@@ -36,6 +36,10 @@
           "fake_api",
           "channel"
         ]
+      },
+      "spoolDir": {
+        "type": "string",
+        "minLength": 1
       }
     }
   }

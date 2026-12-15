@@ -101,19 +101,26 @@ class BootSequence:
         self._retired: deque[str] = deque(maxlen=keep)
 
     def accept(self, boot_id: str, seq: int) -> bool:
+        return self.refusal(boot_id, seq) is None
+
+    def refusal(self, boot_id: str, seq: int) -> str | None:
+        """None when the message passes; "repeat" when Core already took this one (a resend: it was delivered);
+        "stale" when it is too far behind or of a replaced boot (never taken)."""
         if boot_id != self.boot_id:
             if boot_id in self._retired:
-                return False
+                return "stale"
             if self.boot_id is not None:
                 self._retired.append(self.boot_id)
             self.boot_id, self._top, self._seen = boot_id, -1, set()
-        if seq in self._seen or seq <= self._top - self.window:
-            return False
+        if seq in self._seen:
+            return "repeat"
+        if seq <= self._top - self.window:
+            return "stale"
         self._seen.add(seq)
         self._top = max(self._top, seq)
         if len(self._seen) > 2 * self.window:
             self._seen = {old for old in self._seen if old > self._top - self.window}
-        return True
+        return None
 
 
 class AdapterServer:
@@ -140,6 +147,7 @@ class AdapterServer:
         self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
+        self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
         self.tools = tools
         self.path = path
         self.key = key
@@ -207,6 +215,8 @@ class AdapterServer:
             "turn_start": self._turn_start,
             "turn_reply": self._turn_reply,
             "turn_end": self._turn_end,
+            "turn_sent": self._turn_sent,
+            "spooled": self._spooled,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -218,9 +228,10 @@ class AdapterServer:
         ):
             self._rejected("malformed")
             return self._reply(400, {"ok": False, "error": "malformed"})
-        if not self.boots.accept(boot_id, seq):
+        refusal = self.boots.refusal(boot_id, seq)
+        if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
-            return self._reply(409, {"ok": False, "error": "sequence", "boot_id": boot_id, "seq": seq})
+            return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
         answer = handler(boot_id, message)
         if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
             answer = await answer
@@ -296,6 +307,17 @@ class AdapterServer:
     async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
         return {"handled": await self.intake.dispatch(message)}
 
+    def _spooled(self, boot_id: str, message: dict[str, Any]) -> Any:
+        """Channel mode: a message Core did not take while it was down, which the adapter kept (1b-2b). ok: Core has
+        it, and the adapter deletes it."""
+        facts = message.get("facts")
+        if not self.channel or self.replay is None or not isinstance(facts, dict):
+            return {"ok": False}
+        return self._take_spooled(facts)
+
+    async def _take_spooled(self, facts: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": bool(await self.replay.take(facts))}
+
     def _prompt_built(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
@@ -303,7 +325,10 @@ class AdapterServer:
         if self._gate_probe(message) is not None:  # channel mode: the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
-        self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
+        resumed = self.channel and message.get("resumed") is True
+        self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
+        if sender_id is None:  # Core's own replay: the agent RPC's hooks name no sender
+            sender_id = self.turns.replay_sender(run_id, chat_id)
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
@@ -371,6 +396,20 @@ class AdapterServer:
             self.turns.mark_forwarded(run_id)
         if message.get("success") is True:
             self._closed(run_id, "no_reply")
+        else:  # blocked or failed: no longer live, so its row is the replay's (1b-2b)
+            self.turns.ended(run_id)
+        return {"ok": True}
+
+    def _turn_sent(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Channel mode: OpenClaw failed to send a run's reply, after its end closed the person's message (a gateway
+        restart: the 1b-2b live capture). The message is open again, and the replay answers it."""
+        run_id = message.get("run_id")
+        if not self.channel or message.get("success") is not False:
+            return {"ok": True}
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+            return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
+        if self.turns.reopen(run_id) is not None:
+            self.events.log("turn_reopened", None)
         return {"ok": True}
 
     def _closed(self, run_id: str, outcome: str) -> None:
@@ -406,7 +445,10 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             turn = Turn(False, "no_run_id")
         else:
-            turn = self.turns.start(run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message))
+            resumed = self.channel and message.get("resumed") is True  # OpenClaw's resume after a restart (1b-2b)
+            turn = self.turns.start(
+                run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), resumed=resumed
+            )
         self.events.log(
             "turn_registered" if turn.registered else "turn_refused",
             {"reason": turn.reason, "chat_id": chat_id, "probe": turn.probe, "model_probe": turn.model_probe},
@@ -414,8 +456,8 @@ class AdapterServer:
         if turn.registered and turn.probe:
             self.supervisor.on_probe_turn(turn.host_message_id)
             text = PROBE_BLOCK
-        elif self.supervisor.turns_blocked():
-            text = self.locale.text("hold")
+        elif self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
+            text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
             return {"outcome": "pass"}
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)

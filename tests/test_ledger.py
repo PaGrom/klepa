@@ -21,7 +21,7 @@ def ledger(core_db):
     events = EventLog(conn)
     running = {"on": True}
     book = Ledger(conn, journal, Outbox(conn, None, events), cfg.locale, events, lambda: running["on"],
-                  clock=clock, mono=mono)  # fmt: skip
+                  clock=clock, mono=mono, boot=lambda: "boot-now-1")  # fmt: skip
     return book, queue, journal, conn, (clock, mono), running, cfg
 
 
@@ -119,3 +119,65 @@ def test_an_old_row_or_one_whose_run_finished_is_never_a_miss(ledger):
     later(clocks, MISS_SECONDS)
     assert book.sweep() == 0
     assert told(conn) == []
+
+
+def test_a_replayed_row_is_not_a_miss_while_its_replay_can_still_answer(ledger):
+    book, queue, journal, conn, clocks, _, _ = ledger
+    row_id = row(queue, journal)
+    book.sweep()
+    later(clocks, MISS_SECONDS - 60)
+    conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (clocks[0].now, row_id))
+    later(clocks, 60)
+    assert book.sweep() == 0
+    later(clocks, MISS_SECONDS - 60)
+    assert book.sweep() == 1
+
+
+async def test_a_miss_whose_run_died_with_the_gateway_starts_the_persons_conversation_afresh(ledger):
+    book, queue, journal, conn, clocks, _, cfg = ledger
+    resets = []
+
+    async def reset(key):
+        resets.append(key)
+        return True
+
+    book.reset = reset
+    row_id = row(queue, journal, thread=77)
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', 'boot-dead-0', ?, 0)",
+        (row_id,),
+    )  # OpenClaw gave up resuming it: the session may be tombstoned
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    assert book.sweep() == 1
+    ((_, payload),) = told(conn)
+    assert payload["text"] == cfg.locale.text("conversation_reset")
+    await book.reset_sessions()
+    assert resets == [f"agent:main:telegram:direct:{MEMBER}:thread:{MEMBER}:77"]
+    await book.reset_sessions()
+    assert len(resets) == 1
+    assert "session_reset" in EventLog(conn).kinds()
+
+
+async def test_a_session_reset_that_fails_is_tried_again(ledger):
+    book, queue, journal, conn, clocks, _, _ = ledger
+    outcomes = [False, True]
+    resets = []
+
+    async def reset(key):
+        resets.append(key)
+        return outcomes.pop(0)
+
+    book.reset = reset
+    row_id = row(queue, journal)
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', 'boot-dead-0', ?, 0)",
+        (row_id,),
+    )
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    book.sweep()
+    await book.reset_sessions()
+    await book.reset_sessions()
+    await book.reset_sessions()
+    assert resets == [f"agent:main:telegram:direct:{MEMBER}"] * 2

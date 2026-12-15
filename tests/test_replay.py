@@ -1,0 +1,252 @@
+"""Channel mode (v3 phase 1b-2b): a person's message that no run can answer any more is answered by Core's replay.
+
+A message Core did not take while it was down comes back from the plugin's spool; a row whose run was blocked, whose
+reply was never sent, or whose run died with the gateway is replayed once through the gateway's agent RPC.
+"""
+
+import json
+
+import pytest
+
+from helpers import MEMBER, Clock, host_peers
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.gatekeeper.receipts import ReceiptBatcher
+from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.intake import ChannelIntake
+from klepa_core.host.queue import HostQueue
+from klepa_core.host.replay import RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.turns import TurnRegistry
+
+NOW = 1_800_000_000.0
+SESSION = f"agent:main:telegram:direct:{MEMBER}"
+BOOT = "boot-current-1"
+
+
+class Stand:
+    def __init__(self, core_db, spool):
+        cfg, self.conn, self.journal = core_db
+        self.clock, self.mono = Clock(NOW), Clock(5_000.0)
+        self.events = EventLog(self.conn)
+        self.queue = HostQueue(
+            self.conn, self.journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=self.clock
+        )
+        outbox = Outbox(self.conn, None, self.events)
+        batcher = ReceiptBatcher(outbox, self.journal, 0.0, cfg.locale, host=self.queue)
+        gatekeeper = Gatekeeper(cfg, None, self.journal, None, outbox, batcher, self.events, host=self.queue)
+        self.intake = ChannelIntake(gatekeeper, self.journal, self.queue, clock=self.clock)
+        self.turns = TurnRegistry(self.conn, self.queue, clock=self.clock, channel=True)
+        self.calls: list[dict] = []
+        self.fail = False
+        self.ready = True
+        self.boot = BOOT
+        self.spool = spool
+        self.replay = Replay(
+            self.conn,
+            self.intake,
+            self.turns,
+            self.journal,
+            self.rpc,
+            self.events,
+            lambda: self.ready,
+            lambda: self.boot,
+            spool_dir=spool,
+            clock=self.clock,
+            mono=self.mono,
+        )
+
+    async def rpc(self, params):
+        if self.fail:
+            raise RuntimeError("gateway call failed")
+        self.calls.append(params)
+        return {"status": "accepted"}
+
+    def later(self, seconds):
+        self.clock.advance(seconds)
+        self.mono.advance(seconds)
+
+    def row(self, message_id=10):
+        return self.conn.execute("SELECT * FROM host_message WHERE message_id = ?", (message_id,)).fetchone()
+
+    async def message(self, text="hello", message_id=10, thread_id=None):
+        """A member's message as OpenClaw dispatched it, its row handed over to a turn."""
+        await self.intake.dispatch(facts(text, message_id=message_id, thread_id=thread_id))
+        return int(self.row(message_id)["id"])
+
+    def run(self, run_id, row_id, boot=BOOT, ended=False):
+        self.conn.execute(
+            "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, "
+            "registered_at, expires_at, ended_at, succeeded) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, boot, MEMBER, MEMBER, self.clock(), row_id, self.clock(), self.clock() + 600,
+             self.clock() if ended else None, 0 if ended else None),
+        )  # fmt: skip
+
+
+def facts(text="hello", *, message_id=10, thread_id=None):
+    return {
+        "sender_id": str(MEMBER),
+        "chat_id": str(MEMBER),
+        "message_id": str(message_id),
+        "session_key": SESSION,
+        "text": text,
+        "date": 1797320655000,
+        "update_id": str(5000 + message_id),
+        "thread_id": thread_id,
+    }
+
+
+@pytest.fixture
+def stand(core_db, tmp_path):
+    spool = tmp_path / "spool"
+    spool.mkdir(mode=0o700)
+    return Stand(core_db, spool)
+
+
+async def test_a_spooled_message_becomes_one_row_and_one_replay_however_often_it_comes(stand):
+    assert await stand.replay.take(facts("hello")) is True
+    assert await stand.replay.take(facts("hello")) is True  # the plugin's push and Core's own reading
+    (stand.spool / f"{MEMBER}-10.json").write_text(json.dumps(facts("hello")))
+    assert await stand.replay.drain() == 1
+    assert list(stand.spool.iterdir()) == []
+    assert stand.conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0] == 1
+    await stand.replay.tick()
+    assert stand.calls == []  # a run of it may still be on its way
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    await stand.replay.tick()
+    row_id = int(stand.row()["id"])
+    assert stand.calls == [
+        {"message": "hello", "sessionKey": SESSION, "deliver": True, "idempotencyKey": f"replay-{row_id}"}
+    ]
+    run = stand.conn.execute("SELECT * FROM host_run WHERE run_id = ?", (f"replay-{row_id}",)).fetchone()
+    assert (run["host_message_id"], run["boot_id"], run["sender_id"]) == (row_id, BOOT, MEMBER)
+    assert stand.row()["replayed_at"] is not None
+    assert "message_replayed" in stand.events.kinds()
+
+
+async def test_a_spooled_message_a_run_already_claimed_is_left_to_that_run(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id)
+    await stand.replay.take(facts("hello"))
+    assert stand.row()["spooled_at"] is None
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert stand.calls == []
+
+
+async def test_a_spool_entry_that_is_not_a_message_is_dropped(stand):
+    (stand.spool / f"{MEMBER}-11.json").write_text("{not json")
+    (stand.spool / ".partial.tmp").write_text("{}")
+    assert await stand.replay.drain() == 0
+    assert sorted(path.name for path in stand.spool.iterdir()) == [".partial.tmp"]  # still being written
+
+
+async def test_a_row_whose_run_was_blocked_is_replayed_once_the_gateway_runs(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)  # the hold blocked it
+    stand.ready = False
+    stand.later(60)
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.ready = True
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+async def test_a_row_with_no_run_that_was_never_spooled_is_not_replayed(stand):
+    await stand.message()  # OpenClaw may hold it behind a long turn of the same person
+    stand.later(300)
+    await stand.replay.tick()
+    assert stand.calls == []
+
+
+async def test_a_dead_runs_row_waits_for_openclaws_own_resume(stand):
+    row_id = await stand.message()
+    stand.run("run-old", row_id, boot="boot-dead-0")
+    await stand.replay.tick()  # the gateway is ready from now
+    stand.later(RESUME_WINDOW_SECONDS - 1)
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.later(1)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1
+
+
+async def test_a_new_gateway_boot_starts_the_resume_window_again(stand):
+    row_id = await stand.message()
+    stand.run("run-old", row_id, boot="boot-dead-0")
+    await stand.replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS - 10)
+    stand.boot = "boot-newer-2"  # the gateway died again
+    await stand.replay.tick()
+    stand.later(20)
+    await stand.replay.tick()
+    assert stand.calls == []
+
+
+async def test_a_live_run_keeps_its_row_from_the_replay(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.run("run-2", row_id)
+    stand.later(30)
+    await stand.replay.tick()
+    assert stand.calls == []
+
+
+async def test_a_row_ten_minutes_old_is_the_ledgers(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.ready = False
+    stand.later(600)
+    stand.ready = True
+    await stand.replay.tick()
+    assert stand.calls == []
+
+
+async def test_a_replay_in_a_topic_runs_on_the_topics_session(stand):
+    row_id = await stand.message(thread_id="77")
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+    await stand.replay.tick()
+    assert stand.calls[0]["sessionKey"] == f"{SESSION}:thread:{MEMBER}:77"
+
+
+async def test_a_replay_the_gateway_refused_ends_its_run_and_is_not_tried_again(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+    stand.fail = True
+    await stand.replay.tick()
+    stand.fail = False
+    await stand.replay.tick()
+    assert stand.calls == []
+    run = stand.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (f"replay-{row_id}",)).fetchone()
+    assert run["ended_at"] is not None  # the ledger tells it lost in its time
+    logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
+    assert "hello" not in (logged[0] or "")
+
+
+async def test_a_replayed_message_no_run_saw_is_never_taken_for_the_persons_own_words(stand):
+    await stand.replay.take(facts("forwarded words, perhaps"))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert stand.row()["forwarded"] == 1  # its run never reached the model, which would have said
+
+
+async def test_a_replayed_message_whose_reply_was_lost_keeps_what_its_run_saw(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.conn.execute("UPDATE host_run SET send_failed_at = ? WHERE run_id = 'run-1'", (stand.clock(),))
+    stand.later(10)
+    await stand.replay.tick()
+    assert stand.row()["forwarded"] == 0
+
+
+async def test_the_spool_is_taken_in_the_order_the_messages_came(stand):
+    for message_id in (10, 9):
+        (stand.spool / f"{MEMBER}-{message_id}.json").write_text(
+            json.dumps(facts(f"m{message_id}", message_id=message_id))
+        )
+    await stand.replay.drain()
+    order = [row[0] for row in stand.conn.execute("SELECT message_id FROM host_message ORDER BY id")]
+    assert order == [9, 10]

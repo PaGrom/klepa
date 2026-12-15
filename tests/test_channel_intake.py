@@ -193,7 +193,7 @@ async def test_after_a_restart_the_older_rows_text_is_still_known(intake):
     assert taken == 10
 
 
-async def test_a_missed_row_is_never_claimed_and_an_unknown_prompt_takes_the_newest(intake):
+async def test_a_missed_row_is_never_claimed_and_a_joined_prompt_takes_the_newest(intake):
     channel, conn, queue, _ = intake
     turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
     await channel.dispatch(facts("first", message_id=10, update_id="5001"))
@@ -201,7 +201,7 @@ async def test_a_missed_row_is_never_claimed_and_an_unknown_prompt_takes_the_new
     await channel.dispatch(facts("third", message_id=12, update_id="5003"))
     conn.execute("UPDATE host_message SET missed_at = 1 WHERE message_id = 10")  # told lost: the person resends it
     turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
-    turn = turns.start("run-1", "boot", MEMBER, MEMBER, SESSION, Prompt("0" * 64, 3))
+    turn = turns.start("run-1", "boot", MEMBER, MEMBER, SESSION, Prompt("0" * 64, 100))  # longer than any one text
     taken = conn.execute("SELECT message_id FROM host_message WHERE id = ?", (turn.host_message_id,)).fetchone()[0]
     assert taken == 12
 

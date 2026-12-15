@@ -1553,12 +1553,17 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   `forwarded` in the run's `turn_reply` and `turn_end`, so a forward the run made no tool call for still counts for
   the runs after it. A forwarded text is never the person's own words.
 - **Closing.** OpenClaw sends the answer itself. Its `turn_reply`, the failure text included, closes the row and the
-  parts joined to it. So does `agent_end` with success and no reply. A blocked run leaves the row open.
+  parts joined to it. So does `agent_end` with success and no reply. A blocked run leaves the row open and is ended
+  (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
+  (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The run keeps
+  the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw's Telegram
+  reply path names no run: the plugin finds the run whose reply in the same chat held the failed text, among the
+  gateway's last 50 replies of the last ten minutes, kept in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told: v2's old messages stay
   quiet at the switchover. The owner hears of it from the silence alert. Time with the
-  gateway down or the Mac asleep does not count. Recovery comes in 1b-2b.
+  gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay.
 
 ```mermaid
 sequenceDiagram
@@ -1594,13 +1599,103 @@ sequenceDiagram
     Note over C: every 30 s: an open row ten minutes on, no live run<br/>→ message_lost to the person, missed_at
 ```
 
+#### Recovery in channel mode
+
+Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What OpenClaw lost, Core answers once:
+
+- **Nothing Core must hear is dropped.** The plugin signs a run's `turn_reply`, `turn_end` and `turn_sent` once and
+  sends the same bytes again every 2 s until Core answers 200, or 409 `repeat` for that seq, which means Core has it
+  (409 `stale`, too far behind or of a replaced boot, was never taken). It keeps
+  at most 100, each for 10 minutes; after that the ledger tells the person.
+- **The spool.** A `dispatch` Core does not answer (down, crashed, too slow) is written to
+  `data/spool/<chat>-<message id>.json` (0600, a temporary name, then a rename), one file per message. The gate then
+  refuses the turn, because Core has no row for it. The plugin pushes up to 10 entries as `spooled` after every call
+  that goes through, the heartbeat included. Core also reads the folder every 5 s. Either way the entry goes through
+  the channel intake like any message and is deleted, so one message is one row. A row a run already claimed is left
+  to that run.
+- **A cut turn.** When the gateway dies mid-turn, OpenClaw resumes the turn itself after its restart. The resumed
+  run's id is the Telegram id of the message, its prompt is OpenClaw's fixed "[System] Your previous turn was
+  interrupted" text, and `inputProvenance.sourceTool` is `main_session_restart_recovery`. The plugin says `resumed`.
+  Core lets such a run claim only the open row of that chat with that message id. OpenClaw gives some resumes a new
+  id; such a run claims the session's one open row whose run died with an older gateway. Any other resume is blocked
+  with the hold text, since the replay answers its message. The resumed reply often goes out before the channel is
+  open again and is never sent, which reopens the row.
+- **The replay.** Core replays a row once (`replayed_at`), through the gateway's `agent` RPC: the journaled text, on
+  the person's own session (with the topic), `deliver: true`, run id and idempotency key `replay-<row id>`. Core
+  registers that run on the row first, so nothing else claims the row, and the run is admitted without a sender. A
+  row no run of which reached the model is marked forwarded first: whether OpenClaw framed it as a forward is lost,
+  and a forward is never taken for the person's own words. This
+  happens only while the gateway runs with its channel open, for an open text row under ten minutes old with no live
+  run of the current gateway, when:
+  - a run of it ended without an answer the person got (blocked, or its reply never sent);
+  - it came back from the spool and no run of it came within 15 s;
+  - its run died with an older gateway, and two minutes have passed since this gateway was ready, OpenClaw's own
+    resume window.
+
+  A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
+  long turn, and a second run of it would show a refusal. A run whose prompt is no row's text, and no longer than
+  them, is another message's (one whose dispatch Core missed): it is refused, not given the newest row, and a
+  spooled row is never a stranger's newest.
+- **A tombstoned session.** OpenClaw gives up a resumed turn after three failed tries and then only sends reminders,
+  which the plugin cancels. A miss whose run died with the gateway resets that session (`sessions.reset`), and the
+  person is told `conversation_reset` instead of `message_lost`.
+- **Writes happen once per message.** A second run of a message (a resume or a replay) has new run and call ids. When
+  it repeats a write tool with the same arguments (`remember`, `plan`, `done`, `drop`, `matter`, `send_original`,
+  `make_pdf`, and the rest of `ONCE_PER_MESSAGE`), it gets the first run's answer and nothing is written
+  (`host_tool_effect`). Within one attempt of a run a call may still undo another and be made again; OpenClaw's
+  retries of a resume, under the same run id, are other attempts.
+
+```mermaid
+sequenceDiagram
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant S as data/spool
+    participant C as Core
+    G->>P: before_dispatch (a member's text)
+    P--xC: dispatch (Core down or failing)
+    P->>S: <chat>-<message id>.json (0600)
+    G->>P: before_agent_run
+    P->>C: turn_start → refused: no row
+    Note over C: Core takes messages again
+    P->>C: heartbeat ok, then spooled {facts}
+    C->>C: channel intake: journal, gatekeeper, row (spooled_at)
+    C-->>P: ok → the file is deleted
+    C->>S: every 5 s: read what is left
+    Note over C: 15 s later, no run of it: replay
+    C->>C: host_run replay-<row> on the row
+    C->>G: agent RPC (text, the person's session, deliver)
+    G->>P: before_prompt_build, before_agent_run (no sender)
+    P->>C: prompt_built, turn_start → pass (the pre-registered run)
+    G->>G: the model answers, sent to the person
+    P->>C: turn_reply → the row is answered
+```
+
+```mermaid
+sequenceDiagram
+    participant L as launchd
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant C as Core
+    G->>P: a member's turn (run X claims row R)
+    Note over G: SIGKILL mid-turn
+    L->>G: a new gateway (new plugin boot)
+    G->>P: resumed run "<message id>" (sourceTool: restart recovery)
+    P->>C: prompt_built, turn_start (resumed) → claims R by its message id
+    G->>P: agent_end, then message_sent success:false (channel not open yet)
+    P->>C: turn_end (closes R), turn_sent failed → R reopened
+    C->>C: the gate passes, the channel opens
+    C->>G: replay of R (agent RPC, deliver) → one answer
+    Note over C: no resume within 2 min of the gateway's readiness:<br/>R is replayed all the same
+    Note over C: a miss of a dead run's row: sessions.reset,<br/>conversation_reset to the person
+```
+
 Phase 1b ships as six PRs, with 1b-2 in two parts:
 
 | PR | What | State |
 |---|---|---|
 | 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | done |
-| 1b-2 | Messages through Core's gatekeeper into the ledger; runs claim and close their rows; misses told | this PR |
-| 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | |
+| 1b-2 | Messages through Core's gatekeeper into the ledger; runs claim and close their rows; misses told | done |
+| 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | this PR |
 | 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | |
 | 1b-4 | Readers, extraction and digests as `agent` RPC job one-shots | |
 | 1b-5 | Files: cloned from OpenClaw's media paths, `<file>` blocks stripped | |

@@ -171,6 +171,12 @@ class Config:
         return self.keys_dir / "channel-bot.token"
 
     @property
+    def spool_dir(self) -> Path:
+        """Channel mode (v3 phase 1b-2b): the messages Core did not take while it was down, one file each, written by
+        the adapter and read by Core. People's words: data, 0700."""
+        return self.data_dir / "spool"
+
+    @property
     def host_token_path(self) -> Path:
         """The host's fake family bot token (spec 4.6): a secret of its own, never the real token."""
         return self.keys_dir / "host-bot.token"

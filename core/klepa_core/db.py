@@ -852,6 +852,23 @@ SCHEMA_V32 = ("ALTER TABLE reminder ADD COLUMN dropped INTEGER NOT NULL DEFAULT 
 SCHEMA_V33 = ("ALTER TABLE deadline_offer ADD COLUMN todo INTEGER NOT NULL DEFAULT 1 CHECK (todo IN (0, 1))",)
 # v3 phase 1b-2: a channel message no run answered, told to the person once (host/ledger.py)
 SCHEMA_V34 = ("ALTER TABLE host_message ADD COLUMN missed_at REAL",)
+
+# v3 phase 1b-2b: a ledger row that came back from the adapter's spool, and the one replay Core made of it
+SCHEMA_V35 = (
+    "ALTER TABLE host_message ADD COLUMN spooled_at REAL",
+    "ALTER TABLE host_message ADD COLUMN replayed_at REAL",
+    "ALTER TABLE host_run ADD COLUMN send_failed_at REAL",  # OpenClaw failed to send the run's reply
+    # a write tool's answer for the message its run answers, by the tool and a digest of its arguments: a second run
+    # of that message (OpenClaw's resume, Core's replay) gets it again and writes nothing (spec 7, review N3)
+    """CREATE TABLE host_tool_effect (
+        host_message_id INTEGER NOT NULL REFERENCES host_message(id),
+        tool TEXT NOT NULL,
+        arguments_sha256 TEXT NOT NULL,
+        result TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        done_at REAL NOT NULL,
+        PRIMARY KEY (host_message_id, tool, arguments_sha256))""",
+)
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1084,6 +1101,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (34)")
         current = 34
+    if current < 35:
+        with transaction(conn):
+            for statement in SCHEMA_V35:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (35)")
+        current = 35
     return current
 
 

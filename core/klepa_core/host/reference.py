@@ -265,6 +265,7 @@ class HostSettings:
     bot_api_port: int = 8081
     channel_token_path: Path | None = None
     member_ids: tuple[int, ...] = ()
+    spool_dir: Path | None = None  # channel mode: the messages Core did not take, one file each, written by the adapter
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -308,6 +309,7 @@ def settings_of(cfg: Config, key: bytes) -> HostSettings:
         bot_api_port=cfg.bot_api_port,
         channel_token_path=cfg.channel_token_path,
         member_ids=tuple(member.telegram_id for member in cfg.members),
+        spool_dir=cfg.spool_dir,
     )
 
 
@@ -373,6 +375,8 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
     }
     if settings.mode == "channel":
         values[f"plugins.entries.{PLUGIN_ID}.config"]["mode"] = "channel"
+        if settings.spool_dir is not None:
+            values[f"plugins.entries.{PLUGIN_ID}.config"]["spoolDir"] = str(settings.spool_dir)
     result = FIXED | values
     check_table(result)
     return result
