@@ -857,6 +857,16 @@ SCHEMA_V34 = ("ALTER TABLE host_message ADD COLUMN missed_at REAL",)
 SCHEMA_V35 = (
     "ALTER TABLE host_message ADD COLUMN spooled_at REAL",
     "ALTER TABLE host_message ADD COLUMN replayed_at REAL",
+    # a write tool's answer for the message its run answers, by the tool and a digest of its arguments: a second run
+    # of that message (OpenClaw's resume, Core's replay) gets it again and writes nothing (spec 7, review N3)
+    """CREATE TABLE host_tool_effect (
+        host_message_id INTEGER NOT NULL REFERENCES host_message(id),
+        tool TEXT NOT NULL,
+        arguments_sha256 TEXT NOT NULL,
+        result TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        done_at REAL NOT NULL,
+        PRIMARY KEY (host_message_id, tool, arguments_sha256))""",
 )
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (

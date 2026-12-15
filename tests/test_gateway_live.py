@@ -34,6 +34,7 @@ from klepa_core.host import gateway as gw
 from klepa_core.host import install as host
 from klepa_core.host import reference
 from klepa_core.host import runtime as rt
+from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import TOOLS
 from klepa_core.host.peers import stand_in
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
@@ -1517,3 +1518,63 @@ async def test_channel_photo_is_answered_unsupported_and_never_reaches_the_model
         await asyncio.sleep(2)
         assert len(fake_model.requests) == asked
         assert not query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'text'")
+
+
+# ---- channel mode (v3 phase 1b-2b): what OpenClaw lost, Core answers once ----
+def answers_to(live, text):
+    """The model's answers to a text: the agent RPC's prompt carries the gateway's time stamp before it."""
+    return [sent for sent in live.sent() if sent.startswith("ANSWER to") and sent.endswith(text)]
+
+
+async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model):
+    """The gateway dies while the model thinks. OpenClaw resumes the turn under the message's id, but its reply goes
+    out before the channel is open again and is never sent: Core reopens the message and replays it. One answer."""
+    slow = {"on": True}
+
+    def script(request):
+        return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = chat_topic(live)
+        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        sent = live.telegram.add_text(MEMBER, "slow question", **topic)["message"]
+        await wait_until(lambda: any(r.human == "slow question" for r in fake_model.requests), timeout=60)
+        slow["on"] = False
+        os.kill(live.agent().process.pid, signal.SIGKILL)
+        replies = lambda: [text for text in live.sent() if text.startswith("ANSWER to")]  # noqa: E731
+        await wait_until(replies, timeout=300)
+        await asyncio.sleep(30)  # nothing answers it again
+        assert len(replies()) == 1, replies()
+        row = query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0]
+        assert row["answered_at"] is not None
+
+
+async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_args, fake_model, monkeypatch):
+    """Core fails a message at before_dispatch (down, or too slow): the adapter spools it, the gate blocks its turn,
+    and once Core takes messages again the spool comes back and Core's replay answers it. One answer."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    down = {"on": False}
+    real = AdapterServer._channel_dispatch
+
+    async def failing(self, message):
+        if down["on"]:
+            raise RuntimeError("Core is away")
+        return await real(self, message)
+
+    monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = chat_topic(live)
+        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        down["on"] = True
+        live.telegram.add_text(MEMBER, "while core was away", **topic)
+        await wait_until(lambda: list(live.cfg.spool_dir.glob("*.json")), timeout=60)
+        assert stat.S_IMODE(next(live.cfg.spool_dir.glob("*.json")).stat().st_mode) == 0o600
+        down["on"] = False
+        await wait_until(lambda: answers_to(live, "while core was away"), timeout=120)
+        await asyncio.sleep(20)
+        assert len(answers_to(live, "while core was away")) == 1
+        assert list(live.cfg.spool_dir.glob("*.json")) == []
+        assert "message_replayed" in events(live.cfg)

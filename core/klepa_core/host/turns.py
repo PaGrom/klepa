@@ -79,6 +79,7 @@ class TurnRegistry:
             (clock() - KEEP_RUNS_SECONDS,),
         )
         conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")  # 2a's minor
+        conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (clock() - KEEP_RUNS_SECONDS,))
 
     def prompt_built(
         self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None, *, resumed: bool = False

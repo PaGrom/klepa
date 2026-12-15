@@ -72,6 +72,23 @@ READ_LATER = (
 )  # what a deadline digest may call (stage 4b part 2)
 EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
+# What a person's turn writes or sends: done once for a message, however many runs answer it (1b-2b, spec 7 review N3)
+ONCE_PER_MESSAGE = frozenset(
+    {
+        "send_original",
+        "make_pdf",
+        "remember",
+        "label_record",
+        "learn_habit",
+        "forget",
+        "offer_workflow",
+        "offer_answers",
+        "matter",
+        "plan",
+        "done",
+        "drop",
+    }
+)
 SAVE_BYTES = 12 * 1024  # one part of a page's text, inside the 16 KiB a call may carry (review 1's I3)
 ANSWER_MAX = 900_000  # a picture's answer, JSON with base64, under the MCP shim's 1 MiB (mcp.ts MAX_ANSWER_BYTES)
 
@@ -146,6 +163,7 @@ class Caller:
     digest: tuple[int, str] | None = None  # a deadline digest's turn (stage 4b part 2): its id and its space
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     call_id: str = ""  # the tool call's own id in its turn
+    row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
 
 
 @dataclass(frozen=True)
@@ -305,10 +323,26 @@ class ToolBox:
                 raise ToolRefused("a reading may only look at its own page and save its text")
         elif name in READER_ONLY:
             raise ToolRefused("only a background reading saves a page's text")
+        once = self._once_key(name, caller, checked)
+        if once is not None:
+            done = self.conn.execute(
+                "SELECT result FROM host_tool_effect WHERE host_message_id = ? AND tool = ? AND arguments_sha256 = ? "
+                "AND run_id != ?",  # within one run a call may undo another and be made again
+                (*once, caller.run_id),
+            ).fetchone()
+            if done is not None:  # another run of this message did it: its answer again, nothing done twice
+                return json.loads(done[0])
         removing = tool.removes is not None and tool.removes(checked)
         if removing and self._removed(caller.run_id):
             raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
         result = tool.run(self, caller, checked)
+        if once is not None and isinstance(result, dict):
+            self.conn.execute(
+                "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET result = excluded.result, "
+                "run_id = excluded.run_id, done_at = excluded.done_at",
+                (*once, json.dumps(result, ensure_ascii=False, default=str), caller.run_id, self.clock()),
+            )
         if removing:  # done: the turn's one removal is used (a refused one, raised above, is not)
             self.conn.execute(
                 "UPDATE host_tool_call SET removed = 1 WHERE run_id = ? AND tool_call_id = ?",
@@ -338,8 +372,9 @@ class ToolBox:
         now = self.clock()
         with transaction(self.conn):
             run = self.conn.execute(
-                "SELECT r.chat_id, r.sender_id, m.message_id FROM host_run r LEFT JOIN host_message m "
-                "ON m.id = r.host_message_id WHERE r.run_id=? AND r.host_message_id IS NOT NULL AND r.expires_at > ?",
+                "SELECT r.chat_id, r.sender_id, r.host_message_id, m.message_id FROM host_run r "
+                "LEFT JOIN host_message m ON m.id = r.host_message_id "
+                "WHERE r.run_id=? AND r.host_message_id IS NOT NULL AND r.expires_at > ?",
                 (run_id, now),
             ).fetchone()
             if run is None:
@@ -364,8 +399,22 @@ class ToolBox:
             raise ToolRefused("the turn is not a member's")
         message_id = None if run["message_id"] is None else int(run["message_id"])
         return Caller(
-            run_id, person, int(run["chat_id"]), ("shared", f"personal:{person}"), message_id, call_id=call_id
+            run_id,
+            person,
+            int(run["chat_id"]),
+            ("shared", f"personal:{person}"),
+            message_id,
+            call_id=call_id,
+            row_id=int(run["host_message_id"]),
         )
+
+    @staticmethod
+    def _once_key(name: str, caller: Caller, checked: Mapping[str, Any]) -> tuple[int, str, str] | None:
+        """The key of a write a message's runs do once: its message, the tool and the digest of its arguments."""
+        if name not in ONCE_PER_MESSAGE or caller.row_id is None:
+            return None
+        arguments = json.dumps(checked, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return caller.row_id, name, hashlib.sha256(arguments.encode("utf-8")).hexdigest()
 
     def _removed(self, run_id: str) -> bool:
         row = self.conn.execute("SELECT 1 FROM host_tool_call WHERE run_id = ? AND removed = 1", (run_id,)).fetchone()
