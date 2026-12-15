@@ -116,8 +116,10 @@ class TurnRegistry:
         *,
         resumed: bool = False,
     ) -> Turn:
-        if sender_id is None:
-            sender_id = self.replay_sender(run_id, chat_id)  # the agent RPC's hooks name no sender
+        if sender_id is None:  # the agent RPC's hooks name no sender, and in a topic no chat either
+            person = self.replay_person(run_id, chat_id)
+            if person is not None:
+                chat_id, sender_id = person
         if sender_id is None:
             return Turn(False, "no_sender")
         if chat_id != sender_id:
@@ -251,15 +253,18 @@ class TurnRegistry:
             (run_id,),
         )
 
-    def replay_sender(self, run_id: str, chat_id: int | None) -> int | None:
-        """The person a replay Core registered is for (1b-2b): the agent RPC's runs carry no sender of their own."""
-        if not self.channel or not run_id.startswith(REPLAY_PREFIX) or chat_id is None:
+    def replay_person(self, run_id: str, chat_id: int | None) -> tuple[int, int] | None:
+        """The chat and person a replay Core registered is for (1b-2b): the agent RPC's runs carry no sender of their
+        own, and in a topic no chat (the test Klepa, 2026-12-15). A chat the hooks do name must be the replay's. The
+        session the run is on is checked against the person as for any turn."""
+        if not self.channel or not run_id.startswith(REPLAY_PREFIX):
             return None
         row = self.conn.execute(
-            "SELECT sender_id FROM host_run WHERE run_id = ? AND chat_id = ? AND host_message_id IS NOT NULL",
-            (run_id, chat_id),
+            "SELECT chat_id, sender_id FROM host_run WHERE run_id = ? AND host_message_id IS NOT NULL", (run_id,)
         ).fetchone()
-        return None if row is None or row[0] is None else int(row[0])
+        if row is None or row[0] is None or row[1] is None or chat_id not in (None, int(row[0])):
+            return None
+        return int(row[0]), int(row[1])
 
     def preregister(self, run_id: str, boot_id: str, host_message_id: int) -> None:
         """Channel mode: Core's replay of a row, registered before the agent RPC starts it, so nothing else claims the

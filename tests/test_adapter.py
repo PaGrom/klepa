@@ -930,6 +930,35 @@ async def test_a_preregistered_replay_run_is_admitted_on_its_persons_session_wit
     assert answered(conn, row)
 
 
+# the test Klepa, 2026-12-15: in a topic the agent RPC's hooks name neither the sender nor the chat
+async def test_a_preregistered_replay_run_in_a_topic_is_admitted_without_a_chat_or_a_sender(channel):
+    adapter_server, adapter, conn, journal = channel
+    journal.conn.execute(
+        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
+        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
+    )  # as Topics makes it
+    journal.conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', 77)", (MEMBER,))
+    adapter_server.turns.topics = journal.conn
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    ids = {"session_key": f"agent:main:telegram:direct:{MEMBER}:thread:{MEMBER}:77"}
+    built = (await adapter.send("prompt_built", run_id="replay-1", **ids))[1]
+    assert "klepa__remember" in built["tools_allow"]
+    turn = (await adapter.send("turn_start", run_id="replay-1", **ids))[1]
+    assert turn["outcome"] == "pass"
+    await adapter.send("turn_reply", run_id="replay-1", error=False)
+    assert answered(conn, row)
+
+
+async def test_a_replay_run_on_another_persons_session_is_refused(channel):
+    adapter_server, adapter, _, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    ids = {"session_key": f"agent:main:telegram:direct:{OWNER}"}
+    await adapter.send("prompt_built", run_id="replay-1", **ids)
+    assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "block"
+
+
 async def test_a_run_without_a_sender_that_is_no_replay_is_still_refused(channel):
     adapter_server, adapter, _, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")

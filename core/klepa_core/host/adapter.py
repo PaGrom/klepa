@@ -338,7 +338,8 @@ class AdapterServer:
         resumed = self.channel and message.get("resumed") is True
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
         if sender_id is None:  # Core's own replay: the agent RPC's hooks name no sender
-            sender_id = self.turns.replay_sender(run_id, chat_id)
+            person = self.turns.replay_person(run_id, chat_id)
+            sender_id = None if person is None else person[1]
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words

@@ -1623,7 +1623,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   open again and is never sent, which reopens the row.
 - **The replay.** Core replays a row once (`replayed_at`), through the gateway's `agent` RPC: the journaled text, on
   the person's own session (with the topic), `deliver: true`, run id and idempotency key `replay-<row id>`. Core
-  registers that run on the row first, so nothing else claims the row, and the run is admitted without a sender. A
+  registers that run on the row first, so nothing else claims the row, and the run is admitted without a sender
+  (in a topic the RPC's hooks name no chat either: Core takes both from its registration, and the session must still
+  be that person's). A
   row is marked forwarded first unless Core heard from the model of a run of it (its reply, or a tool call, which
   carry the plugin's forwarded mark; `host_run.reached_model_at`): a run blocked, never run, or killed before saying
   anything leaves its framing unknown, and a forward is never taken for the person's own words. Each row is checked

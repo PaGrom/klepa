@@ -1429,16 +1429,21 @@ def chat_topic(live):
     return None if row is None else int(row[0])
 
 
+def seed_chat_topic(live, thread=777):
+    """Klepa's tab in the member's chat, as the fake_api era made it: OpenClaw's answers make none. Returns its id."""
+    live.telegram.topics[thread] = MEMBER
+    with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (MEMBER, thread)
+        )
+    return thread
+
+
 async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_model):
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
-        thread = 777  # Klepa's tab, as the fake_api era made it: OpenClaw's answers make none
-        live.telegram.topics[thread] = MEMBER
-        with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (MEMBER, thread)
-            )
+        thread = seed_chat_topic(live)
         topic = {"message_thread_id": thread, "is_topic_message": True}
         sent = live.telegram.add_text(MEMBER, "hello klepa", **topic)["message"]
         await wait_until(lambda: any("ANSWER to hello klepa" in text for text in live.sent()), timeout=60)
@@ -1542,7 +1547,9 @@ def answers_to(live, text):
     return [sent for sent in live.sent() if sent.startswith("ANSWER to") and sent.endswith(text)]
 
 
-async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model):
+# in a topic Core's replay runs on the topic's session, whose agent-RPC hooks name no chat (the test Klepa, 2026-12-15)
+@pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
+async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model, in_topic):
     """The gateway dies while the model thinks. OpenClaw resumes the turn under the message's id, but its reply goes
     out before the channel is open again and is never sent: Core reopens the message and replays it. One answer."""
     slow = {"on": True}
@@ -1553,8 +1560,7 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
     fake_model.script = script
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
-        thread = chat_topic(live)
-        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
+        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if in_topic else {}
         sent = live.telegram.add_text(MEMBER, "slow question", **topic)["message"]
         await wait_until(lambda: any(r.human == "slow question" for r in fake_model.requests), timeout=60)
         slow["on"] = False
@@ -1563,8 +1569,10 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
         await wait_until(replies, timeout=300)
         await asyncio.sleep(30)  # nothing answers it again
         assert len(replies()) == 1, replies()
+        assert "turn_refused" not in events(live.cfg)
         row = query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0]
-        assert row["answered_at"] is not None
+        assert row["answered_at"] is not None, [k for k in events(live.cfg) if k.startswith(("turn", "message_"))]
+        assert live.telegram.refused == []
 
 
 async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_args, fake_model, monkeypatch):
