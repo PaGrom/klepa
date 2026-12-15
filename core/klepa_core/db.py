@@ -854,10 +854,6 @@ SCHEMA_V33 = ("ALTER TABLE deadline_offer ADD COLUMN todo INTEGER NOT NULL DEFAU
 SCHEMA_V34 = ("ALTER TABLE host_message ADD COLUMN missed_at REAL",)
 
 # v3 phase 1b-2b: a ledger row that came back from the adapter's spool, and the one replay Core made of it
-# Core heard from the model of a run (its reply, or a tool call): only then does Core know whether its text was a
-# forward (#313)
-SCHEMA_V36 = ("ALTER TABLE host_run ADD COLUMN reached_model_at REAL",)
-
 SCHEMA_V35 = (
     "ALTER TABLE host_message ADD COLUMN spooled_at REAL",
     "ALTER TABLE host_message ADD COLUMN replayed_at REAL",
@@ -873,6 +869,11 @@ SCHEMA_V35 = (
         done_at REAL NOT NULL,
         PRIMARY KEY (host_message_id, tool, arguments_sha256))""",
 )
+
+# Core heard from the model of a run (its reply, or a tool call): only then does Core know whether its text was a
+# forward (#313)
+SCHEMA_V36 = ("ALTER TABLE host_run ADD COLUMN reached_model_at REAL",)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
