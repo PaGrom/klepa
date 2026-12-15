@@ -236,7 +236,10 @@ async def test_a_replayed_message_no_run_saw_is_never_taken_for_the_persons_own_
 async def test_a_replayed_message_whose_reply_was_lost_keeps_what_its_run_saw(stand):
     row_id = await stand.message()
     stand.run("run-1", row_id, ended=True)
-    stand.conn.execute("UPDATE host_run SET send_failed_at = ? WHERE run_id = 'run-1'", (stand.clock(),))
+    stand.conn.execute(  # its reply reached Core, and with it the run's forwarded mark
+        "UPDATE host_run SET send_failed_at = ?, reached_model_at = ? WHERE run_id = 'run-1'",
+        (stand.clock(), stand.clock()),
+    )
     stand.later(10)
     await stand.replay.tick()
     assert stand.row()["forwarded"] == 0
@@ -250,3 +253,59 @@ async def test_the_spool_is_taken_in_the_order_the_messages_came(stand):
     await stand.replay.drain()
     order = [row[0] for row in stand.conn.execute("SELECT message_id FROM host_message ORDER BY id")]
     assert order == [9, 10]
+
+
+# ---- the Fable review of #305 (#313) ----
+
+
+async def test_a_message_whose_run_died_before_core_heard_from_it_is_never_taken_for_own_words(stand):
+    row_id = await stand.message("forwarded words, perhaps")
+    stand.run("run-1", row_id, boot="boot-dead-0")  # killed with the gateway: no reply, no end, no tool call
+    await stand.replay.tick()  # the new gateway is ready: OpenClaw's own resume window starts
+    stand.later(RESUME_WINDOW_SECONDS)
+    await stand.replay.tick()
+    assert stand.calls
+    assert stand.row()["forwarded"] == 1
+
+
+async def test_a_blocked_run_whose_notice_failed_to_send_is_no_proof_the_model_saw_it(stand):
+    row_id = await stand.message("forwarded words, perhaps")
+    stand.run("run-1", row_id, ended=True)
+    stand.conn.execute("UPDATE host_run SET send_failed_at = ? WHERE run_id = 'run-1'", (stand.clock(),))
+    stand.later(10)
+    await stand.replay.tick()
+    assert stand.row()["forwarded"] == 1
+
+
+async def test_a_row_claimed_while_another_is_replayed_is_not_replayed_too(stand):
+    first = await stand.message("one", message_id=10)
+    second = await stand.message("two", message_id=11)
+    stand.run("run-1", first, ended=True)
+    stand.run("run-2", second, ended=True)
+    stand.later(10)
+    real = stand.rpc
+
+    async def slow(params):  # while the first replay's RPC is awaited, OpenClaw's own run takes the second row
+        if params["idempotencyKey"] == f"replay-{first}":
+            stand.run("own-run", second)
+        return await real(params)
+
+    stand.replay.rpc = slow
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{first}"]
+
+
+async def test_a_spooled_message_waits_while_a_run_of_that_chat_is_live(stand):
+    other = await stand.message("a long turn", message_id=9)
+    stand.run("long", other)  # the person's earlier turn is still running: OpenClaw queues the new one behind it
+    await stand.replay.take(facts("while core was away", message_id=10))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.conn.execute("UPDATE host_run SET ended_at = ? WHERE run_id = 'long'", (stand.clock(),))
+    stand.conn.execute("UPDATE host_message SET answered_at = ? WHERE id = ?", (stand.clock(), other))
+    await stand.replay.tick()
+    assert stand.calls == []  # its own run may come right after the long one
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert [call["message"] for call in stand.calls] == ["while core was away"]

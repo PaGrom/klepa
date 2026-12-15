@@ -130,10 +130,10 @@ class TurnRegistry:
                 return Turn(False, "run_mismatch")
             if run["host_message_id"] is not None:
                 message = self.conn.execute(
-                    "SELECT kind, answered_at FROM host_message WHERE id=?", (run["host_message_id"],)
+                    "SELECT kind, answered_at, missed_at FROM host_message WHERE id=?", (run["host_message_id"],)
                 ).fetchone()
-                if message is None or message["answered_at"] is not None:
-                    return Turn(False, "answered")
+                if message is None or message["answered_at"] is not None or message["missed_at"] is not None:
+                    return Turn(False, "answered")  # told lost: the person sends it again (#313)
                 self.conn.execute(  # a run admitted again is live again (a replay whose RPC call timed out)
                     "UPDATE host_run SET boot_id=?, expires_at=?, ended_at=NULL, succeeded=NULL WHERE run_id=?",
                     (boot_id, now + TURN_TTL_SECONDS, run_id),
@@ -294,9 +294,9 @@ class TurnRegistry:
         """A turn that reached the model replied, with the model's answer or with its error: the kind and the id of the
         message it answers, or None for a run Core never saw."""
         self.conn.execute(  # a reply whose send already failed is no success (1b-2b re-review)
-            "UPDATE host_run SET ended_at=?, succeeded = CASE WHEN send_failed_at IS NULL THEN ? ELSE 0 END "
-            "WHERE run_id=?",
-            (self.clock(), int(ok), run_id),
+            "UPDATE host_run SET ended_at=?, succeeded = CASE WHEN send_failed_at IS NULL THEN ? ELSE 0 END, "
+            "reached_model_at = COALESCE(reached_model_at, ?) WHERE run_id=?",
+            (self.clock(), int(ok), self.clock(), run_id),
         )
         row = self.conn.execute(
             "SELECT m.kind, m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id=?",

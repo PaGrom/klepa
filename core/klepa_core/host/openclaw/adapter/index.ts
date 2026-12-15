@@ -826,12 +826,6 @@ export function hookHandlers(
       const payload = event?.payload;
       if (!isRecord(payload)) return undefined;
       const runId = text(event?.runId ?? ctx?.runId);
-      const chat = chatOf(ctx);
-      if (channel && runId !== undefined && chat !== undefined && typeof payload.text === "string" && payload.text) {
-        const replies = recentReplies();
-        replies.push({ at: Date.now(), runId, chat, text: payload.text });
-        if (replies.length > REPLIES_KEEP) replies.shift();
-      }
       const failure = failureStore()[FAILURE];
       // OpenClaw sends its English error whatever errorPolicy says; for a turn that reached the model the person
       // reads Core's words instead. A turn this plugin blocked keeps Core's own text, without OpenClaw's wrapper.
@@ -847,6 +841,14 @@ export function hookHandlers(
       const failed = payload.isError === true && failure !== undefined && passed;
       const blocked = typeof payload.text === "string" ? BLOCK_WRAPPER.exec(payload.text) : null;
       const media = "mediaUrl" in payload || "mediaUrls" in payload;
+      // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
+      const sent = failed ? failure : blocked !== null ? blocked[1] : payload.text;
+      const chat = chatOf(ctx);
+      if (channel && runId !== undefined && chat !== undefined && typeof sent === "string" && sent.length > 0) {
+        const replies = recentReplies();
+        replies.push({ at: Date.now(), runId, chat, text: sent });
+        if (replies.length > REPLIES_KEEP) replies.shift();
+      }
       if (!failed && blocked === null && !media) return undefined;
       const { mediaUrl: _url, mediaUrls: _urls, ...rest } = payload;
       if (failed) return { payload: { ...rest, text: failure } };

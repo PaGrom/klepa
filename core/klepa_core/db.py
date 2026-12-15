@@ -854,6 +854,10 @@ SCHEMA_V33 = ("ALTER TABLE deadline_offer ADD COLUMN todo INTEGER NOT NULL DEFAU
 SCHEMA_V34 = ("ALTER TABLE host_message ADD COLUMN missed_at REAL",)
 
 # v3 phase 1b-2b: a ledger row that came back from the adapter's spool, and the one replay Core made of it
+# Core heard from the model of a run (its reply, or a tool call): only then does Core know whether its text was a
+# forward (#313)
+SCHEMA_V36 = ("ALTER TABLE host_run ADD COLUMN reached_model_at REAL",)
+
 SCHEMA_V35 = (
     "ALTER TABLE host_message ADD COLUMN spooled_at REAL",
     "ALTER TABLE host_message ADD COLUMN replayed_at REAL",
@@ -1107,6 +1111,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (35)")
         current = 35
+    if current < 36:
+        with transaction(conn):
+            for statement in SCHEMA_V36:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (36)")
+        current = 36
     return current
 
 

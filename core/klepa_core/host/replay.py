@@ -130,8 +130,8 @@ class Replay:
             path.unlink(missing_ok=True)
         return taken
 
-    def due(self) -> list[sqlite3.Row]:
-        """The rows to replay now: none while the gateway is not ready."""
+    def due(self, only: int | None = None) -> list[sqlite3.Row]:
+        """The rows to replay now (or the one row, if it still is): none while the gateway is not ready."""
         boot = self.boot()
         if not self.ready() or boot is None:
             self._ready_since = None
@@ -148,19 +148,27 @@ class Replay:
             "AND r.expires_at > ? AND r.boot_id = ?) AND ("
             # a run of it ended without an answer the person got: blocked, or its reply never sent
             "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at <= ?) "
-            # it came back from the spool, and no run of it came
-            "OR (m.spooled_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id)) "
+            # it came back from the spool, and no run of it came; nor is one queued behind a run of that chat, live or
+            # just ended (#313)
+            "OR (m.spooled_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.chat_id = m.chat_id AND r.boot_id = ? "
+            "AND r.expires_at > ? AND (r.ended_at IS NULL OR r.ended_at > ?))) "
             # its run died with the gateway, and OpenClaw did not resume it in time
             "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
-            "AND r.boot_id != ?))) ORDER BY m.id",
+            "AND r.boot_id != ?))) AND (? IS NULL OR m.id = ?) ORDER BY m.id",
             (
                 now - MISS_SECONDS,
                 now,
                 boot,
                 now - ENDED_GRACE_SECONDS,
                 now - SPOOL_GRACE_SECONDS,
+                boot,
+                now,
+                now - SPOOL_GRACE_SECONDS,
                 int(window_over),
                 boot,
+                only,
+                only,
             ),
         ).fetchall()
         return rows
@@ -168,7 +176,9 @@ class Replay:
     async def tick(self) -> None:
         await self.drain()
         for row in self.due():
-            await self._replay(row)
+            still = self.due(int(row["id"]))  # an earlier replay's RPC was awaited: a run may have taken it (#313)
+            if still:
+                await self._replay(still[0])
 
     async def _replay(self, row: sqlite3.Row) -> None:
         boot = self.boot()
@@ -179,7 +189,7 @@ class Replay:
         if boot is None or not isinstance(text, str) or not text:
             return  # nothing Core can say again: the ledger tells it lost
         run_id = f"{REPLAY_PREFIX}{row_id}"
-        if not self._model_saw(row_id, boot):  # whether it was forwarded is lost: never the person's own words
+        if not self._model_saw(row_id):  # whether it was forwarded is lost: never the person's own words
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
         params = {
@@ -197,15 +207,13 @@ class Replay:
             return
         self.events.log("message_replayed", {"chat_id": int(row["chat_id"])})
 
-    def _model_saw(self, row_id: int, boot: str) -> bool:
-        """Whether a run of the row reached the model, which marks a forwarded text (the plugin's llm_input): its
-        reply failed to send, or a gateway died under it. A blocked or never-run message's framing is lost
-        (1b-2b review I5)."""
+    def _model_saw(self, row_id: int) -> bool:
+        """Whether Core heard from the model of a run of the row (its reply, or a tool call), which carries the
+        plugin's forwarded mark. A blocked run, one never run, or one that died before saying anything leaves its
+        framing unknown (1b-2b review I5, #313)."""
         return (
             self.conn.execute(
-                "SELECT 1 FROM host_run WHERE host_message_id = ? AND (send_failed_at IS NOT NULL "
-                "OR (ended_at IS NULL AND boot_id != ?))",
-                (row_id, boot),
+                "SELECT 1 FROM host_run WHERE host_message_id = ? AND reached_model_at IS NOT NULL", (row_id,)
             ).fetchone()
             is not None
         )

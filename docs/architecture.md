@@ -1557,8 +1557,9 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
   (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The run keeps
   the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw's Telegram
-  reply path names no run: the plugin finds the run whose reply in the same chat held the failed text, among the
-  gateway's last 50 replies of the last ten minutes, kept in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
+  reply path names no run: the plugin finds the run whose reply in the same chat held the failed text (the text the
+  person is sent, Core's failure text included), among the gateway's last 50 replies of the last ten minutes, kept
+  in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told: v2's old messages stay
@@ -1623,12 +1624,16 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 - **The replay.** Core replays a row once (`replayed_at`), through the gateway's `agent` RPC: the journaled text, on
   the person's own session (with the topic), `deliver: true`, run id and idempotency key `replay-<row id>`. Core
   registers that run on the row first, so nothing else claims the row, and the run is admitted without a sender. A
-  row no run of which reached the model is marked forwarded first: whether OpenClaw framed it as a forward is lost,
-  and a forward is never taken for the person's own words. This
+  row is marked forwarded first unless Core heard from the model of a run of it (its reply, or a tool call, which
+  carry the plugin's forwarded mark; `host_run.reached_model_at`): a run blocked, never run, or killed before saying
+  anything leaves its framing unknown, and a forward is never taken for the person's own words. Each row is checked
+  again right before its replay, since an earlier replay's call may have let a run take it; a replay of a row told
+  lost meanwhile is refused. This
   happens only while the gateway runs with its channel open, for an open text row under ten minutes old with no live
   run of the current gateway, when:
   - a run of it ended without an answer the person got (blocked, or its reply never sent);
-  - it came back from the spool and no run of it came within 15 s;
+  - it came back from the spool and no run of it came within 15 s, and no run of that chat is live or ended in the
+    last 15 s (OpenClaw queues a person's next run behind their running one);
   - its run died with an older gateway, and two minutes have passed since this gateway was ready, OpenClaw's own
     resume window.
 

@@ -387,6 +387,9 @@ class ToolBox:
             )
             if used.rowcount != 1:
                 raise ToolRefused("the call was made already")
+            self.conn.execute(  # the model spoke, with the plugin's forwarded mark if it had one (#313)
+                "UPDATE host_run SET reached_model_at = COALESCE(reached_model_at, ?) WHERE run_id = ?", (now, run_id)
+            )
             if forwarded:  # someone else's words from now on, for this call's own-words check and every later one
                 self.conn.execute(
                     "UPDATE host_message SET forwarded = 1 WHERE id = (SELECT host_message_id FROM host_run "
