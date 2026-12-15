@@ -1049,3 +1049,21 @@ async def test_a_reply_coming_after_its_failed_send_never_counts_as_success(chan
     assert conn.execute("SELECT ended_at FROM host_run WHERE run_id = 'run-1'").fetchone()[0] is not None
     await adapter.send("turn_reply", run_id="run-1", error=False)
     assert conn.execute("SELECT succeeded FROM host_run WHERE run_id = 'run-1'").fetchone()[0] == 0
+
+
+async def test_a_replay_admitted_again_after_its_row_was_told_lost_is_refused(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    conn.execute("UPDATE host_message SET missed_at = 1 WHERE id = ?", (row,))
+    ids = {"chat_id": str(MEMBER), "session_key": CHANNEL_IDS["session_key"]}
+    await adapter.send("prompt_built", run_id="replay-1", **ids)
+    assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "block"
+
+
+async def test_a_reply_marks_that_core_heard_from_the_model(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    assert conn.execute("SELECT reached_model_at FROM host_run WHERE run_id = 'run-1'").fetchone()[0] is not None

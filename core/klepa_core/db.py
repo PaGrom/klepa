@@ -869,6 +869,11 @@ SCHEMA_V35 = (
         done_at REAL NOT NULL,
         PRIMARY KEY (host_message_id, tool, arguments_sha256))""",
 )
+
+# Core heard from the model of a run (its reply, or a tool call): only then does Core know whether its text was a
+# forward (#313)
+SCHEMA_V36 = ("ALTER TABLE host_run ADD COLUMN reached_model_at REAL",)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1107,6 +1112,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (35)")
         current = 35
+    if current < 36:
+        with transaction(conn):
+            for statement in SCHEMA_V36:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (36)")
+        current = 36
     return current
 
 

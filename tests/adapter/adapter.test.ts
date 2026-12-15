@@ -1044,3 +1044,22 @@ test("channel mode: a failed send is matched only to a reply in its own chat", a
     cleanup();
   }
 });
+
+test("channel mode: a failed send of Core's failure text is told by the run whose error it replaced", async () => {
+  const answers: Record<string, unknown>[] = [{ ok: true, instruction: "I", tools_allow: [], failure: "Sorry." }];
+  const core = fakeCore((message) => (message.type === "turn_start" ? { outcome: "pass" } : (answers.shift() ?? { ok: true })));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const ctx = { runId: "run-9", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({}, ctx);
+    hooks.reply_payload_sending({ payload: { text: "⚠️ request failed (HTTP 503).", isError: true } }, ctx);
+    await new Promise((resolve) => setImmediate(resolve));
+    core.seen.length = 0;
+    await hooks.message_sent({ content: "Sorry.", success: false }, { conversationId: "1" });
+    assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), [["turn_sent", "run-9"]]);
+  } finally {
+    cleanup();
+  }
+});
