@@ -34,6 +34,7 @@ DEFAULT_HOST_API_PORT = 19201
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
 GATEWAY_MODES = ("launchd", "external")
+HOST_MODES = ("fake_api", "channel")
 # The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,
 # section 2). The gateway's settings keep a model id whole, so an OpenAI id may hold dots.
 MODEL_ID = _MODEL = re.compile(r"^(anthropic/[a-z0-9][a-z0-9-]{0,63}|openai/[a-z0-9][a-z0-9.-]{0,63})$")
@@ -73,6 +74,10 @@ class HostConfig:
     provider: Literal["anthropic", "openai"] = "anthropic"  # whose model: Anthropic's API, or a ChatGPT account
     model: str | None = None  # none until the person picks one: Core then starts no gateway
     runtime_dir: Path = program_root(None) / "openclaw"  # Node, OpenClaw and the adapter: program files, not data
+    # v3 phase 1b: "fake_api" (v2: the host polls Core's fake Bot API) or "channel" (OpenClaw polls the family bot
+    # through the local Bot API, behind the Klepa plugin). Channel mode is a preview until phase 1b is complete.
+    mode: Literal["fake_api", "channel"] = "fake_api"
+    channel_preview: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,6 +163,12 @@ class Config:
     @property
     def signing_key_path(self) -> Path:
         return self.keys_dir / "snapshot-signing.key"
+
+    @property
+    def channel_token_path(self) -> Path:
+        """The family bot's real token as OpenClaw reads it in channel mode (v3): written by Core only while the
+        plugin and the start gate stand, and deleted before every gateway start."""
+        return self.keys_dir / "channel-bot.token"
 
     @property
     def host_token_path(self) -> Path:
@@ -315,6 +326,14 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
     parent = socket_path.parent
     if parent.is_dir() and stat.S_IMODE(parent.stat().st_mode) & 0o077:
         raise ConfigError("host.socket must be in a directory of its own, mode 0700")
+    mode = raw.get("mode", "fake_api")
+    if mode not in HOST_MODES:
+        raise ConfigError("host.mode must be 'fake_api' or 'channel'")
+    channel_preview = raw.get("channel_preview", False)
+    if not isinstance(channel_preview, bool):
+        raise ConfigError("host.channel_preview must be true or false")
+    if mode == "channel" and not channel_preview:
+        raise ConfigError("host.mode = 'channel' is a preview: it needs host.channel_preview = true")
     return HostConfig(
         api_port=api_port,
         proxy_port=proxy_port,
@@ -325,6 +344,8 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         provider=provider,
         model=model,
         runtime_dir=runtime_dir,
+        mode=mode,
+        channel_preview=channel_preview,
     )
 
 
@@ -468,6 +489,10 @@ def load_config(path: Path) -> Config:
     shared_folder = str(spaces.get("shared_folder", locale.shared_folder))
     if _is_test_folder(shared_folder):
         raise ConfigError(f"spaces.shared_folder must not be {TEST_FOLDER}, the self-check's own")
+    host = _host(raw.get("host"), data_dir, name)
+    if host is not None and host.mode == "channel" and service_in_family:
+        # the System tab's updates come through Core's poller, which channel mode turns off (until phase 1b-6)
+        raise ConfigError("host.mode = 'channel' does not work with the one-bot service (service_bot.in_family) yet")
     return Config(
         bot_api=bot_api,
         bot_api_port=bot_api_port,
@@ -492,7 +517,7 @@ def load_config(path: Path) -> Config:
         release_check_at=release_check_at,
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", private_keywords_of_all(locale))),
-        host=_host(raw.get("host"), data_dir, name),
+        host=host,
         processing=_processing(raw.get("processing"), code, name),
         instance=name,
         quiet_hours=(quiet[0], quiet[1]),
