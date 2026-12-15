@@ -1114,17 +1114,53 @@ test("channel mode: an old bare button's press is a press, not a message", async
     const ctx = { conversationId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
     const bare = { messageId: "cb2", senderId: "222222", content: "callback_data: " + "b".repeat(32) };
     assert.deepEqual(await hooks.before_dispatch(bare, ctx), { handled: true });
+    // without the press handler (an OpenClaw that did not take it), a klepa: press comes the same way
+    const lost = { messageId: "cb3", senderId: "222222", content: "callback_data: klepa:" + "c".repeat(32) };
+    assert.deepEqual(await hooks.before_dispatch(lost, ctx), { handled: true });
     const other = { messageId: "7", senderId: "222222", content: "callback_data: hello" };
     assert.equal(await hooks.before_dispatch(other, ctx), undefined);
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.callback_id ?? m.message_id, m.data]),
       [
         ["press", "cb2", "b".repeat(32)],
+        ["press", "cb3", "klepa:" + "c".repeat(32)],
         ["dispatch", "7", undefined],
       ],
     );
   } finally {
     cleanup();
+  }
+});
+
+test("the heartbeat names the press handler among the registrations only when OpenClaw took it", () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    for (const [interactive, expected] of [
+      [true, true],
+      [false, false],
+    ] as const) {
+      const core = fakeCore(() => ({ ok: true }));
+      let service: { start(): void; stop(): void } | undefined;
+      const api = {
+        config: {},
+        pluginConfig: { socket: "/s", keyFile: path, policy: [], mode: "channel" },
+        logger: { warn() {} },
+        on() {},
+        registerService(s: { start(): void; stop(): void }) {
+          service = s;
+        },
+        ...(interactive ? { registerInteractiveHandler() {} } : {}),
+      };
+      register(api, core.post, source);
+      service?.start();
+      service?.stop();
+      const beat = core.seen.find((m) => m.type === "heartbeat");
+      assert.equal((beat?.registrations as string[]).includes("interactive:klepa"), expected);
+    }
+  } finally {
+    rmSync(dir, { recursive: true });
   }
 });
 

@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from helpers import MEMBER, STRANGER, host_peers
+from helpers import MEMBER, OWNER, STRANGER, host_peers
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
@@ -280,3 +280,129 @@ async def test_a_press_without_an_id_or_a_chat_is_dropped(pressed):
     assert await channel.press(press(callback_id=None)) is True
     assert await channel.press({**press(), "chat_id": None}) is True
     assert seen == []
+
+
+# ---- 1b-3 review fixes ----
+
+
+async def test_paused_a_members_text_is_kept_for_after_resume_and_never_starts_a_turn(core_db):
+    cfg, conn, journal = core_db
+    events = EventLog(conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    outbox = Outbox(conn, None, events)
+    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
+    channel = ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW, holding=lambda: True)
+    assert await channel.dispatch(facts("hello")) is True
+    assert conn.execute("SELECT spooled_at FROM host_message").fetchone()[0] == NOW  # the replay sends it later
+    assert queue.digests == {}
+
+
+async def test_a_topic_lost_from_the_plugins_memory_comes_from_the_session_key(intake):
+    channel, _, _, gatekeeper = intake
+    await channel.dispatch({**facts("hello"), "session_key": f"{SESSION}:thread:{MEMBER}:77"})
+    message = gatekeeper.journal.get(5001)["message"]
+    assert (message["message_thread_id"], message["is_topic_message"]) == (77, True)
+
+
+async def test_a_quick_answer_from_before_the_switch_is_not_taken(pressed):
+    channel, conn, seen = pressed
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at, "
+        "telegram_message_id) VALUES ('k1', 'core', 'sendMessage', ?, '{}', 'CONFIRMED', 'x', 'x', 4242)",
+        (MEMBER,),
+    )
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
+        "VALUES (?, 'answer:Yes', ?, 'k1', 1e12)",
+        ("c" * 32, MEMBER),
+    )
+    assert await channel.press(press("klepa:" + "c" * 32)) is True
+    assert seen == []
+
+
+async def test_presses_of_two_chats_with_one_callback_id_are_two_presses(pressed):
+    channel, _, seen = pressed
+    await channel.press(press(callback_id="cb9"))
+    await channel.press({**press(callback_id="cb9"), "chat_id": str(OWNER), "sender_id": str(OWNER)})
+    assert len(seen) == 2
+
+
+def test_the_rebuilt_press_is_a_members_press_and_a_strangers_is_refused(core_db):
+    from klepa_core.gatekeeper.intake import classify
+    from klepa_core.host.intake import press_update
+
+    cfg, _, _ = core_db
+    members = cfg.members_by_telegram_id()
+    member = classify(press_update(-1, "cb1", "klepa:" + "a" * 32, MEMBER, MEMBER, 4242, None), members)
+    assert (member.action, member.chat_id, member.message_id, member.data) == ("press", MEMBER, 4242, "a" * 32)
+    stranger = classify(press_update(-1, "cb1", "klepa:" + "a" * 32, STRANGER, STRANGER, 4242, None), members)
+    assert stranger.action != "press"
+
+
+async def test_journaled_presses_left_new_are_finished_at_the_start(pressed):
+    channel, _, seen = pressed
+    channel.journal.append_batch([{"update_id": -(2**62) - 5, "callback_query": {"id": "x"}}], "t")
+    await channel.settle()
+    assert [update_id for update_id, _ in seen] == [-(2**62) - 5]
+
+
+@pytest.mark.parametrize(("purpose", "registered"), [("chat", True), ("service", False), (None, False)])
+async def test_only_klepas_chat_topic_has_turns_whatever_the_dispatch_did(intake, purpose, registered):
+    channel, conn, queue, _ = intake
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
+        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
+    )  # as Topics makes it
+    if purpose is not None:
+        conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, 77)", (MEMBER, purpose))
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    await channel.dispatch(facts("hello", thread_id="77"))
+    if purpose != "chat":  # as if the System tab's text had come through as a chat's
+        conn.execute("UPDATE host_message SET answered_at = NULL")
+        if not conn.execute("SELECT 1 FROM host_message").fetchone():
+            pytest.skip("the dispatch already kept it from the model")
+    turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
+    session = f"{SESSION}:thread:{MEMBER}:77"
+    turn = turns.start("run-1", "boot", MEMBER, MEMBER, session, Prompt(hashlib.sha256(b"hello").hexdigest(), 5))
+    assert turn.registered is registered
+    if not registered:
+        assert turn.reason == "topic"
+
+
+async def test_in_channel_mode_a_failure_of_the_service_part_still_stops_core(intake):
+    import asyncio
+
+    _, _, _, gatekeeper = intake
+    gatekeeper._service_failure = RuntimeError("the journal")
+    gatekeeper._service_failed.set()
+    with pytest.raises(RuntimeError, match="the journal"):
+        await asyncio.wait_for(gatekeeper.serve_forever(asyncio.Event()), 5)
+
+
+async def test_one_bot_the_owners_press_on_a_system_tab_button_goes_to_the_service_part(intake):
+    import asyncio
+
+    channel, conn, _, gatekeeper = intake
+    served = []
+
+    async def service(update):
+        served.append(update["callback_query"]["data"])
+
+    gatekeeper.service = service
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at, "
+        "telegram_message_id, bot) VALUES ('s1', 'core', 'sendMessage', ?, '{}', 'CONFIRMED', 'x', 'x', 77, 'service')",
+        (OWNER,),
+    )
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, 'pause', ?, 's1', 1e12)",
+        ("d" * 32, OWNER),
+    )
+    owner_press = {**press("klepa:" + "d" * 32, message_id="77"), "chat_id": str(OWNER), "sender_id": str(OWNER)}
+    assert await channel.press(owner_press) is True
+    for _ in range(50):
+        if served:
+            break
+        await asyncio.sleep(0.02)
+    assert served == ["klepa:" + "d" * 32]

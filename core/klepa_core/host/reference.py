@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from .. import instance
 from ..config import Config
 from .peers import probe_peer, reader_peer, stand_in
-from .supervisor import CHANNEL_HOOKS, REQUIRED_HOOKS, Expectations
+from .supervisor import CHANNEL_HOOKS, PRESS_REGISTRATION, REQUIRED_HOOKS, Expectations
 
 PLUGIN_ID = "klepa-adapter"
 MODEL_PROFILE = "anthropic:klepa"  # the gateway's auth profile for the model: `host login` stores the token there
@@ -358,7 +358,8 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             # a file over the limit makes OpenClaw tell the person in English, past every hook (spike round 3 #19)
             "channels.telegram.mediaMaxMb": 2000,
             # presses of Core's buttons reach the plugin only with buttons on: off, OpenClaw answers a press and drops
-            # it (1b-3 live capture). The model's own buttons are refused klepa: data in before_tool_call.
+            # it (1b-3 live capture). A reply's own buttons are dropped in reply_payload_sending: only Core's
+            # outbox sends buttons.
             "channels.telegram.capabilities.inlineButtons": "dm",
             # a person's turn writes to its own chat only (spike round 4 #24)
             "tools.message.crossContext.allowWithinProvider": False,
@@ -406,7 +407,7 @@ def expectations(reference: Mapping[str, Any], adapter_sha256: str, version: str
     table, the model, the runtime, and the OpenClaw release the adapter was proven with (spec 14.1)."""
     channel = reference[f"plugins.entries.{PLUGIN_ID}.config"].get("mode") == "channel"
     return Expectations(
-        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS if channel else REQUIRED_HOOKS,
+        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS | {PRESS_REGISTRATION} if channel else REQUIRED_HOOKS,
         plugin_sha256=adapter_sha256,
         policy=policy(reference),
         model=str(reference["agents.defaults.model.primary"]),

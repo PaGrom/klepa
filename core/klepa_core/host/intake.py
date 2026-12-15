@@ -19,6 +19,7 @@ from ..buttons import button_id
 from ..gatekeeper.service import Gatekeeper
 from ..journal import InboundJournal
 from .adapter import as_id
+from .answers import ANSWER
 from .queue import HostQueue
 
 # A message's own update id when OpenClaw gave none: negative, so it never meets one of Telegram's, and one per message.
@@ -29,10 +30,29 @@ def synthetic_update_id(chat_id: int, message_id: int) -> int:
     return -1 - (chat_id * 10_000_000 + message_id) % SYNTHETIC_BASE
 
 
-def press_update_id(callback_id: str) -> int:
-    """A press's own update id: below every message's synthetic one, and one per Telegram callback (1b-3)."""
-    digest = int.from_bytes(hashlib.sha256(callback_id.encode("utf-8")).digest()[:8], "big")
+def press_update_id(chat_id: int, callback_id: str) -> int:
+    """A press's own update id: below every message's synthetic one, and one per chat's Telegram callback (1b-3)."""
+    digest = int.from_bytes(hashlib.sha256(f"{chat_id}:{callback_id}".encode()).digest()[:8], "big")
     return -SYNTHETIC_BASE - 1 - digest % (SYNTHETIC_BASE // 2)
+
+
+def press_update(
+    update_id: int, callback_id: str, data: str, sender: int, chat: int, message_id: int | None, thread: int | None
+) -> dict[str, Any]:
+    """The callback_query Telegram sent OpenClaw, as far as the gatekeeper reads one."""
+    message: dict[str, Any] = {"message_id": message_id, "chat": {"id": chat, "type": "private"}}
+    if thread is not None:
+        message |= {"message_thread_id": thread, "is_topic_message": True}
+    callback = {"id": callback_id, "from": {"id": sender, "is_bot": False}, "message": message, "data": data}
+    return {"update_id": update_id, "callback_query": callback | {"chat_instance": ""}}
+
+
+def thread_of_session(session_key: object, chat: int) -> int | None:
+    """The topic of OpenClaw's session agent:main:telegram:direct:<chat>:thread:<chat>:<topic>, if it is one."""
+    parts = session_key.split(":") if isinstance(session_key, str) else []
+    if len(parts) == 8 and parts[5] == "thread" and parts[6] == str(chat) and parts[7].isdigit():
+        return int(parts[7])
+    return None
 
 
 class ChannelIntake:
@@ -43,11 +63,13 @@ class ChannelIntake:
         queue: HostQueue,
         *,
         clock: Callable[[], float] = time.time,
+        holding: Callable[[], bool] = lambda: False,
     ) -> None:
         self.gatekeeper = gatekeeper
         self.journal = journal
         self.queue = queue
         self.clock = clock
+        self.holding = holding  # the owner paused Klepa: Core answers, and the message waits for Resume (1b-3)
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
@@ -61,6 +83,8 @@ class ChannelIntake:
         text = facts.get("text")
         if sender is None or chat is None or message_id is None or not isinstance(text, str):
             return True
+        if as_id(facts.get("thread_id")) is None:  # the plugin's memory of the update may be gone: the session says
+            facts = facts | {"thread_id": thread_of_session(facts.get("session_key"), chat)}
         update_id = as_id(facts.get("update_id"))
         if update_id is None or not self._same(update_id, chat, message_id):
             update_id = synthetic_update_id(chat, message_id)
@@ -75,6 +99,11 @@ class ChannelIntake:
                 (chat, message_id),
             ).fetchone()
             if row is None:
+                return True
+            if self.holding():  # paused: no turn; the hold reply now, and the replay after Resume (spec §7)
+                self.queue.conn.execute(
+                    "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?", (self.clock(), row[0])
+                )
                 return True
             # the run's prompt is this text: its digest pairs the run with this row, as v2's serving does
             self.queue.handed_over(int(row[0]), text)
@@ -91,30 +120,30 @@ class ChannelIntake:
             return True
         if sender is None or chat is None:
             return True
+        if self._quick_answer(data):
+            # a quick answer from before the switch: its text has no turn to go to in channel mode (review of 1b-3)
+            return True
         message_id = as_id(facts.get("message_id"))
         if message_id is None:  # an old bare button: OpenClaw lost the press's message, so it is the button's own
             message_id = self._button_message(data)
-        message: dict[str, Any] = {"message_id": message_id, "chat": {"id": chat, "type": "private"}}
-        thread = as_id(facts.get("thread_id"))
-        if thread is not None:
-            message |= {"message_thread_id": thread, "is_topic_message": True}
-        update_id = press_update_id(callback_id)
-        update = {
-            "update_id": update_id,
-            "callback_query": {
-                "id": callback_id,
-                "from": {"id": sender, "is_bot": False},
-                "message": message,
-                "chat_instance": "",
-                "data": data,
-            },
-        }
+        update_id = press_update_id(chat, callback_id)
+        update = press_update(update_id, callback_id, data, sender, chat, message_id, as_id(facts.get("thread_id")))
         async with self._lock:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([update], self._now())
             if self.journal.state(update_id) == "new":
                 await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
         return True
+
+    async def settle(self) -> None:
+        """At the start: updates journaled but left 'new' by a stop or a failure go through the gatekeeper, as the
+        poller's start does in fake_api mode (review of 1b-3, I4)."""
+        async with self._lock:
+            await self.gatekeeper.process_pending()
+
+    def _quick_answer(self, data: str) -> bool:
+        row = self.queue.conn.execute("SELECT action FROM button_action WHERE id = ?", (button_id(data),)).fetchone()
+        return row is not None and str(row[0]).startswith(ANSWER)
 
     def _button_message(self, data: str) -> int | None:
         """The message that carries the button `data` names (ruling of 1b-3: its id is 128 random bits)."""

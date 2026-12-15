@@ -537,12 +537,23 @@ class Gatekeeper:
                 loops.create_task(self._poll(stop, work))
                 loops.create_task(self._fail_with_the_service_part(stop))
         finally:  # a press that just left the HOLD still answers its button; the rest stays 'new' for the next start
-            serving = list(self._serving.values())
-            if serving:
-                await asyncio.wait(serving, timeout=SERVICE_GRACE_SECONDS)
-            for task in serving:
-                task.cancel()
-            await asyncio.gather(*serving, return_exceptions=True)
+            await self._drain_serving()
+
+    async def serve_forever(self, stop: asyncio.Event) -> None:
+        """Channel mode: OpenClaw polls, so no poller runs here; the service part's failures still stop Core, and its
+        updates still finish at a stop, as poll_forever's do (review of 1b-3, I4)."""
+        try:
+            await self._fail_with_the_service_part(stop)
+        finally:
+            await self._drain_serving()
+
+    async def _drain_serving(self) -> None:
+        serving = list(self._serving.values())
+        if serving:
+            await asyncio.wait(serving, timeout=SERVICE_GRACE_SECONDS)
+        for task in serving:
+            task.cancel()
+        await asyncio.gather(*serving, return_exceptions=True)
 
     async def _work_forever(self, stop: asyncio.Event, work: asyncio.Event) -> None:
         """Every update but presses, in the journal's order: a file's download holds up the updates behind it."""

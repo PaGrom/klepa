@@ -325,6 +325,13 @@ def _first_status(
     return send
 
 
+async def _channel_intake(intake: ChannelIntake, gatekeeper: Gatekeeper, stop: asyncio.Event) -> None:
+    """Channel mode's family intake around OpenClaw's dispatches: what a stop left 'new' first, then the service
+    part's watch (review of 1b-3, I4)."""
+    await intake.settle()
+    await gatekeeper.serve_forever(stop)
+
+
 def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
     """One-bot mode: the owner's chat with the family bot is the service chat; no binding step is needed."""
     owner = next(member for member in cfg.members if member.role == "owner")
@@ -1044,7 +1051,9 @@ async def run_service(
                     and cfg.host is not None
                     and cfg.host.mode == "channel"
                 ):
-                    host.adapter.intake = ChannelIntake(gatekeeper, journal, host.queue)  # v3: OpenClaw read it
+                    host.adapter.intake = ChannelIntake(  # v3: OpenClaw read it
+                        gatekeeper, journal, host.queue, holding=lambda: host.supervisor.paused
+                    )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
@@ -1190,6 +1199,8 @@ async def run_service(
                         # OpenClaw polls the family bot, and a second poller on one token would conflict.
                         if cfg.host is None or cfg.host.mode != "channel":
                             tasks.create_task(gatekeeper.poll_forever(stop))
+                        elif host is not None and host.adapter is not None and host.adapter.intake is not None:
+                            tasks.create_task(_channel_intake(host.adapter.intake, gatekeeper, stop))
                         tasks.create_task(gatekeeper.copy_forever(stop))
                         tasks.create_task(outbox.run(stop))
                         # Everything else must never take intake down.

@@ -111,7 +111,10 @@ export interface PluginApi {
 }
 
 // The press of an old button whose data was bare (before #273): OpenClaw makes it this text for the model (1b-3).
-const BARE_PRESS = /^callback_data: ([0-9a-f]{32})$/;
+// A klepa: one comes so too when OpenClaw did not take the press handler: never the model's either.
+const BARE_PRESS = /^callback_data: ((?:klepa:)?[0-9a-f]{32})$/;
+// What the heartbeat lists once OpenClaw has the press handler: Core's gate wants it in channel mode.
+export const PRESS_REGISTRATION = "interactive:klepa";
 
 /** Channel mode: a press of Core's button (`klepa:<id>`) goes to Core, and never on to the model, whatever Core says:
  *  a press is a moment, not a message, so a press Core missed is not kept; the person presses again (1b-3). */
@@ -1036,11 +1039,13 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   }
   if (config.mode === "channel") {
     try {
-      api.registerInteractiveHandler?.({
+      if (typeof api.registerInteractiveHandler !== "function") throw new Error("no interactive handlers");
+      api.registerInteractiveHandler({
         channel: "telegram",
         namespace: "klepa",
         handler: pressHandler(link, warn) as (ctx: never) => unknown,
       });
+      registrations.push(PRESS_REGISTRATION);
     } catch (error) {
       warn(`the press handler was not registered: ${why(error)}`);
     }

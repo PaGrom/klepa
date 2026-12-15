@@ -1712,10 +1712,22 @@ never reaches the model:
 - **In Core** the press is rebuilt as the `callback_query` Telegram sent, journaled under its own update id, and run
   through the gatekeeper: its press path checks the button's row, chat, message and expiry, and Core answers through
   its outbox. In one-bot mode the owner's presses and texts in the System tab go to the service part as before
-  (`gatekeeper.service`), so Pause and Resume work there.
+  (`gatekeeper.service`), so Pause and Resume work there. A quick answer's button from before the switch is not
+  taken: its text has no turn to go to.
+- **Pause keeps the channel open.** The channel is open while the plugin's heartbeat is fresh and the gateway is
+  RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
+  the hold reply, starts no turn, and is marked spooled: the replay answers it after Resume.
+- **The System tab has two walls.** The intake takes a message's topic from the plugin, or from OpenClaw's session
+  key when the plugin lost it, so the gatekeeper routes the tab's text to the service part. Behind it, the gate
+  refuses a run on any topic's session but Klepa's chat topic (`topic`).
+- **At Core's start** a press or message journaled but left `new` goes through the gatekeeper once, and the service
+  part's failures stop Core as the poller's do.
 - **No forged press.** A person's turn may call only Core's tools, so OpenClaw's `message` tool is out of reach, and
   in channel mode a reply's buttons (`buttons`, `interactive`, `presentation`, `channelData.telegram`) are dropped:
   only Core's outbox sends buttons.
+- **No press reaches the model.** The heartbeat lists `interactive:klepa` once OpenClaw took the press handler, and
+  Core's gate wants it. Without the handler OpenClaw would make a `klepa:` press the text `callback_data: klepa:<id>`:
+  `before_dispatch` takes that as a press too.
 - **The toast.** OpenClaw answers the callback before any handler runs, so Core's own answer (such as "this button no
   longer works") is refused by Telegram (#319).
 

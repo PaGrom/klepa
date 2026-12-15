@@ -367,7 +367,8 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
     table = ref.table(CHANNEL, LAYOUT)
     assert table["plugins.entries.klepa-adapter.config"]["mode"] == "channel"
     assert table["plugins.entries.klepa-adapter.config"]["spoolDir"] == "/data/spool"
-    assert ref.expectations(table, "a" * 64, "1").hooks == REQUIRED_HOOKS | CHANNEL_HOOKS
+    # and OpenClaw took the press handler: without it a klepa: press would be a message (review of 1b-3, I1)
+    assert ref.expectations(table, "a" * 64, "1").hooks == REQUIRED_HOOKS | CHANNEL_HOOKS | {"interactive:klepa"}
     assert {"message_received", "llm_input", "agent_end", "message_sent"} == CHANNEL_HOOKS
     fake = ref.table(SETTINGS, LAYOUT)
     assert "mode" not in fake["plugins.entries.klepa-adapter.config"]  # fake_api: the adapter's default
