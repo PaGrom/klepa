@@ -336,9 +336,11 @@ class AdapterServer:
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         resumed = self.channel and message.get("resumed") is True
+        if sender_id is None or chat_id is None:  # Core's own replay: the agent RPC's hooks name no sender (nor chat)
+            person = self.turns.replay_person(run_id, chat_id, sender_id)
+            if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
+                chat_id, sender_id = person
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
-        if sender_id is None:  # Core's own replay: the agent RPC's hooks name no sender
-            sender_id = self.turns.replay_sender(run_id, chat_id)
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words

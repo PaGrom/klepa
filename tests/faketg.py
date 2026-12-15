@@ -36,6 +36,7 @@ class FakeTelegram:
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
         self.calls: list[str] = []
+        self.refused: list[tuple[str, dict[str, Any]]] = []  # calls refused for a thread not in their chat
         # topics in private chats (Bot API 9.3, setMySettings 10.5): a test turns this off for a Telegram that refuses
         self.topics_allowed = True
         self.has_topics_enabled = False
@@ -245,6 +246,7 @@ class FakeTelegram:
         }.get(method)
         thread = params.get("message_thread_id")
         if thread is not None and self.topics.get(int(thread)) != int(params.get("chat_id", 0)):
+            self.refused.append((method, params))
             return web.json_response(
                 {"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"}, status=400
             )
@@ -359,6 +361,8 @@ class FakeTelegram:
             "chat": {"id": params["chat_id"], "type": "private"},
             "text": params.get("text", ""),
         }
+        if params.get("message_thread_id") is not None:  # as Telegram says it: OpenClaw checks the topic it landed in
+            message.update(message_thread_id=int(params["message_thread_id"]), is_topic_message=True)
         self.sent.append({"params": params, "message": message})
         return message
 
