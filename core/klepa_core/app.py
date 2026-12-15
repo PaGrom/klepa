@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import fcntl
 import functools
+import json
 import logging
 import os
 import resource
@@ -33,9 +34,11 @@ from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
 from .host import reference, sessions
+from .host import runtime as rt
 from .host.adapter import AdapterServer
 from .host.answers import QuickAnswers
 from .host.api import HostApi
+from .host.channel import ChannelGate
 from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
@@ -43,7 +46,7 @@ from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
-from .host.queue import BURST_SECONDS, HostQueue
+from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader, session_key
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
@@ -446,6 +449,13 @@ def _host(
     `readable`: the kinds of original Core reads now, for the tools to tell a text that waits."""
     if cfg.host is None:
         return None
+    if cfg.host.mode == "channel" and botapi.mode(conn) != "local":  # review of 1b-1, I3
+        raise ConfigError(
+            "host.mode = 'channel': the family bot is on the cloud after a fallback; "
+            "move it back with klepa-core botapi use, or set host.mode = 'fake_api'"
+        )
+    if cfg.host.mode != "channel":
+        cfg.channel_token_path.unlink(missing_ok=True)  # left by an earlier channel mode: nobody else removes it
     host_token = ensure_host_token(cfg.host_token_path, bot_id(token))
     key = load_or_create_key(cfg.adapter_key_path)
     members = cfg.members_by_telegram_id()
@@ -464,7 +474,10 @@ def _host(
         control=control,
         timing=timing,
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
+        channel=_channel(cfg, events),
     )
+    if cfg.host.mode == "channel":  # the gate's probes through the agent RPC: OpenClaw no longer polls the fake API
+        supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)
     host_outbox = HostOutbox(
         conn, api, supervisor, queue, turns, outbox, events, cfg.locale, timing=timing, alerts=alerts
     )
@@ -576,6 +589,40 @@ def _offer_models_when_gone(
     supervisor.model_offered = functools.partial(model_offered, cfg)
 
 
+def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
+    """Channel mode (v3 phase 1b): the gate on the family bot's token, which only Core gives OpenClaw."""
+    assert cfg.host is not None
+    if cfg.host.mode != "channel":
+        return None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
+        args = ("gateway", "call", method, "--params", json.dumps(params))
+        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=30)
+
+    return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
+
+
+def _agent_probes(
+    cfg: Config,
+) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
+    """Channel mode: one run of the gate's probe on its own session (deliver: false), and the session's forget."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def probe(key: str, budget: float) -> dict[str, object]:
+        text = MODEL_PROBE_TEXT if ":klepa-modelprobe:" in key else PROBE_TEXT
+        params = {"message": text, "sessionKey": key, "deliver": False, "idempotencyKey": key.rsplit(":", 1)[-1]}
+        timeout_ms = str(int(budget * 1000))
+        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--expect-final", "--timeout", timeout_ms)
+        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=budget + 15)
+
+    async def forget(key: str) -> bool:
+        return await asyncio.to_thread(sessions.forget, runtime, layout, key)
+
+    return probe, forget
+
+
 def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayControl | None]:
     """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1); or one somebody else runs,
     which only the heartbeat and the live probe gate."""
@@ -586,7 +633,10 @@ def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayContr
         raise ConfigError("host.model is not chosen: pick one the account offers with klepa-core setup --from model")
     layout = reference.layout_of(cfg)
     table = reference.table(reference.settings_of(cfg, key), layout)
-    control = LaunchdGateway(Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port)
+    channel_token = cfg.channel_token_path if cfg.host.mode == "channel" else None
+    control = LaunchdGateway(
+        Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=channel_token
+    )
     return reference.expectations(table, adapter_sha256(), OPENCLAW_VERSION), control
 
 
@@ -699,7 +749,8 @@ def _drafts(
         album_quiet=cfg.album_quiet_seconds,
         pictures_dir=cfg.data_dir / "pictures",
     )
-    if cfg.host is not None and cfg.host.gateway == "launchd":
+    # channel mode has no fake chats for reader peers: readers come back as job one-shots (v3 phase 1b-4)
+    if cfg.host is not None and cfg.host.gateway == "launchd" and cfg.host.mode != "channel":
         host.reader = Reader(
             conn,
             host.queue,
@@ -1072,9 +1123,12 @@ async def run_service(
                                 set_agent=lambda enabled: botapi.set_agent(enabled, instance=cfg.instance),
                                 pause=functools.partial(_sleep_unless, stop),
                             )
+                            watch.may_fall_back = cfg.host is None or cfg.host.mode != "channel"
                             botapi_watch = tasks.create_task(watch.run(stop))
-                        # Family intake: when it fails, Core stops and launchd starts it again.
-                        tasks.create_task(gatekeeper.poll_forever(stop))
+                        # Family intake: when it fails, Core stops and launchd starts it again. In channel mode
+                        # OpenClaw polls the family bot, and a second poller on one token would conflict.
+                        if cfg.host is None or cfg.host.mode != "channel":
+                            tasks.create_task(gatekeeper.poll_forever(stop))
                         tasks.create_task(gatekeeper.copy_forever(stop))
                         tasks.create_task(outbox.run(stop))
                         # Everything else must never take intake down.

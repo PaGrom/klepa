@@ -645,3 +645,37 @@ async def test_a_week_turn_gets_its_instruction_and_one_tool(server):
     _, answer = await adapter.prompt_built("run-x", peer)
     assert answer["instruction"] == week_instruction(adapter_server.locale.code)
     assert answer["tools_allow"] == list(WEEK_TOOLS)
+
+
+async def test_channel_mode_knows_the_gates_probes_by_their_sessions(server):
+    """Channel mode (v3 phase 1b): the gate's probes are agent RPC runs on sessions of their own, with no chat."""
+    adapter_server, adapter, _, _ = server
+    supervisor = adapter_server.supervisor
+    supervisor.probe_id, supervisor.probe_key = -1, "agent:main:klepa-probe:0a1b2c3d4e5f"
+    facts = {"session_key": supervisor.probe_key}
+    _, built = await adapter.send("prompt_built", run_id="run-p", **facts)
+    assert (built["ok"], built["tools_allow"]) == (True, [])
+    _, turn = await adapter.send("turn_start", run_id="run-p", **facts)
+    assert (turn["outcome"], turn["message"]) == ("block", PROBE_BLOCK)
+    assert supervisor._probe_turn == supervisor._probe_blocked == -1  # nothing is sent: the block is the proof
+
+    supervisor.model_probe_id, supervisor.model_probe_key = -2, "agent:main:klepa-modelprobe:0a1b2c3d4e5f"
+    supervisor._model_reply = None
+    facts = {"session_key": supervisor.model_probe_key}
+    _, built = await adapter.send("prompt_built", run_id="run-m", **facts)
+    assert (built["ok"], built["tools_allow"]) == (True, [])
+    _, turn = await adapter.send("turn_start", run_id="run-m", **facts)
+    assert turn["outcome"] == "pass"  # the model probe reaches the model
+    await adapter.turn_reply("run-m", error=True, error_kind="auth")
+    assert supervisor._model_reply == (False, "auth")
+    assert adapter_server.alerts.raised == []
+
+
+async def test_a_session_that_only_looks_like_a_probe_is_no_probe(server):
+    adapter_server, adapter, _, _ = server
+    supervisor = adapter_server.supervisor
+    supervisor.probe_id, supervisor.probe_key = -1, "agent:main:klepa-probe:0a1b2c3d4e5f"
+    _, turn = await adapter.send("turn_start", run_id="run-x", session_key="agent:main:klepa-probe:ffffffffffff")
+    assert turn["outcome"] == "block"
+    assert turn["message"] != PROBE_BLOCK
+    assert supervisor._probe_turn is None

@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import re
 
 import pytest
 
@@ -81,7 +82,7 @@ class FakeControl:
 def make(core_db):
     cfg, conn, journal = core_db
 
-    def build(*, mono=None, control=None, timing=None, on_hold=None):
+    def build(*, mono=None, control=None, timing=None, on_hold=None, channel=None):
         queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER))
         alerts = FakeAlerts()
         supervisor = Supervisor(
@@ -93,6 +94,7 @@ def make(core_db):
             timing=timing
             or HostTiming(first_heartbeat=1.0, probe=1.0, model_probe=1.0, tick=0.01, model_retries=(0.05, 0.05)),
             on_hold=on_hold,
+            channel=channel,
             **({"mono": mono} if mono is not None else {}),
         )
         return supervisor, alerts, queue
@@ -894,3 +896,301 @@ async def test_a_gateway_stopped_for_its_model_is_not_repaired(make):
         await asyncio.sleep(0.3)
         assert control.starts == 1  # restarting cannot bring a model back: the owner's pick does
         assert supervisor.reason == "model"
+
+
+class FakeChannel:
+    """Channel mode's gate on the family bot's token (host/channel.py), as the supervisor drives it."""
+
+    def __init__(self, *, closes=True):
+        self.is_open = False
+        self.opens = 0
+        self.closes = 0
+        self.scrubs = 0
+        self.close_answer = closes
+        self.open_answer = True
+        self.stuck_open = False  # a failed start whose stop nobody confirmed: still open, as far as Core knows
+        self.status = True
+
+    def scrub(self):
+        self.scrubs += 1
+
+    async def open(self):
+        self.opens += 1
+        self.is_open = self.open_answer or self.stuck_open
+        return self.open_answer
+
+    async def close(self):
+        self.closes += 1
+        self.is_open = False
+        return self.close_answer
+
+    async def running(self):
+        return self.status
+
+
+async def test_channel_mode_closes_the_channel_at_cores_start(make):
+    channel = FakeChannel()
+    supervisor, _, _ = make(channel=channel)
+    async with running(supervisor):
+        await wait_until(lambda: channel.closes == 1)
+    assert channel.opens == 0
+
+
+async def test_channel_opens_on_running_and_closes_when_the_heartbeat_goes_stale(make):
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, _, _ = make(mono=mono, channel=channel)
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+        assert (channel.opens, channel.closes) == (1, 1)  # the close at the start
+        mono.advance(16)  # past release_within: the token goes long before HOLD (180 s)
+        await wait_until(lambda: not channel.is_open)
+        assert supervisor.state is GatewayState.RUNNING
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)  # the same boot is back
+        await wait_until(lambda: channel.is_open)
+    assert channel.opens == 2
+
+
+async def test_pause_closes_the_channel(make):
+    channel = FakeChannel()
+    supervisor, _, _ = make(channel=channel)
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+        supervisor.pause()
+        await wait_until(lambda: not channel.is_open)
+        await asyncio.sleep(0.05)
+        assert channel.opens == 1
+
+
+async def test_a_new_boot_closes_the_channel_before_its_gate(make):
+    channel = FakeChannel()
+    supervisor, _, _ = make(channel=channel)
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+        supervisor.on_heartbeat("boot-bbbbbbbb", FULL)
+        await wait_until(lambda: not channel.is_open)
+        await gate(supervisor, "boot-bbbbbbbb")
+        await wait_until(lambda: channel.is_open)
+
+
+async def test_a_stop_that_cannot_be_confirmed_stops_the_gateway(make):
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    control = FakeControl()
+    supervisor, alerts, _ = make(mono=mono, channel=channel, control=control)
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+        channel.close_answer = False
+        mono.advance(16)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "channel_stop_unconfirmed"
+    assert control.stops == 1
+    assert ("host_failed", {"reason": "channel_stop_unconfirmed"}) in alerts.raised
+
+
+async def test_channel_mode_watches_the_channel_instead_of_the_polls(make):
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, alerts, _ = make(mono=mono, channel=channel, timing=HostTiming(tick=0.01, not_polling=300))
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+        for _ in range(4):  # six minutes without a poll of the fake API: no alarm in channel mode
+            mono.advance(100)
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await asyncio.sleep(0.03)
+        assert ("host_not_polling", {}) not in alerts.raised
+        channel.status = False  # the channel stopped by itself
+        mono.advance(31)
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STARTING)
+        assert supervisor.reason == "channel_lost"
+        assert not channel.is_open
+
+
+class AgentProbes:
+    """The agent RPC as the channel-mode gate uses it: it records each probe's session and answers as told."""
+
+    def __init__(self, answer=None):
+        self.keys = []
+        self.forgotten = []
+        self.answer = answer
+        self.hold = asyncio.Event()
+
+    async def run(self, key, budget):
+        self.keys.append(key)
+        if self.answer is None:
+            await self.hold.wait()  # the run lasts until the turn ends
+        return self.answer
+
+    async def forget(self, key):
+        self.forgotten.append(key)
+
+
+async def test_channel_mode_probes_through_the_agent_rpc_never_the_fake_api(make):
+    supervisor, _, queue = make()
+    probes = AgentProbes()
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        assert re.fullmatch(r"agent:main:klepa-probe:[0-9a-f]{12}", supervisor.probe_key)
+        assert supervisor.probe_id < 0
+        supervisor.on_probe_turn(supervisor.probe_id)  # the adapter saw the run and blocked it
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.model_probe_key is not None)
+        assert re.fullmatch(r"agent:main:klepa-modelprobe:[0-9a-f]{12}", supervisor.model_probe_key)
+        supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+        await wait_until(lambda: len(probes.forgotten) == 2)
+    assert probes.forgotten == probes.keys  # each probe's session is deleted after it
+    assert len(set(probes.keys)) == 2
+    assert (
+        queue.conn.execute("SELECT COUNT(*) FROM host_message WHERE kind IN ('probe', 'model_probe')").fetchone()[0]
+        == 0
+    )
+
+
+async def test_the_model_probe_passes_on_the_rpcs_own_answer(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes(answer={"payloads": [{"text": "ok"}]})
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+
+
+async def test_a_probe_turn_that_never_comes_fails_the_channel_gate(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes()
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "probe"
+    assert supervisor.probe_key is None
+
+
+async def test_an_unconfirmed_stop_at_cores_start_restarts_the_gateway_quietly(make):
+    # At Core's start the gateway is often not running yet, so nobody confirms the stop (live run of 1b-1): one that
+    # outlived Core may still hold the token in memory, so it is stopped, and started again, without an alarm.
+    channel = FakeChannel(closes=False)
+    control = FakeControl(managed=True)
+    control.running = "process-old"  # a gateway that outlived Core
+    supervisor, alerts, _ = make(channel=channel, control=control, timing=managed())
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        await asyncio.sleep(0.05)
+        assert control.stops == 1
+    assert supervisor.state is GatewayState.STARTING
+    assert alerts.raised == []
+
+
+async def test_core_start_with_no_gateway_running_only_scrubs(make):
+    # review I2 / minor 4: nothing to confirm when no gateway runs; the launcher deletes the file at its start anyway
+    channel = FakeChannel(closes=False)
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(channel=channel, control=control, timing=managed())
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+    assert (channel.scrubs, channel.closes, control.stops) == (2, 0, 0)  # at the start, and at the stop
+    assert alerts.raised == []
+
+
+async def test_a_gateway_that_died_needs_no_confirmed_stop(make):
+    # review I2: the token died with the process, and the launcher deletes the file before the next one
+    mono = Clock(1000.0)
+    channel = FakeChannel(closes=False)
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(mono=mono, channel=channel, control=control, timing=managed())
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+        control.running = None  # it crashed; KeepAlive has not brought it back yet
+        mono.advance(16)
+        await wait_until(lambda: not channel.is_open)
+        await asyncio.sleep(0.05)
+    assert all(fields.get("reason") != "channel_stop_unconfirmed" for _, fields in alerts.raised)
+    assert supervisor.reason != "channel_stop_unconfirmed"
+
+
+async def test_a_channel_that_will_not_start_backs_off_then_stops_the_host(make):
+    # review I3: no start every second, and the owner hears of it
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    channel.open_answer = False
+    supervisor, alerts, _ = make(mono=mono, channel=channel)
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.opens == 1)
+        await asyncio.sleep(0.1)
+        assert channel.opens == 1  # backed off
+        for _ in range(4):
+            mono.advance(400)
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await asyncio.sleep(0.05)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "channel_start"
+    assert ("host_failed", {"reason": "channel_start"}) in alerts.raised
+    assert channel.opens == 3
+
+
+async def test_a_channel_lost_again_and_again_stops_the_host(make):
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, alerts, _ = make(
+        mono=mono,
+        channel=channel,
+        timing=HostTiming(tick=0.01, first_heartbeat=1.0, probe=1.0, model_probe=1.0, model_retries=(0.05,)),
+    )
+    async with running(supervisor):
+        for _ in range(3):
+            await gate(supervisor)
+            await wait_until(lambda: channel.is_open)
+            channel.status = False
+            mono.advance(31)
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await wait_until(lambda: not channel.is_open)
+            channel.status = True
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "channel_lost"
+    assert ("host_failed", {"reason": "channel_lost"}) in alerts.raised
+
+
+async def test_cores_stop_closes_the_channel(make):
+    # review I4: while Core is down nothing polls the family bot; its messages wait at Telegram
+    channel = FakeChannel()
+    supervisor, _, _ = make(channel=channel)
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)
+    assert not channel.is_open
+    assert channel.closes == 2  # at the start, and at the stop
+
+
+async def test_a_failed_start_in_a_new_process_is_never_taken_for_a_gone_gateway(make):
+    # re-review of 1b-1: the process is the one of the latest start, not of an earlier, crashed one
+    mono = Clock(1000.0)
+    channel = FakeChannel(closes=False)
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(mono=mono, channel=channel, control=control, timing=managed())
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)  # opened in process-1
+        control.running = "process-2"  # it crashed and KeepAlive started another
+        mono.advance(1)
+        await wait_until(lambda: not channel.is_open)  # gone with process-1
+        channel.open_answer, channel.stuck_open = False, True
+        await gate(supervisor)
+        await wait_until(lambda: channel.opens == 2)
+        assert channel.is_open
+        mono.advance(16)  # the heartbeat goes stale: process-2 must confirm its stop, or be stopped
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "channel_stop_unconfirmed"

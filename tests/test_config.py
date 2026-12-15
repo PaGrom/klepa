@@ -494,3 +494,59 @@ def test_release_check_at_defaults_and_parses(make_config):
     assert cfg.release_check_at == time(10, 30)
     with pytest.raises(ConfigError, match=r"schedule\.release_check_at"):
         make_config(text=BASE_CONFIG.replace('release_check_at = "off"', 'release_check_at = "soon"'))
+
+
+LOCAL = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)  # channel mode needs it
+HOST = '\n[host]\nsocket = "/tmp/klepa-no-such-dir/adapter.sock"\nprovider = "anthropic"\n'
+
+
+def test_host_mode_defaults_to_fake_api(make_config):
+    cfg = make_config(text=BASE_CONFIG + HOST)
+    assert cfg.host is not None
+    assert (cfg.host.mode, cfg.host.channel_preview) == ("fake_api", False)
+
+
+def test_channel_mode_needs_the_preview_flag(make_config):
+    with pytest.raises(ConfigError, match=r"host\.channel_preview"):
+        make_config(text=LOCAL + HOST + 'mode = "channel"\n')
+
+
+def test_channel_mode_with_the_preview_flag_parses(make_config):
+    cfg = make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\n')
+    assert cfg.host is not None
+    assert (cfg.host.mode, cfg.host.channel_preview) == ("channel", True)
+
+
+def test_channel_mode_refuses_one_bot(make_config):
+    from helpers import in_family
+
+    with pytest.raises(ConfigError, match="one-bot"):
+        make_config(text=in_family(LOCAL) + HOST + 'mode = "channel"\nchannel_preview = true\n')
+
+
+@pytest.mark.parametrize(
+    ("line", "message"), [('mode = "webhook"', r"host\.mode"), ('channel_preview = "yes"', "true or false")]
+)
+def test_bad_mode_settings_are_refused(make_config, line, message):
+    with pytest.raises(ConfigError, match=message):
+        make_config(text=BASE_CONFIG + HOST + line + "\n")
+
+
+def test_the_channel_token_sits_with_the_other_keys(make_config):
+    cfg = make_config(text=BASE_CONFIG + HOST)
+    assert cfg.channel_token_path == cfg.keys_dir / "channel-bot.token"
+    assert cfg.channel_token_path != cfg.host_token_path
+
+
+def test_channel_mode_needs_cores_own_gateway(make_config):
+    with pytest.raises(ConfigError, match="launchd"):
+        make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\ngateway = "external"\n')
+
+
+def test_channel_mode_needs_the_own_bot_api_server(make_config):
+    with pytest.raises(ConfigError, match="bot_api"):
+        make_config(
+            text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "cloud"\n', 1)
+            + HOST
+            + 'mode = "channel"\nchannel_preview = true\n'
+        )

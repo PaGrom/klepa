@@ -345,6 +345,9 @@ class Watch:
         self.down_since: float | None = None
         self.told = False
         self.stop: asyncio.Event | None = None
+        # Channel mode (v3 phase 1b): OpenClaw polls this server by its fixed apiRoot, so the bot is never moved; a
+        # dead server is told, and the owner decides
+        self.may_fall_back = True
 
     async def run(self, stop: asyncio.Event) -> bool:
         """True when the bot moved and Core must restart on the other server."""
@@ -387,7 +390,7 @@ class Watch:
         down = now - self.down_since
         if down >= DOWN_ALERT_SECONDS and not self.told:
             self.told = self.alerts.raise_("botapi_down") or True
-        if down < FALLBACK_SECONDS:
+        if down < FALLBACK_SECONDS or not self.may_fall_back:
             return False
         await self._agent(False)  # a server that comes back by itself must not take the bot from the cloud
         back = _setting(self.conn, BACK_KEY)

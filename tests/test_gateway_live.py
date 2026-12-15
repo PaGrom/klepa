@@ -18,6 +18,7 @@ import pwd
 import re
 import secrets
 import signal
+import stat
 import subprocess
 from pathlib import Path
 
@@ -1355,3 +1356,76 @@ def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
     shipped = "".join(path.read_text(encoding="utf-8", errors="replace") for path in dist)
     for notice in notices:
         assert notice in shipped
+
+
+# ---- channel mode (v3 phase 1b-1): OpenClaw polls the family bot, holding its token only while the gate stands ----
+CHANNEL = 'mode = "channel"\nchannel_preview = true\n'
+
+
+def channel_base(fake_tg):
+    """The family bot's local Bot API server is the fake Telegram: OpenClaw polls it with the real token."""
+    port = fake_tg.url.rsplit(":", 1)[1]
+    return BASE_CONFIG.replace("[telegram]\n", f'[telegram]\nbot_api = "local"\nbot_api_port = {port}\n', 1)
+
+
+def on_own_server(cfg):
+    """The family bot is on the own Bot API server, as `klepa-core botapi use` leaves it."""
+    from klepa_core import botapi
+
+    conn = db.connect(cfg.core_db_path)
+    try:
+        botapi.set_mode(conn, "local", "use")
+    finally:
+        conn.close()
+
+
+def channel_stand(stand_args, fake_model):
+    base = channel_base(stand_args[2])
+    return live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=on_own_server)
+
+
+def events(cfg):
+    return [row["kind"] for row in query(cfg, "SELECT kind FROM event_log ORDER BY id")]
+
+
+async def test_channel_stays_stopped_until_the_gate_then_a_text_reaches_the_plugin_and_is_blocked(
+    stand_args, fake_model
+):
+    fake_tg = stand_args[2]
+    async with channel_stand(stand_args, fake_model) as live:
+        deadline = asyncio.get_running_loop().time() + 120
+        while live.state() != "RUNNING":  # nobody polls the family bot before the gate: not Core, not OpenClaw
+            assert "getUpdates" not in fake_tg.calls
+            assert not live.cfg.channel_token_path.exists()
+            assert live.state() != "STOPPED", live.states()
+            assert asyncio.get_running_loop().time() < deadline, live.states()
+            await asyncio.sleep(0.1)
+        # the gate passed through the agent RPC: OpenClaw's readiness did not wait for the stopped channel
+        await wait_until(lambda: "channel_opened" in events(live.cfg), timeout=30)
+        assert stat.S_IMODE(live.cfg.channel_token_path.stat().st_mode) == 0o600
+        await wait_until(lambda: "getUpdates" in fake_tg.calls, timeout=30)
+        assert not list(query(live.cfg, "SELECT 1 FROM host_message WHERE kind IN ('probe','model_probe')"))
+        asked = len(fake_model.requests)
+        fake_tg.add_text(MEMBER, "hello")
+        await wait_until(lambda: "turn_refused" in events(live.cfg), timeout=40)
+        await asyncio.sleep(2)
+        assert len(fake_model.requests) == asked  # blocked before the model
+        assert not [text for text in live.sent() if "hello" in text]
+
+
+async def test_a_silent_plugin_takes_the_token_and_stops_the_channel(stand_args, fake_model, monkeypatch):
+    from klepa_core.host.supervisor import Supervisor
+
+    fake_tg = stand_args[2]
+    silent = asyncio.Event()
+    fresh = Supervisor.heartbeat_fresh
+    monkeypatch.setattr(Supervisor, "heartbeat_fresh", lambda self: not silent.is_set() and fresh(self))
+    async with channel_stand(stand_args, fake_model) as live:
+        await wait_until(lambda: "channel_opened" in events(live.cfg), timeout=120)
+        await wait_until(lambda: "getUpdates" in fake_tg.calls, timeout=30)
+        silent.set()
+        await wait_until(lambda: "channel_closed" in events(live.cfg), timeout=20)
+        assert not live.cfg.channel_token_path.exists()
+        fake_tg.calls.clear()
+        await asyncio.sleep(5)
+        assert "getUpdates" not in fake_tg.calls  # the channel stopped: nobody polls the family bot

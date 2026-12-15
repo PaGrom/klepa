@@ -136,6 +136,7 @@ class AdapterServer:
         self.reader_instruction = reader_instruction()
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
+        self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
         self.tools = tools
         self.path = path
         self.key = key
@@ -282,6 +283,8 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
+        if self._gate_probe(message) is not None:  # channel mode: the gate's probes need no tool and no chat
+            return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
@@ -312,9 +315,13 @@ class AdapterServer:
         run_id, ok = message.get("run_id"), message.get("error") is False
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
-        replied = self.turns.replied(run_id, ok)
         error = message.get("error_kind")
         reason = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
+        probe = self._model_probe_runs.pop(run_id, None)
+        if probe is not None:  # channel mode: the gate's model probe, which no chat of a person carries
+            self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
+            return {"ok": True}
+        replied = self.turns.replied(run_id, ok)
         kind = None if replied is None else replied[0]
         if replied is not None and kind == "model_probe":
             self.supervisor.on_model_probe_reply(replied[1], ok, None if ok else reason)
@@ -333,8 +340,31 @@ class AdapterServer:
                 self.supervisor.model_gone()
         return {"ok": True}
 
+    def _gate_probe(self, message: dict[str, Any]) -> str | None:
+        """Which of the gate's probes in channel mode a run is, by its session: "probe", "model_probe" or None. The
+        keys are the supervisor's, new for every probe, so no earlier probe's or person's session matches."""
+        key = message.get("session_key")
+        if not isinstance(key, str):
+            return None
+        if key == getattr(self.supervisor, "probe_key", None):
+            return "probe"
+        if key == getattr(self.supervisor, "model_probe_key", None):
+            return "model_probe"
+        return None
+
     def _turn_start(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id = message.get("run_id")
+        probe = self._gate_probe(message)
+        if probe == "probe":  # the hooks ran and Core blocks it: that is the whole proof, nothing is sent
+            self.supervisor.on_probe_turn(self.supervisor.probe_id)
+            self.supervisor.on_probe_blocked()
+            self.events.log("turn_registered", {"reason": "probe", "chat_id": None, "probe": True})
+            return {"outcome": "block", "message": PROBE_BLOCK}
+        current = self.supervisor.model_probe_id
+        if probe == "model_probe" and current is not None and isinstance(run_id, str) and _RUN_ID.match(run_id):
+            self._model_probe_runs = {run_id: current}  # only the current probe's run
+            self.events.log("turn_registered", {"reason": "model_probe", "chat_id": None, "model_probe": True})
+            return {"outcome": "pass"}
         chat_id, sender_id = self._member(message.get("chat_id")), self._member(message.get("sender_id"))
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             turn = Turn(False, "no_run_id")
