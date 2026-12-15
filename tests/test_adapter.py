@@ -1027,8 +1027,27 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
     }[kind]
     assert (built["instruction"], built["tools_allow"]) == (instruction, list(tools))
     assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"
-    await adapter.send("turn_reply", run_id=f"job-{message}", error=False)
+    # deliver: false sends nothing, so OpenClaw runs no reply hook: the job's end is its reply to the reader
+    await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=True)
     assert reader.replies == [(message, True, None)]
+
+
+@pytest.mark.parametrize(
+    ("error_kind", "reason"), [("rate_limit", "rate_limit"), (None, "other"), ("Bad Kind!", "other")]
+)
+async def test_a_failed_jobs_end_tells_the_reader_its_kind_and_closes_no_row(channel, error_kind, reason):
+    from helpers import reader_of
+
+    adapter_server, adapter, conn, _ = channel
+    peer = reader_of("shared", KEY)
+    adapter_server.reader = reader = KindReader(peer, "reading")
+    message = job_message(conn, peer)
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-job:{message}"}
+    await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False, error_kind=error_kind)
+    assert reader.replies == [(message, False, reason)]
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is None
+    assert "turn_failed" not in [r[0] for r in conn.execute("SELECT kind FROM event_log")]  # the reader's to tell
 
 
 @pytest.mark.parametrize(

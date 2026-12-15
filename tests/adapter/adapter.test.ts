@@ -759,14 +759,18 @@ test("channel mode: agent_end tells Core how the run ended", async () => {
     const hooks = hookHandlers(one, () => {}, "channel");
     await hooks.agent_end({ runId: "r1", success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
     await hooks.agent_end({ runId: "r2", success: false, error: "boom" }, { runId: "r2", sessionKey: MEMBER_SESSION });
+    const limited = { runId: "r3", success: false, error: "HTTP 429: rate limit for the words of a record" };
+    await hooks.agent_end(limited, { runId: "r3", sessionKey: MEMBER_SESSION });
     assert.deepEqual(
-      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.success]),
+      core.seen.map((m) => [m.type, m.run_id, m.session_key, m.success, m.error_kind]),
       [
-        ["turn_end", "r1", MEMBER_SESSION, true],
-        ["turn_end", "r2", MEMBER_SESSION, false],
+        ["turn_end", "r1", MEMBER_SESSION, true, undefined],
+        ["turn_end", "r2", MEMBER_SESSION, false, "other"],
+        ["turn_end", "r3", MEMBER_SESSION, false, "rate_limit"], // a job's end is its reply: the kind, never the text
       ],
     );
     assert.equal(core.seen[1]?.error, undefined); // OpenClaw's error text never goes to Core
+    assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
   } finally {
     cleanup();
   }

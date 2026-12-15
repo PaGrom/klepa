@@ -953,10 +953,14 @@ export function hookHandlers(
     async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const runId = text(ctx?.runId ?? event?.runId);
+        const success = event?.success === true;
         await retries.send(link, "turn_end", {
           run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
-          success: event?.success === true,
+          success,
+          // a job sends nothing (deliver: false), so no reply hook runs and its end tells Core how it failed: the
+          // kind only, as OpenClaw's error text may carry what the model read (1b-4)
+          error_kind: success ? undefined : failureKind(event?.error),
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
         });
