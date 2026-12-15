@@ -1486,8 +1486,8 @@ server. The one-bot service works in it: the System topic comes through the plug
 - **Who polls.** Core never polls the family bot, since two pollers on one token conflict.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
   its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
-- **The background reader.** It does not run yet: reader peers are fake chats, and channel mode has none. Readings
-  come back as `agent` RPC job one-shots in 1b-4.
+- **The background reader.** It runs, but no fake chat serves its units: Core starts each one as a job of the
+  `agent` RPC (1b-4, below).
 - **The cloud fallback.** The watch of the own Bot API server never moves the bot to the cloud, because OpenClaw's
   `apiRoot` is fixed in its config. A dead server is told to the owner instead.
 - **Readiness.** It is `/startupz` and the hooks. OpenClaw's `/readyz` waits for the channel, which starts only
@@ -1758,6 +1758,50 @@ sequenceDiagram
     Note over G,P: an old bare press: "callback_data: <id>" in before_dispatch,<br/>sent as a press and claimed
 ```
 
+#### Background work in channel mode
+
+Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
+reading, a record's extraction, a deadline digest and a Monday summary are the reader's units, as in fake_api mode.
+They are queued, issued one at a time, and given the same instruction and tools. Only the way a unit reaches
+OpenClaw differs:
+
+- **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
+  registers the run `job-<message id>` on the gateway's boot and calls `agent` with the unit's text, the session
+  `agent:main:klepa-job:<message id>`, `deliver: false` and that run id as the idempotency key. A refused call ends
+  the run and logs `job_launch_failed` with the error's kind only. Such a failure counts apart from the model's
+  attempts: the reader backs off (1, 5, then 30 minutes), and after five it holds the unit; a held reading alerts.
+- **Whose run it is.** A job's hooks name no chat and no sender. Core takes them from its registration, and only on
+  the job's own session: a `job-` run on another session, or one Core never registered, is refused. The run gets
+  the unit's instruction and tools; a person's session never gets them.
+- **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
+  reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. The reader
+  settles the unit by it, as by a reply in fake_api mode.
+- **A clean session each time.** Before the reader issues the next unit, every `agent:main:klepa-job:` session is
+  deleted with its transcript (`sessions.delete`, no reset, which would make it again), so no unit sees an earlier
+  one's record.
+
+```mermaid
+sequenceDiagram
+    participant R as Reader
+    participant C as Core (JobLauncher)
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    R->>C: unit issued (host_message, kind reading)
+    C->>C: preregister job-<id> on the boot
+    C->>G: agent {message, sessionKey klepa-job:<id>, deliver false, idempotencyKey job-<id>}
+    G->>P: before_prompt_build, before_agent_run (run id, session only)
+    P->>C: prompt_built, turn_start
+    C->>C: job_person: the registration, on its own session only
+    C-->>P: the unit's instruction and tools; pass
+    G->>P: tool calls (signed)
+    P->>C: Core's tools: save_text, remember, offer_deadline, write_week
+    G->>P: agent_end
+    P->>C: turn_end {success, error_kind}
+    C->>R: on_reply: the unit is settled
+    Note over G: deliver false: nothing reaches Telegram
+    R->>C: before the next unit: delete every klepa-job session
+```
+
 Phase 1b ships as six PRs, with 1b-2 in two parts:
 
 | PR | What | State |
@@ -1765,8 +1809,8 @@ Phase 1b ships as six PRs, with 1b-2 in two parts:
 | 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | done |
 | 1b-2 | Messages through Core's gatekeeper into the ledger; runs claim and close their rows; misses told | done |
 | 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | done |
-| 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | this PR |
-| 1b-4 | Readers, extraction and digests as `agent` RPC job one-shots | |
+| 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | done |
+| 1b-4 | Readers, extraction, digests and week summaries as `agent` RPC jobs | this PR |
 | 1b-5 | Files: cloned from OpenClaw's media paths, `<file>` blocks stripped | |
 | 1b-6 | The send allow-list, masking transforms, `channel_preview` lifted | |
 
