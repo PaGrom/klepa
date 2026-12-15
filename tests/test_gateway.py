@@ -526,3 +526,16 @@ def test_the_gateway_environment_never_carries_a_bot_token(tmp_path):
 
     env = rt.gateway_env(rt.Runtime(tmp_path / "rt"), HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "h"))
     assert not any("TOKEN" in name for name in env)
+
+
+async def test_in_channel_mode_readiness_never_waits_for_the_stopped_channel(setup, tmp_path):
+    """OpenClaw's /readyz waits for its channels, and in channel mode the channel starts only after the gate (live
+    run of 1b-1): only /startupz and the hooks count."""
+    port = free_port()
+    runner = await health_server(port, "started", False)
+    try:
+        gateway = control(setup, FakeLaunchd(), port=port, ready_seconds=0.6)
+        gateway.channel_token = tmp_path / "channel-bot.token"
+        assert await gateway.ready() is None
+    finally:
+        await runner.cleanup()

@@ -1476,6 +1476,66 @@ stateDiagram-v2
 
 The service bot's line names the state. Resume passes the start gate again.
 
+### Channel mode (v3, preview)
+
+In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
+to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above. `"channel"` is a preview: it
+needs `channel_preview = true` and Core's own gateway (`gateway = "launchd"`), and refuses the one-bot service until
+the System topic goes through the plugin. In channel mode:
+
+- **Who polls.** Core never polls the family bot, since two pollers on one token conflict.
+- **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
+  its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
+- **The background reader.** It does not run yet: reader peers are fake chats, and channel mode has none. Readings
+  come back as `agent` RPC job one-shots in 1b-4.
+- **The cloud fallback.** The watch of the own Bot API server never moves the bot to the cloud, because OpenClaw's
+  `apiRoot` is fixed in its config. A dead server is told to the owner instead.
+- **Readiness.** It is `/startupz` and the hooks. OpenClaw's `/readyz` waits for the channel, which starts only
+  after the gate.
+- **The start gate's probes.** They are `agent` RPC runs (`deliver: false`), each on a session of its own that is
+  deleted afterwards:
+  - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks;
+  - the model probe, on `agent:main:klepa-modelprobe:<random>`, which the adapter admits with no tool.
+
+```mermaid
+sequenceDiagram
+    participant C as Core (supervisor)
+    participant L as launchd launcher
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant T as Bot API server
+    C->>C: start: delete the token file, channels.stop<br/>(unconfirmed: stop the gateway quietly)
+    L->>L: rm -f channel-bot.token
+    L->>G: exec gateway (channel stopped: no token)
+    P->>C: heartbeat (signed, every 5 s)
+    C->>G: /startupz, hooks
+    C->>G: agent RPC on klepa-probe:<random>
+    G->>P: before_agent_run
+    P->>C: turn_start → block (the proof)
+    C->>G: agent RPC on klepa-modelprobe:<random>
+    G->>P: before_agent_run → pass, no tools
+    G-->>C: the model's answer
+    C->>C: RUNNING: write channel-bot.token (0600)
+    C->>G: channels.start
+    G->>T: getUpdates (the real token)
+    Note over C,G: every 30 s: channels.status — not running → close, gate again
+    P--xC: heartbeat stale (15 s)
+    C->>C: delete channel-bot.token
+    C->>G: channels.stop, then channels.status ≤ 10 s
+    C->>G: not confirmed: stop the gateway (host_failed)
+```
+
+Phase 1b ships as six PRs:
+
+| PR | What | State |
+|---|---|---|
+| 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | this PR |
+| 1b-2 | The message ledger and spool; `before_agent_run` admits a run with a ledger receipt; switching back safely | |
+| 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | |
+| 1b-4 | Readers, extraction and digests as `agent` RPC job one-shots | |
+| 1b-5 | Files: cloned from OpenClaw's media paths, `<file>` blocks stripped | |
+| 1b-6 | The send allow-list, masking transforms, `channel_preview` lifted | |
+
 ## Core's tools
 
 Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/search.py`.

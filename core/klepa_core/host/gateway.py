@@ -375,7 +375,8 @@ class LaunchdGateway:
             await asyncio.sleep(0.2)
 
     async def ready(self) -> str | None:
-        """The gateway started and its channels are ready (spec 4.6), and OpenClaw refused none of the hooks."""
+        """The gateway started and its channels are ready (spec 4.6; in channel mode only started), and OpenClaw
+        refused none of the hooks."""
         deadline = asyncio.get_running_loop().time() + self.ready_seconds
         problem: str | None = "startupz"
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
@@ -395,7 +396,13 @@ class LaunchdGateway:
 
     async def _probe(self, session: aiohttp.ClientSession) -> str | None:
         base = f"http://127.0.0.1:{self.port}"
-        for path, want in (("/startupz", "started"), ("/readyz", None)):
+        # channel mode: /readyz waits for the Telegram channel, which starts only once the gate has passed (live run)
+        checks = (
+            (("/startupz", "started"),)
+            if self.channel_token is not None
+            else (("/startupz", "started"), ("/readyz", None))
+        )
+        for path, want in checks:
             try:
                 async with session.get(base + path) as response:
                     body = await response.json(content_type=None)

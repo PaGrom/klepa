@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import re
 
 import pytest
 
@@ -1003,3 +1004,83 @@ async def test_channel_mode_watches_the_channel_instead_of_the_polls(make):
         await wait_until(lambda: supervisor.state is GatewayState.STARTING)
         assert supervisor.reason == "channel_lost"
         assert not channel.is_open
+
+
+class AgentProbes:
+    """The agent RPC as the channel-mode gate uses it: it records each probe's session and answers as told."""
+
+    def __init__(self, answer=None):
+        self.keys = []
+        self.forgotten = []
+        self.answer = answer
+        self.hold = asyncio.Event()
+
+    async def run(self, key, budget):
+        self.keys.append(key)
+        if self.answer is None:
+            await self.hold.wait()  # the run lasts until the turn ends
+        return self.answer
+
+    async def forget(self, key):
+        self.forgotten.append(key)
+
+
+async def test_channel_mode_probes_through_the_agent_rpc_never_the_fake_api(make):
+    supervisor, _, queue = make()
+    probes = AgentProbes()
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        assert re.fullmatch(r"agent:main:klepa-probe:[0-9a-f]{12}", supervisor.probe_key)
+        assert supervisor.probe_id < 0
+        supervisor.on_probe_turn(supervisor.probe_id)  # the adapter saw the run and blocked it
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.model_probe_key is not None)
+        assert re.fullmatch(r"agent:main:klepa-modelprobe:[0-9a-f]{12}", supervisor.model_probe_key)
+        supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+        await wait_until(lambda: len(probes.forgotten) == 2)
+    assert probes.forgotten == probes.keys  # each probe's session is deleted after it
+    assert len(set(probes.keys)) == 2
+    assert (
+        queue.conn.execute("SELECT COUNT(*) FROM host_message WHERE kind IN ('probe', 'model_probe')").fetchone()[0]
+        == 0
+    )
+
+
+async def test_the_model_probe_passes_on_the_rpcs_own_answer(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes(answer={"payloads": [{"text": "ok"}]})
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+
+
+async def test_a_probe_turn_that_never_comes_fails_the_channel_gate(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes()
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "probe"
+    assert supervisor.probe_key is None
+
+
+async def test_an_unconfirmed_stop_at_cores_start_restarts_the_gateway_quietly(make):
+    # At Core's start the gateway is often not running yet, so nobody confirms the stop (live run of 1b-1): one that
+    # outlived Core may still hold the token in memory, so it is stopped, and started again, without an alarm.
+    channel = FakeChannel(closes=False)
+    control = FakeControl(managed=True)
+    supervisor, alerts, _ = make(channel=channel, control=control, timing=managed())
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        await asyncio.sleep(0.05)
+    assert control.stops == 1
+    assert supervisor.state is GatewayState.STARTING
+    assert alerts.raised == []

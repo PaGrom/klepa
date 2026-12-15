@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -148,6 +149,29 @@ class ChannelControl(Protocol):
     async def running(self) -> bool | None: ...
 
 
+async def _quietly(call: Awaitable[Any]) -> Any:
+    """An RPC of the gate's whose failure is only an answer that never came."""
+    try:
+        return await call
+    except Exception:
+        return None
+
+
+def _model_outcome(answer: Mapping[str, Any] | None) -> str:
+    """The model probe's outcome from the agent RPC's own answer (deliver: false): "ok" for a text that is no error,
+    "other" for an error, "silent" for no answer."""
+    if not isinstance(answer, Mapping):
+        return "silent"
+    result = answer.get("result")
+    payloads = answer.get("payloads", result.get("payloads") if isinstance(result, Mapping) else None)
+    if not isinstance(payloads, list) or not payloads:
+        return "silent"
+    if any(isinstance(p, Mapping) and p.get("isError") is True for p in payloads):
+        return "other"
+    texts = [p.get("text") for p in payloads if isinstance(p, Mapping)]
+    return "ok" if any(isinstance(t, str) and t.strip() for t in texts) else "silent"
+
+
 class NoGatewayControl:
     """A gateway somebody else runs: Core neither starts nor stops it; the heartbeat and the live probe gate it."""
 
@@ -243,6 +267,13 @@ class Supervisor:
         # Channel mode (v3 phase 1b): OpenClaw has the family bot's token only while the gate stands (host/channel.py)
         self.channel = channel
         self._channel_checked = float("-inf")
+        # Channel mode: the gate's probes are agent RPC runs (deliver: false) on sessions of their own, new for every
+        # probe; the adapter knows them by these keys. Set by the app with the channel.
+        self.agent_probe: Callable[[str, float], Awaitable[Mapping[str, Any] | None]] | None = None
+        self.forget_session: Callable[[str], Awaitable[object]] | None = None
+        self.probe_key: str | None = None
+        self.model_probe_key: str | None = None
+        self._agent_probes = 0
         self.mono = mono
         row = conn.execute("SELECT value FROM host_setting WHERE key='paused'").fetchone()
         self.paused = row is not None and row[0] == "1"
@@ -384,8 +415,10 @@ class Supervisor:
         # Core's own gateway: load it, or reload it when Core's files for it changed; a current one keeps running.
         self._start_wanted = self.control.managed
         if self.channel is not None and not await self.channel.close():
-            # a gateway that outlived Core's restart may still poll with the token in memory: it is stopped
-            self._stop_reason = "channel_stop_unconfirmed"
+            # Usually no gateway runs yet to confirm the stop; one that outlived Core may still poll with the token in
+            # memory. Either way it is stopped, quietly, before the start below (live run of 1b-1)
+            self.events.log("channel_stop_forced", {"at": "start"})
+            await self.control.stop()
         while not stop.is_set():
             await self._sync_channel()
             if self._stop_reason is not None:
@@ -576,8 +609,8 @@ class Supervisor:
         if problem is not None:
             await self._fail(problem)
             return
-        self.probe_id = self.queue.add_probe()
         deadline = self.mono() + self.timing.probe_budget(self.reason)
+        run = self._issue_probe("probe", self.timing.probe_budget(self.reason))
         try:
             while self._probe_blocked != self.probe_id:
                 if self.state is not GatewayState.STARTING or self.boot_id != boot:
@@ -591,8 +624,7 @@ class Supervisor:
                     return
                 await asyncio.sleep(_GATE_STEP_SECONDS)
         finally:
-            self.queue.retire(self.probe_id)
-            self.probe_id = None
+            self._end_probe("probe", run)
         # One real call of the model through the egress proxy: a token that stopped working fails here, at the gate,
         # and the owner hears of it before a person's question meets it. A model that erred otherwise or was silent is
         # asked again after a pause: a provider busy after a night's restart is no reason to stop.
@@ -637,20 +669,57 @@ class Supervisor:
         """One model probe: "ok", the kind of the model's error, "silent" after the probe's budget, or None when the
         state or the boot changed meanwhile."""
         self._model_reply = None
-        self.model_probe_id = self.queue.add_probe("model_probe")
         deadline = self.mono() + self.timing.model_probe
+        run = self._issue_probe("model_probe", self.timing.model_probe)
         try:
             while self._model_reply is None:
                 if self.state is not GatewayState.STARTING or self.boot_id != boot:
                     return None
                 if self.mono() >= deadline:
                     return "silent"
+                if run is not None and run.done():  # the RPC answered before the plugin told how the turn ended
+                    return _model_outcome(run.result())
                 await asyncio.sleep(_GATE_STEP_SECONDS)
             ok, kind = self._model_reply
             return "ok" if ok else kind
         finally:
-            self.queue.retire(self.model_probe_id)
-            self.model_probe_id = None
+            self._end_probe("model_probe", run)
+
+    def _issue_probe(self, kind: str, budget: float) -> asyncio.Task[Mapping[str, Any] | None] | None:
+        """A probe of the gate: a message of the probe peer through the fake API, or in channel mode an agent RPC
+        run on a session of its own (the probe's run is blocked, the model probe's admitted with no tool)."""
+        if self.agent_probe is None:
+            probe_id = self.queue.add_probe("probe" if kind == "probe" else "model_probe")
+            if kind == "probe":
+                self.probe_id = probe_id
+            else:
+                self.model_probe_id = probe_id
+            return None
+        self._agent_probes += 1
+        probe_id = -self._agent_probes  # never a message id of the fake API
+        name = "klepa-probe" if kind == "probe" else "klepa-modelprobe"
+        key = f"agent:main:{name}:{secrets.token_hex(6)}"
+        if kind == "probe":
+            self.probe_id, self.probe_key = probe_id, key
+        else:
+            self.model_probe_id, self.model_probe_key = probe_id, key
+        return asyncio.create_task(_quietly(self.agent_probe(key, budget)))
+
+    def _end_probe(self, kind: str, run: asyncio.Task[Mapping[str, Any] | None] | None) -> None:
+        key = self.probe_key if kind == "probe" else self.model_probe_key
+        probe_id = self.probe_id if kind == "probe" else self.model_probe_id
+        if run is None:
+            if probe_id is not None:
+                self.queue.retire(probe_id)
+        else:
+            run.cancel()
+            if key is not None and self.forget_session is not None:  # the probe's session is no history of anyone
+                forget = self.forget_session
+                asyncio.get_running_loop().create_task(_quietly(forget(key)))
+        if kind == "probe":
+            self.probe_id, self.probe_key = None, None
+        else:
+            self.model_probe_id, self.model_probe_key = None, None
 
     async def _model_missing(self, boot: str | None) -> bool:
         """A probe whose turn never came: OpenClaw refuses a model it does not know before any hook runs (live

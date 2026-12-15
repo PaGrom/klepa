@@ -46,7 +46,7 @@ from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
-from .host.queue import BURST_SECONDS, HostQueue
+from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader, session_key
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
@@ -469,6 +469,8 @@ def _host(
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
         channel=_channel(cfg, events),
     )
+    if cfg.host.mode == "channel":  # the gate's probes through the agent RPC: OpenClaw no longer polls the fake API
+        supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)
     host_outbox = HostOutbox(
         conn, api, supervisor, queue, turns, outbox, events, cfg.locale, timing=timing, alerts=alerts
     )
@@ -592,6 +594,26 @@ def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
         return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=30)
 
     return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
+
+
+def _agent_probes(
+    cfg: Config,
+) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
+    """Channel mode: one run of the gate's probe on its own session (deliver: false), and the session's forget."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def probe(key: str, budget: float) -> dict[str, object]:
+        text = MODEL_PROBE_TEXT if ":klepa-modelprobe:" in key else PROBE_TEXT
+        params = {"message": text, "sessionKey": key, "deliver": False, "idempotencyKey": key.rsplit(":", 1)[-1]}
+        timeout_ms = str(int(budget * 1000))
+        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--expect-final", "--timeout", timeout_ms)
+        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=budget + 15)
+
+    async def forget(key: str) -> bool:
+        return await asyncio.to_thread(sessions.forget, runtime, layout, key)
+
+    return probe, forget
 
 
 def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayControl | None]:
