@@ -950,6 +950,21 @@ async def test_a_preregistered_replay_run_in_a_topic_is_admitted_without_a_chat_
     assert answered(conn, row)
 
 
+# review of #333: OpenClaw may resume a replay under its id after a restart, and may one day name the sender alone
+@pytest.mark.parametrize(
+    ("resumed", "named"), [(True, {}), (False, {"sender_id": str(MEMBER)}), (True, {"sender_id": str(MEMBER)})]
+)
+async def test_a_replay_run_naming_no_chat_keeps_its_registration(channel, resumed, named):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    ids = {"session_key": f"agent:main:telegram:direct:{MEMBER}", **named, **({"resumed": True} if resumed else {})}
+    await adapter.send("prompt_built", run_id="replay-1", **ids)
+    assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "pass"
+    await adapter.send("turn_reply", run_id="replay-1", error=False)
+    assert answered(conn, row)
+
+
 async def test_a_replay_run_on_another_persons_session_is_refused(channel):
     adapter_server, adapter, _, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "hi")
