@@ -908,6 +908,7 @@ class FakeChannel:
         self.scrubs = 0
         self.close_answer = closes
         self.open_answer = True
+        self.stuck_open = False  # a failed start whose stop nobody confirmed: still open, as far as Core knows
         self.status = True
 
     def scrub(self):
@@ -915,7 +916,7 @@ class FakeChannel:
 
     async def open(self):
         self.opens += 1
-        self.is_open = self.open_answer
+        self.is_open = self.open_answer or self.stuck_open
         return self.open_answer
 
     async def close(self):
@@ -1172,3 +1173,24 @@ async def test_cores_stop_closes_the_channel(make):
         await wait_until(lambda: channel.is_open)
     assert not channel.is_open
     assert channel.closes == 2  # at the start, and at the stop
+
+
+async def test_a_failed_start_in_a_new_process_is_never_taken_for_a_gone_gateway(make):
+    # re-review of 1b-1: the process is the one of the latest start, not of an earlier, crashed one
+    mono = Clock(1000.0)
+    channel = FakeChannel(closes=False)
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(mono=mono, channel=channel, control=control, timing=managed())
+    async with running(supervisor):
+        await gate(supervisor)
+        await wait_until(lambda: channel.is_open)  # opened in process-1
+        control.running = "process-2"  # it crashed and KeepAlive started another
+        mono.advance(1)
+        await wait_until(lambda: not channel.is_open)  # gone with process-1
+        channel.open_answer, channel.stuck_open = False, True
+        await gate(supervisor)
+        await wait_until(lambda: channel.opens == 2)
+        assert channel.is_open
+        mono.advance(16)  # the heartbeat goes stale: process-2 must confirm its stop, or be stopped
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "channel_stop_unconfirmed"

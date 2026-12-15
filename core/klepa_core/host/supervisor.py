@@ -539,12 +539,12 @@ class Supervisor:
             if now < self._channel_retry_at:
                 return
             self._channel_checked = now
+            try:  # the process this start is in, before the start: a failed one may still leave the channel running
+                self._channel_process = await self.control.process()
+            except GatewayUnknown:
+                self._channel_process = None
             if await channel.open():
                 self._channel_failures = 0
-                try:
-                    self._channel_process = await self.control.process()
-                except GatewayUnknown:
-                    self._channel_process = None
                 return
             self._channel_failures += 1
             if self._channel_failures >= CHANNEL_START_TRIES:  # the owner hears of it, and repair takes over
@@ -595,9 +595,13 @@ class Supervisor:
         if await self._channel_gateway_gone():
             self.channel.scrub()
             self.channel.is_open = False
+            self._channel_process = None
             self.events.log("channel_closed", {"gateway": "gone"})
             return True
-        return await self.channel.close() or await self._channel_gateway_gone()
+        closed = await self.channel.close() or await self._channel_gateway_gone()
+        if closed:
+            self._channel_process = None
+        return closed
 
     async def _channel_gateway_gone(self) -> bool:
         if not self.control.managed:
