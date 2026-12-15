@@ -95,10 +95,18 @@ def parse_print(result: subprocess.CompletedProcess[str]) -> AgentState:
     return AgentState(loaded=True, process=process, last_exit=last_exit, runs=runs, crashed=crashed, state=state)
 
 
-def plist_for(runtime: rt.Runtime, layout: HostLayout) -> dict[str, object]:
+# Channel mode (v3): every exec of the gateway, launchd's KeepAlive after a crash too, first deletes the family bot's
+# token file, so a gateway comes up with its channel stopped and only Core gives it the token (design §6, T1).
+CHANNEL_LAUNCHER = 'rm -f -- "$0"; exec "$@"'
+
+
+def plist_for(runtime: rt.Runtime, layout: HostLayout, channel_token: Path | None = None) -> dict[str, object]:
+    argv = rt.openclaw_argv(runtime, "gateway", "run")
+    if channel_token is not None:
+        argv = ["/bin/sh", "-c", CHANNEL_LAUNCHER, str(channel_token), *argv]
     return {
         "Label": layout.label,
-        "ProgramArguments": rt.openclaw_argv(runtime, "gateway", "run"),
+        "ProgramArguments": argv,
         "EnvironmentVariables": rt.gateway_env(runtime, layout),
         "WorkingDirectory": str(layout.host_dir),
         "RunAtLoad": True,
@@ -254,8 +262,10 @@ class LaunchdGateway:
         ready_seconds: float = READY_SECONDS,
         validate: Callable[[], None] | None = None,
         model_access: Callable[[], bool | None] | None = None,
+        channel_token: Path | None = None,
     ) -> None:
         self.runtime = runtime
+        self.channel_token = channel_token  # channel mode: the token file every start deletes first
         self.layout = layout
         self.reference = reference
         self.port = port
@@ -317,7 +327,7 @@ class LaunchdGateway:
             )
         try:
             await asyncio.to_thread(prepare_host, self.runtime, self.layout, self.reference)
-            plist = plistlib.dumps(plist_for(self.runtime, self.layout))
+            plist = plistlib.dumps(plist_for(self.runtime, self.layout, self.channel_token))
             if not self.plist_path.exists() or self.plist_path.read_bytes() != plist:
                 await asyncio.to_thread(rt.write_private, self.plist_path, plist)
             current = await asyncio.to_thread(self._digest, plist)

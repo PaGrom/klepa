@@ -586,7 +586,10 @@ def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayContr
         raise ConfigError("host.model is not chosen: pick one the account offers with klepa-core setup --from model")
     layout = reference.layout_of(cfg)
     table = reference.table(reference.settings_of(cfg, key), layout)
-    control = LaunchdGateway(Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port)
+    channel_token = cfg.channel_token_path if cfg.host.mode == "channel" else None
+    control = LaunchdGateway(
+        Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=channel_token
+    )
     return reference.expectations(table, adapter_sha256(), OPENCLAW_VERSION), control
 
 

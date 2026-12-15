@@ -334,3 +334,46 @@ def test_model_profile_per_provider():
 def test_provider_of_a_table():
     assert ref.provider_of(ref.table(OPENAI, LAYOUT)) == "openai"
     assert ref.provider_of(ref.table(SETTINGS, LAYOUT)) == "anthropic"
+
+
+CHANNEL = dataclasses.replace(
+    SETTINGS,
+    mode="channel",
+    bot_api_port=8081,
+    channel_token_path=Path("/data/keys/channel-bot.token"),
+    member_ids=(111111, 222222),
+    readers=(2**51 + 7,),
+)
+
+
+def test_channel_table_points_openclaw_at_the_local_bot_api():
+    table = ref.table(CHANNEL, LAYOUT)
+    assert table["channels.telegram.apiRoot"] == "http://127.0.0.1:8081"
+    assert table["channels.telegram.tokenFile"] == "/data/keys/channel-bot.token"
+    assert table["channels.telegram.allowFrom"] == ["111111", "222222"]  # the members' Telegram ids, no peers
+    assert table["channels.telegram.dms"] == {}
+    assert table["channels.telegram.mediaMaxMb"] == 2000
+    assert table["tools.message.crossContext.allowWithinProvider"] is False
+    assert table["tools.message.crossContext.allowAcrossProviders"] is False
+    assert all(table[f"tools.media.{kind}.enabled"] is False for kind in ("audio", "image", "video"))
+
+
+def test_the_fake_api_table_keeps_its_shape():
+    table = ref.table(dataclasses.replace(SETTINGS, readers=(2**51 + 7,)), LAYOUT)
+    assert "channels.telegram.mediaMaxMb" not in table
+    assert "tools.message.crossContext.allowWithinProvider" not in table
+    assert table["channels.telegram.dms"] == {str(2**51 + 7): {"historyLimit": 1}}
+
+
+def test_channel_settings_follow_the_config(make_config, short_dir):
+    text = (
+        "\n[host]\n"
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
+        'mode = "channel"\nchannel_preview = true\n'
+    )
+    cfg = make_config(text=BASE_CONFIG + text)
+    settings = ref.settings_of(cfg, b"k" * 32)
+    assert settings.mode == "channel"
+    assert settings.channel_token_path == cfg.channel_token_path
+    assert settings.bot_api_port == cfg.bot_api_port
+    assert settings.member_ids == tuple(member.telegram_id for member in cfg.members)

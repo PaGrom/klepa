@@ -259,6 +259,12 @@ class HostSettings:
     provider: str  # the model's provider plugin (tests' scripted model runs under "anthropic", needing no plugin)
     time_zone: str  # the family's offset without its place: placeless_zone()
     readers: tuple[int, ...] = ()  # each space's reader peer (stage 2c-2), in reader_spaces() order
+    # v3 phase 1b: in channel mode OpenClaw polls the family bot through the local Bot API with the real token, from a
+    # file only Core writes; it admits the members by their Telegram ids, and no reader peer exists
+    mode: str = "fake_api"
+    bot_api_port: int = 8081
+    channel_token_path: Path | None = None
+    member_ids: tuple[int, ...] = ()
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -298,6 +304,10 @@ def settings_of(cfg: Config, key: bytes) -> HostSettings:
         provider=cfg.host.provider,
         time_zone=placeless_zone(cfg.timezone),
         readers=tuple(reader_peer(key, space) for space in reader_spaces(cfg)),
+        mode=cfg.host.mode,
+        bot_api_port=cfg.bot_api_port,
+        channel_token_path=cfg.channel_token_path,
+        member_ids=tuple(member.telegram_id for member in cfg.members),
     )
 
 
@@ -336,6 +346,19 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         },
         "logging.file": str(layout.gateway_log),
     }
+    if settings.mode == "channel":
+        assert settings.channel_token_path is not None
+        values |= {
+            "channels.telegram.apiRoot": f"http://127.0.0.1:{settings.bot_api_port}",  # the local Bot API server
+            "channels.telegram.tokenFile": str(settings.channel_token_path),
+            "channels.telegram.allowFrom": [str(member) for member in settings.member_ids],
+            "channels.telegram.dms": {},
+            # a file over the limit makes OpenClaw tell the person in English, past every hook (spike round 3 #19)
+            "channels.telegram.mediaMaxMb": 2000,
+            # a person's turn writes to its own chat only (spike round 4 #24)
+            "tools.message.crossContext.allowWithinProvider": False,
+            "tools.message.crossContext.allowAcrossProviders": False,
+        }
     if model is not None:
         values |= {
             "agents.defaults.model.primary": model,

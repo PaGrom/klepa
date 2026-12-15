@@ -494,3 +494,35 @@ def test_a_named_layout_names_the_gateway_agent(tmp_path):
     named = HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host", label="klepa.family.gateway")
     assert gw.plist_for(runtime, named)["Label"] == "klepa.family.gateway"
     assert HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host").label == "klepa.gateway"
+
+
+def test_the_channel_launcher_deletes_the_token_before_exec(tmp_path):
+    import subprocess
+
+    from klepa_core.host.reference import HostLayout
+
+    runtime = rt.Runtime(tmp_path / "rt")
+    layout = HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host")
+    token = tmp_path / "keys" / "channel-bot.token"
+    argv = gw.plist_for(runtime, layout, channel_token=token)["ProgramArguments"]
+    assert argv[:4] == ["/bin/sh", "-c", 'rm -f -- "$0"; exec "$@"', str(token)]
+    assert argv[4:] == rt.openclaw_argv(runtime, "gateway", "run")
+    token.parent.mkdir()
+    token.write_text("secret")
+    subprocess.run([*argv[:4], "/usr/bin/true"], check=True)  # the same line, with a harmless program
+    assert not token.exists()
+
+
+def test_the_fake_api_launcher_is_openclaw_itself(tmp_path):
+    from klepa_core.host.reference import HostLayout
+
+    runtime = rt.Runtime(tmp_path / "rt")
+    layout = HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host")
+    assert gw.plist_for(runtime, layout)["ProgramArguments"] == rt.openclaw_argv(runtime, "gateway", "run")
+
+
+def test_the_gateway_environment_never_carries_a_bot_token(tmp_path):
+    from klepa_core.host.reference import HostLayout
+
+    env = rt.gateway_env(rt.Runtime(tmp_path / "rt"), HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "h"))
+    assert not any("TOKEN" in name for name in env)
