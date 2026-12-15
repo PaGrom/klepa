@@ -358,6 +358,18 @@ def test_channel_table_points_openclaw_at_the_local_bot_api():
     assert all(table[f"tools.media.{kind}.enabled"] is False for kind in ("audio", "image", "video"))
 
 
+def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks():
+    from klepa_core.host.supervisor import CHANNEL_HOOKS, REQUIRED_HOOKS
+
+    table = ref.table(CHANNEL, LAYOUT)
+    assert table["plugins.entries.klepa-adapter.config"]["mode"] == "channel"
+    assert ref.expectations(table, "a" * 64, "1").hooks == REQUIRED_HOOKS | CHANNEL_HOOKS
+    assert {"message_received", "llm_input", "agent_end"} == CHANNEL_HOOKS
+    fake = ref.table(SETTINGS, LAYOUT)
+    assert "mode" not in fake["plugins.entries.klepa-adapter.config"]  # fake_api: the adapter's default
+    assert ref.expectations(fake, "a" * 64, "1").hooks == REQUIRED_HOOKS
+
+
 def test_the_fake_api_table_keeps_its_shape():
     table = ref.table(dataclasses.replace(SETTINGS, readers=(2**51 + 7,)), LAYOUT)
     assert "channels.telegram.mediaMaxMb" not in table

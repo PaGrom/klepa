@@ -37,6 +37,7 @@ from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
 from .instruction import (
+    CHANNEL_TOOLS,
     DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
     READER_TOOLS,
@@ -137,6 +138,8 @@ class AdapterServer:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
+        self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
+        self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.tools = tools
         self.path = path
         self.key = key
@@ -203,6 +206,7 @@ class AdapterServer:
             "prompt_built": self._prompt_built,
             "turn_start": self._turn_start,
             "turn_reply": self._turn_reply,
+            "turn_end": self._turn_end,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -217,7 +221,10 @@ class AdapterServer:
         if not self.boots.accept(boot_id, seq):
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": "sequence", "boot_id": boot_id, "seq": seq})
-        return self._reply(200, {**handler(boot_id, message), "boot_id": boot_id, "seq": seq})
+        answer = handler(boot_id, message)
+        if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
+            answer = await answer
+        return self._reply(200, {**answer, "boot_id": boot_id, "seq": seq})
 
     async def _tool_list(self, request: web.Request) -> web.Response:
         return web.json_response({"tools": self.tools.specs()})
@@ -268,16 +275,26 @@ class AdapterServer:
         return block if block.count("\n- ") else ""
 
     def _member(self, value: object) -> int | None:
-        """The Telegram id behind a stand-in the host's hook context gives; None for any other id (spec 4.5)."""
+        """The Telegram id behind a stand-in the host's hook context gives; None for any other id (spec 4.5). In
+        channel mode OpenClaw's hooks give real ids: a member's own, else None."""
+        if self.channel:
+            member = as_id(value)
+            return member if member in self.queue.members else None
         return self.queue.peers.telegram_id(as_id(value))
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         return {"ok": not problems, "problems": problems}
 
-    def _dispatch(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model."""
+    def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
+        """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. In channel
+        mode the message is one OpenClaw read: Core's gatekeeper takes it first (host/intake.py)."""
+        if self.channel and self.intake is not None:
+            return self._channel_dispatch(message)
         return {"handled": False}
+
+    async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
+        return {"handled": await self.intake.dispatch(message)}
 
     def _prompt_built(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id = message.get("run_id")
@@ -307,7 +324,7 @@ class AdapterServer:
         return {
             "ok": True,
             "instruction": self.instruction + self._habits(sender_id),
-            "tools_allow": [] if sender_id == self.queue.probe_peer else list(TOOLS),  # the probes need no tool
+            "tools_allow": [] if sender_id == self.queue.probe_peer else list(CHANNEL_TOOLS if self.channel else TOOLS),
             "failure": self.locale.text("turn_failed"),  # what a person reads instead of OpenClaw's error
         }
 
@@ -317,12 +334,16 @@ class AdapterServer:
             return {"ok": False}
         error = message.get("error_kind")
         reason = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
+        if self.channel and message.get("forwarded") is True:  # signed by the plugin, as every message here
+            self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
         if probe is not None:  # channel mode: the gate's model probe, which no chat of a person carries
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
             return {"ok": True}
         replied = self.turns.replied(run_id, ok)
         kind = None if replied is None else replied[0]
+        if self.channel and kind not in (None, "model_probe", "reading"):  # OpenClaw sent it: the row is answered
+            self._closed(run_id, "replied" if ok else "error")
         if replied is not None and kind == "model_probe":
             self.supervisor.on_model_probe_reply(replied[1], ok, None if ok else reason)
         elif replied is not None and kind == "reading":  # its reader decides; nobody waits for it
@@ -339,6 +360,22 @@ class AdapterServer:
             if reason == "model":
                 self.supervisor.model_gone()
         return {"ok": True}
+
+    def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Channel mode: a run is over. One that reached the model and sent nothing (its answer was no reply) closes
+        its row; a run that failed or was blocked does not end with success, and its row waits for recovery."""
+        run_id = message.get("run_id")
+        if not self.channel or not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+            return {"ok": True}
+        if message.get("forwarded") is True:
+            self.turns.mark_forwarded(run_id)
+        if message.get("success") is True:
+            self._closed(run_id, "no_reply")
+        return {"ok": True}
+
+    def _closed(self, run_id: str, outcome: str) -> None:
+        if self.turns.close(run_id, outcome != "error") is not None:
+            self.events.log("turn_closed", {"outcome": outcome})
 
     def _gate_probe(self, message: dict[str, Any]) -> str | None:
         """Which of the gate's probes in channel mode a run is, by its session: "probe", "model_probe" or None. The

@@ -42,6 +42,8 @@ from .host.channel import ChannelGate
 from .host.egress import EgressProxy
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
+from .host.intake import ChannelIntake
+from .host.ledger import Ledger
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
@@ -462,7 +464,7 @@ def _host(
     probe = probe_peer(key)
     peers = Peers(key, members, probe, reference.reader_spaces(cfg))  # each space's reader too (stage 2c-2)
     queue = HostQueue(conn, journal, members, peers, readable=readable, burst_seconds=BURST_SECONDS)
-    turns = TurnRegistry(conn, queue)
+    turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel")
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, key)
     supervisor = Supervisor(
@@ -502,11 +504,12 @@ def _host(
         queue,
         events,
         cfg.locale,
-        instruction(cfg.locale.code),
+        instruction(cfg.locale.code, channel=cfg.host.mode == "channel"),
         tools,
         alerts=alerts,
     )
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
+    adapter.channel = cfg.host.mode == "channel"  # its intake comes with the gatekeeper
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
@@ -992,6 +995,13 @@ async def run_service(
                     attachments=attachments,
                 )
                 gatekeeper.topics = topics
+                if (
+                    host is not None
+                    and host.adapter is not None
+                    and cfg.host is not None
+                    and cfg.host.mode == "channel"
+                ):
+                    host.adapter.intake = ChannelIntake(gatekeeper, journal, host.queue)  # v3: OpenClaw read it
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
                 full_path = None
@@ -1092,6 +1102,9 @@ async def run_service(
                     gateway = supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     side_loops.append(("silence", silence.run))
+                    if cfg.host is not None and cfg.host.mode == "channel":  # v3: a lost message is told to the person
+                        ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running)
+                        side_loops.append(("ledger", ledger.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

@@ -49,11 +49,30 @@ def session_of(session_key: object, peer: int | None) -> bool:
     )
 
 
+def channel_session_of(session_key: object, sender: int | None) -> bool:
+    """Channel mode (v3): OpenClaw's session of the sender's own private chat, agent:main:telegram:direct:<id>, or of
+    one of its topics, agent:main:telegram:direct:<id>:thread:<id>:<topic> (the phase-1b live capture)."""
+    parts = session_key.split(":") if isinstance(session_key, str) else []
+    if sender is None or parts[:4] != ["agent", "main", "telegram", "direct"] or parts[4:5] != [str(sender)]:
+        return False
+    if len(parts) == 5:
+        return True
+    return len(parts) == 8 and parts[5] == "thread" and parts[6] == str(sender) and parts[7].isdigit()
+
+
 class TurnRegistry:
-    def __init__(self, conn: sqlite3.Connection, queue: HostQueue, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        queue: HostQueue,
+        *,
+        clock: Callable[[], float] = time.time,
+        channel: bool = False,
+    ) -> None:
         self.conn = conn
         self.queue = queue
         self.clock = clock
+        self.channel = channel  # v3: hook ids are real Telegram ids, and the session is OpenClaw's own
         conn.execute(
             "DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?",
             (clock() - KEEP_RUNS_SECONDS,),
@@ -80,7 +99,12 @@ class TurnRegistry:
             return Turn(False, "no_sender")
         if chat_id != sender_id:
             return Turn(False, "not_private")
-        if not session_of(session_key, self.queue.peers.host_id(sender_id)):
+        own = (
+            channel_session_of(session_key, sender_id)
+            if self.channel
+            else session_of(session_key, self.queue.peers.host_id(sender_id))
+        )
+        if not own:
             return Turn(False, "session")
         now = self.clock()
         with transaction(self.conn):
@@ -127,6 +151,8 @@ class TurnRegistry:
         fragments it joins (the gateway's own rule: a text of 4000 characters or more and the message of the next id);
         else, as a turn whose prompt Core cannot tell, the oldest. Only messages whose digests Core has count, from the
         oldest on: one served before Core restarted runs before the later ones (the review's I1)."""
+        if self.channel:
+            return self._channel_taken(waiting, prompt)
         if prompt is None:
             return 0
         known: list[tuple[sqlite3.Row, list[tuple[str, int]]]] = []
@@ -151,6 +177,24 @@ class TurnRegistry:
                     previous = following
         return 0
 
+    def _channel_taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None) -> int:
+        """Channel mode: nothing serves an open row again, so a run takes the row whose text its prompt is, wherever it
+        stands; else the newest, which the run most likely answers. Never an older row only because Core forgot its
+        digest in a restart (the final review of 1b-2, C1): the digest comes back from the journal."""
+        if prompt is not None:
+            for index, row in enumerate(waiting):
+                if any(sha == prompt.sha256 for sha, _ in self.queue.channel_digests(row)):
+                    return index
+        return len(waiting) - 1
+
+    def mark_forwarded(self, run_id: str) -> None:
+        """Channel mode: the run was told its message is forwarded. The row then holds no words of the person's own,
+        for later runs too, whether or not this run called a tool (the final review of 1b-2, I2)."""
+        self.conn.execute(
+            "UPDATE host_message SET forwarded = 1 WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ?)",
+            (run_id,),
+        )
+
     def replied(self, run_id: str, ok: bool) -> tuple[str, int] | None:
         """A turn that reached the model replied, with the model's answer or with its error: the kind and the id of the
         message it answers, or None for a run Core never saw."""
@@ -160,6 +204,29 @@ class TurnRegistry:
             (run_id,),
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
+
+    def close(self, run_id: str, ok: bool = True) -> int | None:
+        """Channel mode (v3): OpenClaw sent the run's answer to Telegram itself, or the run ended with none to send. Its
+        message and the parts joined to it are answered and the run is over; the id of its message, or None for a run
+        that claimed none. A probe's or a reading's message is the supervisor's and the reader's to settle."""
+        now = self.clock()
+        self.conn.execute(
+            "UPDATE host_run SET ended_at = COALESCE(ended_at, ?), succeeded = COALESCE(succeeded, ?) WHERE run_id = ?",
+            (now, int(ok), run_id),
+        )
+        row = self.conn.execute(
+            "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND m.kind NOT IN ('probe', 'model_probe', 'reading')",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        message = int(row[0])
+        self.conn.execute(
+            "UPDATE host_message SET answered_at = ? WHERE (id = ? OR joined_to = ?) AND answered_at IS NULL",
+            (now, message, message),
+        )
+        return message
 
     def reply_target(self, chat_id: int) -> tuple[int, int] | None:
         """The person's message the newest live turn in a chat answers, as (its host_message id, its message id): an

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from .. import instance
 from ..config import Config
 from .peers import probe_peer, reader_peer, stand_in
-from .supervisor import REQUIRED_HOOKS, Expectations
+from .supervisor import CHANNEL_HOOKS, REQUIRED_HOOKS, Expectations
 
 PLUGIN_ID = "klepa-adapter"
 MODEL_PROFILE = "anthropic:klepa"  # the gateway's auth profile for the model: `host login` stores the token there
@@ -371,6 +371,8 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "keyFile": str(settings.adapter_key_path),
         "policy": sorted(key for key in (FIXED | values) if key not in UNREPORTED),
     }
+    if settings.mode == "channel":
+        values[f"plugins.entries.{PLUGIN_ID}.config"]["mode"] = "channel"
     result = FIXED | values
     check_table(result)
     return result
@@ -395,8 +397,9 @@ def policy(reference: Mapping[str, Any]) -> dict[str, Any]:
 def expectations(reference: Mapping[str, Any], adapter_sha256: str, version: str) -> Expectations:
     """What Core checks in every heartbeat of a gateway it runs itself (spec 4.6, 7.1): the adapter it shipped, the
     table, the model, the runtime, and the OpenClaw release the adapter was proven with (spec 14.1)."""
+    channel = reference[f"plugins.entries.{PLUGIN_ID}.config"].get("mode") == "channel"
     return Expectations(
-        hooks=REQUIRED_HOOKS,
+        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS if channel else REQUIRED_HOOKS,
         plugin_sha256=adapter_sha256,
         policy=policy(reference),
         model=str(reference["agents.defaults.model.primary"]),

@@ -28,6 +28,7 @@ TEXT_KEYS = (
     "hold",
     "held_dropped",
     "turn_failed",
+    "message_lost",
     "original_failed",
     "migrated_by",
     "reminder_fire",

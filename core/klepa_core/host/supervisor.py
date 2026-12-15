@@ -43,6 +43,8 @@ REQUIRED_HOOKS = frozenset(
         "message_sending",  # OpenClaw's own notices after a restart never reach the person
     }
 )
+# Channel mode (v3): what OpenClaw read and how each run ended reach Core through these as well.
+CHANNEL_HOOKS = frozenset({"message_received", "llm_input", "agent_end"})
 # What the adapter returns for the probe's turn, and what the host must then write to the probe's chat: the
 # host's "Your message could not be sent: …" (spike report, point 15) proves the turn was blocked.
 PROBE_BLOCK = "Klepa start probe: this turn is blocked on purpose."

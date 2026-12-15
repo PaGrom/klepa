@@ -37,6 +37,10 @@ TOOLS = (
     WEEK_SUMMARY,
     WORKFLOWS,
 )  # a person's turn
+# Channel mode (v3 phase 1b-2): OpenClaw sends the model's answer to Telegram itself, so nothing Core adds to an answer
+# on its way out through the fake API reaches the person. Quick answers have no other way, and their buttons would
+# never come; Core's reminder and procedure lines go alone after a wait. Their channel forms come in 1b-6.
+CHANNEL_TOOLS = tuple(tool for tool in TOOLS if tool != OFFER_ANSWERS)
 SAVE_TEXT = "klepa__save_text"
 READER_TOOLS = (VIEW_PAGE, SAVE_TEXT)  # a background reading's turn (stage 2c-2)
 OFFER_DEADLINE = "klepa__offer_deadline"
@@ -190,7 +194,7 @@ reminder. When asked, say so: never claim it done, never promise it for later.
 """
 
 
-def instruction(locale_code: str) -> str:
+def instruction(locale_code: str, *, channel: bool = False) -> str:
     text = _TEMPLATE.format(
         search=SEARCH,
         get=GET,
@@ -218,6 +222,8 @@ def instruction(locale_code: str) -> str:
         carrier_begin=RUNTIME_CARRIER[0],
         carrier_end=RUNTIME_CARRIER[1],
     )
+    if channel:
+        text = text.replace(f" Buttons: {OFFER_ANSWERS}.", "")
     if len(text) > MAX_CHARS:
         raise ValueError(f"the instruction has {len(text)} characters, more than {MAX_CHARS}")
     return text
