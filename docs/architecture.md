@@ -1723,6 +1723,11 @@ never reaches the model:
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
   (`topic`). A thread Klepa does not know may be a plain reply's: OpenClaw makes a thread session of any
   `message_thread_id` in a private chat.
+- **A topic's conversation.** In a topic OpenClaw names the conversation `<chat>:topic:<topic>` (plain:
+  `<chat>`, elsewhere `telegram:<chat>`). The plugin takes the chat from any of these, and the topic from the first
+  when it has none remembered. Klepa's topics live in their own table beside the inbound journal (`inbound.db`), not
+  in `core.db`; the gate reads them there. A dispatch Core cannot read (no sender, chat, message or text) is logged
+  as `channel_dispatch_unread`, never dropped unseen.
 - **At Core's start** a press or message journaled but left `new` goes through the gatekeeper once, and the service
   part's failures stop Core as the poller's do.
 - **No forged press.** A person's turn may call only Core's tools, so OpenClaw's `message` tool is out of reach, and

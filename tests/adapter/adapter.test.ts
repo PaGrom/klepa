@@ -1213,3 +1213,27 @@ test("channel mode: a reply never carries buttons of its own, so the model canno
     cleanup();
   }
 });
+
+test("channel mode: a message in a topic names its chat and topic, as OpenClaw writes a topic's conversation", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const session = "agent:main:telegram:direct:44941651:thread:44941651:1256386";
+    for (const conversationId of ["44941651:topic:1256386", "telegram:44941651:topic:1256386"]) {
+      await hooks.before_dispatch(
+        { messageId: "668", senderId: "44941651", content: "hello" },
+        { conversationId, sessionKey: session },
+      );
+    }
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "dispatch").map((m) => [m.chat_id, m.thread_id]),
+      [
+        ["44941651", "1256386"],
+        ["44941651", "1256386"],
+      ],
+    );
+  } finally {
+    cleanup();
+  }
+});

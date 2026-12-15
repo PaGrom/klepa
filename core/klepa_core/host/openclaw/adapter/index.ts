@@ -125,7 +125,7 @@ export function pressHandler(link: CoreLink, warn: (reason: string) => void) {
       await link.send("press", {
         callback_id: text(ctx?.callbackId),
         data: text(callback.data),
-        chat_id: text(callback.chatId ?? ctx?.conversationId),
+        chat_id: bare(callback.chatId ?? ctx?.conversationId),
         sender_id: text(ctx?.senderId),
         message_id: text(callback.messageId),
         thread_id: text(ctx?.threadId),
@@ -640,8 +640,7 @@ function withMedia(event: HookFacts | undefined): boolean {
 /** A message's key among what message_received saw: Telegram numbers messages per chat. message_received's context
  * names the chat `telegram:<id>`, before_dispatch's `<id>`. */
 function seenKey(chat: unknown, messageId: string): string {
-  const id = text(chat);
-  return `${id === undefined ? "" : id.replace(/^telegram:/, "")}:${messageId}`;
+  return `${bare(chat) ?? ""}:${messageId}`;
 }
 
 interface SentReply {
@@ -679,8 +678,20 @@ function replyOf(chat: string | undefined, content: string | undefined): string 
   return replies.findLast((reply) => reply.chat === chat && reply.text.includes(content))?.runId;
 }
 
+// OpenClaw's conversation: <chat>, telegram:<chat>, or a topic's <chat>:topic:<topic> (live, the test Klepa's tabs)
+const CONVERSATION = /^(?:telegram:)?(-?\d+)(?::(?:direct-)?topic:(\d+))?$/i;
+
+/** The chat of OpenClaw's conversation id. */
 function bare(chat: unknown): string | undefined {
-  return text(chat)?.replace(/^telegram:/, "");
+  const id = text(chat);
+  if (id === undefined) return undefined;
+  return CONVERSATION.exec(id)?.[1] ?? id.replace(/^telegram:/, "");
+}
+
+/** The topic of OpenClaw's conversation id, if it names one. */
+function topicOf(chat: unknown): string | undefined {
+  const id = text(chat);
+  return id === undefined ? undefined : CONVERSATION.exec(id)?.[2];
 }
 
 /** A hook's chat: its conversation, else the private chat of its session (agent:main:telegram:direct:<chat>...). */
@@ -772,14 +783,14 @@ export function hookHandlers(
   };
   return {
     async before_dispatch(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const bare = channel && typeof event?.content === "string" ? BARE_PRESS.exec(event.content) : null;
-      if (bare !== null) {
+      const pressed = channel && typeof event?.content === "string" ? BARE_PRESS.exec(event.content) : null;
+      if (pressed !== null) {
         // the message id OpenClaw gives a press is the callback's id: the button's message is unknown here
         return await pressHandler(link, warn)({
           callbackId: event?.messageId,
           conversationId: ctx?.conversationId,
           senderId: event?.senderId ?? ctx?.senderId,
-          callback: { data: bare[1] },
+          callback: { data: pressed[1] },
         });
       }
       try {
@@ -793,10 +804,10 @@ export function hookHandlers(
           // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
           const seen = messageId === undefined ? undefined : seenMessages().get(seenKey(ctx?.conversationId, messageId));
           Object.assign(facts, {
-            chat_id: text(ctx?.conversationId),
+            chat_id: bare(ctx?.conversationId),
             text: typeof event?.content === "string" ? event.content : undefined,
             date: typeof event?.timestamp === "number" ? event.timestamp : undefined,
-            thread_id: seen?.thread_id,
+            thread_id: seen?.thread_id ?? topicOf(ctx?.conversationId),
             update_id: seen?.update_id,
             media: seen?.media === true ? true : undefined,
           });

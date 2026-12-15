@@ -83,11 +83,17 @@ class ChannelIntake:
         )
         text = facts.get("text")
         if sender is None or chat is None or message_id is None or not isinstance(text, str):
+            # nothing to answer or to give a turn: told, so a change in OpenClaw's facts is seen (the test Klepa's
+            # topics, 2026-12-15: <chat>:topic:<topic> left every message unread)
+            missing = [
+                name for name, value in (("sender", sender), ("chat", chat), ("message", message_id)) if value is None
+            ]
+            self.gatekeeper.events.log("channel_dispatch_unread", {"missing": missing or ["text"]})
             return True
         if as_id(facts.get("thread_id")) is None:  # the plugin's memory of the update may be gone: the session says,
             # for a topic Klepa made (a plain reply's thread id makes a thread session too)
             thread = thread_of_session(facts.get("session_key"), chat)
-            if thread is not None and topic_purpose(self.queue.conn, chat, thread) is not None:
+            if thread is not None and topic_purpose(self.journal.conn, chat, thread) is not None:
                 facts = facts | {"thread_id": thread}
         update_id = as_id(facts.get("update_id"))
         if update_id is None or not self._same(update_id, chat, message_id):

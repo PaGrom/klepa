@@ -472,7 +472,7 @@ def _host(
     probe = probe_peer(key)
     peers = Peers(key, members, probe, reference.reader_spaces(cfg))  # each space's reader too (stage 2c-2)
     queue = HostQueue(conn, journal, members, peers, readable=readable, burst_seconds=BURST_SECONDS)
-    turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel")
+    turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel", topics=journal.conn)
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, key)
     supervisor = Supervisor(
