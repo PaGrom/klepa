@@ -1854,13 +1854,15 @@ it:
   OpenClaw's opening with no end marker is stripped to the end of the text. A person's own words that only look like
   a file tag stay whole. Core's gate wants the registration.
 
-- **Words after a file** (#342, v2's #198). A text whose sender's file in that chat and topic came before it and
-  has not reached the model yet waits for it: the file is taken and not through the gatekeeper yet, downloading, or
-  in a batch not yet issued (`ChannelIntake.waits_for_files`). Core answers its dispatch `handled`, so OpenClaw runs
-  no turn on it, and marks the row spooled. `FileTurns` joins such texts to the batch just before it starts the
-  turn, and the model reads them after the files, in the messages' order, in one answer. The replay and the ledger
-  pass a held text over while it waits. It waits at most ten minutes (`FILE_HOLD_SECONDS`). A batch that was
-  cancelled lets it go on alone, through the replay.
+- **Words after a file** (#342, v2's #198). A text whose sender's file in that chat and topic came before it and has
+  not reached the model yet waits for it: the file is taken and still journaled `new` (until the batcher makes its
+  batch), or in a batch not yet issued (`ChannelIntake.waits_for_files`). Core answers its dispatch `handled`, so
+  OpenClaw runs no turn on it, and marks the row spooled. `FileTurns` joins such texts to the batch just before it
+  starts the turn, and the model reads them after the files, in the messages' order, in one answer. The replay and the
+  ledger pass a held text over while it waits. It waits at most five minutes (`FILE_HOLD_SECONDS`), well inside the
+  ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
+  alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
+  joined to a file turn is that turn's: a dispatch of it again is answered handled.
 - **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through v2's
   gatekeeper and cancels the reading as in v2. OpenClaw's hooks carry no forward facts for a single message, so a
   forwarded cancel word is taken as the person's own (#363).

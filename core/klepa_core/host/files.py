@@ -81,8 +81,10 @@ class FileTurns:
         for row in self._waiting():
             self._join_held(row)
             message = self.queue.issue(row)
-            if message is not None:
-                await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
+            if message is None:  # the batch is gone: the texts held for it go on alone (M1)
+                self.conn.execute("UPDATE host_message SET joined_to = NULL WHERE joined_to = ?", (row["id"],))
+                continue
+            await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
             first = f"{REPLAY_PREFIX}{int(row['id'])}"

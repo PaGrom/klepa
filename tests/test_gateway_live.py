@@ -1781,7 +1781,7 @@ async def test_channel_two_people_at_once_do_not_wait_on_each_other(stand_args, 
     """One person's slow turn does not hold another person's message: OpenClaw orders turns per chat."""
 
     def script(request):
-        delay = 12.0 if "slow" in request.human else 0.0
+        delay = 25.0 if "slow" in request.human else 0.0
         return fakemodel.Say(f"ANSWER to {request.human}", delay=delay)
 
     fake_model.script = script

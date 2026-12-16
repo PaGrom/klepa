@@ -40,7 +40,9 @@ log = logging.getLogger(__name__)
 
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
-FILE_HOLD_SECONDS = 600.0  # #342: the most a text waits for its sender's file before it goes on alone
+# #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
+# ledger's ten minutes, which the replay's window shares (final review of 1b-7b, I1)
+FILE_HOLD_SECONDS = 300.0
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
 _ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
@@ -145,7 +147,7 @@ class ChannelIntake:
                 "AND answered_at IS NULL AND missed_at IS NULL",  # told lost: the person sends it again
                 (chat, message_id),
             ).fetchone()
-            if row is None:
+            if row is None or row["joined_to"] is not None:  # joined to a file turn: that turn answers it (I2)
                 return True
             # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7).
             # Or its sender's file of that chat and topic is still read: its words go with the file's turn (#342)
@@ -161,8 +163,9 @@ class ChannelIntake:
 
     def waits_for_files(self, row: sqlite3.Row) -> bool:
         """#342 (v2's #198): a text whose sender's file, sent before it in that chat and topic, is not yet the model's:
-        taken and not through the gatekeeper yet, downloading, or a batch not yet issued. It waits for the file's
-        turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on alone."""
+        taken and still journaled 'new' (until the batcher makes its batch), or a batch not yet issued. It waits for
+        the file's turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on
+        alone."""
         if row["kind"] != "text" or self.clock() - float(row["created_at"]) >= FILE_HOLD_SECONDS:
             return False
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
@@ -182,7 +185,7 @@ class ChannelIntake:
                 and self._thread(batch["source_update_id"]) == thread
             ):
                 return True
-        return self.queue.files_open(chat)
+        return False
 
     def _thread(self, update_id: object) -> int | None:
         message = (self.journal.get(int(update_id)) or {}).get("message") or {} if isinstance(update_id, int) else {}
