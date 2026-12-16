@@ -1317,3 +1317,25 @@ async def test_in_channel_mode_a_run_whose_answer_never_leaves_holds_the_pdf_a_s
     d.clock.advance(REPLY_GRACE_SECONDS + 1)  # far before the run's registration expires
     await d.drafts.run_once()
     assert d.renderer.calls == [("pdf", [b"one", b"two"])]
+
+
+async def test_in_channel_mode_an_unsent_answer_holds_the_pdf_though_its_runs_registration_expired(d):
+    """The final re-review's I3: a run that ended just now holds the chat's PDF until its answer leaves (or the grace
+    passes), whatever the registration's own expiry."""
+    d.drafts.hold = HOLD_SECONDS
+    d.drafts.channel = True
+    message = album(d, b"one", b"two")
+    d.drafts.tick()
+    served(d)
+    d.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at, ended_at) VALUES ('run-1', 'boot', ?, ?, ?, ?, ?, ?, ?)",
+        (OWNER, OWNER, d.clock(), message, d.clock(), d.clock() - 1, d.clock()),
+    )
+    ordered(d, draft_of(d, message), [1, 2], revision=1)
+    d.queue.mark_answered(OWNER, prefer=message)
+    await d.drafts.run_once()
+    assert d.renderer.calls == []  # the answer has not left, though the registration expired
+    d.conn.execute("UPDATE host_run SET reply_sent_at = ?", (d.clock(),))
+    await d.drafts.run_once()
+    assert d.renderer.calls == [("pdf", [b"one", b"two"])]
