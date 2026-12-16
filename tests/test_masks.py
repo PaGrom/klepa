@@ -116,3 +116,18 @@ def test_the_refresh_asks_get_chat_for_each_member():
     api = Api(chats())
     asyncio.run(Masks([OWNER, MEMBER], api, Events()).refresh())
     assert sorted(params["chat_id"] for method, params in api.calls if method == "getChat") == [22222, 111111]
+
+
+def test_a_refused_get_chat_keeps_names_read_before():
+    """A later 4xx is no proof the names are gone: keep them, or they would go unmasked for an hour (re-review A)."""
+    api = Api(chats())
+    masks = Masks([OWNER, MEMBER], api, Events())
+    asyncio.run(masks.refresh())
+
+    async def call(method: str, params: dict[str, Any], *, timeout: float) -> Any:
+        raise BadRequest("getChat", 400, "Bad Request: chat not found")
+
+    api.call = call  # type: ignore[method-assign]
+    asyncio.run(masks.refresh())
+    rows = {row["id"]: row for row in masks.table() or []}
+    assert (rows["111111"]["last_name"], rows["111111"]["username"]) == ("Quaxley", "annq")

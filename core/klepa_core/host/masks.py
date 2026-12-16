@@ -50,8 +50,9 @@ class Masks:
         for member in self.members:
             try:
                 chat = await self.api.call("getChat", {"chat_id": member.telegram_id}, timeout=CALL_SECONDS)
-            except BadRequest:  # a chat Telegram does not know: no names to mask
-                chat = {}
+            except BadRequest:  # a chat Telegram does not know: no names to mask, unless some were read before
+                self.read.setdefault(member.telegram_id, ("", ""))
+                continue
             except Exception as exc:  # the Bot API is away or refuses: keep what was read before
                 log.warning("getChat failed: %s", type(exc).__name__)
                 unread = True
