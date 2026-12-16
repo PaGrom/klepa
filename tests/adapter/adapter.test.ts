@@ -1614,7 +1614,7 @@ test("masks: the sender header OpenClaw writes, plain and escaped, keeps no id, 
   masker.setTable([ROW]);
   masker.seen("222222", "Zorka Quaxley", "wombat");
   const plain = '{"sender":{"id":"222222","name":"Zorka Quaxley","username":"wombat"}}';
-  assert.equal(masker.mask(plain), '{"sender":{"id":"member1","name":"Member","username":"member1"}}');
+  assert.equal(masker.mask(plain), '{"sender":{"id":"member1","name":"Member","username":"user1"}}');
   const escaped = '{\\"chat_id\\":\\"telegram:222222\\",\\"sender\\":{\\"id\\":\\"222222\\",\\"name\\":\\"Zorka Quaxley\\"}}';
   const masked = masker.mask(escaped);
   for (const secret of ["222222", "Quaxley", "wombat"]) assert.ok(!masked.includes(secret), masked);
@@ -1640,11 +1640,15 @@ test("masks: a short last name is masked whole only, and an empty one adds no ru
   assert.equal(masker.mask("plain words"), "plain words");
 });
 
-test("masks: a username in any case, with or without @, but not inside another word", () => {
+test("masks: a username has its own stand-in: after @ in any case, bare only as the sender's username field", () => {
   const masker = new Masker();
   masker.setTable([ROW]);
-  assert.equal(masker.mask("ask @WOMBAT or Wombat"), "ask member1 or member1");
-  assert.equal(masker.mask("wombats"), "wombats");
+  assert.equal(masker.mask("ask @WOMBAT about a wombat"), "ask @user1 about a wombat"); // a word stays a word
+  assert.equal(masker.mask("@wombats"), "@wombats");
+  assert.equal(masker.mask('{"username":"wombat"}'), '{"username":"user1"}');
+  assert.equal(masker.mask('{\\"username\\":\\"Wombat\\"}'), '{\\"username\\":\\"user1\\"}');
+  assert.equal(masker.mask("me@wombat.example"), "me@wombat.example");
+  assert.equal(masker.unmask("write to @user1"), "write to @wombat"); // back as the username, never the id
 });
 
 test("masks: an id inside a longer number stays", () => {
@@ -1707,7 +1711,7 @@ test("channel mode: message_received teaches the masks a member's name and usern
   const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", { masker });
   const metadata = { senderId: "222222", senderName: "Zorka Newlast", senderUsername: "newnick" };
   hooks.message_received({ messageId: "1", senderId: "222222", metadata }, { conversationId: "telegram:222222" });
-  assert.equal(masker.mask("Zorka Newlast (@newnick)"), "Member (member1)");
+  assert.equal(masker.mask("Zorka Newlast (@newnick)"), "Member (@user1)");
 });
 
 test("the heartbeat answer's table reaches the masks the transforms use, which apply as OpenClaw applies them", async () => {
@@ -1741,5 +1745,102 @@ test("the heartbeat answer's table reaches the masks the transforms use, which a
     assert.equal(applied(transforms.input ?? [], ""), "");
   } finally {
     rmSync(dir, { recursive: true });
+  }
+});
+
+// ---- the final review's fixes (1b-6) ------------------------------------------------------------------------------
+
+test("channel mode: Core's instruction is masked too, as OpenClaw never transforms a hook's system prompt", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "Last sent to 222222: Quaxley's form", tools_allow: [] } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([ROW]);
+    const channel = hookHandlers(one, () => {}, "channel", { masker });
+    const built = (await channel.before_prompt_build({}, { runId: "sp-1" })) as { systemPrompt: string };
+    assert.equal(built.systemPrompt, "Last sent to member1: Surname1's form");
+    const fake = hookHandlers(one, () => {}, "fake_api", { masker });
+    const plain = (await fake.before_prompt_build({}, { runId: "sp-2" })) as { systemPrompt: string };
+    assert.equal(plain.systemPrompt, "Last sent to 222222: Quaxley's form");
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: an admitted run's reply whose chat the hook does not name still leaves", async () => {
+  const { clock, hooks, admit, cleanup } = sending();
+  try {
+    await admit("nochat-1", "333020");
+    await hooks.agent_end({ runId: "nochat-1", success: true }, { runId: "nochat-1" });
+    clock.now += 60_000;
+    assert.equal(hooks.reply_payload_sending({ payload: { text: "the answer" }, runId: "nochat-1" }, {}), undefined);
+    assert.equal(hooks.message_sending({ content: "the answer", to: "telegram:333020" }, {}), undefined);
+  } finally {
+    clock.now += 0;
+    cleanup();
+  }
+});
+
+test("channel mode: an approval waits ten minutes for a slow send", async () => {
+  const { clock, hooks, admit, cleanup } = sending();
+  try {
+    await admit("slow-1", "333021");
+    await hooks.agent_end({ runId: "slow-1", success: true }, { runId: "slow-1", sessionKey: "agent:main:telegram:direct:333021" });
+    hooks.reply_payload_sending({ payload: { text: "late but fine" }, runId: "slow-1" }, { conversationId: "telegram:333021" });
+    clock.now += 9 * 60_000;
+    assert.equal(hooks.message_sending({ content: "late but fine", to: "333021" }, {}), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a cancelled send of an admitted run's reply reopens its message in Core", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("lost-1", "333022");
+    await hooks.agent_end({ runId: "lost-1", success: true }, { runId: "lost-1", sessionKey: "agent:main:telegram:direct:333022" });
+    const ctx = { conversationId: "telegram:333022" };
+    hooks.reply_payload_sending({ payload: { text: "the reply" }, runId: "lost-1" }, ctx);
+    clock.now += 11 * 60_000; // the approval ran out before OpenClaw sent it
+    assert.deepEqual(hooks.message_sending({ content: "the reply", to: "333022" }, {}), { cancel: true });
+    await settle();
+    await settle();
+    assert.ok(core.seen.some((m) => m.type === "turn_sent" && m.run_id === "lost-1" && m.success === false));
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a second send of a reply that already left is cancelled, and its message stays answered", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("twice-1", "333025");
+    await hooks.agent_end({ runId: "twice-1", success: true }, { runId: "twice-1", sessionKey: "agent:main:telegram:direct:333025" });
+    hooks.reply_payload_sending({ payload: { text: "once only" }, runId: "twice-1" }, { conversationId: "telegram:333025" });
+    assert.equal(hooks.message_sending({ content: "once only", to: "333025" }, {}), undefined);
+    clock.now += 60_000;
+    assert.deepEqual(hooks.message_sending({ content: "once only", to: "333025" }, {}), { cancel: true });
+    await settle();
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent" && m.run_id === "twice-1"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a block text given for one chat does not leave in another, and spaces around it do not count", async () => {
+  const { hooks, admit, cleanup } = sending("Klepa is on hold.");
+  try {
+    await admit("held-2", "333023");
+    const wrapped = { text: "Your message could not be sent: Klepa is on hold.  (blocked by klepa-adapter)", isError: true };
+    assert.deepEqual(hooks.reply_payload_sending({ payload: wrapped }, { conversationId: "telegram:333024" }), {
+      cancel: true,
+    });
+    const ok = hooks.reply_payload_sending({ payload: wrapped }, { conversationId: "telegram:333023" });
+    assert.equal((ok as { payload?: { text?: string } }).payload?.text?.trim(), "Klepa is on hold.");
+  } finally {
+    cleanup();
   }
 });

@@ -738,6 +738,14 @@ function withoutControls(payload: Record<string, unknown>): Record<string, unkno
   return rest;
 }
 
+/** The admitted run whose recent reply in that chat is this text, as both send hooks see it: the newest. */
+function replyByHash(chat: string | undefined, content: string): string | undefined {
+  const hash = sendHash(content);
+  return recentReplies().findLast(
+    (reply) => (chat === undefined || reply.chat === chat) && passedRuns().has(reply.runId) && sendHash(reply.text) === hash,
+  )?.runId;
+}
+
 /** The run whose recent reply in that chat held a failed send's text: the newest, or undefined. */
 function replyOf(chat: string | undefined, content: string | undefined): string | undefined {
   const replies = recentReplies();
@@ -887,7 +895,7 @@ function isMaskRow(row: unknown): row is MaskRow {
 export class Masker {
   private rows: MaskRow[] | undefined;
   private readonly names = new Map<string, string>(); // a member's Telegram name of two words or more -> Klepa's
-  private readonly usernames = new Map<string, string>(); // a member's username, lower case -> stand-in
+  private readonly usernames = new Map<string, string>(); // a member's username, lower case -> its stand-in
 
   setTable(rows: unknown): void {
     if (!Array.isArray(rows)) return;
@@ -905,7 +913,13 @@ export class Masker {
     const name = typeof senderName === "string" ? senderName.trim() : "";
     if (/\s/.test(name) && name !== row.name) this.names.set(name, row.name);
     const username = typeof senderUsername === "string" ? senderUsername.trim().toLowerCase() : "";
-    if (username !== "") this.usernames.set(username, row.stand_in);
+    if (username !== "") this.usernames.set(username, userOf(row));
+  }
+
+  /** The username message_received saw of a member Core has none for. */
+  private liveUsername(row: MaskRow): string {
+    for (const [username, standIn] of this.usernames) if (standIn === userOf(row)) return username;
+    return "";
   }
 
   mask(value: string): string {
@@ -921,9 +935,14 @@ export class Masker {
       next = next.replace(new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu"), surnameOf(row));
     }
     const usernames = new Map(this.usernames);
-    for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), row.stand_in);
+    for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), userOf(row));
     for (const [username, standIn] of usernames) {
-      next = next.replace(new RegExp(EDGE_BEFORE + "@?" + escaped(username) + EDGE_AFTER, "giu"), standIn);
+      // after an @ anywhere; bare only as a username field (OpenClaw's sender JSON, escaped or not): a username may
+      // be an everyday word (final review, finding 4)
+      const name = escaped(username);
+      next = next.replace(new RegExp("(?<![\\p{L}\\p{N}_@.])@" + name + EDGE_AFTER, "giu"), `@${standIn}`);
+      const field = '(username(?:\\\\)*"\\s*:\\s*(?:\\\\)*")' + name + '(?=(?:\\\\)*")';
+      next = next.replace(new RegExp(field, "giu"), `$1${standIn}`);
     }
     for (const row of rows) next = next.replace(new RegExp(`(?<!\\d)${row.id}(?!\\d)`, "g"), row.stand_in);
     return next;
@@ -936,9 +955,16 @@ export class Masker {
       if (row.last_name.trim() !== "") {
         next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), row.last_name.trim());
       }
+      const username = row.username.trim() || this.liveUsername(row);
+      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), username);
     }
     return next;
   }
+}
+
+/** A username's stand-in: user<k> for member<k>. */
+function userOf(row: MaskRow): string {
+  return `user${row.stand_in.slice("member".length)}`;
 }
 
 /** A last name's stand-in: Surname<k> for member<k>. */
@@ -963,7 +989,9 @@ export function maskRules(masker: Masker): { input: TextReplacement; output: Tex
 
 // ---- the allow-list (1b-6): what OpenClaw may send a person ------------------------------------------------------
 
-export const APPROVAL_FOR_MS = 60_000; // an approved text waits this long for its message_sending
+export const APPROVAL_FOR_MS = 10 * 60_000; // an approved text waits this long for its message_sending (a slow send)
+const ANY_CHAT = "*"; // an admitted run's reply whose hook named no chat (final review, finding 3)
+export const BLOCK_FOR_MS = 60_000; // a block text the plugin gave waits this long for OpenClaw to send it
 export const OPEN_AFTER_END_MS = 5_000; // a chat stays open for its run's parts this long after agent_end
 export const RUN_OPEN_FOR_MS = 30 * 60_000; // a run that never ends closes its chat after this
 const APPROVALS = Symbol.for("klepa-adapter.approvals");
@@ -981,7 +1009,8 @@ export class Approvals {
   private readonly texts = new Map<string, { hash: string; until: number }[]>();
   private readonly runs = new Map<string, { chat: string; since: number }>();
   private readonly closing = new Map<string, number>();
-  private readonly blocks: { text: string; until: number }[] = [];
+  private readonly blocks: { text: string; chat: string | undefined; until: number }[] = [];
+  private readonly spentHashes = new Map<string, number>(); // a text's hash -> until when its send counts as done
 
   private readonly now: () => number;
 
@@ -1012,7 +1041,8 @@ export class Approvals {
     return (this.closing.get(chat) ?? 0) > now;
   }
 
-  approve(chat: string, text: string): void {
+  approve(chat: string | undefined, text: string): void {
+    if (chat === undefined) return this.approve(ANY_CHAT, text);
     const list = (this.texts.get(chat) ?? []).filter((entry) => entry.until > this.now());
     list.push({ hash: sendHash(text), until: this.now() + APPROVAL_FOR_MS });
     this.texts.set(chat, list);
@@ -1020,25 +1050,41 @@ export class Approvals {
 
   /** Whether the text was approved for the chat; the approval is used up. */
   take(chat: string, text: string): boolean {
+    return this.takeIn(chat, text) || this.takeIn(ANY_CHAT, text);
+  }
+
+  private takeIn(chat: string, text: string): boolean {
     const now = this.now();
     const list = (this.texts.get(chat) ?? []).filter((entry) => entry.until > now);
     const hash = sendHash(text);
     const at = list.findIndex((entry) => entry.hash === hash);
-    if (at >= 0) list.splice(at, 1);
+    if (at >= 0) {
+      list.splice(at, 1);
+      this.spentHashes.set(hash, now + APPROVAL_FOR_MS);
+    }
     this.texts.set(chat, list);
     return at >= 0;
   }
 
-  /** A block message this plugin returned: OpenClaw sends it back wrapped, with no run. */
-  issued(text: string): void {
+  /** Whether an approval of this text already let it out lately: a second send of it is no lost reply. */
+  spent(text: string): boolean {
     const now = this.now();
-    while (this.blocks.length > 0 && (this.blocks[0]?.until ?? 0) <= now) this.blocks.shift();
-    this.blocks.push({ text, until: now + APPROVAL_FOR_MS });
+    for (const [hash, until] of this.spentHashes) if (until <= now) this.spentHashes.delete(hash);
+    return this.spentHashes.has(sendHash(text));
   }
 
-  wasIssued(text: string): boolean {
+  /** A block message this plugin returned: OpenClaw sends it back wrapped, with no run. */
+  issued(text: string, chat: string | undefined): void {
     const now = this.now();
-    return this.blocks.some((entry) => entry.until > now && entry.text === text);
+    while (this.blocks.length > 0 && (this.blocks[0]?.until ?? 0) <= now) this.blocks.shift();
+    this.blocks.push({ text: text.trim(), chat, until: now + BLOCK_FOR_MS });
+  }
+
+  /** Whether the plugin gave this block text for this chat (or for a turn whose chat it could not tell). */
+  wasIssued(text: string, chat: string | undefined): boolean {
+    const now = this.now();
+    const plain = text.trim();
+    return this.blocks.some((e) => e.until > now && e.text === plain && (e.chat === undefined || e.chat === chat));
   }
 }
 
@@ -1068,8 +1114,8 @@ export function hookHandlers(
   const masker = keeping.masker ?? processMasker();
   // a send this plugin stopped: Core hears its kind and chat, never its text
   // OpenClaw sends a blocked turn's message back wrapped, with no run: only the ones given here may leave
-  const blockWith = (reason: string, message: string) => {
-    if (channel) approvals.issued(message);
+  const blockWith = (reason: string, message: string, chat?: string) => {
+    if (channel) approvals.issued(message, chat);
     return { outcome: "block" as const, reason, message };
   };
   const cancelled = (kind: string, chat: string | undefined): { cancel: true } => {
@@ -1140,7 +1186,9 @@ export function hookHandlers(
         if (typeof answer.failure === "string") failureStore()[FAILURE] = answer.failure;
         const tools = Array.isArray(answer.tools_allow) ? answer.tools_allow.filter((t) => typeof t === "string") : [];
         if (typeof facts.run_id === "string") remember(instructedRuns(), facts.run_id);
-        return { systemPrompt: answer.instruction, toolsAllow: tools };
+        // OpenClaw transforms its own system prompt, never one a hook gives (final review, finding 1)
+        const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
+        return { systemPrompt, toolsAllow: tools };
       } catch (error) {
         warn(`prompt_built: ${why(error)}`);
         return undefined; // without Core's instruction before_agent_run blocks the turn
@@ -1153,12 +1201,12 @@ export function hookHandlers(
         // instruction, and the run never reaches the model, whatever Core says of it.
         if (typeof facts.run_id !== "string" || !instructedRuns().has(facts.run_id)) {
           warn("turn_start: no instruction from Core");
-          return blockWith("klepa-unreachable", UNREACHABLE);
+          return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
         }
         if (channel && !masker.hasTable()) {
           // the masks come with Core's heartbeat answer: without them the provider would see who writes (1b-6)
           warn("turn_start: no mask table from Core yet");
-          return blockWith("klepa-unreachable", UNREACHABLE);
+          return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
         }
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event) });
         if (answer.outcome === "pass") {
@@ -1166,10 +1214,10 @@ export function hookHandlers(
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));
           return { outcome: "pass" };
         }
-        return blockWith("klepa", typeof answer.message === "string" ? answer.message : UNREACHABLE);
+        return blockWith("klepa", typeof answer.message === "string" ? answer.message : UNREACHABLE, chatOf(ctx));
       } catch (error) {
         warn(`turn_start: ${why(error)}`);
-        return blockWith("klepa-unreachable", UNREACHABLE);
+        return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
       }
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
@@ -1203,6 +1251,11 @@ export function hookHandlers(
       if (content !== undefined && NOTICES.some((shape) => shape.test(content))) return cancelled("notice", chat);
       if (chat !== undefined && content !== undefined && approvals.take(chat, content)) return undefined;
       if (chat !== undefined && approvals.open(chat)) return undefined;
+      // an admitted run's reply that still did not leave: Core opens its message again, and its replay answers it
+      const lost = content === undefined || approvals.spent(content) ? undefined : replyByHash(chat, content);
+      if (lost !== undefined) {
+        retries.send(link, "turn_sent", { run_id: lost, success: false }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
+      }
       return cancelled("unapproved", chat);
     },
     reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
@@ -1247,12 +1300,12 @@ export function hookHandlers(
       if (!channel) return result;
       // channel mode (1b-6): an admitted run's payload, or Core's block text this plugin gave; nothing else
       const final = (result?.payload ?? payload).text;
-      if (passed && chat !== undefined) {
-        if (typeof final === "string") approvals.approve(chat, final);
+      if (passed) {
+        if (typeof final === "string") approvals.approve(chat, final); // no chat named: any chat's send may take it
         return result;
       }
       const given = blocked?.[1];
-      if (given !== undefined && chat !== undefined && approvals.wasIssued(given)) {
+      if (given !== undefined && approvals.wasIssued(given, chat)) {
         approvals.approve(chat, given);
         return result;
       }

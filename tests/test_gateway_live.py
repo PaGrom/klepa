@@ -1957,12 +1957,13 @@ async def test_channel_a_failed_turn_gives_the_person_cores_words_and_nothing_of
 
 async def test_channel_a_turn_knows_what_klepa_itself_sent_the_person_and_what_they_pressed(stand_args, fake_model):
     fake_model.script = lambda request: fakemodel.Say("NOTED")
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", "first_name": "Zorka", "last_name": "Quaxley"}
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
         conn = db.connect(live.cfg.core_db_path)
         try:
             now = datetime.now(UTC).isoformat()
-            payload = json.dumps({"chat_id": MEMBER, "text": "Time to water the plants"})
+            payload = json.dumps({"chat_id": MEMBER, "text": "Time to water the plants with Quaxley"})
             conn.execute(
                 "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, created_at, "
                 "updated_at) VALUES ('reminder:901:p', 'core', 'family', 'sendMessage', ?, ?, 'CONFIRMED', ?, ?)",
@@ -1980,4 +1981,6 @@ async def test_channel_a_turn_knows_what_klepa_itself_sent_the_person_and_what_t
         live.telegram.add_text(MEMBER, "did it")
         await wait_until(lambda: "NOTED" in live.sent(), timeout=60)
         systems = [r.system for r in fake_model.requests[asked:]]
-        assert any("Time to water the plants (pressed: done)" in system for system in systems), systems[-1][-600:]
+        # Core's own prompt is masked by the plugin: OpenClaw never transforms a hook's system prompt (final review)
+        assert any("water the plants with Surname" in system and "(pressed: done)" in system for system in systems)
+        assert not [system for system in systems if "Quaxley" in system]

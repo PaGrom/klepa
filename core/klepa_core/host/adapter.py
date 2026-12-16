@@ -310,8 +310,9 @@ class AdapterServer:
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         answer: dict[str, Any] = {"ok": not problems, "problems": problems}
-        if self.channel and self.masks is not None:  # 1b-6: what the plugin masks in every model request
-            answer["mask"] = self.masks.table()
+        table = self.masks.table() if self.channel and self.masks is not None else None
+        if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
+            answer["mask"] = table
         return answer
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:

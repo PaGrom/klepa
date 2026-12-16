@@ -1893,7 +1893,8 @@ plugin lets out only what an admitted run or Core wrote:
   (which names the run), each payload of a run that passed the gate is approved for its chat, by a hash of its text
   with OpenClaw's untrusted-content markers and all whitespace removed. OpenClaw rewrites the markers between the two
   send hooks and splits a long text after `message_sending`, so one approval covers the whole reply. In
-  `message_sending` (which names no run), an approved text leaves once.
+  `message_sending` (which names no run), an approved text leaves once. An approval waits ten minutes for its send.
+  A reply whose hook named no chat is approved for any chat.
 - **The window.** `agent_end` comes before the run's last payload (by about 20 ms in the live capture), so a chat
   stays open for its run's parts until 5 s after `agent_end`. A run that never ends closes its chat after 30 minutes.
 - **Notices first.** OpenClaw's restart and delivery notices are cancelled by their shape before any approval is
@@ -1902,7 +1903,10 @@ plugin lets out only what an admitted run or Core wrote:
   failure text instead (as since 1b-2), and the row closes as an error. An error payload of no admitted run is
   cancelled.
 - **Core's block texts.** A blocked turn's message comes back wrapped ("Your message could not be sent: …") with no
-  run. It leaves, unwrapped, only if the plugin itself gave that message in the last minute.
+  run. It leaves, unwrapped, only if the plugin itself gave that message, for that chat, in the last minute.
+- **A reply that did not leave.** An admitted run's reply cancelled because its approval ran out is no answer: the
+  plugin tells Core `turn_sent {success: false}`, Core opens the message again, and its replay answers it. A second
+  send of a reply that already left is only cancelled.
 - **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`) and chat, never
   its text, and logs `send_cancelled`.
 
@@ -1951,14 +1955,21 @@ the provider. First names go through, as the owner chose (spec §13):
 
 - **Core's table.** Core reads each member's last name and username from the Bot API (`getChat`) at start and every
   hour, and gives every heartbeat answer the table: id, stand-in `member<k>` (k by Telegram id), name in Klepa, last
-  name, username. A member whose chat cannot be read keeps what was read before (`names_unread`).
+  name, username. A member whose chat cannot be read keeps what was read before (`names_unread`). There is no table
+  until every member was read once, and an unread member is asked again every 30 s. A chat Telegram does not know
+  (a member who never wrote the bot) is read as one with no names.
 - **What the plugin learns itself.** `message_received` names the sender's Telegram name (first and last joined) and
   username. A member's name of two words or more maps to their name in Klepa, and their username to their stand-in.
 - **The transforms.** One input rule and one output rule, each a function OpenClaw hands every text to (the input
   after the file strip). Going in: the member's Telegram name; each last name, matched by its stem (one letter less,
   for names of 5 letters or more) and up to 3 more letters, so its declined forms go too, as `Surname<k>`; each
-  username, with or without `@`, as `member<k>`; each id, not inside a longer number, as `member<k>`. Coming out:
+  username as `user<k>` (below); each id, not inside a longer number, as `member<k>`. Coming out:
   `member<k>` back to the id and `Surname<k>` back to the last name.
+- **Usernames.** A username has a stand-in of its own, `user<k>`, which comes back as the username. A username can be
+  an everyday word, so it is masked after an `@`, and bare only as the value of a `username` field (OpenClaw's
+  sender header, escaped or not).
+- **Core's own prompt.** OpenClaw's transforms never touch a system prompt a hook gives, so the plugin masks Core's
+  instruction (the habits, what Klepa itself sent) itself.
 - **The gate.** Until a table came, `before_agent_run` blocks every turn. The heartbeat comes before the channel
   opens, so a table is there before any message.
 
@@ -1968,6 +1979,7 @@ flowchart LR
     M -->|heartbeat answer: table| K[plugin: Masker]
     R[message_received: sender name, username] --> K
     K --> I[input transform:<br/>name, Surname k, member k]
+    C[Core's instruction] --> K
     I --> P[model provider]
     P --> O[output transform:<br/>member k, Surname k back]
     O --> T[the person's reply]
@@ -1979,7 +1991,8 @@ Code: `klepa_core/host/recent.py` (`Recent`). Core's own lines (a reminder and i
 offer or digest, the week summary) reach a person past OpenClaw, so the model's session never holds them. A person's
 turn gets, after Core's instruction and their habits, the last three Klepa started to them in the last day, oldest
 first: each one's local time, its text (whole lines, at most 400 characters) and the button they pressed on it, if
-any. "Today" needs no line: OpenClaw stamps every message with its date and time.
+any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
+"Today" needs no line: OpenClaw stamps every message with its date and time.
 
 #### Phase 1b's PRs
 
