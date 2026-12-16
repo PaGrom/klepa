@@ -373,6 +373,7 @@ async def test_a_text_in_another_topic_or_sent_before_the_file_does_not_wait(sta
     (I3: nothing chat-wide holds a text)."""
     monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
     monkeypatch.setattr(stand.queue, "files_open", lambda chat: True)
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
     if taken:
         await stand.photo(message_id=10, thread_id="77")
     else:

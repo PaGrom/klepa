@@ -2812,7 +2812,8 @@ flowchart LR
     after it (#342); the cancel word stops a long reading and keeps the file; one person's long scan does not hold
     another's voice note; S5, an update delivered twice and a message under a new update id give one record and one
     turn; S36, a shuffled album with a repeated photo is one turn with each photo kept once; S28, hostile file names
-    stay in the space's folder.
+    stay in the space's folder. A reply in a thread Klepa did not make is answered, never refused (#330), and a
+    message Core missed at dispatch is answered once with no "ask again later" (#293).
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
 - **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
