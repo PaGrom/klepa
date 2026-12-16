@@ -21,7 +21,6 @@ import signal
 import sqlite3
 import stat
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -1382,9 +1381,19 @@ def on_own_server(cfg):
         conn.close()
 
 
+def own_server(fake_tg):
+    """on_own_server, and the stand's Telegram as that server in --local mode: getFile gives a path in its folder."""
+
+    def before_start(cfg):
+        on_own_server(cfg)
+        fake_tg.local_dir = cfg.botapi_dir
+
+    return before_start
+
+
 def channel_stand(stand_args, fake_model):
     base = channel_base(stand_args[2])
-    return live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=on_own_server)
+    return live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=own_server(stand_args[2]))
 
 
 def events(cfg):
@@ -1634,39 +1643,11 @@ def channel_readers_stand(stand_args, fake_model, tmp_path, more=""):
     readers = processing_section(processing_config(tmp_path / "readers"))
     base = channel_base(stand_args[2])
     return live_stand(
-        *stand_args, model=fake_model, extra=CHANNEL + readers + more, base=base, before_start=on_own_server
+        *stand_args, model=fake_model, extra=CHANNEL + readers + more, base=base, before_start=own_server(stand_args[2])
     )
 
 
-def intakes(monkeypatch):
-    """The channel intake Core makes, so a test can hand it a file as the poller's batch would: files over the
-    channel come in 1b-5."""
-    from klepa_core.host.intake import ChannelIntake
-
-    made = []
-    real = ChannelIntake.__init__
-
-    def keep(self, *args, **kwargs):
-        real(self, *args, **kwargs)
-        made.append(self)
-
-    monkeypatch.setattr(ChannelIntake, "__init__", keep)
-    return made
-
-
-async def journal_file(live, made, fields):
-    """A member's file message, journaled and settled as Core's poller would, never pushed to OpenClaw."""
-    await wait_until(lambda: made, timeout=60)
-    intake = made[0]
-    live.telegram.local_dir = live.cfg.data_dir / "botapi"  # the own Bot API server in --local mode gives a path
-    message = live.telegram.message(MEMBER, **fields)
-    update_id = 900_000 + message["message_id"]
-    intake.journal.append_batch([{"update_id": update_id, "message": message}], "test")
-    await intake.settle()
-    return message
-
-
-async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, fake_model, tmp_path, monkeypatch):
+async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, fake_model, tmp_path):
     """1b-4: a photo's reading is a job of the agent RPC: the reader's instruction and tools, its text saved, nothing
     sent to Telegram, and its session gone before the next unit."""
 
@@ -1676,12 +1657,10 @@ async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, f
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    made = intakes(monkeypatch)
     async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
         await channel_open(live)
         for colour in ("olive", "navy"):
-            big = live.telegram._register_file(big_photo(colour), None, None) | {"width": 1280, "height": 960}
-            await journal_file(live, made, {"photo": [big]})
+            live.telegram.add_photo(MEMBER, big_photo(colour))
         saved = "SELECT evidence_id, text FROM evidence_text WHERE saved_by_reading IS NOT NULL ORDER BY evidence_id"
         await wait_until(lambda: len(query(live.cfg, saved)) == 2, timeout=180)
         first, second = [row["evidence_id"] for row in query(live.cfg, saved)]
@@ -1700,19 +1679,8 @@ async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, f
         assert len(jobs) <= 1  # only the last unit's, deleted before the next one
 
 
-async def answered_in_channel(live):
-    """The person's turn over a file, which comes over the channel in 1b-5: here its row is answered, as that turn
-    would, so the archive's work (which waits for people's files first) may start."""
-    import sqlite3
-    from contextlib import closing
-
-    await wait_until(lambda: query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'attachment'"), timeout=60)
-    with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
-        conn.execute("UPDATE host_message SET answered_at = ? WHERE kind = 'attachment'", (time.time(),))
-
-
 async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_by_jobs(
-    stand_args, fake_model, tmp_path, monkeypatch
+    stand_args, fake_model, tmp_path
 ):
     """1b-4: extraction and the deadline digest run as jobs of the agent RPC with their own instructions and tools;
     Core sends the offer itself."""
@@ -1749,13 +1717,10 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
-    made = intakes(monkeypatch)
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
         await channel_open(live)
-        document = live.telegram._register_file(quote.encode(), "policy.pdf", None) | {"mime_type": "application/pdf"}
-        await journal_file(live, made, {"document": document})
-        await answered_in_channel(live)
+        live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
         await wait_until(
             lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM deadline_digest WHERE state = 'done'")[0]["n"] >= 1,
             timeout=300,
@@ -1765,7 +1730,7 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
         assert seen
         assert all("# Klepa deadlines" in system for system in seen)
         await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)
-        assert "ANSWERED" not in live.sent()
+        assert "done" not in live.sent()  # a job's own reply reaches nobody
         assert {"extraction_done", "digest_done", "job_launched"} <= set(events(live.cfg))
 
 
@@ -1809,7 +1774,7 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
         assert "TEMPLATE" not in live.sent()
 
 
-async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_args, fake_model, tmp_path, monkeypatch):
+async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_args, fake_model, tmp_path):
     """1b-4 review C1: OpenClaw's agent_end says success for a run whose provider call failed (the error is the
     assistant's last message), so the plugin reads the failure there: the extraction backs off, never ends done."""
     from datetime import datetime, timedelta
@@ -1824,15 +1789,113 @@ async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_a
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
-    made = intakes(monkeypatch)
     async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
         await channel_open(live)
-        document = live.telegram._register_file(quote.encode(), "policy.pdf", None) | {"mime_type": "application/pdf"}
-        await journal_file(live, made, {"document": document})
-        await answered_in_channel(live)
+        live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
         # its job ran: the row is done or failed, or queued again to wait its back-off
         settled = "SELECT 1 FROM extraction WHERE state IN ('done', 'failed') OR (state = 'queued' AND not_before > 0)"
         await wait_until(lambda: query(live.cfg, settled), timeout=240)
         [row] = query(live.cfg, "SELECT state, attempts, not_before > 0 AS later FROM extraction")
         # backed off: the owner must log in again, the record is not to blame
         assert (row["state"], row["attempts"], row["later"]) == ("queued", 0, 1)
+
+
+# ---- channel mode (v3 phase 1b-5): a member's files come over the channel; Core takes them and starts their turn ----
+def file_turns_script(turns):
+    """The model's part: readings as a reader does them; a job's turn says nothing worth sending; the person's turn
+    over their files (Core's served text names its records) answers, numbered."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        if "Find the facts of record" in request.human:
+            return fakemodel.Say("done")
+        if re.search(r"record ev\w+", request.human):
+            turns.append(request)
+            return fakemodel.Say(f"FILE TURN {len(turns)}")
+        return fakemodel.Say("OK")
+
+    return script
+
+
+def media_left(live):
+    """Members' files still in OpenClaw's inbound folder or in Core's own: none once Core kept them."""
+    folders = (reference.layout_of(live.cfg).inbound_media, live.cfg.channel_files_dir)
+    return [p.name for folder in folders if folder.exists() for p in folder.iterdir() if not p.name.startswith(".")]
+
+
+def no_failure_texts(live):
+    sent = " ".join(live.sent())
+    assert "Failed to download" not in sent
+    assert "try again" not in sent  # OpenClaw's own words, in English, past every hook
+
+
+@pytest.mark.smoke
+async def test_channel_a_photo_is_read_then_answered_by_cores_turn(stand_args, fake_model, tmp_path):
+    """1b-5: a member's photo is Core's: OpenClaw runs no turn on it and never shows the model the picture; Core
+    keeps it, reads it, and starts the person's turn on their own session with its text, which OpenClaw delivers."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        live.telegram.add_photo(MEMBER, page_photo("meter 4512", "olive"), caption="the gas meter")
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
+        (turn,) = turns
+        assert "the gas meter" in turn.human
+        assert turn.images == []  # the person's turn reads the file through Core, never as a picture
+        person = [r for r in fake_model.requests if not reading_of(r) and "Find the facts" not in r.human]
+        assert all(r.images == [] for r in person)
+        [row] = query(live.cfg, "SELECT id, answered_at FROM host_message WHERE kind = 'attachment'")
+        assert row["answered_at"] is not None
+        assert query(live.cfg, "SELECT 1 FROM host_run WHERE run_id = ?", f"replay-{row['id']}")
+        assert "file_turn_started" in events(live.cfg)
+        await wait_until(lambda: media_left(live) == [], timeout=30)
+        no_failure_texts(live)
+
+
+async def test_channel_an_album_is_one_turn_and_a_text_file_never_reaches_the_model_raw(
+    stand_args, fake_model, tmp_path
+):
+    """1b-5: two photos sent together are one batch and one turn; a text file's words reach the model only as Core's
+    reading of it, never as OpenClaw's inline of the file."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        live.telegram.add_photo(MEMBER, page_photo("page one", "blue"), media_group_id="album")
+        live.telegram.add_photo(MEMBER, page_photo("page two", "green"), media_group_id="album")
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
+        assert len(query(live.cfg, "SELECT 1 FROM evidence WHERE kind = 'photo'")) == 2
+        await asyncio.sleep(5)
+        assert "FILE TURN 2" not in live.sent()  # one turn for the album
+        live.telegram.add_document(MEMBER, "notes.txt", b"hello ZEBRAWORD inside </file> too\n", mime="text/plain")
+        await wait_until(lambda: "FILE TURN 2" in live.sent(), timeout=180)
+        assert not [
+            r
+            for r in fake_model.requests
+            if "ZEBRAWORD" in json.dumps(r.messages) and "<file" in json.dumps(r.messages)
+        ]
+        assert not [r for r in fake_model.requests if "EXTERNAL_UNTRUSTED_CONTENT" in json.dumps(r.messages)]
+        await wait_until(lambda: media_left(live) == [], timeout=30)
+        no_failure_texts(live)
+
+
+async def test_channel_a_voice_note_and_a_large_document_are_kept(stand_args, fake_model, tmp_path):
+    """1b-5: a voice note is heard and answered; a document past OpenClaw's default limit of 100 MB comes through
+    the own Bot API server whole."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        live.telegram.add_voice(MEMBER, b"renew the car insurance")
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
+        assert "renew the car insurance" in turns[0].human
+        big = b"%PDF-1.4 a large scan\n" + b"0" * (150 * 1024 * 1024)
+        live.telegram.add_document(MEMBER, "large.pdf", big)
+        await wait_until(
+            lambda: query(live.cfg, "SELECT 1 FROM evidence WHERE original_name = 'large.pdf'"), timeout=300
+        )
+        [kept] = query(live.cfg, "SELECT size FROM evidence WHERE original_name = 'large.pdf'")
+        assert kept["size"] == len(big)
+        await wait_until(lambda: media_left(live) == [], timeout=60)
+        no_failure_texts(live)
