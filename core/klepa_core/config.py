@@ -171,6 +171,12 @@ class Config:
         return self.keys_dir / "channel-bot.token"
 
     @property
+    def channel_files_dir(self) -> Path:
+        """Channel mode (v3 phase 1b-5): the files Core took from OpenClaw at dispatch, each under its update's id until
+        the store keeps it. People's files: 0700."""
+        return self.data_dir / "channel-files"
+
+    @property
     def spool_dir(self) -> Path:
         """Channel mode (v3 phase 1b-2b): the messages Core did not take while it was down, one file each, written by
         the adapter and read by Core. People's words: data, 0700."""

@@ -1078,8 +1078,14 @@ async def run_service(
                     and cfg.host is not None
                     and cfg.host.mode == "channel"
                 ):
+                    gatekeeper.channel_files = cfg.channel_files_dir  # 1b-5: the files Core takes from OpenClaw
                     host.adapter.intake = ChannelIntake(  # v3: OpenClaw read it
-                        gatekeeper, journal, host.queue, holding=lambda: host.supervisor.paused
+                        gatekeeper,
+                        journal,
+                        host.queue,
+                        holding=lambda: host.supervisor.paused,
+                        inbound=reference.layout_of(cfg).inbound_media,
+                        kept=cfg.channel_files_dir,
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                 if cfg.service_in_family and service_bot is not None:

@@ -1,0 +1,257 @@
+"""Channel mode (v3 phase 1b-5): a member's files. OpenClaw saves each file it read, and the plugin hands their paths at
+dispatch. Core moves them into its own folder before OpenClaw stages them for a turn, so no model ever gets the file
+itself (OpenClaw sends a photo to the model as an image, and inlines a text file), and takes them through v2's own
+gatekeeper. The message is Core's: OpenClaw runs no turn on it."""
+
+import asyncio
+import json
+import os
+import stat
+
+import pytest
+
+from helpers import MEMBER, host_peers
+from klepa_core.events import EventLog
+from klepa_core.evidence import EvidenceStore
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.gatekeeper.receipts import ReceiptBatcher
+from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.intake import PART_STRIDE, ChannelIntake, synthetic_update_id
+from klepa_core.host.queue import HostQueue
+
+NOW = 1_800_000_000.0
+SESSION = f"agent:main:telegram:direct:{MEMBER}"
+ENVELOPE = "[Telegram Test id:222222 +7s Wed 2026-12-16 06:50:10 GMT+1] Test: "
+
+
+@pytest.fixture
+def ch(core_db, tmp_path):
+    cfg, conn, journal = core_db
+    cfg.incoming_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # as init_layout makes it
+    events = EventLog(conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    outbox = Outbox(conn, None, events)
+    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    store = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, b"k" * 32, cfg.timezone, events)
+    gatekeeper = Gatekeeper(cfg, None, journal, store, outbox, batcher, events, host=queue)
+    inbound = tmp_path / "host" / "state" / "media" / "inbound"
+    inbound.mkdir(parents=True)
+    kept = tmp_path / "data" / "channel-files"
+    gatekeeper.channel_files = kept
+    intake = ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW, inbound=inbound, kept=kept)
+    return intake, conn, journal, inbound, kept
+
+
+def saved(inbound, name, data, *, content_type, kind):
+    path = inbound / name
+    path.write_bytes(data)
+    path.chmod(0o644)  # as OpenClaw leaves them
+    return {"path": str(path), "content_type": content_type, "kind": kind}
+
+
+def facts(files, *, text=ENVELOPE, message_id=10, update_id="5001", thread_id=None):
+    return {
+        "sender_id": str(MEMBER),
+        "chat_id": str(MEMBER),
+        "message_id": str(message_id),
+        "session_key": SESSION,
+        "text": text,
+        "date": 1797320655000,
+        "update_id": update_id,
+        "thread_id": thread_id,
+        "media": True,
+        "files": files,
+    }
+
+
+async def settled():
+    for _ in range(5):  # the batch's timer (0 s here) makes the message
+        await asyncio.sleep(0)
+
+
+def evidence(conn):
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT kind, original_name, mime, caption, message_id, media_group_id, state FROM evidence ORDER BY rowid"
+        )
+    ]
+
+
+def attachment_rows(conn):
+    return [tuple(row) for row in conn.execute("SELECT kind, chat_id, message_id FROM host_message")]
+
+
+async def test_a_photo_with_its_caption_is_kept_by_core_and_openclaw_runs_no_turn(ch):
+    intake, conn, _, inbound, kept = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    assert await intake.dispatch(facts([photo], text="the gas meter")) is True  # handled: no turn of OpenClaw's
+    await settled()
+    assert evidence(conn) == [
+        {
+            "kind": "photo",
+            "original_name": None,
+            "mime": "image/jpeg",
+            "caption": "the gas meter",
+            "message_id": 10,
+            "media_group_id": None,
+            "state": "stored",
+        }
+    ]
+    assert attachment_rows(conn) == [("attachment", MEMBER, 10)]
+    assert not any(inbound.iterdir())  # OpenClaw's copy is gone before it could stage it
+    assert not any(kept.iterdir())  # and Core's own one is in its store now
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0  # nothing said: the turn comes later
+
+
+async def test_a_document_keeps_its_name_and_openclaws_envelope_is_no_caption(ch):
+    intake, conn, _, inbound, _ = ch
+    pdf = saved(inbound, "scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([pdf]))
+    await settled()
+    (row,) = evidence(conn)
+    assert (row["kind"], row["original_name"], row["mime"], row["caption"]) == (
+        "file",
+        "scan.pdf",
+        "application/pdf",
+        None,
+    )
+
+
+async def test_a_voice_note_is_a_voice_note_and_another_sound_an_audio_file(ch):
+    intake, conn, _, inbound, _ = ch
+    voice = saved(inbound, "file_6---cba3.ogg", b"OggS", content_type="audio/ogg", kind="audio")
+    song = saved(inbound, "song---1d2e.mp3", b"ID3", content_type="audio/mpeg", kind="audio")
+    await intake.dispatch(facts([voice], message_id=10, update_id="5001"))
+    await intake.dispatch(facts([song], message_id=11, update_id="5002"))
+    await settled()
+    assert [(row["kind"], row["original_name"]) for row in evidence(conn)] == [("voice", None), ("audio", "song.mp3")]
+
+
+async def test_an_album_is_one_batch_of_its_files_answering_the_real_message(ch):
+    intake, conn, journal, inbound, _ = ch
+    first = saved(inbound, "file_4---70d1.jpg", b"\xff\xd8 one", content_type="image/jpeg", kind="image")
+    second = saved(inbound, "file_5---6873.jpg", b"\xff\xd8 two", content_type="image/jpeg", kind="image")
+    assert await intake.dispatch(facts([first, second], message_id=5, update_id="1003")) is True
+    await settled()
+    rows = evidence(conn)
+    assert [row["message_id"] for row in rows] == [5, 5 + PART_STRIDE]  # one item per file; the second is no real id
+    assert rows[0]["media_group_id"] == rows[1]["media_group_id"] is not None  # an album, as v2 knows one
+    assert attachment_rows(conn) == [("attachment", MEMBER, 5)]  # one message, replying to the real one
+    assert journal.get(1003)["message"]["message_id"] == 5
+    assert journal.get(synthetic_update_id(MEMBER, 5 + PART_STRIDE)) is not None
+
+
+async def test_the_same_message_twice_is_one_record(ch):
+    intake, conn, _, inbound, _ = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await settled()
+    assert await intake.dispatch(facts([photo])) is True  # a spooled copy: its file is gone, its record kept
+    await settled()
+    assert len(evidence(conn)) == 1
+    assert len(attachment_rows(conn)) == 1
+
+
+async def test_the_journal_names_no_path(ch):
+    intake, _, journal, inbound, _ = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    raw = str(journal.get(5001))
+    assert str(inbound) not in raw
+    assert "9a10" not in raw
+    assert journal.get(5001)["message"]["photo"][0]["file_id"] == "channel:5001"
+
+
+@pytest.mark.parametrize("where", ["outside", "symlink", "dotdot", "missing", "folder"])
+async def test_a_path_that_is_not_a_file_openclaw_saved_is_refused(ch, tmp_path, where):
+    intake, conn, _, inbound, kept = ch
+    outside = tmp_path / "secret.txt"
+    outside.write_bytes(b"not for Core")
+    path = {
+        "outside": outside,
+        "symlink": inbound / "link---1.jpg",
+        "dotdot": inbound / ".." / ".." / ".." / "secret.txt",
+        "missing": inbound / "gone---1.jpg",
+        "folder": inbound / "sub---1.jpg",
+    }[where]
+    if where == "symlink":
+        path.symlink_to(outside)
+    if where == "folder":
+        path.mkdir()
+    await intake.dispatch(facts([{"path": str(path), "content_type": "image/jpeg", "kind": "image"}]))
+    await settled()
+    assert evidence(conn) == []
+    assert outside.read_bytes() == b"not for Core"  # never moved
+    assert not kept.exists() or not any(kept.iterdir())
+    assert conn.execute("SELECT kind FROM event_log WHERE kind = 'channel_file_refused'").fetchone() is not None
+
+
+async def test_a_file_core_moved_before_a_crash_is_ingested_at_the_next_dispatch(ch):
+    """Core moved the file, then stopped before journaling it: the spooled copy of the message names a path that is
+    gone, and the file waits in Core's own folder."""
+    intake, conn, _, inbound, kept = ch
+    kept.mkdir(mode=0o700, parents=True)
+    (kept / "5001").write_bytes(b"\xff\xd8 moved")
+    gone = {"path": str(inbound / "file_1---9a10.jpg"), "content_type": "image/jpeg", "kind": "image"}
+    await intake.dispatch(facts([gone]))
+    await settled()
+    assert len(evidence(conn)) == 1
+
+
+async def test_cores_copy_is_its_own(ch, monkeypatch):
+    intake, _, _, inbound, kept = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    seen = {}
+    real = intake.gatekeeper.process
+
+    async def look(update_id, update):  # before the store takes it
+        target = kept / str(update_id)
+        seen["mode"] = stat.S_IMODE(target.stat().st_mode)
+        seen["dir"] = stat.S_IMODE(kept.stat().st_mode)
+        await real(update_id, update)
+
+    monkeypatch.setattr(intake.gatekeeper, "process", look)
+    await intake.dispatch(facts([photo]))
+    assert seen == {"mode": 0o600, "dir": 0o700}
+
+
+async def test_a_file_missing_from_cores_folder_at_ingest_is_given_up(ch):
+    intake, conn, journal, inbound, kept = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    real = intake.gatekeeper.process
+
+    async def lose(update_id, update):
+        os.unlink(kept / str(update_id))
+        await real(update_id, update)
+
+    intake.gatekeeper.process = lose
+    await intake.dispatch(facts([photo]))
+    await settled()
+    assert evidence(conn) == []
+    assert journal.state(5001) == "failed"
+
+
+async def test_a_message_whose_files_were_all_refused_is_unsupported_as_before(ch, tmp_path):
+    intake, conn, _, _, _ = ch
+    outside = tmp_path / "x.jpg"
+    outside.write_bytes(b"x")
+    assert await intake.dispatch(facts([{"path": str(outside), "kind": "image"}])) is True
+    await settled()
+    (payload,) = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound")]
+    assert payload["text"] == intake.gatekeeper.cfg.locale.text("unsupported")
+
+
+async def test_settle_sweeps_what_no_new_update_needs(ch):
+    intake, _, _, inbound, kept = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await settled()
+    kept.mkdir(mode=0o700, exist_ok=True)
+    (kept / "5001").write_bytes(b"a copy of a done update")  # its update is done
+    (kept / "777").write_bytes(b"left by a crash a day ago")  # no update names it
+    os.utime(kept / "777", (NOW - 25 * 3600, NOW - 25 * 3600))
+    (kept / "778").write_bytes(b"moved just now")  # its message's spooled copy may still come
+    os.utime(kept / "778", (NOW - 60, NOW - 60))
+    await intake.settle()
+    assert sorted(path.name for path in kept.iterdir()) == ["778"]

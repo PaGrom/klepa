@@ -223,6 +223,11 @@ class HostLayout:
         return self.host_dir / "state"
 
     @property
+    def inbound_media(self) -> Path:
+        """Where OpenClaw saves the files it read from Telegram, `<stem>---<uuid><ext>` (1b-5 live capture)."""
+        return self.state_dir / "media" / "inbound"
+
+    @property
     def workspace(self) -> Path:
         return self.host_dir / "workspace"
 
@@ -351,7 +356,8 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "logging.file": str(layout.gateway_log),
     }
     if settings.mode == "channel":
-        assert settings.channel_token_path is not None and settings.botapi_dir is not None
+        assert settings.channel_token_path is not None
+        assert settings.botapi_dir is not None
         values |= {
             "channels.telegram.apiRoot": f"http://127.0.0.1:{settings.bot_api_port}",  # the local Bot API server
             "channels.telegram.tokenFile": str(settings.channel_token_path),

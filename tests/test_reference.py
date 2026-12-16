@@ -403,3 +403,8 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
     assert settings.bot_api_port == cfg.bot_api_port
     assert settings.member_ids == tuple(member.telegram_id for member in cfg.members)
     assert settings.botapi_dir == cfg.botapi_dir
+
+
+def test_openclaw_saves_a_members_files_in_its_state_folder():
+    """1b-5's live capture: `<host_dir>/state/media/inbound/<stem>---<uuid><ext>`, where Core takes them from."""
+    assert LAYOUT.inbound_media == LAYOUT.host_dir / "state" / "media" / "inbound"
