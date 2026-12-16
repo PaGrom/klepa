@@ -157,6 +157,7 @@ class AdapterServer:
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
+        self.masks: Any = None  # channel mode (1b-6): members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # channel mode: the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
         self.path = path
@@ -307,7 +308,10 @@ class AdapterServer:
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
-        return {"ok": not problems, "problems": problems}
+        answer: dict[str, Any] = {"ok": not problems, "problems": problems}
+        if self.channel and self.masks is not None:  # 1b-6: what the plugin masks in every model request
+            answer["mask"] = self.masks.table()
+        return answer
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
         """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. In channel

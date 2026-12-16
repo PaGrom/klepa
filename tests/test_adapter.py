@@ -1246,3 +1246,21 @@ async def test_a_send_the_plugin_cancelled_is_logged_by_its_kind_alone(channel):
         {"kind": "unapproved"},
         {"kind": "other"},
     ]
+
+
+class FixedMasks:
+    def table(self):
+        return [{"id": str(MEMBER), "stand_in": "member1", "name": "M", "last_name": "Q", "username": "u"}]
+
+
+async def test_a_heartbeat_answer_carries_the_mask_table_in_channel_mode_only(server):
+    adapter_server, adapter, _conn, _journal = server
+    adapter_server.masks = FixedMasks()
+    _, body = await adapter.heartbeat()
+    assert "mask" not in body  # fake_api mode: the fake Bot API serves stand-ins already
+    adapter_server.channel = adapter_server.turns.channel = True
+    _, body = await adapter.heartbeat()
+    assert body["mask"] == FixedMasks().table()
+    adapter_server.masks = None
+    _, body = await adapter.heartbeat()
+    assert "mask" not in body  # no table: the plugin blocks people's turns until one comes

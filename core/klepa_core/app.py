@@ -46,6 +46,7 @@ from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
+from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
@@ -1109,6 +1110,7 @@ async def run_service(
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
+                    host.adapter.masks = Masks(cfg.members, api, events)  # 1b-6: what the provider never sees
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
                 full_path = None
@@ -1219,6 +1221,8 @@ async def run_service(
                         if host is not None and host.adapter is not None and host.adapter.files is not None:
                             side_loops.append(("file_turns", host.adapter.files.run))
                             side_loops.append(("channel_files", host.adapter.intake.run_files))
+                        if host is not None and host.adapter is not None and host.adapter.masks is not None:
+                            side_loops.append(("masks", host.adapter.masks.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

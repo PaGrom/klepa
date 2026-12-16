@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   Approvals,
+  Masker,
   CHANNEL_HOOKS,
   CoreLink,
   FILE_STRIP,
@@ -32,6 +33,7 @@ import {
   parseReply,
   postUnix,
   primaryModel,
+  processMasker,
   processBoot,
   quietLogger,
   readConfig,
@@ -900,7 +902,9 @@ test("channel mode: a run OpenClaw resumes after a restart says so when its prom
   const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const masker = new Masker();
+    masker.setTable([]); // Core's heartbeat answer came (1b-6)
+    const hooks = hookHandlers(one, () => {}, "channel", { masker });
     const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
       inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
     const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
@@ -1444,9 +1448,11 @@ test("channel mode registers the file strip; fake_api mode does not", () => {
           service = s;
         },
         registerInteractiveHandler() {},
-        registerTextTransforms(t: { input?: unknown[] }) {
+        registerTextTransforms(t: { input?: unknown[]; output?: unknown[] }) {
           registered.push(t);
-          assert.equal(t.input, FILE_STRIP);
+          assert.deepEqual(t.input?.slice(0, FILE_STRIP.length), [...FILE_STRIP]);
+          assert.equal(t.input?.length, FILE_STRIP.length + 1); // and the masks (1b-6)
+          assert.equal(t.output?.length, 1);
         },
       };
       register(api, core.post, source);
@@ -1473,7 +1479,9 @@ function sending(blocked?: string) {
   });
   const { link: one, cleanup } = link(core.post);
   const approvals = new Approvals(() => clock.now);
-  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals };
+  const masker = new Masker();
+  masker.setTable([]);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals, masker };
   const hooks = hookHandlers(one, () => {}, "channel", keeping);
   const admit = async (runId: string, chat: string) => {
     const ctx = { runId, senderId: chat, sessionKey: `agent:main:telegram:direct:${chat}` };
@@ -1586,4 +1594,152 @@ test("fake_api mode keeps OpenClaw's sends as they were", () => {
   const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "fake_api");
   assert.equal(hooks.reply_payload_sending({ payload: { text: "anything" } }, {}), undefined);
   assert.equal(hooks.message_sending({ content: "anything", to: "telegram:1" }, {}), undefined);
+});
+
+// ---- masks (v3 phase 1b-6) ----------------------------------------------------------------------------------------
+
+const ROW = { id: "222222", stand_in: "member1", name: "Member", last_name: "Quaxley", username: "wombat" };
+// a Russian last name and its forms, as \u escapes: no Cyrillic in code
+const IVANOVA = "Иванова";
+const IVANOV = "Иванов";
+const IVAN = "Иван";
+
+/** The rules applied as OpenClaw applies them: each `from` replaced by its `to`, in order. */
+function applied(rules: readonly { from: RegExp; to: unknown }[], value: string): string {
+  return rules.reduce((acc, rule) => acc.replace(rule.from, rule.to as (match: string) => string), value);
+}
+
+test("masks: the sender header OpenClaw writes, plain and escaped, keeps no id, last name or username", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  masker.seen("222222", "Zorka Quaxley", "wombat");
+  const plain = '{"sender":{"id":"222222","name":"Zorka Quaxley","username":"wombat"}}';
+  assert.equal(masker.mask(plain), '{"sender":{"id":"member1","name":"Member","username":"member1"}}');
+  const escaped = '{\\"chat_id\\":\\"telegram:222222\\",\\"sender\\":{\\"id\\":\\"222222\\",\\"name\\":\\"Zorka Quaxley\\"}}';
+  const masked = masker.mask(escaped);
+  for (const secret of ["222222", "Quaxley", "wombat"]) assert.ok(!masked.includes(secret), masked);
+  assert.ok(masked.includes("telegram:member1"));
+});
+
+test("masks: a last name's declined forms are masked, a first name and a longer word are not", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, last_name: IVANOVA }]);
+  for (const form of [IVANOVA, `${IVANOV}ой`, `${IVANOV}у`, IVANOVA.toUpperCase(), IVANOV]) {
+    assert.equal(masker.mask(`to ${form}.`), "to Surname1.", form);
+  }
+  assert.equal(masker.mask(`${IVAN} asked`), `${IVAN} asked`); // a first name stays
+  const longer = `${IVANOV}ский`; // four letters more: another word
+  assert.equal(masker.mask(longer), longer);
+  assert.equal(masker.mask("Quaxleyland"), "Quaxleyland");
+});
+
+test("masks: a short last name is masked whole only, and an empty one adds no rule", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, last_name: "Li", username: "" }, { ...ROW, id: "333333", stand_in: "member2", last_name: "" }]);
+  assert.equal(masker.mask("Li and Lin and Liu"), "Surname1 and Lin and Liu");
+  assert.equal(masker.mask("plain words"), "plain words");
+});
+
+test("masks: a username in any case, with or without @, but not inside another word", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  assert.equal(masker.mask("ask @WOMBAT or Wombat"), "ask member1 or member1");
+  assert.equal(masker.mask("wombats"), "wombats");
+});
+
+test("masks: an id inside a longer number stays", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  assert.equal(masker.mask("12222223 and 222222"), "12222223 and member1");
+});
+
+test("masks: the way out maps stand-ins back", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  assert.equal(masker.unmask("to member1 about Surname1"), "to 222222 about Quaxley");
+  assert.equal(masker.unmask("member10 stays"), "member10 stays");
+});
+
+test("masks: a sender name of one word is left to the other rules, and a stranger's to none", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  masker.seen("222222", "Zorka", "wombat");
+  masker.seen("999999", "Some Stranger", "stranger");
+  assert.equal(masker.mask("Zorka and Some Stranger"), "Zorka and Some Stranger");
+});
+
+test("masks: a table that is not a list of members is ignored", () => {
+  const masker = new Masker();
+  masker.setTable("nonsense");
+  assert.equal(masker.hasTable(), false);
+  masker.setTable([{ id: 5 }, ROW]);
+  assert.equal(masker.hasTable(), true);
+  assert.equal(masker.mask("222222"), "member1");
+});
+
+test("channel mode: no turn reaches the model before Core's mask table came", async () => {
+  const core = fakeCore((message) => {
+    if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [], failure: "Sorry." };
+    return message.type === "turn_start" ? { outcome: "pass" } : { ok: true };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(), masker };
+    const hooks = hookHandlers(one, () => {}, "channel", keeping);
+    const ctx = { runId: "m-1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    await hooks.before_prompt_build({}, ctx);
+    const decision = (await hooks.before_agent_run({}, ctx)) as { outcome: string; message?: string };
+    assert.deepEqual([decision.outcome, decision.message], ["block", UNREACHABLE]);
+    assert.ok(!core.seen.some((m) => m.type === "turn_start")); // Core was never asked
+    masker.setTable([]);
+    const again = { ...ctx, runId: "m-2" };
+    await hooks.before_prompt_build({}, again);
+    assert.deepEqual(await hooks.before_agent_run({}, again), { outcome: "pass" });
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: message_received teaches the masks a member's name and username as Telegram has them", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", { masker });
+  const metadata = { senderId: "222222", senderName: "Zorka Newlast", senderUsername: "newnick" };
+  hooks.message_received({ messageId: "1", senderId: "222222", metadata }, { conversationId: "telegram:222222" });
+  assert.equal(masker.mask("Zorka Newlast (@newnick)"), "Member (member1)");
+});
+
+test("the heartbeat answer's table reaches the masks the transforms use, which apply as OpenClaw applies them", async () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    let transforms: { input?: { from: RegExp; to: unknown }[]; output?: { from: RegExp; to: unknown }[] } = {};
+    let service: { start(): void; stop(): void } | undefined;
+    const core = fakeCore((m) => (m.type === "heartbeat" ? { ok: true, problems: [], mask: [ROW] } : { ok: true }));
+    const api = {
+      config: {},
+      pluginConfig: { socket: "/s", keyFile: path, policy: [], mode: "channel" },
+      logger: { warn() {} },
+      on() {},
+      registerService(s: { start(): void; stop(): void }) {
+        service = s;
+      },
+      registerInteractiveHandler() {},
+      registerTextTransforms(t: typeof transforms) {
+        transforms = t;
+      },
+    };
+    register(api, core.post, source);
+    service?.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    service?.stop();
+    assert.ok(processMasker().hasTable());
+    assert.equal(applied(transforms.input ?? [], "id 222222, Quaxley"), "id member1, Surname1");
+    assert.equal(applied(transforms.output ?? [], "member1"), "222222");
+    assert.equal(applied(transforms.input ?? [], ""), "");
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

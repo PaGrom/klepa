@@ -128,7 +128,7 @@ export interface PluginApi {
 
 export interface TextReplacement {
   from: RegExp;
-  to: string;
+  to: string | ((match: string) => string); // OpenClaw hands both to String.prototype.replace (1b-6 live capture)
 }
 
 // What the heartbeat lists once OpenClaw has the file strip: Core's gate wants it in channel mode (1b-5).
@@ -141,7 +141,7 @@ const STRIPPED = "[a file's content: not shown here]";
  * opening: to the end marker that carries the opening marker's own id, which a document cannot know; or OpenClaw's
  * note for a file it could not read; or, for OpenClaw's opening with no end marker, to the end of the text: more,
  * never less. A person's own words that only look like a file tag stay whole. */
-export const FILE_STRIP: TextReplacement[] = [
+export const FILE_STRIP: (TextReplacement & { to: string })[] = [
   {
     from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=\\?"([^"\\\s>]+)\\?">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\\?"\1\\?">>>\s*(?:<\/file>)?/g,
     to: STRIPPED,
@@ -202,6 +202,7 @@ export interface HookFacts {
   callback?: unknown;
   threadId?: unknown;
   providerUpdate?: unknown;
+  metadata?: unknown; // message_received: senderName, senderUsername (1b-6 live capture)
   historyMessages?: unknown;
   messages?: unknown;
   media?: unknown;
@@ -850,6 +851,116 @@ export function failureKind(error: unknown): string {
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
 const UNSIGNED = "Klepa could not sign this call.";
 
+// ---- masks (1b-6): what the model provider never sees ------------------------------------------------------------
+
+/** One member as Core's heartbeat answer gives it (host/masks.py). */
+export interface MaskRow {
+  id: string;
+  stand_in: string;
+  name: string;
+  last_name: string;
+  username: string;
+}
+
+const MASKER = Symbol.for("klepa-adapter.mask");
+const EDGE_BEFORE = "(?<![\\p{L}\\p{N}_])"; // a letter boundary for any script: JS's \b knows ASCII alone
+const EDGE_AFTER = "(?![\\p{L}\\p{N}_])";
+const STEM_FROM = 5; // a last name this long or longer is matched by its stem, which Russian declension keeps
+const ENDING = "\\p{L}{0,3}";
+
+function escaped(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isMaskRow(row: unknown): row is MaskRow {
+  return (
+    isRecord(row) &&
+    ["id", "stand_in", "name", "last_name", "username"].every((key) => typeof row[key] === "string") &&
+    /^\d+$/.test(row.id as string) &&
+    /^member\d+$/.test(row.stand_in as string)
+  );
+}
+
+/** Masks members' Telegram ids, usernames and last names in every model request, and maps them back on the way out
+ * (spec §6, §13: first names go through). Core's table comes with each heartbeat answer; message_received adds the
+ * name and username a member has in Telegram right now. Until a table came, no turn runs (the gate). */
+export class Masker {
+  private rows: MaskRow[] | undefined;
+  private readonly names = new Map<string, string>(); // a member's Telegram name of two words or more -> Klepa's
+  private readonly usernames = new Map<string, string>(); // a member's username, lower case -> stand-in
+
+  setTable(rows: unknown): void {
+    if (!Array.isArray(rows)) return;
+    this.rows = rows.filter(isMaskRow);
+  }
+
+  hasTable(): boolean {
+    return this.rows !== undefined;
+  }
+
+  /** What message_received saw of a sender: only a member's counts. */
+  seen(senderId: unknown, senderName: unknown, senderUsername: unknown): void {
+    const row = this.rows?.find((entry) => entry.id === text(senderId));
+    if (row === undefined) return;
+    const name = typeof senderName === "string" ? senderName.trim() : "";
+    if (/\s/.test(name) && name !== row.name) this.names.set(name, row.name);
+    const username = typeof senderUsername === "string" ? senderUsername.trim().toLowerCase() : "";
+    if (username !== "") this.usernames.set(username, row.stand_in);
+  }
+
+  mask(value: string): string {
+    const rows = this.rows ?? [];
+    let next = value;
+    for (const [name, klepa] of [...this.names].sort((a, b) => b[0].length - a[0].length)) {
+      next = next.replace(new RegExp(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
+    }
+    for (const row of rows) {
+      const last = row.last_name.trim();
+      if (last === "") continue;
+      const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
+      next = next.replace(new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu"), surnameOf(row));
+    }
+    const usernames = new Map(this.usernames);
+    for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), row.stand_in);
+    for (const [username, standIn] of usernames) {
+      next = next.replace(new RegExp(EDGE_BEFORE + "@?" + escaped(username) + EDGE_AFTER, "giu"), standIn);
+    }
+    for (const row of rows) next = next.replace(new RegExp(`(?<!\\d)${row.id}(?!\\d)`, "g"), row.stand_in);
+    return next;
+  }
+
+  unmask(value: string): string {
+    let next = value;
+    for (const row of this.rows ?? []) {
+      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), row.id);
+      if (row.last_name.trim() !== "") {
+        next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), row.last_name.trim());
+      }
+    }
+    return next;
+  }
+}
+
+/** A last name's stand-in: Surname<k> for member<k>. */
+function surnameOf(row: MaskRow): string {
+  return `Surname${row.stand_in.slice("member".length)}`;
+}
+
+/** The masks of this process, which both registrations and the transforms share. */
+export function processMasker(): Masker {
+  const store = globalThis as unknown as Record<symbol, Masker | undefined>;
+  store[MASKER] ??= new Masker();
+  return store[MASKER];
+}
+
+/** The transforms' rules: each takes a whole text (OpenClaw replaces the first match of `from`, here all of it). */
+export function maskRules(masker: Masker): { input: TextReplacement; output: TextReplacement } {
+  return {
+    input: { from: /[\s\S]+/, to: (whole: string) => masker.mask(whole) },
+    output: { from: /[\s\S]+/, to: (whole: string) => masker.unmask(whole) },
+  };
+}
+
 // ---- the allow-list (1b-6): what OpenClaw may send a person ------------------------------------------------------
 
 export const APPROVAL_FOR_MS = 60_000; // an approved text waits this long for its message_sending
@@ -941,6 +1052,7 @@ export interface Keeping {
   retries?: Retries; // the run's messages Core must hear
   spool?: Spool; // the messages Core did not take
   approvals?: Approvals; // what OpenClaw may send a person (channel mode)
+  masker?: Masker; // what the model provider never sees (channel mode)
 }
 
 export function hookHandlers(
@@ -953,6 +1065,7 @@ export function hookHandlers(
   const retries = keeping.retries ?? new Retries(warn);
   const spool = keeping.spool ?? new Spool(undefined);
   const approvals = keeping.approvals ?? sharedApprovals();
+  const masker = keeping.masker ?? processMasker();
   // a send this plugin stopped: Core hears its kind and chat, never its text
   // OpenClaw sends a blocked turn's message back wrapped, with no run: only the ones given here may leave
   const blockWith = (reason: string, message: string) => {
@@ -1040,6 +1153,11 @@ export function hookHandlers(
         // instruction, and the run never reaches the model, whatever Core says of it.
         if (typeof facts.run_id !== "string" || !instructedRuns().has(facts.run_id)) {
           warn("turn_start: no instruction from Core");
+          return blockWith("klepa-unreachable", UNREACHABLE);
+        }
+        if (channel && !masker.hasTable()) {
+          // the masks come with Core's heartbeat answer: without them the provider would see who writes (1b-6)
+          warn("turn_start: no mask table from Core yet");
           return blockWith("klepa-unreachable", UNREACHABLE);
         }
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event) });
@@ -1145,6 +1263,8 @@ export function hookHandlers(
       const messageId = text(event?.messageId ?? ctx?.messageId);
       if (messageId === undefined) return undefined;
       const update = isRecord(event?.providerUpdate) ? text(event.providerUpdate.id) : undefined;
+      const metadata = isRecord(event?.metadata) ? event.metadata : {};
+      masker.seen(event?.senderId ?? ctx?.senderId, metadata.senderName, metadata.senderUsername);
       const seen = seenMessages();
       const key = seenKey(ctx?.conversationId, messageId);
       seen.delete(key);
@@ -1287,7 +1407,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     }
     try {
       if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
-      api.registerTextTransforms({ input: FILE_STRIP });
+      const masks = maskRules(processMasker());
+      api.registerTextTransforms({ input: [...FILE_STRIP, masks.input], output: [masks.output] });
       registrations.push(STRIP_REGISTRATION);
     } catch (error) {
       warn(`the file strip was not registered: ${why(error)}`);
@@ -1298,6 +1419,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const beat = () => {
     link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
       (answer) => {
+        if (config.mode === "channel") processMasker().setTable(answer.mask);
         if (config.mode === "channel") spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);
