@@ -1264,3 +1264,20 @@ async def test_a_heartbeat_answer_carries_the_mask_table_in_channel_mode_only(se
     adapter_server.masks = None
     _, body = await adapter.heartbeat()
     assert "mask" not in body  # no table: the plugin blocks people's turns until one comes
+
+
+class FixedRecent:
+    def block(self, telegram_id):  # as host/recent.py: nothing for anyone but a member
+        return "" if telegram_id is None else f"\n## What Klepa itself sent {telegram_id} lately\n- a reminder\n"
+
+
+async def test_a_persons_channel_turn_learns_what_klepa_itself_sent_them_lately(server):
+    adapter_server, adapter, _conn, _journal = server
+    adapter_server.recent = FixedRecent()
+    _, fake = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    assert "itself sent" not in fake["instruction"]  # fake_api mode: v2's served text says it
+    adapter_server.channel = adapter_server.turns.channel = True
+    _, answer = await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS)
+    assert answer["instruction"].endswith(f"\n## What Klepa itself sent {MEMBER} lately\n- a reminder\n")
+    _, other = await adapter.send("prompt_built", run_id="run-3", chat_id="999999", sender_id="999999")
+    assert "itself sent" not in other.get("instruction", "")

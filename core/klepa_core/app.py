@@ -53,6 +53,7 @@ from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader, session_key
+from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
@@ -521,6 +522,8 @@ def _host(
     )
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     adapter.channel = cfg.host.mode == "channel"  # its intake comes with the gatekeeper
+    if adapter.channel:  # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
+        adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [

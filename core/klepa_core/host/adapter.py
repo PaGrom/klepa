@@ -157,6 +157,7 @@ class AdapterServer:
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
+        self.recent: Any = None  # channel mode (1b-6): what Klepa itself sent the person lately (host/recent.py)
         self.masks: Any = None  # channel mode (1b-6): members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # channel mode: the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
@@ -375,9 +376,10 @@ class AdapterServer:
                 "tools_allow": list(READER_TOOLS),
                 "failure": "",
             }
+        recent = self.recent.block(sender_id) if self.channel and self.recent is not None else ""  # 1b-6
         return {
             "ok": True,
-            "instruction": self.instruction + self._habits(sender_id),
+            "instruction": self.instruction + self._habits(sender_id) + recent,
             "tools_allow": [] if sender_id == self.queue.probe_peer else list(CHANNEL_TOOLS if self.channel else TOOLS),
             "failure": self.locale.text("turn_failed"),  # what a person reads instead of OpenClaw's error
         }
