@@ -506,12 +506,13 @@ def test_host_mode_defaults_to_fake_api(make_config):
     assert (cfg.host.mode, cfg.host.channel_preview) == ("fake_api", False)
 
 
-def test_channel_mode_needs_the_preview_flag(make_config):
-    with pytest.raises(ConfigError, match=r"host\.channel_preview"):
-        make_config(text=LOCAL + HOST + 'mode = "channel"\n')
+def test_channel_mode_needs_no_preview_flag(make_config):  # 1b-6: channel mode is the way, no preview
+    cfg = make_config(text=LOCAL + HOST + 'mode = "channel"\n')
+    assert cfg.host is not None
+    assert cfg.host.mode == "channel"
 
 
-def test_channel_mode_with_the_preview_flag_parses(make_config):
+def test_an_old_config_with_the_preview_flag_still_parses(make_config):
     cfg = make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\n')
     assert cfg.host is not None
     assert (cfg.host.mode, cfg.host.channel_preview) == ("channel", True)

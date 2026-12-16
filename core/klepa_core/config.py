@@ -77,7 +77,7 @@ class HostConfig:
     # v3 phase 1b: "fake_api" (v2: the host polls Core's fake Bot API) or "channel" (OpenClaw polls the family bot
     # through the local Bot API, behind the Klepa plugin). Channel mode is a preview until phase 1b is complete.
     mode: Literal["fake_api", "channel"] = "fake_api"
-    channel_preview: bool = False
+    channel_preview: bool = False  # 1b-6: no longer needed for channel mode; an old config's key is still read
 
 
 @dataclass(frozen=True)
@@ -344,8 +344,6 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
     channel_preview = raw.get("channel_preview", False)
     if not isinstance(channel_preview, bool):
         raise ConfigError("host.channel_preview must be true or false")
-    if mode == "channel" and not channel_preview:
-        raise ConfigError("host.mode = 'channel' is a preview: it needs host.channel_preview = true")
     if mode == "channel" and gateway != "launchd":
         # Core gives the token to, and takes it from, the gateway it runs itself (design §6)
         raise ConfigError("host.mode = 'channel' needs Core's own gateway (host.gateway = 'launchd')")
