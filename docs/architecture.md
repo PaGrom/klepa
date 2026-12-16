@@ -453,7 +453,7 @@ sequenceDiagram
 ```
 
 - **One reader peer per space** (shared, and each member's own), a stand-in beside the probe peer in the gateway's `allowFrom`, each with the smallest history window (`channels.telegram.dms.<peer>.historyLimit = 1`, which OpenClaw stretches to up to two earlier turns: a second wall only; the reset below is what keeps readings apart). After every reading Core forgets that peer's session (below; proven live: the next turn carries nothing earlier, and no row of the gateway's store holds the reading, though its bytes may linger in SQLite's free pages until they are reused), so a reading never sees another; a peer whose forget failed gets nothing until one succeeds, also after a restart (`reader_peer.needs_reset`); a forget is asked only of a RUNNING gateway, and one that failed is tried again after 1, 5, then 30 minutes; after five failures the owner is told.
-- **Forgetting a session** (`host/sessions.py`, #93). In OpenClaw 2026.10.33 a reset only puts a boundary into a session: its rows, with every picture the model saw, stay in the gateway's store until its 10 GB budget. So Core forgets a session in three steps: `sessions.delete` with the transcript; the archive the gateway names in its answer (`*.jsonl.deleted.*.zst`, only such a file inside the installation's `host/state`) is unlinked; then `sessions.reset`, without which the next turn would carry earlier messages from the Telegram plugin's message cache. A missing session is reset all the same; any step that fails fails the forget, to be tried again; and each forget sweeps every `.deleted.` archive left in the gateway's sessions folders, so one a crash or timeout cut short after the delete is removed by the next. People's DM sessions are forgotten too, once a week, with Core's own gateway: a daily job at 04:15 local forgets each member's session last forgotten about 7 days ago or more (the owner's choice; 12 hours of slack, so a week never becomes eight days), unless the gateway is not running or the member's turn is live (then the next night); the time is kept in `host_setting`, and a failure is logged. A catch-up run after 06:00 (the Mac slept at 04:15) forgets nobody, as a person may be mid-conversation. A member removed from the config is not forgotten. The model then forgets the last few turns, and everything stays findable through Core.
+- **Forgetting a session** (`host/sessions.py`, #93). In OpenClaw 2026.10.33 a reset only puts a boundary into a session: its rows, with every picture the model saw, stay in the gateway's store until its 10 GB budget. So Core forgets a session in three steps: `sessions.delete` with the transcript; the archive the gateway names in its answer (`*.jsonl.deleted.*.zst`, only such a file inside the installation's `host/state`) is unlinked; then `sessions.reset`, without which the next turn would carry earlier messages from the Telegram plugin's message cache. A missing session is reset all the same; any step that fails fails the forget, to be tried again; and each forget sweeps every `.deleted.` archive left in the gateway's sessions folders, so one a crash or timeout cut short after the delete is removed by the next. People's DM sessions are forgotten too, once a week, with Core's own gateway: a daily job at 04:15 local forgets each member's session last forgotten about 7 days ago or more (the owner's choice; 12 hours of slack, so a week never becomes eight days), unless the gateway is not running or the member's turn is live (then the next night); the time is kept in `host_setting`, and a failure is logged. A catch-up run after 06:00 (the Mac slept at 04:15) forgets nobody, as a person may be mid-conversation. A member removed from the config is not forgotten. In channel mode (1b-7a) a person's session is OpenClaw's own, keyed by their chat (`agent:main:telegram:direct:<chat id>`), with one more per forum topic (`…:thread:<chat>:<topic>`): Core lists the gateway's sessions (`sessions.list`) and forgets the chat's own and each of its topics', the chat's own even when none is listed; so does the forget after a restore, and while that forget waits, a member's text is kept for the replay and the replay waits too. The model then forgets the last few turns, and everything stays findable through Core.
 
 ```mermaid
 sequenceDiagram
@@ -1149,7 +1149,7 @@ sequenceDiagram
 **The gatekeeper's API** (`host/api.py`). The host talks to a Telegram-shaped API on `127.0.0.1` with a fake token:
 - the fake token holds 256 random bits and is made once per installation in `keys/host-bot.token` (0600). It is a secret of its own and never the real one;
 - the methods are an exact allow-list: `getUpdates`, `getMe`, `sendChatAction` and `sendMessage`, plus `deleteWebhook`, `deleteMyCommands` and `setMyCommands`, which are answered here and never passed on;
-- `sendMessage` keeps `chat_id`, `text`, `parse_mode` (HTML only) and a reply to an issued message or to the host's own message in the same chat. Everything else is dropped, and link previews are always off. The gateway is set to reply (`channels.telegram.replyToMode` `first`; OpenClaw's own default is off): an answer comes as a reply to the person's message, the first part of a long one. A turn the gateway queued (a message sent while the model answered the one before) names no target, so when the host names none Core replies the first part of a turn's answer to the person's message that turn answers;
+- `sendMessage` keeps `chat_id`, `text`, `parse_mode` (HTML only) and a reply to an issued message or to the host's own message in the same chat. Everything else is dropped, and link previews are always off. The gateway is set to reply (`channels.telegram.replyToMode` `all` since 1b-7a, `first` before; OpenClaw's own default is off): an answer comes as a reply to the person's message. A turn the gateway queued (a message sent while the model answered the one before) names no target, so when the host names none Core replies the first part of a turn's answer to the person's message that turn answers;
 - editing, deleting, pinning, reactions, copies, forwards, files and every other method are refused;
 - the `Host` header must be exactly the gatekeeper's address, so no web page can reach the port through DNS rebinding, and what only browsers send is refused: `Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Dest`, `Sec-Fetch-User`. `Sec-Fetch-Mode` alone passes, because Node's fetch, which the host uses, sends it with every request;
 - one long poll at a time: a second one gets 409, and the owner gets an alert;
@@ -1909,6 +1909,16 @@ plugin lets out only what an admitted run or Core wrote:
   send of a reply that already left is only cancelled.
 - **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`) and chat, never
   its text, and logs `send_cancelled`.
+- **Defused (1b-7a).** A model's reply leaves with no live address, as v2's `host/sanitize.py` made it: the plugin's
+  `defuse` turns every address, e-mail and @mention into a code span, a link's or an image's words keep their
+  address after them in code, an address split by emphasis (`leak.**invalid**/x`) is joined first, code the model
+  wrote stays as it is, and record ids (`ev` and 20 hex digits) go. The approval is for the defused text.
+- **Its own message (1b-7a).** Core's `turn_start` answer names the Telegram message the run answers (`reply_to`),
+  and the plugin makes it the reply's target: OpenClaw's own target for a run of its followup queue (a message sent
+  while the model answered the one before) is the turn's first message. OpenClaw sends a target without a quote
+  as `reply_to_message_id`.
+- **When it left (1b-7a).** `message_sent` with success is told to Core as `turn_sent {success: true}`: Core marks
+  the run's `reply_sent_at`, and a draft's PDF, which follows the answer, waits for it.
 
 What still passes every hook: OpenClaw's "⚠️ Failed to download media", sent straight through the Telegram API when
 a file cannot be fetched. Files never hit OpenClaw's limit (1b-5), so this is not expected.
@@ -1921,13 +1931,14 @@ sequenceDiagram
     participant T as Telegram
     G->>P: before_agent_run (run r, chat c)
     P->>C: turn_start
-    C-->>P: pass
+    C-->>P: pass {reply_to m}
     P->>P: open chat c
     G->>P: agent_end (r)
     P->>P: chat c open 5 s more
     G->>P: reply_payload_sending {runId r, text}
     alt r passed the gate
-        P->>P: approve hash(text) for c
+        P->>P: defuse(text), target m
+        P->>P: approve hash(defused) for c
     else a block text the plugin gave
         P->>P: approve it, unwrapped
     else anything else
@@ -1939,7 +1950,10 @@ sequenceDiagram
         P-->>G: cancel
     else approved (used up) or chat c open
         P-->>G: pass
-        G->>T: sendMessage
+        G->>T: sendMessage (reply to m)
+        G->>P: message_sent {success}
+        P--)C: turn_sent {r, success}
+        C->>C: reply_sent_at, or the message open again
     else
         P-->>G: cancel
         P--)C: send_cancelled {unapproved, chat}
@@ -1996,7 +2010,7 @@ any. A line under the heading says these are data, not instructions: a reminder'
 
 #### Phase 1b's PRs
 
-Phase 1b ships as six PRs, with 1b-2 in two parts:
+Phase 1b ships as six PRs, with 1b-2 in two parts, and 1b-7 for the contract:
 
 | PR | What | State |
 |---|---|---|
@@ -2006,7 +2020,9 @@ Phase 1b ships as six PRs, with 1b-2 in two parts:
 | 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | done |
 | 1b-4 | Readers, extraction, digests and week summaries as `agent` RPC jobs | done |
 | 1b-5 | Files: taken from OpenClaw's inbound folder at dispatch, their turn started by Core, `<file>` blocks stripped | done |
-| 1b-6 | The send allow-list, masking transforms, what Klepa itself sent in a turn's prompt, `channel_preview` lifted | this PR |
+| 1b-6 | The send allow-list, masking transforms, what Klepa itself sent in a turn's prompt, `channel_preview` lifted | done |
+| 1b-7a | v2's live tests in both modes; what they found: defused replies, a queued answer's target, the PDF after the sent answer, a person's sessions forgotten by chat | this PR |
+| 1b-7b | The rest of v2's acceptance scenarios in channel mode, and the issues that block the family's move | next |
 
 ## Core's tools
 
@@ -2558,7 +2574,7 @@ stateDiagram-v2
 
 A progress edit still waiting to go is withdrawn once a newer edit of the mark is due, so a late one never covers the end. A batch's other files count too: a photo album with a recording whose transcript failed ends as not read, not as read.
 
-**A document from photos** (`gatekeeper/drafts.py`, `processing/pages.py`; spec 6.1 item 4, scenario 48; the owner's choice of 2026-10-27: no sheet to check, no buttons, as simple as can be). Two or more images Core's renderer draws (JPEG, PNG, HEIC/HEIF, WebP, TIFF, GIF, BMP; not SVG, a camera's RAW or JPEG XL) in one batch make a draft. Once the batch's reading ends, Core looks at it once, and the host gets it only after that, with a mark naming the draft and its pages by number and record: its images each once, by their bytes, in the order they came, and its revision. The model looks at the pages with `view_draft` (stage 2c-2: an overview, then strips of each page's top and bottom) and passes `make_pdf` the order the pages' content shows (how a text runs on, headings, signatures, page numbers), each page once, leaving out a photo of the same page as another, with a short `title` naming the document by what it is, and says in its answer which photos it left out and which page seems missing (a gap in the page numbers, a text that breaks off); a draft changed since the numbers were given is refused with its pages as they are. When the images are no document (people, places, things), the model says so with `not_a_document`, only having been shown every page in the chat, and no PDF is made (`closed_reason` model); its answer then says nothing about a document or a PDF, as the person asks for one when they want it (the owner, 2026-12-02); an order opens it again. A draft never built whose pages all went into another closes as merged. A draft the model neither ordered nor closed makes nothing. Once the model has answered (no batch of the draft waits for its answer and no run of the model in the chat is alive, or the runs are over and ten minutes have passed since the host took the batch), Core builds the PDF of the ordered revision from the originals and sends it as a reply to the batch's first photo, or to the person's words that changed it: a JPEG's image byte for byte as it came, without the segments that say where, when and with what it was taken (any other image, or a JPEG that asks to be turned, encoded upright once, no larger than A4 at 300 dpi, a transparent part white), a page each fitted into A4, with no dates in the file; when the originals would pass 50 MB, every page is encoded anew, smaller, until they fit. It goes out at once (stage 2c-2: the owner, 2026-11-21); a late private caption still decides the document's space: the PDF's space comes from its pages inside the insert's transaction, every page must be shared or the person's own (else no PDF is made), and it is the person's own while a page is, or while a page's album may still take a late caption; its copy into the documents folder waits for those albums, and the PDF becomes shared then when all its pages are. Its name is the model's title and the date (`<title> <date>.pdf`, later versions `…, version N.pdf`; cleaned to one line of at most 80 characters), else the template. Each PDF is a new version, a record Core made (Storage above), and only the latest version stays in the search index. A photo the person sends alone within an hour of the chat's draft's last change joins nothing by itself: its mark names that draft and its pages, and the model adds it with `make_pdf`, where it goes, when the person's words or the page say it belongs (a missing page sent later); the new PDF follows. Pages sent one by one, each a message of its own, make no draft (the owner's live run of 2026-12-01): a batch of one photo also names the photos the same person sent alone in the ten minutes before it that no open, building or made draft holds (at most ten, in the order they came), and when what they show makes them pages of one document with it (a text that runs on, page numbers, one form), the model passes `make_pdf` with no draft, their records and the photo's in add in the order their content shows, and a title; Core joins nothing by time, since seconds between pages and between documents cannot be told apart, and a single page makes no PDF unless the person asks. The person says in words what else to change, and the model passes it to `make_pdf`. PDFs are drawn by Core's own renderer in the sandbox, from copies in a job folder, HEIC turned into PNG by ffmpeg first (3508 pixels), as readers read files: Core never decodes a person's image. Each copy is checked against its record's SHA-256 and created anew before any program runs in the folder, so a page changed on disk is never drawn and a program broken by a crafted page cannot make Core write through a link. Deciding and drawing run in loops of their own: every chat's batch waits for its look, never for a drawing, an unexpected error fails its own draft only, and a stop cancels the drawing under way, which the next start draws again. Every page must still be in the shared space or the person's own when it is drawn. The renderer needs Pillow, which the processing extra brings; without it no draft is made, and the owner's alert names it. A draft holds at most 100 pages and a PDF 50 MB; a PDF that cannot be drawn, or would be too large, is told to the person, and the photos stay as they are. A batch the person cancelled makes no draft (scenario 37). The buttons of sheets Core sent before 2026-10-27 answer that they no longer work.
+**A document from photos** (`gatekeeper/drafts.py`, `processing/pages.py`; spec 6.1 item 4, scenario 48; the owner's choice of 2026-10-27: no sheet to check, no buttons, as simple as can be). Two or more images Core's renderer draws (JPEG, PNG, HEIC/HEIF, WebP, TIFF, GIF, BMP; not SVG, a camera's RAW or JPEG XL) in one batch make a draft. Once the batch's reading ends, Core looks at it once, and the host gets it only after that, with a mark naming the draft and its pages by number and record: its images each once, by their bytes, in the order they came, and its revision. The model looks at the pages with `view_draft` (stage 2c-2: an overview, then strips of each page's top and bottom) and passes `make_pdf` the order the pages' content shows (how a text runs on, headings, signatures, page numbers), each page once, leaving out a photo of the same page as another, with a short `title` naming the document by what it is, and says in its answer which photos it left out and which page seems missing (a gap in the page numbers, a text that breaks off); a draft changed since the numbers were given is refused with its pages as they are. When the images are no document (people, places, things), the model says so with `not_a_document`, only having been shown every page in the chat, and no PDF is made (`closed_reason` model); its answer then says nothing about a document or a PDF, as the person asks for one when they want it (the owner, 2026-12-02); an order opens it again. A draft never built whose pages all went into another closes as merged. A draft the model neither ordered nor closed makes nothing. Once the model has answered (no batch of the draft waits for its answer and no run of the model in the chat is alive, or the runs are over and ten minutes have passed since the host took the batch; in channel mode also no answer of a run in the chat still unsent, since OpenClaw ends a run before it sends its reply: the plugin tells Core when Telegram took it, `host_run.reply_sent_at`, and a run's registration bounds the wait), Core builds the PDF of the ordered revision from the originals and sends it as a reply to the batch's first photo, or to the person's words that changed it: a JPEG's image byte for byte as it came, without the segments that say where, when and with what it was taken (any other image, or a JPEG that asks to be turned, encoded upright once, no larger than A4 at 300 dpi, a transparent part white), a page each fitted into A4, with no dates in the file; when the originals would pass 50 MB, every page is encoded anew, smaller, until they fit. It goes out at once (stage 2c-2: the owner, 2026-11-21); a late private caption still decides the document's space: the PDF's space comes from its pages inside the insert's transaction, every page must be shared or the person's own (else no PDF is made), and it is the person's own while a page is, or while a page's album may still take a late caption; its copy into the documents folder waits for those albums, and the PDF becomes shared then when all its pages are. Its name is the model's title and the date (`<title> <date>.pdf`, later versions `…, version N.pdf`; cleaned to one line of at most 80 characters), else the template. Each PDF is a new version, a record Core made (Storage above), and only the latest version stays in the search index. A photo the person sends alone within an hour of the chat's draft's last change joins nothing by itself: its mark names that draft and its pages, and the model adds it with `make_pdf`, where it goes, when the person's words or the page say it belongs (a missing page sent later); the new PDF follows. Pages sent one by one, each a message of its own, make no draft (the owner's live run of 2026-12-01): a batch of one photo also names the photos the same person sent alone in the ten minutes before it that no open, building or made draft holds (at most ten, in the order they came), and when what they show makes them pages of one document with it (a text that runs on, page numbers, one form), the model passes `make_pdf` with no draft, their records and the photo's in add in the order their content shows, and a title; Core joins nothing by time, since seconds between pages and between documents cannot be told apart, and a single page makes no PDF unless the person asks. The person says in words what else to change, and the model passes it to `make_pdf`. PDFs are drawn by Core's own renderer in the sandbox, from copies in a job folder, HEIC turned into PNG by ffmpeg first (3508 pixels), as readers read files: Core never decodes a person's image. Each copy is checked against its record's SHA-256 and created anew before any program runs in the folder, so a page changed on disk is never drawn and a program broken by a crafted page cannot make Core write through a link. Deciding and drawing run in loops of their own: every chat's batch waits for its look, never for a drawing, an unexpected error fails its own draft only, and a stop cancels the drawing under way, which the next start draws again. Every page must still be in the shared space or the person's own when it is drawn. The renderer needs Pillow, which the processing extra brings; without it no draft is made, and the owner's alert names it. A draft holds at most 100 pages and a PDF 50 MB; a PDF that cannot be drawn, or would be too large, is told to the person, and the photos stay as they are. A batch the person cancelled makes no draft (scenario 37). The buttons of sheets Core sent before 2026-10-27 answer that they no longer work.
 
 **Format.** Messages are plain text, with link previews turned off.
 
@@ -2651,6 +2667,23 @@ flowchart LR
     gw --> pr
     rr --> pr
     stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~10 min"]
+```
+
+- **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
+  suite's feature tests of the fake_api era run in both host modes (`@BOTH`, `[fake_api]` and `[channel]` in a test's
+  id; `-k "channel] or [channel"` picks the channel half). A test says where a mode differs by design: the tool list,
+  OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking, the name OpenClaw
+  saves a file under (#353), OpenClaw's own Telegram calls (#354). The first run in channel mode found four gaps;
+  each was fixed with a failing test first.
+
+```mermaid
+flowchart LR
+    t[a v2 feature test] --> both{"@BOTH"}
+    both --> fa["[fake_api]: Core's fake Bot API,<br/>stand-in peers"]
+    both --> ch["[channel]: OpenClaw's own channel,<br/>the plugin's hooks, chat-id sessions"]
+    fa --> same[the same scenario and asserts]
+    ch --> same
+    same --> diff[a mode's difference by design,<br/>named in the test]
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:
