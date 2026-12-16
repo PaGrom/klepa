@@ -1488,7 +1488,9 @@ to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything a
 moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
 (no preview flag since 1b-6). The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
 
-- **Who polls.** Core never polls the family bot, since two pollers on one token conflict.
+- **Who polls.** Core never polls the family bot while OpenClaw may, since two pollers on one token conflict. The one
+  exception is the System tab's peek in one-bot mode (#322, below), which runs only while the channel is closed for
+  sure, and never confirms an update.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
   its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
 - **The background reader.** It runs, but no fake chat serves its units: Core starts each one as a job of the
@@ -1760,8 +1762,23 @@ never reaches the model:
 - **No press reaches the model.** The heartbeat lists `interactive:klepa` once OpenClaw took the press handler, and
   Core's gate wants it. Without the handler OpenClaw would make a `klepa:` press the text `callback_data: klepa:<id>`:
   `before_dispatch` takes that as a press too.
-- **The toast.** OpenClaw answers the callback before any handler runs, so Core's own answer (such as "this button no
-  longer works") is refused by Telegram (#319).
+- **The toast.** OpenClaw answers the callback before any handler runs, and Telegram takes one answer per callback.
+  So in channel mode Core answers no callback (#319). A press that is no good (expired, used, unknown) is told as a
+  short reply to its message, once per message (`expired:<chat>:<message>`); an expired button's message also loses
+  its buttons, while a used one keeps its greyed, ticked ones. The service part does the same in the System tab.
+- **The System tab while the channel is closed (#322).** In one-bot mode the owner's Status and Resume would wait at
+  Telegram whenever OpenClaw's channel is closed: the gateway down or stopped, STARTING, a repair. The gate is
+  `quiet` once a stop is confirmed, or no gateway holds the token (none at Core's start, or its process gone). While
+  it is quiet, Core peeks every 3 s (`host/peek.py`): `getUpdates` with no offset, which confirms nothing, so every
+  update stays for OpenClaw. Of what it sees, Core takes only the owner's presses and texts in the System tab. It
+  answers a press's callback itself, since nobody else will, and hands both to the channel intake as the plugin
+  would. The intake journals them under the ids the plugin's delivery gives, so OpenClaw's later delivery of the same
+  update changes nothing. A peek asks Telegram under the gate's lock, and `open` takes the lock first, so the
+  channel never opens while a peek runs.
+- **A restore (#279).** After a restore Core starts into the hold, whose own intake polls the family bot. In channel
+  mode a gateway that outlived Core may still hold the token. So the hold first deletes the token file and stops
+  Core's gateway (`restore_gateway_stopped`). Leaving the hold starts Core's usual run, which starts the gateway as at
+  every start, and forgets people's sessions before any of their messages is served.
 
 ```mermaid
 sequenceDiagram
@@ -1777,7 +1794,27 @@ sequenceDiagram
     C->>C: journal the rebuilt callback_query, gatekeeper.process
     C->>C: the button's row: one use, its chat, its message, its expiry
     C->>T: the action's own messages and edits (outbox)
+    Note over C,T: no good: a reply "this button no longer works", once per message
     Note over G,P: an old bare press: "callback_data: <id>" in before_dispatch,<br/>sent as a press and claimed
+```
+
+```mermaid
+sequenceDiagram
+    participant T as Bot API server
+    participant S as Supervisor and gate
+    participant K as Service peek
+    participant C as Channel intake
+    Note over S: gateway gone or stop confirmed: quiet
+    loop every 3 s while quiet
+        K->>S: take the gate's lock
+        K->>T: getUpdates (no offset: nothing confirmed)
+        K->>S: release
+    end
+    K->>T: answerCallbackQuery (the owner's System-tab press)
+    K->>C: press / dispatch, journaled under the plugin's ids
+    C->>C: gatekeeper: the service part answers in the System tab
+    S->>S: open: lock first, quiet off, then the token file
+    Note over T,C: OpenClaw delivers the same press later: journaled already, nothing happens
 ```
 
 #### Background work in channel mode
@@ -2822,6 +2859,13 @@ flowchart LR
     turn; S36, a shuffled album with a repeated photo is one turn with each photo kept once; S28, hostile file names
     stay in the space's folder. A reply in a thread Klepa did not make is answered, never refused (#330), and a
     message Core missed at dispatch is answered once with no "ask again later" (#293).
+  - presses and the System tab in channel mode (1b-7b): `tests/test_attachments.py` and `tests/test_servicebot.py` (a
+    press that is no good is told as a reply in its chat, once; no callback answered, #319), `tests/test_peek.py` (only
+    the owner's System-tab presses and texts are peeked, never with an offset, once each, and only while the gate is
+    quiet; the gate opens only after a running peek, #322), `tests/test_supervisor.py` (quiet with no gateway or a gone
+    one), `tests/test_app.py` and `tests/test_restore_hold.py` (a restore takes the channel token and stops the gateway
+    before its intake polls, #279); live: a press on an old button gets one notice with no refused answer, and in one-bot
+    mode the owner's Status press is answered while the gateway is down, once.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
 - **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
