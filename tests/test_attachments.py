@@ -939,3 +939,44 @@ async def test_a_press_under_a_deadline_offer_or_question_goes_to_the_deadlines(
     await attachments.press(dataclasses.replace(press_of(conn, "deadline_offer:1:owner", 777), person_id="owner"))
     assert api.answered == [("cb", None)]
     assert seen == [("changed" if action.startswith("fact") else "pressed", action, "owner")]
+
+
+# ---- 1b-7b-3 (#319): in channel mode OpenClaw answered the callback already; Core's word goes in the chat ----
+@pytest.mark.parametrize("problem", ["expired", "used", "unknown"])
+async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):
+    attachments, queue, conn, clock, api, _ = setup
+    attachments.channel = True
+    message = batch(queue, conn)
+    clock.advance(2.5)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    press = press_of(conn, f"interim:{message}", 777)
+    if problem == "expired":
+        clock.advance(25 * 3600)
+    elif problem == "used":
+        conn.execute("UPDATE button_action SET used_at='t'")
+    else:
+        press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data="f" * 32)
+    await attachments.press(press)
+    assert api.answered == []  # OpenClaw answered it; a second answer is refused
+    notice = outbound(conn, f"expired:{OWNER}:777")
+    assert notice is not None
+    assert notice[2]["text"] == "This button no longer works."
+    assert notice[2]["reply_to"] == 777
+    # an expired button's message loses its buttons; a used one keeps its greyed, ticked ones
+    unbutton = outbound(conn, f"unbutton:{OWNER}:777")
+    assert (unbutton is not None) is (problem == "expired")
+    await attachments.press(press)
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'expired:%'").fetchone()[0] == 1
+
+
+async def test_in_channel_mode_a_good_press_answers_no_callback(setup):
+    attachments, queue, conn, clock, api, _ = setup
+    attachments.channel = True
+    message = batch(queue, conn)
+    clock.advance(2.5)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    await attachments.press(press_of(conn, f"interim:{message}", 777))
+    assert api.answered == []
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'expired:%'").fetchone()[0] == 0

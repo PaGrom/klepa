@@ -606,3 +606,38 @@ async def test_a_status_button_sent_before_the_prefix_still_works(running, servi
     await outbox.send_due()
     assert len(service_tg.sent) == 2
     assert [answer.get("text") for answer in service_tg.answered] == [None]
+
+
+# ---- 1b-7b-3 (#319): one-bot channel mode: OpenClaw answered the callback; Core's word goes in the System tab ----
+async def test_in_channel_mode_an_expired_press_is_told_in_the_chat_and_answers_no_callback(
+    running, service_tg, service_api
+):
+    bot, outbox, _, now = running
+    bot.channel = True
+    await bot.send_status("daily:2026-10-05")
+    await outbox.send_due()
+    line = service_tg.sent[-1]
+    [[status]] = line["params"]["reply_markup"]["inline_keyboard"]
+    now[0] += BUTTON_TTL_SECONDS + 1
+    service_tg.press(OWNER, line["message"], status["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert service_tg.answered == []
+    notice = service_tg.sent[-1]["params"]
+    assert (notice["text"], notice["reply_parameters"]["message_id"]) == (EXPIRED, line["message"]["message_id"])
+    [edit] = service_tg.unbuttoned  # still greyed, as without channel mode
+    assert edit["reply_markup"] == {"inline_keyboard": [[grey(status["text"])]]}
+
+
+async def test_in_channel_mode_a_good_press_answers_no_callback(running, service_tg, service_api):
+    bot, outbox, _, _ = running
+    bot.channel = True
+    await bot.send_status("daily:2026-10-06")
+    await outbox.send_due()
+    first = service_tg.sent[-1]
+    data = first["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    service_tg.press(OWNER, first["message"], data)
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert service_tg.answered == []
+    assert all(sent["params"].get("text") != EXPIRED for sent in service_tg.sent)

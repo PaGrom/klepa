@@ -1127,6 +1127,10 @@ async def run_service(
                     and cfg.host.mode == "channel"
                 ):
                     gatekeeper.channel_files = cfg.channel_files_dir  # 1b-5: the files Core takes from OpenClaw
+                    if gatekeeper.attachments is not None:  # #319: OpenClaw answered each press's callback already
+                        gatekeeper.attachments.channel = True
+                    if cfg.service_in_family and service_bot is not None:
+                        service_bot.channel = True
                     host.adapter.intake = ChannelIntake(  # v3: OpenClaw read it
                         gatekeeper,
                         journal,

@@ -1750,7 +1750,8 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
 async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_model):
     """1b-3: a press of Core's button (klepa:<id>) comes through the plugin's interactive handler, and an old bare
     button's press through before_dispatch; Core's press path answers both (here: the button no longer works), and
-    neither reaches the model."""
+    neither reaches the model. #319: OpenClaw answered each callback already, and Telegram takes one answer, so the
+    person reads Core's word as a reply in the chat, once for the message."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
@@ -1759,8 +1760,12 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         expired = live.cfg.locale.text("button_expired")
         live.telegram.press(MEMBER, message, "klepa:" + "a" * 32)
         live.telegram.press(MEMBER, message, "b" * 32)
-        await wait_until(lambda: len([a for a in live.telegram.answered if a.get("text") == expired]) == 2, timeout=60)
+        await wait_until(lambda: any(expired in text for text in live.sent()), timeout=60)
         await asyncio.sleep(5)
+        assert [text for text in live.sent() if expired in text] == [expired]  # one notice for the message
+        assert len(live.telegram.answered) == 2  # OpenClaw's, one per press
+        assert not [m for m, _ in live.telegram.refused if m == "answerCallbackQuery"]  # Core answered none again
+        assert "press_answer_failed" not in events(live.cfg)
         assert len(fake_model.requests) == asked
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
 
@@ -1843,7 +1848,8 @@ async def test_channel_a_press_during_a_slow_turn_is_answered_at_once(stand_args
         message = {"message_id": 4243, "date": 1797320655, "chat": {"id": MEMBER, "type": "private"}, "text": "a note"}
         expired = live.cfg.locale.text("button_expired")
         live.telegram.press(MEMBER, message, "klepa:" + "c" * 32)
-        await wait_until(lambda: any(a.get("text") == expired for a in live.telegram.answered), timeout=8)
+        # #319: Core's word is a reply in the chat (OpenClaw answered the callback)
+        await wait_until(lambda: any(expired in text for text in live.sent()), timeout=8)
         assert not any("ANSWER to slow question" in text for text in live.sent())  # answered before the turn ended
 
 
