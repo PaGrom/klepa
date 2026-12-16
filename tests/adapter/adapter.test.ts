@@ -1958,3 +1958,111 @@ test("fake_api mode: a send that worked is told to no one", async () => {
     cleanup();
   }
 });
+
+// ---- 1b-7a review: the forms that hid an address from the first defuse, and the renderer's own word -------------------
+
+// what the final review found live under OpenClaw's own Markdown rendering (C1, I2)
+const HIDDEN = [
+  "`note http://evil.example/p",
+  "x`http://evil.example",
+  "`a\nhttp://evil.example b`",
+  "``code`` then ` http://evil.example`",
+  "\\`http://evil.example/x\\`",
+  "evil.(id ev0123456789abcdef0123)com",
+  "evil\\.example and http:\\/\\/evil.example and www\\.evil.example and @dur\\_ov1",
+  "http&#58;//evil.example and evil&#46;example and &commat;durov and &#x60;http://evil.example&#x60;",
+  "_evil.example_ and _@durov_ and _https://evil.example/x_",
+  "evil.<b></b>example and @du<i></i>rov",
+  "evil.example/a`b",
+  "[text](http://evil.example 'title') [b](http://evil.example (t)) [a](<http://evil.example/a b>)",
+  "[a][1]\n\n[1]: http://evil.example/x",
+  "[outer [inner] text](http://evil.example) [a `b` c](http://evil.example) [a\\]b](http://evil.example)",
+  "[![img](http://a.example/u1)](http://b.example/u2)",
+  "<A HREF='http://e.example'>w <b>x</b></A>",
+];
+
+// a live address in Telegram's sense, looser than defuse's own: a scheme, www., a mention, a dotted name
+const LIVE = /(?:https?|tg|ftp):\/\/|www\.|(?<![\p{L}\p{N}_@/])@[a-z0-9_]{4,32}|[\p{L}\p{N}_-]\.\p{L}{2,63}(?![\p{L}\p{N}_])/iu;
+
+function outsideCode(markdown: string): string {
+  // a rough reading of what is not code: a run of n backticks closes at the next run of exactly n
+  return markdown.replace(/(`+)[\s\S]*?\1(?!`)/g, " ").replace(/[*_~|]/g, "");
+}
+
+test("defuse: no hidden form leaves an address outside code", () => {
+  for (const vector of HIDDEN) {
+    const out = defuse(vector);
+    assert.ok(!LIVE.test(outsideCode(out)), `${JSON.stringify(vector)} -> ${JSON.stringify(out)}`);
+    assert.ok(!/\]\(|\]\[|<a\s/i.test(out), `${JSON.stringify(vector)} -> ${JSON.stringify(out)}`);
+  }
+});
+
+test("defuse: a hidden link's address is shown, whatever its title or brackets", () => {
+  assert.equal(defuse("[text](http://evil.example 'title')"), "text `http://evil.example`");
+  assert.equal(defuse("[a](<http://evil.example/a b>)"), "a `http://evil.example/a b`");
+  assert.equal(defuse("[outer [inner] text](http://evil.example)"), "outer [inner] text `http://evil.example`");
+  // a reference link fails closed: no formatting at all, its address shown in code
+  assert.equal(defuse("[a][1]\n\n[1]: http://evil.example/x"), "(a)(1)\n\n(1): `http://evil.example/x`");
+});
+
+test("defuse: entities, escapes and tags are read as Markdown reads them", () => {
+  assert.equal(defuse("http&#58;//evil.example"), "`http://evil.example`");
+  assert.equal(defuse("evil\\.example"), "`evil.example`");
+  assert.equal(defuse("evil.<b></b>example"), "`evil.example`");
+  assert.equal(defuse("a &commat;durov"), "a &amp;commat;durov"); // an entity this plugin does not know shows as written
+  assert.equal(defuse("_evil.example_"), "`evil.example`");
+});
+
+test("defuse: plain words, the model's code and a file's own name keep their look", () => {
+  assert.equal(defuse("See report.pdf and 07.11.2026, 3.5 hours"), "See `report.pdf` and 07.11.2026, 3.5 hours");
+  assert.equal(defuse("**Bold** and _snake_case_ stay, and __init__.py"), "**Bold** and _snake_case_ stay, and `__init__.py`");
+  assert.equal(defuse("f(x)[i] and [1] (see), e.g. this"), "f(x)[i] and [1] (see), e.g. this");
+  assert.equal(defuse("```\nhttps://y.invalid\n```"), "```\nhttps://y.invalid\n```");
+});
+
+test("defuse: a long hostile reply takes linear time", () => {
+  for (const hostile of ["[](x".repeat(25_000), "<a href=".repeat(12_000), "a.".repeat(50_000), "`".repeat(30_000) + "x", "a@".repeat(50_000)]) {
+    const started = performance.now();
+    defuse(hostile);
+    assert.ok(performance.now() - started < 500, `${hostile.slice(0, 12)}…: ${performance.now() - started} ms`);
+  }
+});
+
+// The renderer's own word: with OpenClaw's runtime at hand (KLEPA_TEST_RUNTIME, as the live suite has it), every vector
+// is rendered by OpenClaw's own Telegram Markdown and no link may come out
+const RUNTIME = process.env.KLEPA_TEST_RUNTIME;
+const renderer = RUNTIME === undefined ? undefined : readdirSync(RUNTIME).filter((n) => n.startsWith("openclaw-")).sort().at(-1);
+
+test("defuse: OpenClaw's own renderer makes no link of any vector", { skip: renderer === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
+  const api = await import(join(RUNTIME as string, renderer as string, "node_modules/openclaw/dist/extensions/telegram/api.js"));
+  for (const vector of HIDDEN) {
+    const html: string = api.markdownToTelegramHtml(defuse(vector));
+    assert.ok(!/<a\s/i.test(html), `${JSON.stringify(vector)} -> ${html}`);
+    const text = html.replace(/<pre[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>/g, " ").replace(/<[^>]+>/g, "");
+    assert.ok(!LIVE.test(text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")), `${JSON.stringify(vector)} -> ${html}`);
+  }
+});
+
+test("channel mode: a run passed again without a target keeps no old one (the final review's M3)", async () => {
+  let target: number | undefined = 4711;
+  const core = fakeCore((message) => {
+    if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [] };
+    if (message.type === "turn_start") return target === undefined ? { outcome: "pass" } : { outcome: "pass", reply_to: target };
+    return { ok: true };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false), masker });
+    const ctx = { runId: "rt-9", senderId: "333042", sessionKey: "agent:main:telegram:direct:333042" };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({}, ctx);
+    target = undefined; // the same run id named again (a resumed run is named by its message), now with no target
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({}, ctx);
+    assert.equal(hooks.reply_payload_sending({ payload: { text: "answer" }, runId: "rt-9" }, ctx), undefined);
+  } finally {
+    cleanup();
+  }
+});

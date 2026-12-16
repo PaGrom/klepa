@@ -977,30 +977,107 @@ function userOf(row: MaskRow): string {
 }
 
 // ---- 1b-7a (F1): what a person is sent holds no live address and no record id (v2's host/sanitize.py, spec 4.3) ----
-// OpenClaw renders a reply's Markdown into Telegram's HTML, so a link the model writes would be clickable, a hidden one
-// under any words, and Telegram itself links bare addresses, e-mails and @mentions. Every address becomes a code span
-// instead, after the words it hid under; code the model wrote stays as it is. Every repetition is bounded or linear.
+// OpenClaw renders a reply's Markdown into Telegram's HTML after this plugin's hooks, so a link the model writes would
+// be clickable, a hidden one under any words, and Telegram itself links bare addresses, e-mails and @mentions. The
+// text is first made plain where Markdown would hide an address (escapes, entities, HTML tags, unpaired backticks),
+// then every address becomes a code span, after the words it hid under; code the model wrote stays code. A last check
+// fails closed: an address left outside code sends the text with no formatting at all. Every repetition is bounded.
 const L = "\\p{L}\\p{N}_"; // a word character in any alphabet
+const LABEL = `[${L}-]{1,63}`; // one label of a host name
+const HOST = `(?:${LABEL}\\.){1,10}(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?`;
 const ADDRESS_SOURCE = [
-  `(?<![${L}.-])(?:(?:https?|tg|ftp)://|www\\.)[^\\s<>\`*]+`,
-  `(?<![${L}.-])(?:[${L}-]+\\.)+(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?/[^\\s<>\`*]*`,
-  `(?<![${L}.-])\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/[^\\s<>\`*]*)?`,
-  `(?<![${L}.+-])[${L}.+-]{1,64}@[${L}-]+(?:\\.[${L}-]+)+`,
+  `(?<![${L}.-])(?:(?:https?|tg|ftp)://|www\\.)[^\\s<>\`*]{1,2048}`,
+  `(?<![${L}.-])${HOST}/[^\\s<>\`*]{0,2048}`,
+  `(?<![${L}.-])\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/[^\\s<>\`*]{0,2048})?`,
+  `(?<![${L}.+-])[${L}.+-]{1,64}@(?:${LABEL}\\.){1,10}${LABEL}`,
   `(?<![${L}@])@[a-z0-9_]{4,32}(?![${L}@])`,
-  `(?<![${L}.@/-])(?:[${L}-]+\\.)+(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?(?![${L}@/-])(?!\\.[${L}-])`,
+  `(?<![${L}.@/-])${HOST}(?![${L}@/-])(?!\\.[${L}-])`,
+  `(?<![${L}])(?:tg|mailto):[^\\s<>\`*]{1,2048}`,
 ].join("|");
 const ADDRESS = new RegExp(ADDRESS_SOURCE, "giu");
+// what may be live, looser than ADDRESS: a scheme, www., an @mention, or a dot between a letter and a word of two
+// letters or more, wherever it stands (xhttp://…, a.b@c.d); the last check and the flat form use it
+const LOOSE = new RegExp(`(?:https?|tg|ftp)://|www\\.|(?<![${L}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${L}])`, "iu");
+const LINK_LABEL = "((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){0,500})"; // one level of brackets inside
+const LINK_DEST = "(?:<([^<>\\n]{1,2048})>|((?:[^()\\s<>]|\\([^()\\s<>]{0,200}\\)){1,2048}))";
+const LINK_TITLE = `(?:\\s{1,10}(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|\\([^()\\n]{0,200}\\)))?`;
 const DEFUSE = new RegExp(
-  `<a\\s[^>]*?href\\s*=\\s*["']?([^"'\\s>]+)["']?[^>]*>([^<]{0,500})</a>` + // an HTML anchor: 1 its address, 2 words
-    `|!?\\[([^\\]\\n]{0,500})\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+"[^"\\n]{0,200}")?\\s*\\)` + // a link or image: 3, 4
-    `|<((?:https?|ftp|tg|mailto):[^>\\s]+)>` + // an autolink: 5
-    `|(${ADDRESS_SOURCE})`, // a bare address: 6
+  `<a\\s[^<>]{0,500}?href\\s*=\\s*["']?([^"'\\s<>]{1,2048})["']?[^<>]{0,500}>([^<]{0,500})</a>` + // anchor: 1, 2
+    `|!?\\[${LINK_LABEL}\\]\\(\\s{0,10}${LINK_DEST}${LINK_TITLE}\\s{0,10}\\)` + // a link or image: 3 words, 4 or 5
+    `|<((?:https?|ftp|tg|mailto):[^>\\s]{1,2048})>` + // an autolink: 6
+    `|(${ADDRESS_SOURCE})`, // a bare address: 7
   "giu",
 );
-const CODE_SPANS = /(```[\s\S]*?```|`[^`\n]+`)/;
-const EMPHASIS = /\*\*|__|~~|\*/g;
+// a reference link's definition, `[label]: address "title"`: its words and the address shown, never a target
+const REFERENCE = /^ {0,3}\[([^\]\n]{1,200})\]:[ \t]{0,10}<?([^\s>]{1,2048})>?.*$/gmu;
+const EMPHASIS = /\*\*|__|~~|\|\||\*|_/g;
+// a tag, but not OpenClaw's own untrusted-content markers (<<<EXTERNAL_UNTRUSTED_CONTENT id="…">>>), which it rewrites
+const TAG = /<(?!\/?(?:END_)?EXTERNAL_UNTRUSTED_CONTENT\b)\/?[a-z][^<>\n]{0,500}>/giu;
+const ENTITY = /&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
+const NAMED: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " " };
+const ESCAPED = /\\+(?=[!-/:-@[-`{-~])/g; // CommonMark's backslash escapes: the backslashes go
 // a record id is for Core's tools, never for a person: a bracket that ends in one goes whole, any other id alone
 const RECORD_ID = / ?\([^()\n]{0,40}?\bev[0-9a-f]{20}\)| ?\bev[0-9a-f]{20}\b/g;
+
+function decoded(value: string): string {
+  let text = value;
+  for (let pass = 0; pass < 4; pass++) {
+    const next = text.replace(ENTITY, (all, body: string) => {
+      if (body.startsWith("#")) {
+        const point = /^#[xX]/.test(body) ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+        return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "";
+      }
+      return NAMED[body.toLowerCase()] ?? all;
+    });
+    if (next === text) break;
+    text = next;
+  }
+  // an entity left (one Markdown knows and this plugin does not) shows as written, never as its character
+  return text.replace(/&(?=#|[a-zA-Z][a-zA-Z0-9]{1,31};)/g, "&amp;");
+}
+
+/** The text's parts: odd ones are code (a run of n backticks closes at the next run of exactly n, as in CommonMark),
+ * even ones are not. A run nothing closes is dropped, so it opens no code that is not there. */
+function codeParts(value: string): string[] {
+  const parts: string[] = [];
+  const runs = [...value.matchAll(/`+/g)];
+  const byLength = new Map<number, number[]>(); // each length's runs, in order: the next closer found in one step
+  for (const [j, run] of runs.entries()) {
+    const list = byLength.get(run[0].length);
+    if (list === undefined) byLength.set(run[0].length, [j]);
+    else list.push(j);
+  }
+  const seen = new Map<number, number>(); // per length, how far its list was passed
+  const after = (length: number, i: number): number => {
+    const list = byLength.get(length) ?? [];
+    let k = seen.get(length) ?? 0;
+    while (k < list.length && (list[k] ?? -1) <= i) k++;
+    seen.set(length, k);
+    return list[k] ?? -1;
+  };
+  let at = 0; // the start of the text not yet placed
+  let i = 0;
+  let plain = "";
+  while (i < runs.length) {
+    const open = runs[i] as RegExpExecArray;
+    const close = after(open[0].length, i);
+    const start = open.index ?? 0;
+    if (close < 0) {
+      plain += value.slice(at, start) + " "; // an unpaired run: a space for its backticks, so no word joins an address
+      at = start + open[0].length;
+      i++;
+      continue;
+    }
+    const closer = runs[close] as RegExpExecArray;
+    const end = (closer.index ?? 0) + closer[0].length;
+    parts.push(plain + value.slice(at, start), value.slice(start, end));
+    plain = "";
+    at = end;
+    i = close + 1;
+  }
+  parts.push(plain + value.slice(at));
+  return parts;
+}
 
 function coded(address: string): string {
   return "`" + address.replaceAll("`", "") + "`";
@@ -1010,26 +1087,61 @@ function addressesCoded(words: string): string {
   return words.replace(ADDRESS, (address) => coded(address));
 }
 
+function shown(words: unknown, address: unknown): string {
+  return [addressesCoded(String(words ?? "").trim()), coded(String(address))].filter(Boolean).join(" ");
+}
+
+function defusedPart(part: string): string {
+  const defined = part.replace(REFERENCE, (_all, words: string, address: string) => shown(words, address));
+  // an address split by emphasis (leak.**invalid**/x, _evil.example_) is joined first, or Telegram would see it whole
+  const joined = defined.replace(/\S+/g, (token) => {
+    if (!/[*_~|]/.test(token)) return token;
+    const bare = token.replace(/[.,;:!?)»"']+$/u, "");
+    ADDRESS.lastIndex = 0;
+    const whole = ADDRESS.exec(bare);
+    if (whole !== null && whole.index === 0 && whole[0].length === bare.length) return token; // __init__.py as written
+    const plain = token.replace(EMPHASIS, "");
+    ADDRESS.lastIndex = 0;
+    return ADDRESS.test(plain) ? plain : token;
+  });
+  const linked = joined.replace(DEFUSE, (_all, href, anchor, label, angled, url, auto, bare) => {
+    if (href !== undefined) return shown(anchor, href);
+    if (angled !== undefined || url !== undefined) return shown(label, angled ?? url);
+    if (auto !== undefined) return coded(String(auto).replace(/^mailto:/i, ""));
+    return coded(String(bare));
+  });
+  return linked.replace(TAG, ""); // OpenClaw passes <b>, <i>, <u> through: an empty pair could split an address
+}
+
+/** Whether an address, a link or an e-mail could still be live outside code once Markdown is rendered. */
+function leaks(value: string): boolean {
+  const outside = codeParts(value).filter((_part, index) => index % 2 === 0);
+  return outside.some((part) => {
+    if (/\]\(|\]\[|^ {0,3}\[[^\]\n]{0,200}\]:/mu.test(part)) return true; // a link or a reference left
+    TAG.lastIndex = 0;
+    if (TAG.test(part) || /<(?:https?|ftp|tg|mailto):/iu.test(part)) return true; // a tag, an autolink
+    return LOOSE.test(part.replace(EMPHASIS, ""));
+  });
+}
+
+/** The fail-closed form: no formatting at all, every address in code. */
+function flattened(value: string): string {
+  const plain = value
+    .replace(TAG, "")
+    .replace(/[`*_~|\\]/g, "")
+    .replaceAll("[", "(")
+    .replaceAll("]", ")")
+    .replaceAll("<", "‹")
+    .replaceAll(">", "›");
+  return plain.replace(/\S+/gu, (token) => (LOOSE.test(token) ? coded(token) : token));
+}
+
 /** The reply's text with every address inactive and no record id; formatting and the model's own code kept. */
 export function defuse(value: string): string {
-  const parts = value.split(CODE_SPANS);
-  const out = parts.map((part, index) => {
-    if (index % 2 === 1) return part; // a code span or block the model wrote: nothing in it is a link
-    // an address split by emphasis (leak.**invalid**/x) is joined first, or Telegram would see it whole
-    const joined = part.replace(/\S+/g, (token) => {
-      if (!/\*|__|~~/.test(token)) return token;
-      const plain = token.replace(EMPHASIS, "");
-      ADDRESS.lastIndex = 0;
-      return ADDRESS.test(plain) ? plain : token;
-    });
-    return joined.replace(DEFUSE, (_all, href, anchorWords, label, url, auto, bare) => {
-      if (href !== undefined) return [addressesCoded(String(anchorWords).trim()), coded(href)].filter(Boolean).join(" ");
-      if (url !== undefined) return [addressesCoded(String(label).trim()), coded(url)].filter(Boolean).join(" ");
-      if (auto !== undefined) return coded(String(auto).replace(/^mailto:/i, ""));
-      return coded(String(bare));
-    });
-  });
-  return out.join("").replace(RECORD_ID, "");
+  const normal = decoded(value.replace(RECORD_ID, "")).replace(ESCAPED, "").replace(RECORD_ID, "");
+  const parts = codeParts(normal);
+  const out = parts.map((part, index) => (index % 2 === 1 ? part : defusedPart(part))).join("");
+  return leaks(out) ? flattened(normal) : out;
 }
 
 /** A last name's stand-in: Surname<k> for member<k>. */
@@ -1278,8 +1390,9 @@ export function hookHandlers(
           remember(passedRuns(), facts.run_id);
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;
+          const targets = replyTargets();
+          targets.delete(facts.run_id); // a run id named again (a resumed run) keeps no earlier target
           if (channel && (typeof target === "number" || typeof target === "string") && /^\d{1,12}$/.test(String(target))) {
-            const targets = replyTargets();
             targets.set(facts.run_id, String(target));
             if (targets.size > KEEP_RUNS) targets.delete(targets.keys().next().value as string);
           }

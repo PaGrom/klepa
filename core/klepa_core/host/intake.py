@@ -145,7 +145,7 @@ class ChannelIntake:
             ).fetchone()
             if row is None:
                 return True
-            # paused, or a restore's forget waits (1b-7a): no turn; the hold reply now, the replay after it (spec §7)
+            # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7)
             if self.holding() or self.queue.held():
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?", (self.clock(), row[0])

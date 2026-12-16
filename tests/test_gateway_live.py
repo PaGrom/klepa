@@ -662,6 +662,8 @@ async def test_a_persons_private_records_stay_theirs(stand_args, mode, fake_mode
     records are never found, even when both ask at once."""
 
     def script(request):
+        if "find insurance" not in request.human:  # a document's own turn: in channel mode it may come after the text
+            return fakemodel.Say("OK")
         if not request.tool_results:
             return fakemodel.Call("klepa__search", {"query": "insurance"})
         names = [found["name"] for found in json.loads(request.tool_results[-1])["results"]]
@@ -676,13 +678,22 @@ async def test_a_persons_private_records_stay_theirs(stand_args, mode, fake_mode
         await wait_until(lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 2, timeout=30)
         live.telegram.add_text(MEMBER, "find insurance")
         live.telegram.add_text(OWNER, "find insurance")
-        await wait_until(lambda: len([t for t in live.sent() if t.startswith("FOUND:")]) == 2, timeout=90)
-        plain = [
-            (int(i["params"]["chat_id"]), re.sub(r"</?code>", "", i["params"]["text"])) for i in live.telegram.sent
-        ]
-        by_chat = {chat: text for chat, text in plain if text.startswith("FOUND:")}
-        assert by_chat[MEMBER] == "FOUND: shared-insurance.pdf"
-        assert by_chat[OWNER] == "FOUND: owner-insurance.pdf, shared-insurance.pdf"
+
+        def found() -> dict[int, list[str]]:
+            plain = [
+                (int(i["params"]["chat_id"]), re.sub(r"</?code>", "", i["params"]["text"])) for i in live.telegram.sent
+            ]
+            return {
+                chat: [text for c, text in plain if c == chat and text.startswith("FOUND:")] for chat in (MEMBER, OWNER)
+            }
+
+        # each chat's own answer: a second answer, or one in the wrong chat, shows as itself (the full run of 1b-7a)
+        await wait_until(lambda: all(found().values()), timeout=90)
+        await asyncio.sleep(3)  # anything more the host might send
+        assert found() == {
+            MEMBER: ["FOUND: shared-insurance.pdf"],
+            OWNER: ["FOUND: owner-insurance.pdf, shared-insurance.pdf"],
+        }
 
 
 # ---- stage 2b-2: what reaches the model, the attachment as text, the plugin going silent -----------------------------

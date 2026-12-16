@@ -43,6 +43,9 @@ MIN_PAGES = 2  # images in one batch that make a draft
 # model's run is alive, and at most this long after the host took the batch (the owner's word, 2026-10-26: many pages
 # of small text take a model long; ten minutes is also when Core alerts the owner to a silent model).
 HOLD_SECONDS = 600.0
+# channel mode (1b-7a): OpenClaw sends a run's reply within milliseconds of its end; a reply that has not left this long
+# after it (tool calls alone, a reply the plugin cancelled, a lost report) holds the PDF no longer (final review I3)
+REPLY_GRACE_SECONDS = 30.0
 MAX_PAGES = 100  # pages of one draft, as Core's renderer draws them (processing.pages.MAX_PAGES)
 PDF_SIDE = 3508  # pixels: a HEIC page for the PDF, A4 at 300 dpi (processing.pages.MAX_SIDE)
 MAX_PDF_BYTES = 50 << 20  # what Telegram takes from a bot as a document
@@ -473,8 +476,9 @@ class Drafts:
         if self.channel:
             unsent = self.conn.execute(
                 "SELECT 1 FROM host_run r JOIN host_message rm ON rm.id = r.host_message_id WHERE rm.chat_id = ? "
-                "AND r.expires_at > ? AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL LIMIT 1",
-                (draft["chat_id"], now),
+                "AND r.expires_at > ? AND r.ended_at > ? AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
+                "LIMIT 1",
+                (draft["chat_id"], now, now - REPLY_GRACE_SECONDS),
             ).fetchone()
             if unsent is not None:
                 return True
