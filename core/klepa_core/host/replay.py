@@ -173,7 +173,7 @@ class Replay:
                 only,
             ),
         ).fetchall()
-        return rows
+        return [row for row in rows if not self.intake.waits_for_files(row)]  # #342: it goes with its file's turn
 
     async def tick(self) -> None:
         await self.drain()

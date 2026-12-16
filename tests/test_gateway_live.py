@@ -15,12 +15,14 @@ import hashlib
 import json
 import os
 import pwd
+import random
 import re
 import secrets
 import signal
 import sqlite3
 import stat
 import subprocess
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1746,6 +1748,88 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
 
 
+# ---- channel mode (v3 1b-7b): the spec's phase-1 contract scenarios on the fake front (§10) ----
+def unanswered_texts(live):
+    return query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text' AND answered_at IS NULL")[0]["n"]
+
+
+async def test_channel_a_burst_of_texts_is_answered_and_none_is_lost(stand_args, fake_model):
+    """Bursts: three texts sent a moment apart all reach the model in order, none twice, and are answered. OpenClaw
+    joins a sender's texts that come under 300 ms apart into one message (Telegram's inbound debounce), which Core then
+    knows as one: the joined text is what its spool and a resumed turn carry, so nothing is lost."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        words = ("burst one", "burst two", "burst three")
+        for word in words:
+            live.telegram.add_text(MEMBER, word)
+            await asyncio.sleep(0.2)
+        seen_all = lambda: all(word in " ".join(r.human for r in fake_model.requests[asked:]) for word in words)  # noqa: E731
+        await wait_until(lambda: seen_all() and any(t.startswith("ANSWER to") for t in live.sent()), timeout=120)
+        await wait_until(lambda: unanswered_texts(live) == 0, timeout=60)
+        await asyncio.sleep(3)  # a late second answer would show now
+        seen = " ".join(request.human for request in fake_model.requests[asked:])
+        assert [seen.find(word) for word in words] == sorted(seen.find(word) for word in words), seen
+        assert all(seen.count(word) == 1 for word in words), seen
+        answers = [text for text in live.sent() if text.startswith("ANSWER to")]
+        assert len(answers) == len(set(answers)), answers  # no answer twice
+        assert all(any(word in answer for answer in answers) for word in words), answers
+
+
+async def test_channel_two_people_at_once_do_not_wait_on_each_other(stand_args, fake_model):
+    """One person's slow turn does not hold another person's message: OpenClaw orders turns per chat."""
+
+    def script(request):
+        delay = 12.0 if "slow" in request.human else 0.0
+        return fakemodel.Say(f"ANSWER to {request.human}", delay=delay)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(OWNER, "slow owner")
+        await wait_until(lambda: any("slow owner" in request.human for request in fake_model.requests), timeout=60)
+        live.telegram.add_text(MEMBER, "quick member")
+        await wait_until(lambda: any("ANSWER to quick member" in text for text in live.sent()), timeout=60)
+        assert not any("ANSWER to slow owner" in text for text in live.sent())  # the owner's turn still runs
+        await wait_until(lambda: any("ANSWER to slow owner" in text for text in live.sent()), timeout=60)
+
+
+async def test_channel_a_turn_shows_typing_in_its_chat_and_topic(stand_args, fake_model):
+    """Typing: while the model answers, the person sees Klepa typing, in the topic the message came from."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}", delay=4.0)
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = seed_chat_topic(live)
+        live.telegram.add_text(MEMBER, "hello typing", message_thread_id=thread, is_topic_message=True)
+        await wait_until(lambda: any("ANSWER to hello typing" in text for text in live.sent()), timeout=60)
+        typing = [
+            a for a in live.telegram.actions if int(a.get("chat_id", 0)) == MEMBER and a.get("action") == "typing"
+        ]
+        assert typing, live.telegram.actions
+        assert all(int(a.get("message_thread_id", 0)) == thread for a in typing), typing
+
+
+async def test_channel_a_press_during_a_slow_turn_is_answered_at_once(stand_args, fake_model):
+    """#116 (spec §10): a press of Core's button is not queued behind the chat's running turn, whatever OpenClaw's
+    ordered processing does with messages."""
+
+    def script(request):
+        delay = 20.0 if "slow" in request.human else 0.0
+        return fakemodel.Say(f"ANSWER to {request.human}", delay=delay)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "slow question")
+        await wait_until(lambda: any("slow question" in request.human for request in fake_model.requests), timeout=60)
+        message = {"message_id": 4243, "date": 1797320655, "chat": {"id": MEMBER, "type": "private"}, "text": "a note"}
+        expired = live.cfg.locale.text("button_expired")
+        live.telegram.press(MEMBER, message, "klepa:" + "c" * 32)
+        await wait_until(lambda: any(a.get("text") == expired for a in live.telegram.answered), timeout=8)
+        assert not any("ANSWER to slow question" in text for text in live.sent())  # answered before the turn ended
+
+
 # ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
 def channel_readers_stand(stand_args, fake_model, tmp_path, more=""):
     readers = processing_section(processing_config(tmp_path / "readers"))
@@ -2006,6 +2090,144 @@ async def test_channel_a_voice_note_and_a_large_document_are_kept(stand_args, fa
         assert kept["size"] == len(big)
         await wait_until(lambda: media_left(live) == [], timeout=60)
         no_failure_texts(live)
+
+
+# ---- channel mode (v3 1b-7b): a file's reading beside the person's words (spec §9, §10) ----
+def joined_rows(live):
+    return query(live.cfg, "SELECT id, kind, joined_to FROM host_message WHERE joined_to IS NOT NULL")
+
+
+async def test_channel_a_text_sent_right_after_a_voice_note_reaches_the_model_with_it(stand_args, fake_model, tmp_path):
+    """#342 (v2's #198): words typed right after a file wait for its reading and reach the model in the same turn,
+    after it; one answer, never one for the words first."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        live.telegram.add_voice(MEMBER, b"PAUSE renew the car insurance")
+        await asyncio.sleep(1)
+        live.telegram.add_text(MEMBER, "and the passport too")
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=120)
+        await asyncio.sleep(5)  # an answer to the words alone would come now
+        [turn] = turns
+        assert turn.human.find("renew the car insurance") < turn.human.find("and the passport too"), turn.human
+        alone = [r for r in fake_model.requests[asked:] if "and the passport too" in r.human and r is not turn]
+        assert alone == []
+        assert [text for text in live.sent() if text.startswith(("FILE TURN", "OK"))] == ["FILE TURN 1"]
+        assert [row["kind"] for row in joined_rows(live)] == ["text"]
+
+
+async def test_channel_the_word_cancel_after_a_long_voice_note_stops_its_reading(stand_args, fake_model, tmp_path):
+    """v2's cancel word: while the chat's file is read, a message of only the word stops the reading; the file is
+    kept, neither reaches the model, and the person reads that it was cancelled."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        live.telegram.add_voice(MEMBER, b"SLOW a long story")
+        await wait_until(lambda: query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'attachment'"), timeout=60)
+        live.telegram.add_text(MEMBER, "cancel")
+        cancelled = live.cfg.locale.text("interim_cancelled").split(".")[0]  # or Core's own answer naming the file
+        await wait_until(
+            lambda: any(cancelled in text for text in live.sent() + [e.get("text", "") for e in live.telegram.edited]),
+            timeout=60,
+        )
+        await asyncio.sleep(40)  # the reading would have ended by now
+        assert turns == []
+        assert not [r for r in fake_model.requests[asked:] if "cancel" in r.human.lower() or "long story" in r.human]
+        assert query(live.cfg, "SELECT 1 FROM evidence WHERE kind = 'voice'")  # the file is kept
+
+
+async def test_channel_one_persons_long_scan_does_not_hold_another_persons_voice_note(stand_args, fake_model, tmp_path):
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        live.telegram.add_document(MEMBER, "long.pdf", b"%PDF-1.4 SLOW a long scan")
+        await asyncio.sleep(1)
+        live.telegram.add_voice(OWNER, b"call the dentist")
+        await wait_until(lambda: any("call the dentist" in turn.human for turn in turns), timeout=25)
+        assert not any("a long scan" in turn.human for turn in turns)  # the scan is still read
+
+
+# ---- channel mode (v3 1b-7b): v2's intake edges, now behind OpenClaw (stage 1a's S5, S28, S36) ----
+def file_answers(live):
+    return [text for text in live.sent() if text.startswith("FILE TURN")]
+
+
+async def test_channel_a_duplicate_update_gives_one_record_and_one_answer(stand_args, fake_model, tmp_path):
+    """S5: Telegram delivers an update twice, and the same message under a new update id: one record, one turn."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        update = live.telegram.add_document(MEMBER, "lease.pdf", b"%PDF-1.4 the lease")
+        live.telegram.redeliver(update)
+        live.telegram.redeliver(update, new_update_id=True)
+        text = live.telegram.add_text(MEMBER, "are you there?")
+        live.telegram.redeliver(text, new_update_id=True)
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=120)
+        await asyncio.sleep(10)  # a second turn of either would have come by now
+        assert file_answers(live) == ["FILE TURN 1"]
+        assert turns[0].human.count("are you there?") == 1  # sent while the file was read: in its turn, once (#342)
+        assert "OK" not in live.sent()
+        assert len(query(live.cfg, "SELECT id FROM evidence WHERE original_name = 'lease.pdf'")) == 1
+        assert unanswered_texts(live) == 0
+
+
+async def test_channel_a_shuffled_and_repeated_album_is_one_turn(stand_args, fake_model, tmp_path):
+    """S36: an album whose photos come out of order, one of them twice: one batch, one turn, each photo kept once."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        photos = [live.telegram.add_photo(MEMBER, big_photo(c), media_group_id="alb") for c in ("red", "teal", "gold")]
+        random.Random(7).shuffle(live.telegram.updates)
+        live.telegram.redeliver(photos[1])
+        live.telegram.redeliver(photos[2], new_update_id=True)
+        await wait_until(lambda: file_answers(live), timeout=240)
+        await asyncio.sleep(10)
+        assert file_answers(live) == ["FILE TURN 1"]
+        assert len(query(live.cfg, "SELECT id FROM evidence WHERE kind = 'photo'")) == 3
+        assert media_left(live) == []
+
+
+HOSTILE = [
+    "../x.pdf",
+    "/etc/passwd",
+    "‮fdp.exe",
+    "é" * 300 + ".pdf",
+    "Scan.pdf",
+    "scan.pdf",
+    unicodedata.normalize("NFC", "Café.pdf"),
+    unicodedata.normalize("NFD", "Café.pdf"),
+    "Contract.pdf.json",
+]
+
+
+async def test_channel_hostile_file_names_stay_in_the_space_folder(stand_args, fake_model, tmp_path):
+    """S28 through OpenClaw: whatever a file is called, Core's copy lies in the space's folder, under a name of at
+    most 255 bytes, one per file, with the file's own bytes."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        for i, name in enumerate(HOSTILE):
+            live.telegram.add_document(MEMBER, name, b"%%PDF-1.4 file %d" % i)
+        copied = "SELECT documents_path FROM evidence WHERE copy_state = 'copied'"
+        await wait_until(lambda: len(query(live.cfg, copied)) == len(HOSTILE), timeout=300)
+        shared = (live.cfg.documents_dir / "Shared").resolve()
+        paths = [row["documents_path"] for row in query(live.cfg, copied)]
+        assert len(set(paths)) == len(HOSTILE)
+        kept = sorted((live.cfg.documents_dir / path).resolve().read_bytes() for path in paths)
+        assert kept == sorted(b"%%PDF-1.4 file %d" % i for i in range(len(HOSTILE)))
+        for path in paths:
+            target = (live.cfg.documents_dir / path).resolve()
+            assert target.is_relative_to(shared), path
+            assert len(target.name.encode("utf-8")) <= 255
+        assert not (live.cfg.documents_dir.parent / "x.pdf").exists()
 
 
 # ---- channel mode (v3 phase 1b-6): what the provider never sees, and what a person never gets ----------------------

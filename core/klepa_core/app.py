@@ -1241,8 +1241,10 @@ async def run_service(
                     side_loops.append(("silence", silence.run))
                     if cfg.host is not None and cfg.host.mode == "channel":  # v3: a lost message is told to the person
                         boot, reset_session = _ledger_parts(cfg, host)
+                        intake = host.adapter.intake if host is not None and host.adapter is not None else None
+                        waits = intake.waits_for_files if intake is not None else (lambda row: False)
                         ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
-                                        boot=boot, reset=reset_session)  # fmt: skip
+                                        boot=boot, reset=reset_session, waits=waits)  # fmt: skip
                         side_loops.append(("ledger", ledger.run))
                         if host is not None and host.adapter is not None and host.adapter.replay is not None:
                             side_loops.append(("replay", host.adapter.replay.run))

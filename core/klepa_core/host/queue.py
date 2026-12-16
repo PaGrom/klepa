@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
 
 MAX_UPDATES = 100
+PART_STRIDE = 2**32  # channel mode: the message id of a message's file i is its own plus i times this (1b-5)
 FILE_WAIT_SECONDS = 60.0  # the most a text waits for a file sent with it, downloaded and read (#198)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
 ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
@@ -716,8 +717,10 @@ class HostQueue:
             update = None if first is None else self.journal.get(int(first[0]))
             text = self._with_chain(int(row["chat_id"]), (update or {}).get("message") or {}, member, text)
             if joined:  # texts sent with the files, in their place (#198)
-                before = [self._text(part, member, True) for part in joined if part["id"] < row["id"]]
-                after = [self._text(part, member, True) for part in joined if part["id"] > row["id"]]
+                # by message id: a text held for the files (#342) has a row older than theirs, made by the file loop
+                own = int(row["message_id"]) % PART_STRIDE
+                before = [self._text(part, member, True) for part in joined if int(part["message_id"]) < own]
+                after = [self._text(part, member, True) for part in joined if int(part["message_id"]) > own]
                 text = "\n\n".join(part for part in (*before, text, *after) if part is not None)
             if self.knowledge is not None:
                 for item in self.conn.execute(

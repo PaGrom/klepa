@@ -51,6 +51,7 @@ class Ledger:
         miss_after: float = MISS_SECONDS,
         boot: Callable[[], str | None] = lambda: None,
         reset: Callable[[str], Awaitable[bool]] | None = None,
+        waits: Callable[[sqlite3.Row], bool] = lambda row: False,
     ) -> None:
         self.conn = conn
         self.journal = journal
@@ -65,6 +66,7 @@ class Ledger:
         self._first_seen: dict[int, float] = {}  # row id -> monotonic time this Core first saw it open
         self.boot = boot  # the adapter's boot now: a run of another boot died with its gateway
         self.reset = reset  # the gateway's sessions.reset of one session
+        self.waits = waits  # a text held for its sender's file (#342): its ten minutes start once it goes on
         self._resets: set[str] = set()  # sessions to reset, tried again until the gateway does
 
     def sweep(self) -> int:
@@ -74,7 +76,8 @@ class Ledger:
             return 0
         now, mono = self.clock(), self.mono()
         rows = self.conn.execute(  # a batch of files counts from Core's start of its turn, never while it is read
-            f"SELECT m.id, m.chat_id, m.message_id, m.source_update_id, {SINCE} AS since, m.replayed_at "
+            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, "
+            f"{SINCE} AS since, m.replayed_at "
             "FROM host_message m WHERE (m.kind = 'text' OR (m.kind = 'attachment' AND EXISTS (SELECT 1 FROM "
             "host_update u WHERE u.host_message_id = m.id))) AND m.answered_at IS NULL AND m.missed_at IS NULL "
             "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r "
@@ -86,6 +89,9 @@ class Ledger:
         self._first_seen = {key: at for key, at in self._first_seen.items() if key in open_ids}
         missed = 0
         for row in rows:
+            if self.waits(row):
+                self._first_seen.pop(int(row["id"]), None)
+                continue
             seen = self._first_seen.setdefault(int(row["id"]), mono)
             if mono - seen < self.miss_after or now - float(row["since"]) < self.miss_after:
                 continue
