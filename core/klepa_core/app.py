@@ -49,6 +49,7 @@ from .host.ledger import Ledger
 from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
+from .host.peek import ServicePeek
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
@@ -435,6 +436,19 @@ async def _restore_hold(
     await _final_flush(outbox, service_outbox, events)
     events.log("core_stopped")
     return left.is_set()
+
+
+def _service_peek(
+    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, events: EventLog
+) -> ServicePeek | None:
+    """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed."""
+    if not cfg.service_in_family or host is None or host.adapter is None or host.adapter.intake is None:
+        return None
+    gate = host.supervisor.channel
+    if not isinstance(gate, ChannelGate):
+        return None
+    owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
+    return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events)
 
 
 async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
@@ -1278,6 +1292,9 @@ async def run_service(
                             side_loops.append(("channel_files", host.adapter.intake.run_files))
                         if host is not None and host.adapter is not None and host.adapter.masks is not None:
                             side_loops.append(("masks", host.adapter.masks.run))
+                        peek = _service_peek(cfg, host, api, journal, events)
+                        if peek is not None:  # #322: the System tab hears the owner while the channel is closed
+                            side_loops.append(("service_peek", peek.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

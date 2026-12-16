@@ -1,0 +1,204 @@
+"""1b-7b-3 (#322): one-bot channel mode. While OpenClaw's channel is closed, nothing polls the family bot, and the
+owner's System tab would be deaf. Core peeks at the updates, never confirming one, and takes only the owner's
+System-tab presses and texts; it stops before the channel opens again."""
+
+import asyncio
+
+import pytest
+
+from helpers import MEMBER, OWNER, host_peers
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.gatekeeper.receipts import ReceiptBatcher
+from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.channel import ChannelGate
+from klepa_core.host.intake import ChannelIntake, press_update_id
+from klepa_core.host.peek import ServicePeek
+from klepa_core.host.queue import HostQueue
+
+SYSTEM = 7  # the owner's System tab
+CHAT_TAB = 5
+
+
+class Api:
+    def __init__(self, updates):
+        self.updates = updates
+        self.offsets = []
+        self.answered = []
+
+    async def get_updates(self, offset, timeout):
+        self.offsets.append(offset)
+        return list(self.updates)
+
+    async def answer_callback_query(self, callback_query_id, text=None, *, show_alert=False):
+        self.answered.append(callback_query_id)
+
+
+class Gate:
+    def __init__(self, *, is_open=False, quiet=True):
+        self.is_open, self.quiet = is_open, quiet
+        self.lock = asyncio.Lock()
+
+
+def topics(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
+        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
+    )
+    conn.executemany(
+        "INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)",
+        [(OWNER, "service", SYSTEM), (OWNER, "chat", CHAT_TAB)],
+    )
+
+
+@pytest.fixture
+def stand(core_db, monkeypatch):
+    cfg, conn, journal = core_db
+    events = EventLog(conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    outbox = Outbox(conn, None, events)
+    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
+    seen = []
+
+    async def process(update_id, update):
+        seen.append(update_id)
+        journal.mark(update_id, "done")
+
+    monkeypatch.setattr(gatekeeper, "process", process)
+    topics(journal.conn)
+    intake = ChannelIntake(gatekeeper, journal, queue)
+    return intake, journal, seen, events, conn
+
+
+def message(sender, thread, *, text="status", message_id=50, update_id=900, chat=None):
+    body = {
+        "message_id": message_id,
+        "date": 1797320655,
+        "chat": {"id": sender if chat is None else chat, "type": "private"},
+        "from": {"id": sender, "is_bot": False},
+        "text": text,
+    }
+    if thread is not None:
+        body |= {"message_thread_id": thread, "is_topic_message": True}
+    return {"update_id": update_id, "message": body}
+
+
+def press(sender, thread, *, callback="cb1", update_id=901, data="klepa:" + "a" * 32):
+    pressed = message(sender, thread, text="Status", message_id=40, update_id=0)["message"]
+    return {
+        "update_id": update_id,
+        "callback_query": {"id": callback, "from": {"id": sender}, "message": pressed, "data": data},
+    }
+
+
+async def test_the_owners_system_tab_press_and_text_are_taken_once_and_nothing_is_confirmed(stand):
+    intake, journal, seen, _, _ = stand
+    api = Api([press(OWNER, SYSTEM), message(OWNER, SYSTEM)])
+    peek = ServicePeek(Gate(), api, intake, OWNER, journal.conn, EventLog(stand[4]))
+    assert await peek.tick() == 2
+    assert await peek.tick() == 0  # the same updates come back: Telegram keeps what nobody confirmed
+    assert api.offsets == [None, None]
+    assert seen == [press_update_id(OWNER, "cb1"), 900]
+    assert api.answered == ["cb1"]  # nobody else answers it while OpenClaw is down
+
+
+async def test_openclaw_delivering_the_peeked_press_later_changes_nothing(stand):
+    intake, journal, seen, _, conn = stand
+    peek = ServicePeek(Gate(), Api([press(OWNER, SYSTEM)]), intake, OWNER, journal.conn, EventLog(conn))
+    await peek.tick()
+    facts = {"callback_id": "cb1", "data": "klepa:" + "a" * 32, "chat_id": str(OWNER), "sender_id": str(OWNER),
+             "message_id": "40", "thread_id": str(SYSTEM)}  # fmt: skip
+    assert await intake.press(facts) is True
+    assert seen == [press_update_id(OWNER, "cb1")]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        message(MEMBER, None),  # a member's message is OpenClaw's, once its channel opens
+        message(OWNER, CHAT_TAB),  # the owner's words to the model
+        message(OWNER, None),
+        press(OWNER, CHAT_TAB),  # a press on a reminder: the family part's
+        press(MEMBER, SYSTEM),
+        message(OWNER, SYSTEM, chat=MEMBER),
+        {"update_id": 5, "edited_message": message(OWNER, SYSTEM)["message"]},
+    ],
+)
+async def test_nothing_but_the_owners_system_tab_is_taken(stand, update):
+    intake, journal, seen, _, conn = stand
+    api = Api([update])
+    assert await ServicePeek(Gate(), api, intake, OWNER, journal.conn, EventLog(conn)).tick() == 0
+    assert seen == []
+    assert api.answered == []
+
+
+@pytest.mark.parametrize(("is_open", "quiet"), [(True, False), (False, False), (True, True)])
+async def test_no_peek_unless_the_channel_is_closed_for_sure(stand, is_open, quiet):
+    intake, journal, _, _, conn = stand
+    api = Api([press(OWNER, SYSTEM)])
+    assert (
+        await ServicePeek(Gate(is_open=is_open, quiet=quiet), api, intake, OWNER, journal.conn, EventLog(conn)).tick()
+        == 0
+    )
+    assert api.offsets == []
+
+
+async def test_a_failed_peek_is_logged_and_tried_again(stand):
+    intake, journal, _, _, conn = stand
+
+    class Down(Api):
+        async def get_updates(self, offset, timeout):
+            raise OSError("down")
+
+    peek = ServicePeek(Gate(), Down([]), intake, OWNER, journal.conn, EventLog(conn))
+    assert await peek.tick() == 0
+    assert "service_peek_failed" in EventLog(conn).kinds()
+
+
+# ---- the gate: the channel opens only once no peek runs ----
+class Rpc:
+    def __init__(self, running=False):
+        self.calls, self.running_answer = [], running
+
+    async def __call__(self, method, params):
+        self.calls.append(method)
+        if method == "channels.status":
+            return {"channelAccounts": {"telegram": [{"running": self.running_answer}]}}
+        return {}
+
+
+def gate_of(tmp_path, rpc, **kw):
+    source = tmp_path / "token"
+    source.write_text("123:abc")
+    return ChannelGate(source, tmp_path / "run" / "tg.token", rpc, EventLog.__new__(EventLog), **kw)
+
+
+async def test_the_gate_opens_only_after_a_running_peek(tmp_path, monkeypatch):
+    rpc = Rpc()
+    gate = gate_of(tmp_path, rpc)
+    monkeypatch.setattr(gate.events, "log", lambda *a, **k: None, raising=False)
+    await gate.lock.acquire()  # a peek is asking Telegram
+    opening = asyncio.create_task(gate.open())
+    await asyncio.sleep(0.05)
+    assert not gate.token_file.exists()
+    assert rpc.calls == []
+    gate.lock.release()
+    assert await asyncio.wait_for(opening, 5)
+    assert gate.token_file.exists()
+    assert not gate.quiet
+
+
+async def test_the_gate_is_quiet_only_once_a_close_is_confirmed(tmp_path, monkeypatch):
+    async def no_wait(_):
+        return None
+
+    rpc = Rpc(running=True)
+    gate = gate_of(tmp_path, rpc, stop_wait=0.0, sleep=no_wait)
+    monkeypatch.setattr(gate.events, "log", lambda *a, **k: None, raising=False)
+    assert not gate.quiet  # nothing is known at first
+    assert not await gate.close()  # still running: unconfirmed
+    assert not gate.quiet
+    rpc.running_answer = False
+    assert await gate.close()
+    assert gate.quiet

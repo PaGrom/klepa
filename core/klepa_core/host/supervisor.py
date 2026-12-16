@@ -153,6 +153,7 @@ class ChannelControl(Protocol):
     """Channel mode's gate on the family bot's token (host/channel.py)."""
 
     is_open: bool
+    quiet: bool  # closed for sure: Core may peek at the owner's System tab (#322)
 
     def scrub(self) -> None: ...
 
@@ -600,6 +601,7 @@ class Supervisor:
                 process = "unknown"
             if process is None:
                 self.channel.scrub()
+                self.channel.quiet = True  # no gateway runs: nothing polls the family bot
                 return
         if not await self.channel.close():
             self.events.log("channel_stop_forced", {"at": "start"})
@@ -612,6 +614,7 @@ class Supervisor:
         if await self._channel_gateway_gone():
             self.channel.scrub()
             self.channel.is_open = False
+            self.channel.quiet = True  # the gateway that held the token is gone
             self._channel_process = None
             self.events.log("channel_closed", {"gateway": "gone"})
             return True

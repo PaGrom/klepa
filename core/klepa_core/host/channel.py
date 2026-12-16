@@ -61,6 +61,10 @@ class ChannelGate:
         self.sleep = sleep
         self.stop_wait = stop_wait
         self.is_open = False
+        # #322: the channel is closed for sure (a confirmed stop, or no gateway): Core may peek at the updates. A peek
+        # holds the lock while it asks Telegram, and `open` takes it first, so the two never overlap.
+        self.quiet = False
+        self.lock = asyncio.Lock()
 
     def scrub(self) -> None:
         """Delete the token file, whoever left it."""
@@ -68,6 +72,8 @@ class ChannelGate:
 
     async def open(self) -> bool:
         """Give OpenClaw the token and start its channel. False, with no token left behind, when the start failed."""
+        async with self.lock:  # no peek runs from here on (#322)
+            self.quiet = False
         self.scrub()
         ensure_private_dir(self.token_file.parent)
         token = self.token_source.read_bytes()
@@ -93,11 +99,13 @@ class ChannelGate:
         """Take the token away and stop the channel. True once `channels.status` shows it stopped within the wait."""
         self.scrub()
         self.is_open = False
+        self.quiet = False
         with contextlib.suppress(Exception):  # the status below decides
             await self.rpc("channels.stop", {"channel": CHANNEL})
         deadline = self.mono() + self.stop_wait
         while True:
             if await self.running() is False:
+                self.quiet = True
                 self.events.log("channel_closed", None)
                 return True
             if self.mono() >= deadline:
