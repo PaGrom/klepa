@@ -1230,3 +1230,19 @@ async def test_a_press_from_the_plugin_reaches_the_channel_intake(channel):
     adapter_server.intake = types.SimpleNamespace(press=press)
     status, answer = await adapter.send("press", callback_id="cb1", data="klepa:" + "a" * 32, chat_id=str(MEMBER))
     assert (status, answer["ok"], taken) == (200, True, ["cb1"])
+
+
+async def test_a_send_the_plugin_cancelled_is_logged_by_its_kind_alone(channel):
+    adapter_server, adapter, conn, _journal = channel
+    for kind in ("notice", "no_run", "error", "unapproved"):
+        status, answer = await adapter.send("send_cancelled", reason=kind, chat_id=str(MEMBER))
+        assert (status, answer["ok"]) == (200, True)
+    await adapter.send("send_cancelled", reason="made up", chat_id=str(MEMBER))
+    rows = conn.execute("SELECT data FROM event_log WHERE kind = 'send_cancelled' ORDER BY id").fetchall()
+    assert [json.loads(row[0]) for row in rows] == [
+        {"kind": "notice"},
+        {"kind": "no_run"},
+        {"kind": "error"},
+        {"kind": "unapproved"},
+        {"kind": "other"},
+    ]

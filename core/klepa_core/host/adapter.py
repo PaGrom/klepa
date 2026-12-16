@@ -95,6 +95,8 @@ def _reason(message: dict[str, Any]) -> str:
     return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
 
 
+SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved"})  # the plugin's allow-list (1b-6)
+
 class BootSequence:
     """Within a boot each seq passes once, and one far behind the newest never does: messages sent at the same moment
     may arrive out of order, a repeat never passes. A boot that another replaced is never accepted again."""
@@ -225,6 +227,7 @@ class AdapterServer:
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
             "press": self._press,
+            "send_cancelled": self._send_cancelled,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -436,6 +439,13 @@ class AdapterServer:
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)
+        return {"ok": True}
+
+    def _send_cancelled(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Channel mode (1b-6): the plugin stopped a send OpenClaw made, as no admitted run or Core wrote it. Only
+        its kind is kept: a notice, a payload of no run, an error, or a text nobody approved."""
+        reason = message.get("reason")
+        self.events.log("send_cancelled", {"kind": reason if reason in SEND_CANCELLED else "other"})
         return {"ok": True}
 
     def _closed(self, run_id: str, outcome: str) -> None:
