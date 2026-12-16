@@ -636,20 +636,52 @@ test("channel mode: dispatch carries the text, the chat, and the topic and updat
   }
 });
 
-test("channel mode: a message with a file or a voice note is marked media at dispatch", async () => {
+test("channel mode: a message's files are handed to Core at dispatch, in their order", async () => {
   const core = fakeCore(() => ({ handled: true }));
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel");
-    const file = { path: "/x/a.jpg", contentType: "image/jpeg" };
+    const photo = { path: "/in/file_4---a.jpg", url: "/in/file_4---a.jpg", contentType: "image/jpeg", kind: "image" };
+    const second = { path: "/in/file_5---b.jpg", contentType: "image/jpeg", kind: "image" };
+    const voice = { path: "/in/file_6---c.ogg", contentType: "audio/ogg", kind: "audio" };
     const chat = { conversationId: "telegram:222222" };
-    hooks.message_received({ messageId: "11", media: [file] }, chat);
-    hooks.message_received({ messageId: "12", originalMedia: [file], mediaStagingPending: true }, chat);
+    hooks.message_received({ messageId: "11", media: [photo, second] }, chat); // an album: one message, its last id
+    hooks.message_received({ messageId: "12", media: [voice] }, chat);
     hooks.message_received({ messageId: "13", media: [] }, chat);
     for (const messageId of ["11", "12", "13"]) {
       await hooks.before_dispatch({ messageId, senderId: "222222", content: "<media:image>" }, { conversationId: "222222" });
     }
-    assert.deepEqual(core.seen.map((sent) => sent.media), [true, true, undefined]);
+    assert.deepEqual(
+      core.seen.map((sent) => [sent.media, sent.files]),
+      [
+        [
+          true,
+          [
+            { path: "/in/file_4---a.jpg", content_type: "image/jpeg", kind: "image" },
+            { path: "/in/file_5---b.jpg", content_type: "image/jpeg", kind: "image" },
+          ],
+        ],
+        [true, [{ path: "/in/file_6---c.ogg", content_type: "audio/ogg", kind: "audio" }]],
+        [undefined, undefined],
+      ],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: media with no path of its own is marked media and hands no file", async () => {
+  const core = fakeCore(() => ({ handled: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const chat = { conversationId: "telegram:222222" };
+    hooks.message_received({ messageId: "12", originalMedia: [{ url: "https://x.invalid/a" }], mediaStagingPending: true }, chat);
+    hooks.message_received({ messageId: "14", media: [{ path: 7, contentType: "image/jpeg" }] }, chat);
+    for (const messageId of ["12", "14"]) {
+      await hooks.before_dispatch({ messageId, senderId: "222222", content: "<media:image>" }, { conversationId: "222222" });
+    }
+    assert.deepEqual(core.seen.map((sent) => [sent.media, sent.files]), [[true, undefined], [true, undefined]]);
   } finally {
     cleanup();
   }
@@ -722,8 +754,8 @@ test("channel mode: two chats' messages of one id keep their own topic and media
     await hooks.before_dispatch({ messageId: "7", senderId: "111111", content: "a" }, { conversationId: "111111" });
     await hooks.before_dispatch({ messageId: "7", senderId: "222222", content: "b" }, { conversationId: "222222" });
     assert.deepEqual(
-      core.seen.map((sent) => [sent.chat_id, sent.thread_id, sent.media]),
-      [["111111", "77", true], ["222222", "88", undefined]],
+      core.seen.map((sent) => [sent.chat_id, sent.thread_id, sent.media, sent.files]),
+      [["111111", "77", true, [{ path: "/x" }]], ["222222", "88", undefined, undefined]],
     );
   } finally {
     cleanup();
@@ -974,6 +1006,26 @@ test("channel mode: a message Core did not take is spooled once, by its chat and
     assert.equal(statSync(path).mode & 0o777, 0o600);
     const facts = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     assert.deepEqual([facts.chat_id, facts.message_id, facts.text, facts.sender_id], ["222222", "9", "hello", "222222"]);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("channel mode: a spooled message keeps its files, which wait in OpenClaw's folder for Core", async () => {
+  const dir = spoolDir();
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
+    const file = { path: "/in/scan---a.pdf", contentType: "application/pdf", kind: "document" };
+    hooks.message_received({ messageId: "9", media: [file] }, { conversationId: "telegram:222222" });
+    const event = { messageId: "9", senderId: "222222", sessionKey: MEMBER_SESSION, content: "the lease" };
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    const facts = JSON.parse(readFileSync(join(dir, "222222-9.json"), "utf8")) as Record<string, unknown>;
+    assert.deepEqual(facts.files, [{ path: "/in/scan---a.pdf", content_type: "application/pdf", kind: "document" }]);
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });

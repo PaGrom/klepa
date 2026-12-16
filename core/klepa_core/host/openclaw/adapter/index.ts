@@ -625,16 +625,39 @@ const SEEN = Symbol.for("klepa-adapter.seen");
 const REPLIES = Symbol.for("klepa-adapter.replies");
 const KEEP_SEEN = 200;
 
+/** A file OpenClaw saved of a message, as Core takes it (1b-5): its path in OpenClaw's media folder. */
+interface FileFact {
+  path: string;
+  content_type?: string;
+  kind?: string;
+}
+
 interface Seen {
   thread_id?: string;
   update_id?: string;
   media?: boolean;
+  files?: FileFact[];
 }
 
-/** Channel mode: the message came with a file, a photo, a voice note or a sticker. Core reads none yet (1b-5). */
+/** Channel mode: the message came with a file, a photo, a voice note or a sticker. */
 function withMedia(event: HookFacts | undefined): boolean {
   const some = (value: unknown) => Array.isArray(value) && value.length > 0;
   return some(event?.media) || some(event?.originalMedia) || event?.mediaStagingPending === true;
+}
+
+/** The files OpenClaw saved of a message, in their order (an album is one message: 1b-5's live capture). Core takes
+ * each from its path at dispatch, before OpenClaw stages it for a turn, so no model sees the file itself. */
+function savedFiles(event: HookFacts | undefined): FileFact[] | undefined {
+  const files: FileFact[] = [];
+  for (const fact of Array.isArray(event?.media) ? event.media : []) {
+    if (!isRecord(fact) || typeof fact.path !== "string" || fact.path === "") continue;
+    files.push({
+      path: fact.path,
+      ...(typeof fact.contentType === "string" ? { content_type: fact.contentType } : {}),
+      ...(typeof fact.kind === "string" ? { kind: fact.kind } : {}),
+    });
+  }
+  return files.length > 0 ? files : undefined;
 }
 
 /** Channel mode: what message_received saw of a message, by its id, for before_dispatch, which sees less (the
@@ -831,6 +854,7 @@ export function hookHandlers(
             thread_id: seen?.thread_id ?? topicOf(ctx?.conversationId),
             update_id: seen?.update_id,
             media: seen?.media === true ? true : undefined,
+            files: seen?.files as Json | undefined,
           });
         }
         let answer: Answer;
@@ -957,7 +981,12 @@ export function hookHandlers(
       const seen = seenMessages();
       const key = seenKey(ctx?.conversationId, messageId);
       seen.delete(key);
-      seen.set(key, { thread_id: text(event?.threadId), update_id: update, media: withMedia(event) });
+      seen.set(key, {
+        thread_id: text(event?.threadId),
+        update_id: update,
+        media: withMedia(event),
+        files: savedFiles(event),
+      });
       for (const oldest of seen.keys()) {
         if (seen.size <= KEEP_SEEN) break;
         seen.delete(oldest);
