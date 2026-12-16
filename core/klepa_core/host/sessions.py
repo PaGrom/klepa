@@ -109,6 +109,25 @@ def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._
     return True
 
 
+def forget_chat(runtime: Runtime, layout: HostLayout, base: str, *, run: Runner = rt._run) -> bool:
+    """Channel mode (1b-7a): forget a person's chat in the gateway: its own session (`base`) and the session of each of
+    its topics (`<base>:thread:...`), as OpenClaw keys them by the chat's id. With none listed the chat's own is
+    reset all the same. True once every one was forgotten."""
+    try:
+        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}", run=run)
+    except (rt.HostRuntimeError, OSError):
+        return False
+    found = listed.get("sessions")
+    keys = [
+        key
+        for key in (
+            str(item.get("key", "")) for item in (found if isinstance(found, list) else []) if isinstance(item, dict)
+        )
+        if key == base or key.startswith(base + ":")
+    ]
+    return all(forget(runtime, layout, key, run=run) for key in (keys or [base]))
+
+
 JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
 
 

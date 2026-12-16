@@ -659,9 +659,10 @@ def _replay(
     supervisor, adapter = host.supervisor, host.adapter
     rpc = _agent_rpc(cfg)
 
-    def ready() -> bool:
+    def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
-        return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return open_ and not host.queue.held()
 
     return Replay(
         conn, adapter.intake, adapter.turns, journal, rpc, events, ready, lambda: adapter.boots.boot_id,
@@ -811,6 +812,26 @@ def _session_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
     return reset
 
 
+def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
+    """Channel mode (1b-7a): forget a person's chat, its topics' sessions too."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def forget(key: str) -> bool:
+        return await asyncio.to_thread(sessions.forget_chat, runtime, layout, key)
+
+    return forget
+
+
+def _channel_mode(cfg: Config) -> bool:
+    return cfg.host is not None and getattr(cfg.host, "mode", "fake_api") == "channel"
+
+
+def _forget_people(cfg: Config) -> Callable[[str], Awaitable[bool]]:
+    """What forgets a person's sessions: in channel mode their chat's, by its id (1b-7a, F5)."""
+    return _forget_chat(cfg) if _channel_mode(cfg) else _forget(cfg)
+
+
 def _forget(cfg: Config) -> Callable[[str], Awaitable[bool]]:
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
@@ -927,7 +948,10 @@ def _member_blocked(cfg: Config, alerts: Alerts, person_id: str) -> None:
 
 
 def _member_sessions(cfg: Config, host: HostParts) -> dict[str, tuple[int, str]]:
-    """Each member's Telegram id and the session key of their chat in Core's own gateway."""
+    """Each member's Telegram id and the session key of their chat in Core's own gateway: in channel mode OpenClaw keys
+    it by the chat's id (1b-7a, F5), in fake_api mode by the member's stand-in."""
+    if _channel_mode(cfg):
+        return {m.person_id: (m.telegram_id, f"agent:main:telegram:direct:{m.telegram_id}") for m in cfg.members}
     members = {}
     for member in cfg.members:
         peer = host.queue.peers.host_id(member.telegram_id)
@@ -944,7 +968,7 @@ def _restore_forget(
     if cfg.host is None or cfg.host.gateway != "launchd":
         return None
     forget = sessions.RestoreForget(
-        conn, _member_sessions(cfg, host), _forget(cfg), events, ready=host.supervisor.may_release
+        conn, _member_sessions(cfg, host), _forget_people(cfg), events, ready=host.supervisor.may_release
     )
     host.queue.held = forget.pending
     return forget
@@ -977,7 +1001,7 @@ def _daily_jobs(
     own = cfg.host is not None and cfg.host.gateway == "launchd"  # Core's own gateway (#93), with or without a reader
     if own and host is not None and conn is not None:
         pruner = sessions.SessionPruner(
-            conn, _member_sessions(cfg, host), _forget(cfg), cfg.timezone, EventLog(conn),
+            conn, _member_sessions(cfg, host), _forget_people(cfg), cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
