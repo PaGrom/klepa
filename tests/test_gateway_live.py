@@ -1548,15 +1548,18 @@ def seed_chat_topic(live, thread=777):
 
 
 async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_model):
-    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    fake_model.script = lambda request: fakemodel.Say(f"**ANSWER** to {request.human}, see evil.example")
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
         thread = seed_chat_topic(live)
         topic = {"message_thread_id": thread, "is_topic_message": True}
         sent = live.telegram.add_text(MEMBER, "hello klepa", **topic)["message"]
-        await wait_until(lambda: any("ANSWER to hello klepa" in text for text in live.sent()), timeout=60)
-        answer = next(item for item in live.telegram.sent if "ANSWER to" in item["params"].get("text", ""))
+        await wait_until(lambda: any("to hello klepa" in text for text in live.sent()), timeout=60)
+        answer = next(item for item in live.telegram.sent if "to hello klepa" in item["params"].get("text", ""))
         assert answer["params"].get("message_thread_id") == thread
+        # 1b-7a: OpenClaw's renderer loaded and passed the defused text, so the bold stays and the address is code
+        assert "<b>ANSWER</b>" in answer["params"]["text"], answer["params"]
+        assert "<code>evil.example</code>" in answer["params"]["text"], answer["params"]
         await wait_until(
             lambda: (
                 query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0][

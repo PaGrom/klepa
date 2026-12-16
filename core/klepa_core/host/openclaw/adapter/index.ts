@@ -20,8 +20,18 @@
  */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -133,6 +143,9 @@ export interface TextReplacement {
 
 // What the heartbeat lists once OpenClaw has the file strip: Core's gate wants it in channel mode (1b-5).
 export const STRIP_REGISTRATION = "transforms:files";
+// 1b-7a: OpenClaw's own Telegram renderer checks every reply's defused text; without it no reply goes out formatted
+export const RENDER_REGISTRATION = "render:telegram";
+const RENDERER_PATH = "dist/extensions/telegram/api.js"; // in OpenClaw's package, beside openclaw.mjs
 const STRIPPED = "[a file's content: not shown here]";
 
 /** Channel mode (1b-5): no raw file content reaches the model. Core takes a message's files at dispatch, before
@@ -980,9 +993,13 @@ function userOf(row: MaskRow): string {
 // OpenClaw renders a reply's Markdown into Telegram's HTML after this plugin's hooks, so a link the model writes would
 // be clickable, a hidden one under any words, and Telegram itself links bare addresses, e-mails and @mentions. The
 // text is first made plain where Markdown would hide an address (escapes, entities, HTML tags, unpaired backticks),
-// then every address becomes a code span, after the words it hid under; code the model wrote stays code. A last check
-// fails closed: an address left outside code sends the text with no formatting at all. Every repetition is bounded.
-const L = "\\p{L}\\p{N}_"; // a word character in any alphabet
+// then every address becomes a code span, after the words it hid under; code the model wrote stays code. The last
+// check is OpenClaw's own renderer (the final re-review: a second model of Markdown misses what the real one does): a
+// link, or anything live outside code in its HTML, sends the text with no formatting at all. Every repetition is
+// bounded.
+// a word character in any alphabet, with its combining marks and invisible format characters: a soft hyphen before
+// the dot still makes a host name to OpenClaw's linkify (the final re-review's I1)
+const L = "\\p{L}\\p{N}\\p{M}\\p{Cf}_";
 const LABEL = `[${L}-]{1,63}`; // one label of a host name
 const HOST = `(?:${LABEL}\\.){1,10}(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?`;
 const ADDRESS_SOURCE = [
@@ -995,9 +1012,12 @@ const ADDRESS_SOURCE = [
   `(?<![${L}])(?:tg|mailto):[^\\s<>\`*]{1,2048}`,
 ].join("|");
 const ADDRESS = new RegExp(ADDRESS_SOURCE, "giu");
-// what may be live, looser than ADDRESS: a scheme, www., an @mention, or a dot between a letter and a word of two
-// letters or more, wherever it stands (xhttp://…, a.b@c.d); the last check and the flat form use it
-const LOOSE = new RegExp(`(?:https?|tg|ftp)://|www\\.|(?<![${L}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${L}])`, "iu");
+// what may be live, looser than ADDRESS: a scheme, www., an @mention, a dot between a letter and a word of two
+// letters or more wherever it stands (xhttp://…, a.b@c.d), or an IP address; the last checks and the flat form use it
+const LIVE = new RegExp(
+  `(?:https?|tg|ftp)://|www\\.|(?<![${L}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${L}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
+  "iu",
+);
 const LINK_LABEL = "((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){0,500})"; // one level of brackets inside
 const LINK_DEST = "(?:<([^<>\\n]{1,2048})>|((?:[^()\\s<>]|\\([^()\\s<>]{0,200}\\)){1,2048}))";
 const LINK_TITLE = `(?:\\s{1,10}(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|\\([^()\\n]{0,200}\\)))?`;
@@ -1019,6 +1039,9 @@ const ESCAPED = /\\+(?=[!-/:-@[-`{-~])/g; // CommonMark's backslash escapes: the
 // a record id is for Core's tools, never for a person: a bracket that ends in one goes whole, any other id alone
 const RECORD_ID = / ?\([^()\n]{0,40}?\bev[0-9a-f]{20}\)| ?\bev[0-9a-f]{20}\b/g;
 
+/** OpenClaw's Markdown to Telegram's HTML, as its Telegram channel sends a reply. */
+export type Render = (markdown: string) => string;
+
 function decoded(value: string): string {
   let text = value;
   for (let pass = 0; pass < 4; pass++) {
@@ -1036,46 +1059,61 @@ function decoded(value: string): string {
   return text.replace(/&(?=#|[a-zA-Z][a-zA-Z0-9]{1,31};)/g, "&amp;");
 }
 
-/** The text's parts: odd ones are code (a run of n backticks closes at the next run of exactly n, as in CommonMark),
- * even ones are not. A run nothing closes is dropped, so it opens no code that is not there. */
+/** The text's parts: odd ones are code, even ones are not. Code is a fenced block (a line of three or more backticks
+ * or tildes, to the line that closes it, or to the end) or a pair of equal backtick runs on one line: CommonMark ends
+ * a span with its block, so a pair across lines is not trusted (the final re-review's C2). A run nothing closes on its
+ * line becomes a space: it opens no code that is not there, and no word joins an address. */
 function codeParts(value: string): string[] {
-  const parts: string[] = [];
-  const runs = [...value.matchAll(/`+/g)];
-  const byLength = new Map<number, number[]>(); // each length's runs, in order: the next closer found in one step
-  for (const [j, run] of runs.entries()) {
-    const list = byLength.get(run[0].length);
-    if (list === undefined) byLength.set(run[0].length, [j]);
-    else list.push(j);
-  }
-  const seen = new Map<number, number>(); // per length, how far its list was passed
-  const after = (length: number, i: number): number => {
-    const list = byLength.get(length) ?? [];
-    let k = seen.get(length) ?? 0;
-    while (k < list.length && (list[k] ?? -1) <= i) k++;
-    seen.set(length, k);
-    return list[k] ?? -1;
+  const parts: string[] = [""];
+  const add = (code: boolean, text: string) => {
+    if (code === (parts.length % 2 === 0)) parts[parts.length - 1] += text;
+    else parts.push(text);
   };
-  let at = 0; // the start of the text not yet placed
-  let i = 0;
-  let plain = "";
-  while (i < runs.length) {
-    const open = runs[i] as RegExpExecArray;
-    const close = after(open[0].length, i);
-    const start = open.index ?? 0;
-    if (close < 0) {
-      plain += value.slice(at, start) + " "; // an unpaired run: a space for its backticks, so no word joins an address
-      at = start + open[0].length;
-      i++;
+  const lines = value.split(/(?<=\n)/);
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n] as string;
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    const mark = fence?.[1];
+    if (fence !== null && mark !== undefined && !(mark.startsWith("`") && line.slice(fence[0].length).includes("`"))) {
+      const sign = mark.startsWith("`") ? "`" : "~";
+      const closes = (next: string) => {
+        const run = /^ {0,3}(`+|~+)[ \t]*\n?$/.exec(next)?.[1];
+        return run !== undefined && run.startsWith(sign) && run.length >= mark.length;
+      };
+      let end = n + 1;
+      while (end < lines.length && !closes(lines[end] as string)) end++;
+      add(true, lines.slice(n, end + 1).join(""));
+      n = end;
       continue;
     }
-    const closer = runs[close] as RegExpExecArray;
-    const end = (closer.index ?? 0) + closer[0].length;
-    parts.push(plain + value.slice(at, start), value.slice(start, end));
-    plain = "";
-    at = end;
-    i = close + 1;
+    const runs = [...line.matchAll(/`+/g)];
+    const closer = new Map<number, number>(); // each run's next run of the same length on the line
+    const last = new Map<number, number>();
+    for (let j = runs.length - 1; j >= 0; j--) {
+      const length = (runs[j] as RegExpExecArray)[0].length;
+      const next = last.get(length);
+      if (next !== undefined) closer.set(j, next);
+      last.set(length, j);
+    }
+    let at = 0;
+    for (let i = 0; i < runs.length; i++) {
+      const open = runs[i] as RegExpExecArray;
+      const start = open.index ?? 0;
+      const close = closer.get(i);
+      if (close === undefined) {
+        add(false, line.slice(at, start) + " ");
+        at = start + open[0].length;
+        continue;
+      }
+      const shut = runs[close] as RegExpExecArray;
+      const end = (shut.index ?? 0) + shut[0].length;
+      add(false, line.slice(at, start));
+      add(true, line.slice(start, end));
+      at = end;
+      i = close;
+    }
+    add(false, line.slice(at));
   }
-  parts.push(plain + value.slice(at));
   return parts;
 }
 
@@ -1092,7 +1130,10 @@ function shown(words: unknown, address: unknown): string {
 }
 
 function defusedPart(part: string): string {
-  const defined = part.replace(REFERENCE, (_all, words: string, address: string) => shown(words, address));
+  // a backslash left (before a letter) would escape the backtick a code span opens with (the final re-review's C1):
+  // doubled, it shows as one
+  const escaped = part.replaceAll("\\", "\\\\");
+  const defined = escaped.replace(REFERENCE, (_all, words: string, address: string) => shown(words, address));
   // an address split by emphasis (leak.**invalid**/x, _evil.example_) is joined first, or Telegram would see it whole
   const joined = defined.replace(/\S+/g, (token) => {
     if (!/[*_~|]/.test(token)) return token;
@@ -1113,18 +1154,37 @@ function defusedPart(part: string): string {
   return linked.replace(TAG, ""); // OpenClaw passes <b>, <i>, <u> through: an empty pair could split an address
 }
 
-/** Whether an address, a link or an e-mail could still be live outside code once Markdown is rendered. */
+/** Whether an address, a link or an e-mail could still be live outside code, by this plugin's reading. */
 function leaks(value: string): boolean {
   const outside = codeParts(value).filter((_part, index) => index % 2 === 0);
   return outside.some((part) => {
     if (/\]\(|\]\[|^ {0,3}\[[^\]\n]{0,200}\]:/mu.test(part)) return true; // a link or a reference left
     TAG.lastIndex = 0;
     if (TAG.test(part) || /<(?:https?|ftp|tg|mailto):/iu.test(part)) return true; // a tag, an autolink
-    return LOOSE.test(part.replace(EMPHASIS, ""));
+    return LIVE.test(part.replace(EMPHASIS, ""));
   });
 }
 
-/** The fail-closed form: no formatting at all, every address in code. */
+/** Whether OpenClaw's own rendering of the text has a link, or anything live outside code. */
+function rendersLive(value: string, render: Render): boolean {
+  let html: string;
+  try {
+    html = render(value);
+  } catch {
+    return true; // a text the renderer cannot take is not sent as Markdown
+  }
+  if (/<a[\s>]/i.test(html)) return true;
+  const text = html
+    .replace(/<pre[\s>][\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>/g, " ")
+    .replace(/<[^>]*>/g, "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&");
+  return LIVE.test(text);
+}
+
+/** The fail-closed form: no formatting at all, every word that may be live in code. */
 function flattened(value: string): string {
   const plain = value
     .replace(TAG, "")
@@ -1133,15 +1193,78 @@ function flattened(value: string): string {
     .replaceAll("]", ")")
     .replaceAll("<", "‹")
     .replaceAll(">", "›");
-  return plain.replace(/\S+/gu, (token) => (LOOSE.test(token) ? coded(token) : token));
+  return plain.replace(/\S+/gu, (token) => (LIVE.test(token) ? coded(token) : token));
 }
 
-/** The reply's text with every address inactive and no record id; formatting and the model's own code kept. */
-export function defuse(value: string): string {
+/** The reply's text with every address inactive and no record id; formatting and the model's own code kept.
+ * `render`: OpenClaw's renderer, the last word; null: it could not be loaded, so nothing is sent formatted;
+ * undefined: this plugin's own reading alone (the unit tests). */
+export function defuse(value: string, render?: Render | null): string {
   const normal = decoded(value.replace(RECORD_ID, "")).replace(ESCAPED, "").replace(RECORD_ID, "");
-  const parts = codeParts(normal);
-  const out = parts.map((part, index) => (index % 2 === 1 ? part : defusedPart(part))).join("");
-  return leaks(out) ? flattened(normal) : out;
+  if (render === null) return flattened(normal);
+  const out = codeParts(normal)
+    .map((part, index) => (index % 2 === 1 ? part : defusedPart(part)))
+    .join("");
+  const live = (text: string) => leaks(text) || (render !== undefined && rendersLive(text, render));
+  if (!live(out)) return out;
+  const flat = flattened(normal);
+  // a word the flat form left plain but OpenClaw still links: every word with a dot, an @ or a colon in code
+  if (render === undefined || !rendersLive(flat, render)) return flat;
+  return flat.replace(/(`[^`\n]*`)|(\S*[.@:]\S*)/gu, (all, code: string | undefined) => code ?? coded(all));
+}
+
+/** The OpenClaw package the gateway runs from: its launchers may run a file inside it, so the nearest folder up that
+ * holds the renderer. */
+function rendererRoot(entry: string | undefined): string | null {
+  if (entry === undefined) return null;
+  try {
+    let root = dirname(realpathSync(entry));
+    for (let up = 0; up < 6; up++, root = dirname(root)) if (existsSync(join(root, RENDERER_PATH))) return root;
+  } catch {
+    // an entry that is not a file
+  }
+  return null;
+}
+
+/** The renderer as register() gives it: found at the start, which the heartbeat reports, and loaded at its first use
+ * (its load is not on the gateway's startup path, which Core's gate times); a load that fails then throws, and a
+ * reply whose check throws goes out unformatted. null: no renderer beside the entry at all. */
+export function lazyRenderer(entry: string | undefined, failed: (reason: string) => void): Render | null {
+  if (rendererRoot(entry) === null) {
+    failed(`no OpenClaw renderer above ${entry ?? "no entry"}`);
+    return null;
+  }
+  let loaded: Render | null | undefined;
+  return (markdown) => {
+    if (loaded === undefined) loaded = loadRenderer(entry, failed);
+    if (loaded === null) throw new Error("OpenClaw's renderer did not load");
+    return loaded(markdown);
+  };
+}
+
+/** OpenClaw's own Telegram renderer, from the installation the gateway runs (`<openclaw>/openclaw.mjs`). OpenClaw's
+ * version is pinned, and Core's gate wants this registration in channel mode, so a path that moved stops the host
+ * with an alert, never a reply sent unchecked. */
+export function loadRenderer(
+  entry: string | undefined = process.argv[1],
+  failed: (reason: string) => void = () => {},
+): Render | null {
+  try {
+    const root = rendererRoot(entry);
+    if (root === null) throw new Error("no OpenClaw package above the entry");
+    // required from OpenClaw's own package: OpenClaw may load this plugin from a build of its own
+    const api = createRequire(join(root, "package.json"))(join(root, RENDERER_PATH)) as {
+      markdownToTelegramHtml?: unknown;
+    };
+    const render = api.markdownToTelegramHtml;
+    if (typeof render !== "function") throw new Error("no markdownToTelegramHtml");
+    const checked = (markdown: string) => String(render(markdown));
+    if (!checked("a `b` http://c.example").includes("<code>b</code>")) throw new Error("an unexpected rendering");
+    return checked;
+  } catch (error) {
+    failed(`${why(error)} (entry ${entry ?? "none"})`);
+    return null;
+  }
 }
 
 /** A last name's stand-in: Surname<k> for member<k>. */
@@ -1276,6 +1399,7 @@ export interface Keeping {
   spool?: Spool; // the messages Core did not take
   approvals?: Approvals; // what OpenClaw may send a person (channel mode)
   masker?: Masker; // what the model provider never sees (channel mode)
+  render?: Render | null; // OpenClaw's renderer, the last check of a reply's defused text (channel mode)
 }
 
 export function hookHandlers(
@@ -1289,6 +1413,7 @@ export function hookHandlers(
   const spool = keeping.spool ?? new Spool(undefined);
   const approvals = keeping.approvals ?? sharedApprovals();
   const masker = keeping.masker ?? processMasker();
+  const render = keeping.render; // register() gives it in channel mode; the unit tests' own reading without it
   // a send this plugin stopped: Core hears its kind and chat, never its text
   // OpenClaw sends a blocked turn's message back wrapped, with no run: only the ones given here may leave
   const blockWith = (reason: string, message: string, chat?: string) => {
@@ -1463,7 +1588,7 @@ export function hookHandlers(
       const media = "mediaUrl" in payload || "mediaUrls" in payload;
       // channel mode (1b-7a, F1): a model's reply leaves with no live address and no record id
       const written = typeof payload.text === "string" ? payload.text : undefined;
-      const defused = channel && passed && !failed && blocked === null && written !== undefined ? defuse(written) : written;
+      const defused = channel && passed && !failed && blocked === null && written !== undefined ? defuse(written, render) : written;
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
       const sent = failed ? failure : blocked !== null ? blocked[1] : defused;
       const chat = chatOf(ctx);
@@ -1639,7 +1764,10 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const link = new CoreLink(config, post);
   const warn = quietLogger(api.logger);
   const spool = new Spool(config.mode === "channel" ? config.spoolDir : undefined);
-  const handlers = hookHandlers(link, warn, config.mode, { retries: processRetries(warn), spool });
+  // channel mode: OpenClaw's own renderer, the last check of every reply (null: nothing goes out formatted)
+  const render =
+    config.mode === "channel" ? lazyRenderer(process.argv[1], (reason) => warn(`renderer: ${reason}`)) : undefined;
+  const handlers = hookHandlers(link, warn, config.mode, { retries: processRetries(warn), spool, render });
   const registrations: string[] = [];
   for (const name of config.mode === "channel" ? [...HOOKS, ...CHANNEL_HOOKS] : HOOKS) {
     try {
@@ -1661,6 +1789,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     } catch (error) {
       warn(`the press handler was not registered: ${why(error)}`);
     }
+    if (render !== null) registrations.push(RENDER_REGISTRATION);
+    else warn("OpenClaw's Telegram renderer could not be loaded: replies go out unformatted");
     try {
       if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
       const masks = maskRules(processMasker());

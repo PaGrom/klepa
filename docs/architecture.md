@@ -1916,10 +1916,15 @@ plugin lets out only what an admitted run or Core wrote:
   e-mail and @mention becomes a code span, a link's or an image's words keep their address after them in code (a
   title, an angle-bracket address, a bracket inside the words, a reference definition), and an address split by
   emphasis (`leak.**invalid**/x`, `_evil.example_`) is joined first; code the model wrote stays code. A last check
-  fails closed: anything left outside code that looks live (a scheme, `www.`, a mention, a dotted name, a link or
-  a tag) sends the whole text with no formatting, each such word in code. Every repetition is bounded, so a hostile
-  reply takes linear time. The tests render every known bypass with OpenClaw's own renderer when its runtime is at
-  hand (`KLEPA_TEST_RUNTIME`). The approval is for the defused text.
+  fails closed, and its last word is OpenClaw's own renderer (`markdownToTelegramHtml`, found at the plugin's start in the
+  package of `openclaw.mjs` and loaded at the first reply, off the gateway's timed startup): a link in its HTML, or anything outside code that looks live (a scheme, `www.`, a
+  mention, a dotted name with its invisible or combining characters, an IP), sends the whole text with no
+  formatting, each such word in code. Code is a fenced block or a pair of equal backtick runs on one line; a
+  backslash left before a letter is doubled. The plugin reports the renderer as the registration `render:telegram`,
+  which Core's gate requires in channel mode: an OpenClaw whose renderer moved stops the host with an alert, and a
+  plugin without it sends every reply unformatted. Every repetition is bounded, so a hostile reply takes linear time.
+  The tests render every known bypass and 20,000 random joins of their fragments with OpenClaw's own renderer when its
+  runtime is at hand (`KLEPA_TEST_RUNTIME`). The approval is for the defused text.
 - **Its own message (1b-7a).** Core's `turn_start` answer names the Telegram message the run answers (`reply_to`),
   and the plugin makes it the reply's target: OpenClaw's own target for a run of its followup queue (a message sent
   while the model answered the one before) is the turn's first message. OpenClaw sends a target without a quote

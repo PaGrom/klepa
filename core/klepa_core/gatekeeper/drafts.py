@@ -476,9 +476,9 @@ class Drafts:
         if self.channel:
             unsent = self.conn.execute(
                 "SELECT 1 FROM host_run r JOIN host_message rm ON rm.id = r.host_message_id WHERE rm.chat_id = ? "
-                "AND r.expires_at > ? AND r.ended_at > ? AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
+                "AND r.ended_at > ? AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
                 "LIMIT 1",
-                (draft["chat_id"], now, now - REPLY_GRACE_SECONDS),
+                (draft["chat_id"], now - REPLY_GRACE_SECONDS),
             ).fetchone()
             if unsent is not None:
                 return True

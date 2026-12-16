@@ -4,11 +4,16 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   Approvals,
   defuse,
+  lazyRenderer,
+  loadRenderer,
+  RENDER_REGISTRATION,
+  type Render,
   Masker,
   CHANNEL_HOOKS,
   CoreLink,
@@ -1979,14 +1984,35 @@ const HIDDEN = [
   "[outer [inner] text](http://evil.example) [a `b` c](http://evil.example) [a\\]b](http://evil.example)",
   "[![img](http://a.example/u1)](http://b.example/u2)",
   "<A HREF='http://e.example'>w <b>x</b></A>",
+  // the final re-review: a backslash left before an address, a pair across blocks, an invisible character
+  "\\http://evil.example/p and \\evil.example and a\\www.evil.example and \\t.me/durov",
+  "`a\n\nhttp://evil.example/p b`",
+  "`a\n# evil.example `",
+  "`a\n- evil.example `",
+  "`a\n> evil.example `",
+  "`a\n***\nevil.example `",
+  "~~~\n`\n~~~\nhttp://evil.example/p ` tail",
+  "``\n\nevil.example ``",
+  "&#x60;a\n\nevil.example&#x60;",
+  "sberbank\u00ad.ru and evil\u200d.com and evil\u2060.com and evil\u0301.com",
+  "flat for [a](b) and 1.2.3.4/x",
 ];
 
-// a live address in Telegram's sense, looser than defuse's own: a scheme, www., a mention, a dotted name
-const LIVE = /(?:https?|tg|ftp):\/\/|www\.|(?<![\p{L}\p{N}_@/])@[a-z0-9_]{4,32}|[\p{L}\p{N}_-]\.\p{L}{2,63}(?![\p{L}\p{N}_])/iu;
+// a live address in Telegram's sense, looser than defuse's own: a scheme, www., a mention, a dotted name, an IP
+const W = "\\p{L}\\p{N}\\p{M}\\p{Cf}_";
+const LIVE = new RegExp(
+  `(?:https?|tg|ftp)://|www\\.|(?<![${W}@/])@[a-z0-9_]{4,32}|[${W}-]\\.\\p{L}{2,63}(?![${W}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
+  "iu",
+);
 
 function outsideCode(markdown: string): string {
-  // a rough reading of what is not code: a run of n backticks closes at the next run of exactly n
-  return markdown.replace(/(`+)[\s\S]*?\1(?!`)/g, " ").replace(/[*_~|]/g, "");
+  // a rough reading of what is not code: a run of n backticks closes at the next run of n on its line; a backslash
+  // before a backtick makes it no delimiter
+  return markdown
+    .replaceAll("\\\\", "\u00a7") // an escaped backslash is no escape
+    .replace(/^ {0,3}(```|~~~)[\s\S]*?^ {0,3}\1[ \t]*$/gm, " ")
+    .replace(/(?<!\\)(`+)[^\n]*?(?<!\\)\1(?!`)/g, " ")
+    .replace(/[*_~|]/g, "");
 }
 
 test("defuse: no hidden form leaves an address outside code", () => {
@@ -2029,18 +2055,75 @@ test("defuse: a long hostile reply takes linear time", () => {
 });
 
 // The renderer's own word: with OpenClaw's runtime at hand (KLEPA_TEST_RUNTIME, as the live suite has it), every vector
-// is rendered by OpenClaw's own Telegram Markdown and no link may come out
+// is rendered by OpenClaw's own Telegram Markdown, defused with and without that renderer as the last check, and no
+// link may come out; then fragments of the known tricks, joined at random
 const RUNTIME = process.env.KLEPA_TEST_RUNTIME;
-const renderer = RUNTIME === undefined ? undefined : readdirSync(RUNTIME).filter((n) => n.startsWith("openclaw-")).sort().at(-1);
+const installed = RUNTIME === undefined ? undefined : readdirSync(RUNTIME).filter((n) => n.startsWith("openclaw-")).sort().at(-1);
+const entry = installed === undefined ? undefined : join(RUNTIME as string, installed, "node_modules/openclaw/openclaw.mjs");
+const skipRender = { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" };
 
-test("defuse: OpenClaw's own renderer makes no link of any vector", { skip: renderer === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
-  const api = await import(join(RUNTIME as string, renderer as string, "node_modules/openclaw/dist/extensions/telegram/api.js"));
+function renderedLive(html: string): string | undefined {
+  if (/<a[\s>]/i.test(html)) return "anchor";
+  const text = html.replace(/<pre[\s>][\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>/g, " ").replace(/<[^>]*>/g, "");
+  return LIVE.exec(text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"))?.[0];
+}
+
+test("defuse: OpenClaw's own renderer makes no link of any vector", skipRender, () => {
+  const render = loadRenderer(entry);
+  assert.ok(render !== null, "OpenClaw's renderer loads from beside openclaw.mjs");
+  const inside = join(dirname(entry as string), "dist", "index.js"); // a launcher's file inside the package
+  assert.ok(loadRenderer(inside) !== null, "and from a file inside its package");
   for (const vector of HIDDEN) {
-    const html: string = api.markdownToTelegramHtml(defuse(vector));
-    assert.ok(!/<a\s/i.test(html), `${JSON.stringify(vector)} -> ${html}`);
-    const text = html.replace(/<pre[\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>/g, " ").replace(/<[^>]+>/g, "");
-    assert.ok(!LIVE.test(text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")), `${JSON.stringify(vector)} -> ${html}`);
+    for (const out of [defuse(vector), defuse(vector, render)]) {
+      const html = render(out);
+      assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+    }
   }
+  assert.equal(defuse("**Bold** and [a](https://x.example)", render), "**Bold** and a `https://x.example`"); // kept
+});
+
+test("defuse: fragments of the known tricks, joined at random, never render a link", skipRender, () => {
+  const render = loadRenderer(entry);
+  assert.ok(render !== null);
+  const pieces = ["evil.example", "http://evil.example/p", "@durov1", "a@b.cc", "www.evil", "`", "``", "```", "*", "**",
+    "_", "~~", "||", "[", "]", "(", ")", "<", ">", "!", "\\", "&#46;", "&amp;", "<b>", "</b>", "<a href='", "'>", "</a>",
+    " ", "x", ".", "/", ":", "[x]: ", "ev0123456789abcdef0123", "# ", "- ", "> ", "&#96;", "t.me/x", "\u00ad", "\n",
+    "\n\n", "\n~~~\n", "\n    ", "1.2.3.4"];
+  let seed = 20261216;
+  const next = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  for (let i = 0; i < 20_000; i++) {
+    let vector = "";
+    for (let k = 2 + next(9); k > 0; k--) vector += pieces[next(pieces.length)];
+    const out = defuse(vector, render);
+    const html: string = render(out);
+    assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+  }
+});
+
+test("defuse: without OpenClaw's renderer nothing goes out formatted, and every live word is code", () => {
+  assert.equal(defuse("**Bold** see evil.example and [a](b)", null), "Bold see `evil.example` and (a)(b)");
+  assert.equal(loadRenderer("/nonexistent/openclaw.mjs"), null);
+  assert.equal(loadRenderer(fileURLToPath(import.meta.url)), null); // no OpenClaw above this file
+  assert.equal(loadRenderer(undefined), null);
+  const reasons: string[] = [];
+  assert.equal(lazyRenderer("/nonexistent/openclaw.mjs", (reason) => reasons.push(reason)), null);
+  assert.equal(reasons.length, 1);
+});
+
+test("defuse: the renderer register() gives loads at its first use, and a failed load sends the reply flat", skipRender, () => {
+  const reasons: string[] = [];
+  const render = lazyRenderer(entry, (reason) => reasons.push(reason));
+  assert.ok(render !== null);
+  assert.equal(defuse("**Bold** see [a](https://x.example)", render), "**Bold** see a `https://x.example`");
+  assert.deepEqual(reasons, []);
+  const broken: Render = () => {
+    throw new Error("did not load");
+  };
+  assert.equal(defuse("**Bold** see evil.example", broken), "Bold see `evil.example`");
+});
+
+test("channel mode: the heartbeat names the renderer only when it loaded", () => {
+  assert.equal(RENDER_REGISTRATION, "render:telegram");
 });
 
 test("channel mode: a run passed again without a target keeps no old one (the final review's M3)", async () => {

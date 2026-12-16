@@ -375,6 +375,7 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
     assert ref.expectations(table, "a" * 64, "1").hooks == REQUIRED_HOOKS | CHANNEL_HOOKS | {
         "interactive:klepa",
         "transforms:files",
+        "render:telegram",  # 1b-7a: OpenClaw's own renderer checks every reply's defused text
     }
     assert {"message_received", "llm_input", "agent_end", "message_sent"} == CHANNEL_HOOKS
     fake = ref.table(SETTINGS, LAYOUT)
