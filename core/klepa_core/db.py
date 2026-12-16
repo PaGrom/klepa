@@ -874,6 +874,9 @@ SCHEMA_V35 = (
 # forward (#313)
 SCHEMA_V36 = ("ALTER TABLE host_run ADD COLUMN reached_model_at REAL",)
 
+# v3 1b-7a (F3): Telegram took a channel run's reply: what waits for the answer (a draft's PDF) may go
+SCHEMA_V37 = ("ALTER TABLE host_run ADD COLUMN reply_sent_at REAL",)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1118,6 +1121,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (36)")
         current = 36
+    if current < 37:
+        with transaction(conn):
+            for statement in SCHEMA_V37:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (37)")
+        current = 37
     return current
 
 

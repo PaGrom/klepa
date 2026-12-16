@@ -491,7 +491,12 @@ async def test_a_reply_cannot_carry_files_links_or_lookups(stand_args, mode, fak
         assert "a.png" not in html  # the MEDIA line became an attachment the gateway was told to drop
         assert params["link_preview_options"] == {"is_disabled": True}
         methods = [call for call in live.telegram.calls if call not in ("getUpdates", "getMe", "sendChatAction")]
-        assert set(methods) <= {"sendMessage", "deleteWebhook", "deleteMyCommands", "getFile"}, methods
+        # OpenClaw's own Telegram calls: its bot settings, and the tabs' start (#328); in channel mode also the chat
+        # and the sender's avatar (#354)
+        allowed = {"sendMessage", "deleteWebhook", "deleteMyCommands", "getFile", "setMySettings"}
+        allowed |= {"getForumTopicIconStickers", "createForumTopic"} if mode == "fake_api" else set()
+        allowed |= {"getChat", "getUserProfilePhotos"} if mode == "channel" else set()
+        assert set(methods) <= allowed, methods
         digest = hashlib.sha256(b"leak.invalid").hexdigest()[:12]
         denied = [
             json.loads(row["data"]) for row in query(live.cfg, "SELECT data FROM event_log WHERE kind='egress_denied'")
@@ -563,7 +568,9 @@ async def test_the_model_sends_a_person_their_original_through_core(stand_args, 
         (live.cfg.incoming_dir / stored).unlink()
         live.telegram.fail("sendDocument", status=400, description="Bad Request: wrong file identifier")
         live.telegram.add_text(MEMBER, "send it again please")
-        notice = "I couldn't send the file <code>Διαβατήριο scan.pdf</code>"  # in a code span since #113
+        # in a code span since #113; channel mode has the name OpenClaw saved the file under (#353)
+        name = "Διαβατήριο scan.pdf" if mode == "fake_api" else "Διαβατήριο_scan.pdf"
+        notice = f"I couldn't send the file <code>{name}</code>"
         await wait_until(lambda: any(notice in text for text in live.sent()), timeout=60)
         assert live.telegram.documents == []
 
@@ -605,11 +612,13 @@ async def test_a_message_in_the_middle_of_a_turn_gets_its_own_turn(stand_args, m
         for item in live.telegram.sent:
             reply = item["params"].get("reply_parameters")
             reply = json.loads(reply) if isinstance(reply, str) else reply
-            replies[item["params"].get("text", "")] = None if reply is None else reply["message_id"]
+            legacy = item["params"].get("reply_to_message_id")  # OpenClaw's form for a target without a quote
+            target = reply["message_id"] if reply is not None else None if legacy is None else int(legacy)
+            replies[item["params"].get("text", "")] = target
         assert replies["STUB: first"] == first["message"]["message_id"]
         assert replies["STUB: second"] == second["message"]["message_id"]
         rows = query(live.cfg, "SELECT data FROM event_log WHERE kind='turn_registered'")
-        people = [json.loads(row["data"]) for row in rows if not json.loads(row["data"])["probe"]]
+        people = [json.loads(row["data"]) for row in rows if not json.loads(row["data"]).get("probe")]
         assert len([entry for entry in people if not entry.get("model_probe")]) == 2
 
 

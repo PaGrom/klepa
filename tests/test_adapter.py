@@ -1281,3 +1281,24 @@ async def test_a_persons_channel_turn_learns_what_klepa_itself_sent_them_lately(
     assert answer["instruction"].endswith(f"\n## What Klepa itself sent {MEMBER} lately\n- a reminder\n")
     _, other = await adapter.send("prompt_built", run_id="run-3", chat_id="999999", sender_id="999999")
     assert "itself sent" not in other.get("instruction", "")
+
+
+# ---- 1b-7a (F2, F3): each answer replies to its own message; what waits for the answer waits for its send ----
+
+
+async def test_a_channel_turn_passes_with_the_telegram_message_it_answers(channel):
+    adapter_server, adapter, _, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "first")
+    answer = await channel_turn(adapter, "run-1", "first")
+    assert (answer["outcome"], answer["reply_to"]) == ("pass", 10)  # a queued message's answer quotes it too
+
+
+async def test_a_channel_runs_reply_telegram_took_is_marked_on_its_run(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    sql = "SELECT reply_sent_at FROM host_run WHERE run_id = 'run-1'"
+    assert conn.execute(sql).fetchone()[0] is None
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    assert conn.execute(sql).fetchone()[0] is not None
+    await adapter.send("turn_sent", run_id="unknown", success=True)  # no run of Core's: nothing to mark

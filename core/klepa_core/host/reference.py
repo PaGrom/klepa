@@ -138,8 +138,9 @@ FIXED: dict[str, Any] = {
     "channels.telegram.streaming.mode": "off",
     "channels.telegram.linkPreview": False,
     # the owner's live run of 2026-12-01: an answer is a reply to the person's message (OpenClaw's default is "off");
-    # "first": the first part of a long answer replies, the rest follow it. Core still checks the target (spec 4.2).
-    "channels.telegram.replyToMode": "first",
+    # "all" (1b-7a, F2): "first" quotes only a turn's first answer, so a message queued behind a running turn got none;
+    # every part names its target, which Core sets (channel mode: the plugin, from turn_start) and checks (spec 4.2).
+    "channels.telegram.replyToMode": "all",
     "channels.telegram.configWrites": False,
     "channels.telegram.reactionNotifications": "off",
     "channels.telegram.ackReaction": "",

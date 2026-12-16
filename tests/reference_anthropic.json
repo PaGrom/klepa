@@ -66,7 +66,7 @@
    "groupPolicy": "disabled",
    "linkPreview": false,
    "reactionNotifications": "off",
-   "replyToMode": "first",
+   "replyToMode": "all",
    "streaming": {
     "mode": "off"
    },

@@ -130,8 +130,8 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         ("channels.telegram.linkPreview", False),
         (
             "channels.telegram.replyToMode",
-            "first",
-        ),  # the owner's live run of 2026-12-01: an answer replies to its message
+            "all",
+        ),  # the owner's live run of 2026-12-01: an answer replies to its message; "all": a queued one's too (1b-7a)
         ("channels.telegram.configWrites", False),
         ("proxy.loopbackMode", "gateway-only"),
         ("messages.queue.mode", "followup"),

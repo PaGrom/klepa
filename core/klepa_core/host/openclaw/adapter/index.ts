@@ -649,6 +649,15 @@ function runSet(name: symbol): Set<string> {
   return store[name];
 }
 
+const REPLY_TO = Symbol.for("klepa-adapter.reply-to");
+
+/** Channel mode (1b-7a, F2): the Telegram message each passed run answers, as Core said at turn_start. */
+function replyTargets(): Map<string, string> {
+  const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  store[REPLY_TO] ??= new Map();
+  return store[REPLY_TO];
+}
+
 /** The runs this process let through to the model: only their errors are the model's. */
 function passedRuns(): Set<string> {
   return runSet(PASSED);
@@ -967,6 +976,62 @@ function userOf(row: MaskRow): string {
   return `user${row.stand_in.slice("member".length)}`;
 }
 
+// ---- 1b-7a (F1): what a person is sent holds no live address and no record id (v2's host/sanitize.py, spec 4.3) ----
+// OpenClaw renders a reply's Markdown into Telegram's HTML, so a link the model writes would be clickable, a hidden one
+// under any words, and Telegram itself links bare addresses, e-mails and @mentions. Every address becomes a code span
+// instead, after the words it hid under; code the model wrote stays as it is. Every repetition is bounded or linear.
+const L = "\\p{L}\\p{N}_"; // a word character in any alphabet
+const ADDRESS_SOURCE = [
+  `(?<![${L}.-])(?:(?:https?|tg|ftp)://|www\\.)[^\\s<>\`*]+`,
+  `(?<![${L}.-])(?:[${L}-]+\\.)+(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?/[^\\s<>\`*]*`,
+  `(?<![${L}.-])\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/[^\\s<>\`*]*)?`,
+  `(?<![${L}.+-])[${L}.+-]{1,64}@[${L}-]+(?:\\.[${L}-]+)+`,
+  `(?<![${L}@])@[a-z0-9_]{4,32}(?![${L}@])`,
+  `(?<![${L}.@/-])(?:[${L}-]+\\.)+(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?(?![${L}@/-])(?!\\.[${L}-])`,
+].join("|");
+const ADDRESS = new RegExp(ADDRESS_SOURCE, "giu");
+const DEFUSE = new RegExp(
+  `<a\\s[^>]*?href\\s*=\\s*["']?([^"'\\s>]+)["']?[^>]*>([^<]{0,500})</a>` + // an HTML anchor: 1 its address, 2 words
+    `|!?\\[([^\\]\\n]{0,500})\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+"[^"\\n]{0,200}")?\\s*\\)` + // a link or image: 3, 4
+    `|<((?:https?|ftp|tg|mailto):[^>\\s]+)>` + // an autolink: 5
+    `|(${ADDRESS_SOURCE})`, // a bare address: 6
+  "giu",
+);
+const CODE_SPANS = /(```[\s\S]*?```|`[^`\n]+`)/;
+const EMPHASIS = /\*\*|__|~~|\*/g;
+// a record id is for Core's tools, never for a person: a bracket that ends in one goes whole, any other id alone
+const RECORD_ID = / ?\([^()\n]{0,40}?\bev[0-9a-f]{20}\)| ?\bev[0-9a-f]{20}\b/g;
+
+function coded(address: string): string {
+  return "`" + address.replaceAll("`", "") + "`";
+}
+
+function addressesCoded(words: string): string {
+  return words.replace(ADDRESS, (address) => coded(address));
+}
+
+/** The reply's text with every address inactive and no record id; formatting and the model's own code kept. */
+export function defuse(value: string): string {
+  const parts = value.split(CODE_SPANS);
+  const out = parts.map((part, index) => {
+    if (index % 2 === 1) return part; // a code span or block the model wrote: nothing in it is a link
+    // an address split by emphasis (leak.**invalid**/x) is joined first, or Telegram would see it whole
+    const joined = part.replace(/\S+/g, (token) => {
+      if (!/\*|__|~~/.test(token)) return token;
+      const plain = token.replace(EMPHASIS, "");
+      ADDRESS.lastIndex = 0;
+      return ADDRESS.test(plain) ? plain : token;
+    });
+    return joined.replace(DEFUSE, (_all, href, anchorWords, label, url, auto, bare) => {
+      if (href !== undefined) return [addressesCoded(String(anchorWords).trim()), coded(href)].filter(Boolean).join(" ");
+      if (url !== undefined) return [addressesCoded(String(label).trim()), coded(url)].filter(Boolean).join(" ");
+      if (auto !== undefined) return coded(String(auto).replace(/^mailto:/i, ""));
+      return coded(String(bare));
+    });
+  });
+  return out.join("").replace(RECORD_ID, "");
+}
+
 /** A last name's stand-in: Surname<k> for member<k>. */
 function surnameOf(row: MaskRow): string {
   return `Surname${row.stand_in.slice("member".length)}`;
@@ -1212,6 +1277,12 @@ export function hookHandlers(
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));
+          const target = answer.reply_to;
+          if (channel && (typeof target === "number" || typeof target === "string") && /^\d{1,12}$/.test(String(target))) {
+            const targets = replyTargets();
+            targets.set(facts.run_id, String(target));
+            if (targets.size > KEEP_RUNS) targets.delete(targets.keys().next().value as string);
+          }
           return { outcome: "pass" };
         }
         return blockWith("klepa", typeof answer.message === "string" ? answer.message : UNREACHABLE, chatOf(ctx));
@@ -1277,8 +1348,11 @@ export function hookHandlers(
       const failed = payload.isError === true && failure !== undefined && passed;
       const blocked = typeof payload.text === "string" ? BLOCK_WRAPPER.exec(payload.text) : null;
       const media = "mediaUrl" in payload || "mediaUrls" in payload;
+      // channel mode (1b-7a, F1): a model's reply leaves with no live address and no record id
+      const written = typeof payload.text === "string" ? payload.text : undefined;
+      const defused = channel && passed && !failed && blocked === null && written !== undefined ? defuse(written) : written;
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
-      const sent = failed ? failure : blocked !== null ? blocked[1] : payload.text;
+      const sent = failed ? failure : blocked !== null ? blocked[1] : defused;
       const chat = chatOf(ctx);
       if (channel && runId !== undefined && chat !== undefined && typeof sent === "string" && sent.length > 0) {
         const replies = recentReplies();
@@ -1296,6 +1370,13 @@ export function hookHandlers(
         const rest = controls ? withoutControls(kept) : kept;
         if (failed) result = { payload: { ...rest, text: failure } };
         else result = { payload: blocked === null ? rest : { ...rest, text: blocked[1] } };
+      }
+      if (defused !== written) result = { payload: { ...(result?.payload ?? payload), text: defused } };
+      // channel mode (1b-7a, F2): each answer replies to the message its run answers, as Core said, a queued one's
+      // too: OpenClaw's own target for a run of its followup queue is the turn's first message
+      const target = channel && passed && runId !== undefined ? replyTargets().get(runId) : undefined;
+      if (target !== undefined && (result?.payload ?? payload).replyToId !== target) {
+        result = { payload: { ...(result?.payload ?? payload), replyToId: target } };
       }
       if (!channel) return result;
       // channel mode (1b-6): an admitted run's payload, or Core's block text this plugin gave; nothing else
@@ -1365,6 +1446,15 @@ export function hookHandlers(
     // OpenClaw may fail to send a run's reply after the run ended (a gateway restart: the phase-1b-2b live capture).
     // Core reopens the person's message, and its replay answers it.
     async message_sent(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      if (event?.success === true && channel) {
+        // channel mode (1b-7a, F3): Telegram took a run's reply: what waits for the answer (a draft's PDF) may go
+        const content = typeof event.content === "string" && event.content.length > 0 ? event.content : undefined;
+        const runId = text(event.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event.to), content);
+        if (runId !== undefined) {
+          retries.send(link, "turn_sent", { run_id: runId, success: true }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
+        }
+        return undefined;
+      }
       if (event?.success !== false) return undefined;
       // OpenClaw's Telegram reply path names no run: the run whose reply held the text (1b-2b review I4). A send
       // that was no run's reply (a hold notice) is told to no one, so no answered message comes back.

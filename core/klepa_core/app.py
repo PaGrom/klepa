@@ -897,6 +897,7 @@ def _drafts(
         events,
         jobs_dir=cfg.jobs_dir,
         album_quiet_seconds=cfg.album_quiet_seconds,
+        channel=_channel_mode(cfg),
     )
     host.queue.drafts = True
     host.tools.drafts = drafts

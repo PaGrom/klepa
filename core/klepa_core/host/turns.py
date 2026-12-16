@@ -314,6 +314,19 @@ class TurnRegistry:
             (self.clock(), run_id),
         )
 
+    def reply_sent(self, run_id: str) -> None:
+        """Channel mode (1b-7a, F3): Telegram took the run's reply; the first send is the one that counts."""
+        self.conn.execute(
+            "UPDATE host_run SET reply_sent_at = ? WHERE run_id = ? AND reply_sent_at IS NULL", (self.clock(), run_id)
+        )
+
+    def telegram_message(self, host_message_id: int | None) -> int | None:
+        """The Telegram id of the message a run answers: its reply quotes it (1b-7a, F2)."""
+        if host_message_id is None:
+            return None
+        row = self.conn.execute("SELECT message_id FROM host_message WHERE id = ?", (host_message_id,)).fetchone()
+        return int(row[0]) if row is not None and row[0] is not None else None
+
     def reopen(self, run_id: str) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
         The run keeps it, so its reply or end coming later (resent, or read first) closes nothing. The id of the

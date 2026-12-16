@@ -1274,3 +1274,44 @@ async def test_a_draft_of_photos_another_member_sent_first_is_the_senders(d):
     d.drafts.tick()
     draft = d.conn.execute("SELECT draft_id FROM host_message WHERE id = ?", (message,)).fetchone()[0]
     assert d.conn.execute("SELECT person_id FROM draft WHERE id = ?", (draft,)).fetchone()[0] == "member"
+
+
+async def test_in_channel_mode_the_pdf_waits_until_the_answer_left_not_only_until_the_run_ended(d):
+    """1b-7a (F3): OpenClaw ends a run before it sends the run's reply; the PDF follows the answer the person reads."""
+    d.drafts.hold = HOLD_SECONDS
+    d.drafts.channel = True
+    message = album(d, b"one", b"two")
+    d.drafts.tick()
+    served(d)
+    d.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at, ended_at) VALUES ('run-1', 'boot', ?, ?, ?, ?, ?, ?, ?)",
+        (OWNER, OWNER, d.clock(), message, d.clock(), d.clock() + 60, d.clock()),
+    )
+    ordered(d, draft_of(d, message), [1, 2], revision=1)
+    d.queue.mark_answered(OWNER, prefer=message)
+    await d.drafts.run_once()
+    assert d.renderer.calls == []  # the run ended; its answer has not left yet
+    d.conn.execute("UPDATE host_run SET reply_sent_at = ?", (d.clock(),))
+    await d.drafts.run_once()
+    assert d.renderer.calls == [("pdf", [b"one", b"two"])]
+
+
+async def test_in_channel_mode_a_run_whose_answer_never_leaves_holds_the_pdf_only_until_it_expires(d):
+    d.drafts.hold = HOLD_SECONDS
+    d.drafts.channel = True
+    message = album(d, b"one", b"two")
+    d.drafts.tick()
+    served(d)
+    d.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at, ended_at) VALUES ('run-1', 'boot', ?, ?, ?, ?, ?, ?, ?)",
+        (OWNER, OWNER, d.clock(), message, d.clock(), d.clock() + 60, d.clock()),
+    )
+    ordered(d, draft_of(d, message), [1, 2], revision=1)
+    d.queue.mark_answered(OWNER, prefer=message)
+    await d.drafts.run_once()
+    assert d.renderer.calls == []
+    d.clock.advance(61)  # a reply of tool calls alone, or one OpenClaw never sent: no person waits forever
+    await d.drafts.run_once()
+    assert d.renderer.calls == [("pdf", [b"one", b"two"])]

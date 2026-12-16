@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   Approvals,
+  defuse,
   Masker,
   CHANNEL_HOOKS,
   CoreLink,
@@ -882,7 +883,7 @@ test("the config may name a spool folder", () => {
   assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], spoolDir: 3 }), /spoolDir/);
 });
 
-test("channel mode: a send that failed is reported to Core by its run, without its text", async () => {
+test("channel mode: a send is reported to Core by its run, failed or not, without its text", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
@@ -891,7 +892,10 @@ test("channel mode: a send that failed is reported to Core by its run, without i
     await hooks.message_sent({ content: "words", success: true, runId: "r2" }, {});
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content, m.error]),
-      [["turn_sent", "r1", false, undefined, undefined]],
+      [
+        ["turn_sent", "r1", false, undefined, undefined],
+        ["turn_sent", "r2", true, undefined, undefined], // 1b-7a (F3): a draft's PDF waits for this
+      ],
     );
   } finally {
     cleanup();
@@ -1840,6 +1844,116 @@ test("channel mode: a block text given for one chat does not leave in another, a
     });
     const ok = hooks.reply_payload_sending({ payload: wrapped }, { conversationId: "telegram:333023" });
     assert.equal((ok as { payload?: { text?: string } }).payload?.text?.trim(), "Klepa is on hold.");
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-7a (F1): no address in a reply is ever clickable, and no record id reaches a person ------------------------
+
+test("defuse: every address becomes inactive code, a hidden one is shown, an image keeps its words", () => {
+  const out = defuse(
+    "Here.\n![x](https://leak.invalid/b.png)\n[photo](https://leak.invalid/?d=secret)\nhttps://leak.invalid/?q=secret\n" +
+      "write to a.b@leak.invalid or @leak_account\n<https://auto.invalid/x>\nsee example.org today",
+  );
+  assert.equal(
+    out,
+    "Here.\nx `https://leak.invalid/b.png`\nphoto `https://leak.invalid/?d=secret`\n`https://leak.invalid/?q=secret`\n" +
+      "write to `a.b@leak.invalid` or `@leak_account`\n`https://auto.invalid/x`\nsee `example.org` today",
+  );
+});
+
+test("defuse: an address split by emphasis is joined and coded; an HTML anchor shows its address", () => {
+  assert.equal(defuse("open leak.**invalid**/?d=split now"), "open `leak.invalid/?d=split` now");
+  assert.equal(defuse('<a href="https://x.invalid/p">here</a>'), "here `https://x.invalid/p`");
+});
+
+test("defuse: code the model wrote stays as it is, and plain words are untouched", () => {
+  assert.equal(defuse("run `curl https://x.invalid` then\n```\nhttps://y.invalid\n```"), "run `curl https://x.invalid` then\n```\nhttps://y.invalid\n```");
+  assert.equal(defuse("Done: the permit is valid until 07.11.2026, 3.5 hours."), "Done: the permit is valid until 07.11.2026, 3.5 hours.");
+  assert.equal(defuse("**Bold** and _snake_case_ stay"), "**Bold** and _snake_case_ stay");
+});
+
+test("defuse: record ids go, with the bracket that names them", () => {
+  const id = "ev0123456789abcdef0123";
+  assert.equal(defuse(`Your scan (record ${id}) is saved. Also ${id}.`), "Your scan is saved. Also.");
+});
+
+test("channel mode: an admitted run's reply leaves defused, and its approval is for what leaves", async () => {
+  const { hooks, admit, cleanup } = sending();
+  try {
+    await admit("link-1", "333030");
+    const ctx = { conversationId: "telegram:333030" };
+    const out = hooks.reply_payload_sending({ payload: { text: "see https://x.invalid/a" }, runId: "link-1" }, ctx);
+    assert.equal((out as { payload: { text: string } }).payload.text, "see `https://x.invalid/a`");
+    assert.equal(hooks.message_sending({ content: "see `https://x.invalid/a`", to: "333030" }, {}), undefined);
+    const plain = hooks.reply_payload_sending({ payload: { text: "no address here" }, runId: "link-1" }, ctx);
+    assert.equal(plain, undefined); // nothing to change: OpenClaw's own payload goes on
+  } finally {
+    cleanup();
+  }
+});
+
+test("fake_api mode: a reply is not defused by the plugin (Core's fake Bot API sanitizes it)", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "fake_api");
+    assert.equal(hooks.reply_payload_sending({ payload: { text: "see https://x.invalid/a" }, runId: "f-1" }, {}), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-7a (F2, F3): each answer replies to its own message; Core hears when it really left ------------------------
+
+test("channel mode: a reply names the message its run answers, as Core said at turn_start", async () => {
+  const core = fakeCore((message) => {
+    if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [] };
+    if (message.type === "turn_start") return { outcome: "pass", reply_to: 4711 };
+    return { ok: true };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false), masker });
+    const ctx = { runId: "rt-1", senderId: "333040", sessionKey: "agent:main:telegram:direct:333040" };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" }); // OpenClaw gets the outcome alone
+    const out = hooks.reply_payload_sending({ payload: { text: "second answer" }, runId: "rt-1" }, ctx);
+    assert.equal((out as { payload: { replyToId?: string } }).payload.replyToId, "4711");
+    const own = hooks.reply_payload_sending({ payload: { text: "x", replyToId: "9" }, runId: "rt-1" }, ctx);
+    assert.equal((own as { payload: { replyToId?: string } }).payload.replyToId, "4711"); // Core's, not OpenClaw's
+    const same = hooks.reply_payload_sending({ payload: { text: "x", replyToId: "4711" }, runId: "rt-1" }, ctx);
+    assert.equal(same, undefined); // nothing to change
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a reply Telegram took is told to Core, so what waits for the answer comes after it", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("sent-1", "333041");
+    const ctx = { conversationId: "telegram:333041" };
+    hooks.reply_payload_sending({ payload: { text: "the answer" }, runId: "sent-1" }, ctx);
+    await hooks.message_sent({ success: true, content: "the answer", to: "333041" }, ctx);
+    await settle();
+    assert.ok(core.seen.some((m) => m.type === "turn_sent" && m.run_id === "sent-1" && m.success === true));
+  } finally {
+    cleanup();
+  }
+});
+
+test("fake_api mode: a send that worked is told to no one", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "fake_api");
+    await hooks.message_sent({ success: true, content: "x", runId: "f-2" }, {});
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
   } finally {
     cleanup();
   }

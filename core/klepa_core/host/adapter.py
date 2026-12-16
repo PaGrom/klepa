@@ -441,10 +441,13 @@ class AdapterServer:
         """Channel mode: OpenClaw failed to send a run's reply, after its end closed the person's message (a gateway
         restart: the 1b-2b live capture). The message is open again, and the replay answers it."""
         run_id = message.get("run_id")
-        if not self.channel or message.get("success") is not False:
+        if not self.channel or not isinstance(message.get("success"), bool):
             return {"ok": True}
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
+        if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
+            self.turns.reply_sent(run_id)
+            return {"ok": True}
         if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)
         return {"ok": True}
@@ -503,7 +506,10 @@ class AdapterServer:
         elif self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
             text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
-            return {"outcome": "pass"}
+            target = self.turns.telegram_message(turn.host_message_id) if self.channel else None
+            # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
+            # session's first
+            return {"outcome": "pass"} if target is None else {"outcome": "pass", "reply_to": target}
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
             text = self.locale.text("turn_failed")
         return {"outcome": "block", "message": text}
