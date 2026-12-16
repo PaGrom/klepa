@@ -412,8 +412,9 @@ async def test_a_turn_without_an_issued_message_is_refused_and_logged(server):
     adapter_server, adapter, conn, _ = server
     await adapter.prompt_built("run-1", H_OWNER)
     _, turn = await adapter.turn_start("run-1", H_OWNER)
-    # not the hold text: it promises an answer later, which nothing keeps here (the final review of 2a)
-    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed"))
+    # not the hold text: it promises an answer later, which nothing keeps here (the final review of 2a); the owner's
+    # own text names no owner (#334)
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed_owner"))
     row = conn.execute("SELECT data FROM event_log WHERE kind='turn_refused'").fetchone()
     assert json.loads(row[0])["reason"] == "no_issued_message"
 
@@ -1302,3 +1303,83 @@ async def test_a_channel_runs_reply_telegram_took_is_marked_on_its_run(channel):
     await adapter.send("turn_sent", run_id="run-1", success=True)
     assert conn.execute(sql).fetchone()[0] is not None
     await adapter.send("turn_sent", run_id="unknown", success=True)  # no run of Core's: nothing to mark
+
+
+# ---- 1b-7b-2: what the person reads when Core cannot answer (#293, #297, #334) ----
+OWNER_IDS = {"chat_id": str(OWNER), "sender_id": str(OWNER), "session_key": f"agent:main:telegram:direct:{OWNER}"}
+
+
+async def test_a_channel_turn_whose_dispatch_was_spooled_is_held_with_the_spooled_text(channel):
+    """#293: Core missed the dispatch, the plugin spooled the message and Core's replay will answer it: the person is
+    told so, not "ask again later", and the owner is not alerted."""
+    adapter_server, adapter, _, _ = channel
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, spooled=True)
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("spooled"))
+    assert adapter_server.alerts.raised == []
+
+
+async def test_a_spooled_turn_refused_for_a_reason_no_replay_mends_gets_the_failure_text(channel):
+    """Review M1: only a turn refused for want of its row is the replay's; a session or topic refusal is not."""
+    adapter_server, adapter, _, _ = channel
+    ids = {**CHANNEL_IDS, "session_key": "agent:main:telegram:group:-100"}  # no session of a person's chat
+    await adapter.send("prompt_built", run_id="run-1", **ids)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **ids, spooled=True)
+    assert turn["message"] == adapter_server.locale.text("turn_failed")
+    assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
+
+
+async def test_a_refused_channel_turn_of_a_person_alerts_the_owner(channel):
+    """#334: turn_failed says the owner knows: a refused turn of a person's message tells the owner."""
+    adapter_server, adapter, _, _ = channel
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS)
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed"))
+    assert adapter_server.alerts.raised == [("host_turn_refused", {"reason": "no_issued_message"})]
+
+
+async def test_the_owner_is_never_told_that_the_owner_knows(channel):
+    """#334: the owner's own failed turn says what broke without naming the owner."""
+    adapter_server, adapter, _, _ = channel
+    _, built = await adapter.send("prompt_built", run_id="run-1", **OWNER_IDS)
+    assert built["failure"] == adapter_server.locale.text("turn_failed_owner")
+    _, turn = await adapter.send("turn_start", run_id="run-1", **OWNER_IDS)
+    assert turn["message"] == adapter_server.locale.text("turn_failed_owner")
+    assert "owner" not in adapter_server.locale.text("turn_failed_owner")
+
+
+async def test_the_heartbeat_answer_carries_the_spooled_text_in_channel_mode(channel):
+    """#297: with Core down at the turn the plugin says it itself, so it keeps Core's last word for it."""
+    adapter_server, adapter, _, _ = channel
+    _, answer = await adapter.send("heartbeat", registrations=[])
+    assert answer["spooled_text"] == adapter_server.locale.text("spooled")
+
+
+def closes(conn):
+    return [
+        json.loads(row[0])["outcome"] for row in conn.execute("SELECT data FROM event_log WHERE kind = 'turn_closed'")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("order", "outcome"),
+    [
+        (["end", "reply"], "ended"),  # OpenClaw's usual order: the end cannot know a reply follows
+        (["end", "error"], "ended"),  # the error itself is turn_failed's
+        (["reply"], "replied"),
+        (["reply", "end"], "replied"),  # a retried turn_end lands second
+        (["error", "end"], "error"),
+        (["end"], "ended"),
+    ],
+)
+async def test_a_channel_turn_logs_one_close_by_whichever_closed_it(channel, order, outcome):
+    """#334: OpenClaw ends a run and sends its reply, in either order: one turn_closed, by the first that closed it."""
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    for step in order:
+        if step == "end":
+            await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+        else:
+            await adapter.send("turn_reply", run_id="run-1", error=step == "error")
+    assert closes(conn) == [outcome]

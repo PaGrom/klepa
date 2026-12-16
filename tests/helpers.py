@@ -322,3 +322,12 @@ def item_for(conn, reminder: int) -> int:
     )
     conn.execute("UPDATE reminder SET item_id = ? WHERE id = ?", (item, reminder))
     return item
+
+
+def topic_table(conn, *rows):
+    """The topics Klepa made, as Topics keeps them beside the inbound journal: (chat, purpose, thread) rows."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
+        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
+    )
+    conn.executemany("INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", rows)

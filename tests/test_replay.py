@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from helpers import MEMBER, Clock, host_peers
+from helpers import MEMBER, Clock, host_peers, topic_table
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
@@ -204,6 +204,7 @@ async def test_a_row_ten_minutes_old_is_the_ledgers(stand):
 
 
 async def test_a_replay_in_a_topic_runs_on_the_topics_session(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
     row_id = await stand.message(thread_id="77")
     stand.run("run-1", row_id, ended=True)
     stand.later(10)

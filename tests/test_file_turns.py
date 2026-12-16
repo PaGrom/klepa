@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from helpers import MEMBER, Clock, host_peers
+from helpers import MEMBER, Clock, host_peers, topic_table
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.outbox import Outbox
@@ -178,6 +178,7 @@ async def test_a_ready_batch_starts_the_persons_turn_once_with_cores_text_of_it(
 
 
 async def test_a_batch_sent_in_a_topic_is_answered_there(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
     await stand.photo(thread_id="77")
     await stand.files.tick()
     assert stand.calls[0]["sessionKey"] == f"agent:main:telegram:direct:{MEMBER}:thread:{MEMBER}:77"
@@ -372,6 +373,7 @@ async def test_a_text_in_another_topic_or_sent_before_the_file_does_not_wait(sta
     (I3: nothing chat-wide holds a text)."""
     monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
     monkeypatch.setattr(stand.queue, "files_open", lambda chat: True)
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
     if taken:
         await stand.photo(message_id=10, thread_id="77")
     else:

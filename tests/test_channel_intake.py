@@ -2,10 +2,11 @@
 gatekeeper, and becomes a ledger row (a host_message) that one run of the sender's session claims."""
 
 import hashlib
+import json
 
 import pytest
 
-from helpers import MEMBER, OWNER, STRANGER, host_peers
+from helpers import MEMBER, OWNER, STRANGER, host_peers, topic_table
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
@@ -61,6 +62,7 @@ async def test_a_members_text_becomes_one_unanswered_text_row_and_the_turn_goes_
 
 async def test_the_journal_keeps_the_message_as_telegram_would_have_sent_it(intake):
     channel, _, _, gatekeeper = intake
+    topic_table(gatekeeper.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330)
     await channel.dispatch(facts("hello", thread_id="77"))
     update = gatekeeper.journal.get(5001)
     assert update["message"]["text"] == "hello"
@@ -111,14 +113,18 @@ async def test_start_is_answered_by_core_and_handled(intake):
     assert sent(conn) == [f"reply:{MEMBER}:10"]
 
 
-async def test_a_text_in_an_unknown_topic_gets_the_fixed_answer_and_is_handled(intake):
+async def test_a_text_in_a_private_thread_klepa_did_not_make_is_a_turn_in_the_chat(intake):
+    """#330: a plain reply's thread id is a thread Klepa did not make. A person's reply is never refused: it is a turn
+    in the chat's root conversation; topic_unknown is for forum topics, which channel mode never takes."""
     channel, conn, _, gatekeeper = intake
-    gatekeeper.topics = Topics(conn, None, {"chat": "Klepa"}, {MEMBER}, EventLog(conn))
-    conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', 5)", (MEMBER,))
-    assert await channel.dispatch(facts(thread_id="77")) is True
-    assert sent(conn) == [f"topic:{MEMBER}:10"]
+    # Topics keeps its table in the journal's database, as app.py makes it
+    gatekeeper.topics = Topics(gatekeeper.journal.conn, None, {"chat": "Klepa"}, {MEMBER}, EventLog(conn))
+    topic_table(gatekeeper.journal.conn, (MEMBER, "chat", 5))
+    assert await channel.dispatch(facts(thread_id="77")) is False
+    assert sent(conn) == []
+    assert "message_thread_id" not in gatekeeper.journal.get(5001)["message"]
     assert await channel.dispatch(facts(message_id=11, update_id="5002", thread_id="5")) is False  # Klepa's own tab
-    assert rows(conn) == [("text", MEMBER, 11, None)]
+    assert gatekeeper.journal.get(5002)["message"]["message_thread_id"] == 5
 
 
 async def test_a_message_without_its_ids_is_handled_and_makes_no_row(intake):
@@ -298,14 +304,6 @@ async def test_paused_a_members_text_is_kept_for_after_resume_and_never_starts_a
     assert queue.digests == {}
 
 
-def topic_table(conn, *rows):
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS topic (chat_id INTEGER NOT NULL, purpose TEXT NOT NULL, "
-        "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
-    )  # as Topics makes it
-    conn.executemany("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", rows)
-
-
 async def test_a_known_topic_lost_from_the_plugins_memory_comes_from_the_session_key(intake):
     channel, _, _, gatekeeper = intake
     topic_table(gatekeeper.journal.conn, (MEMBER, "service", 77))  # Topics keeps its table beside the journal
@@ -314,10 +312,13 @@ async def test_a_known_topic_lost_from_the_plugins_memory_comes_from_the_session
     assert (message["message_thread_id"], message["is_topic_message"]) == (77, True)
 
 
-async def test_a_thread_core_does_not_know_is_no_topic(intake):
+@pytest.mark.parametrize("given", [False, True])
+async def test_a_thread_core_does_not_know_is_no_topic(intake, given):
+    """#330: whether the plugin remembers the update's thread or only its session names it."""
     channel, _, _, gatekeeper = intake
     topic_table(gatekeeper.journal.conn)
-    await channel.dispatch({**facts("hello"), "session_key": f"{SESSION}:thread:{MEMBER}:78"})
+    thread = "78" if given else None
+    await channel.dispatch({**facts("hello", thread_id=thread), "session_key": f"{SESSION}:thread:{MEMBER}:78"})
     assert "message_thread_id" not in gatekeeper.journal.get(5001)["message"]
 
 
@@ -442,3 +443,51 @@ async def test_while_a_restores_forget_waits_a_members_text_is_kept_and_starts_n
     assert await channel.dispatch(facts("hello")) is True
     assert conn.execute("SELECT spooled_at FROM host_message").fetchone()[0] == NOW
     assert queue.digests == {}
+
+
+# ---- 1b-7b-2 (#331): a message or a press Core cannot read is seen, and the owner is told ----
+class FakeAlerts:
+    def __init__(self):
+        self.raised = []
+
+    def raise_(self, name, **fields):
+        self.raised.append((name, fields))
+        return True
+
+
+def unread_events(conn):
+    return [
+        (row[0], json.loads(row[1]))
+        for row in conn.execute("SELECT kind, data FROM event_log WHERE kind LIKE 'channel_%_unread'")
+    ]
+
+
+async def test_an_unreadable_dispatch_logs_its_shape_and_tells_the_owner(intake):
+    channel, conn, _, gatekeeper = intake
+    gatekeeper.alerts = FakeAlerts()
+    assert await channel.dispatch({**facts("hello"), "chat_id": f"tg:{MEMBER}:x"}) is True
+    # the shape, never the id: digits are masked
+    assert unread_events(conn) == [("channel_dispatch_unread", {"missing": ["chat"], "chat": "tg:N:x"})]
+    assert gatekeeper.alerts.raised == [("host_update_unread", {"shape": "message tg:N:x"})]
+
+
+async def test_an_unreadable_press_logs_its_shape_and_tells_the_owner(pressed):
+    channel, conn, seen = pressed
+    channel.gatekeeper.alerts = FakeAlerts()
+    assert await channel.press({**press(), "chat_id": "telegram:group:-100x"}) is True
+    assert seen == []
+    assert unread_events(conn) == [("channel_press_unread", {"missing": ["chat"], "chat": "telegram:group:-Nx"})]
+    assert channel.gatekeeper.alerts.raised == [("host_update_unread", {"shape": "press telegram:group:-Nx"})]
+
+
+async def test_a_press_without_its_data_is_logged_too(pressed):
+    channel, conn, _ = pressed
+    assert await channel.press({**press(), "data": None}) is True
+    assert unread_events(conn) == [("channel_press_unread", {"missing": ["data"], "chat": "N"})]
+
+
+async def test_an_unreadable_chat_name_is_masked_too(intake):
+    """Review M7: a username-shaped chat id keeps only the known tokens of its shape."""
+    channel, conn, _, _ = intake
+    assert await channel.dispatch({**facts("hello"), "chat_id": "telegram:@someone_42"}) is True
+    assert unread_events(conn) == [("channel_dispatch_unread", {"missing": ["chat"], "chat": "telegram:@x_N"})]

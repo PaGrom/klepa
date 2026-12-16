@@ -118,13 +118,16 @@ class ChannelIntake:
             missing = [
                 name for name, value in (("sender", sender), ("chat", chat), ("message", message_id)) if value is None
             ]
-            self.gatekeeper.events.log("channel_dispatch_unread", {"missing": missing or ["text"]})
+            self._unread("message", missing or ["text"], facts)
             return True
-        if as_id(facts.get("thread_id")) is None:  # the plugin's memory of the update may be gone: the session says,
-            # for a topic Klepa made (a plain reply's thread id makes a thread session too)
+        # The message's topic, if Klepa made it. The plugin's memory of the update may be gone: then its session says.
+        # A thread Klepa did not make (a plain reply's thread id makes a thread session too) is no topic: the message
+        # is a turn in the chat's root conversation, never refused (#330); topic_unknown is for forum topics.
+        thread = as_id(facts.get("thread_id"))
+        if thread is None:
             thread = thread_of_session(facts.get("session_key"), chat)
-            if thread is not None and topic_purpose(self.journal.conn, chat, thread) is not None:
-                facts = facts | {"thread_id": thread}
+        known = thread is not None and topic_purpose(self.journal.conn, chat, thread) is not None
+        facts = facts | {"thread_id": thread if known else None}
         update_id = as_id(facts.get("update_id"))
         if update_id is None or not self._same(update_id, chat, message_id):
             update_id = synthetic_update_id(chat, message_id)
@@ -200,6 +203,15 @@ class ChannelIntake:
         topic = message.get("message_thread_id") if message.get("is_topic_message") is True else None
         return mine and isinstance(part, int) and part % PART_STRIDE < message_id and topic == thread
 
+    def _unread(self, what: str, missing: list[str], facts: dict[str, Any]) -> None:
+        """#331: OpenClaw handed over a message or a press Core cannot read, so nobody answers it. The log keeps which
+        facts were missing and the chat id's shape, digits masked; the owner hears of it, at most once a day."""
+        shape = _shape(facts.get("chat_id"))
+        self.gatekeeper.events.log(f"channel_{'dispatch' if what == 'message' else what}_unread",
+                                   {"missing": missing, "chat": shape})  # fmt: skip
+        if self.gatekeeper.alerts is not None:
+            self.gatekeeper.alerts.raise_("host_update_unread", shape=f"{what} {shape}")
+
     async def press(self, facts: dict[str, Any]) -> bool:
         """Channel mode (1b-3): a press of Core's button, which the plugin took from OpenClaw, goes through the
         gatekeeper as the callback_query Telegram sent: its press path checks the button's row, chat, message and
@@ -207,9 +219,13 @@ class ChannelIntake:
         press never reaches the model."""
         callback_id, data = facts.get("callback_id"), facts.get("data")
         sender, chat = as_id(facts.get("sender_id")), as_id(facts.get("chat_id"))
-        if not isinstance(callback_id, str) or not callback_id or not isinstance(data, str):
-            return True
-        if sender is None or chat is None:
+        missing = [name for name, value in (("sender", sender), ("chat", chat)) if value is None]
+        if not isinstance(callback_id, str) or not callback_id:
+            missing.append("callback")
+        if not isinstance(data, str):
+            missing.append("data")
+        if missing or sender is None or chat is None or not isinstance(callback_id, str) or not isinstance(data, str):
+            self._unread("press", missing, facts)  # #331: told, as an unreadable message is
             return True
         if self._quick_answer(data):
             # a quick answer from before the switch: its text has no turn to go to in channel mode (review of 1b-3)
@@ -433,6 +449,23 @@ class ChannelIntake:
         if thread is not None:
             message |= {"message_thread_id": thread, "is_topic_message": True}
         return {"update_id": update_id, "message": message}
+
+
+_SHAPE_TOKENS = frozenset({"telegram", "tg", "group", "topic", "direct", "thread"})
+
+
+def _shape(raw: object) -> str:
+    """An id's shape for the log, never the id: digits are N, letters x, the known tokens kept; at most 40 characters
+    (review M7: a username form would be a name)."""
+    if raw is None:
+        return "none"
+
+    def word(match: re.Match[str]) -> str:
+        if match.group(0).lower() in _SHAPE_TOKENS:
+            return match.group(0)
+        return re.sub(r"\d+|[^\W\d_]+", lambda run: "N" if run.group(0)[0].isdigit() else "x", match.group(0))
+
+    return re.sub(r"\w+", word, str(raw))[:40]
 
 
 def _saved_name(raw: object) -> str | None:

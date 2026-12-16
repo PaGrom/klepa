@@ -46,6 +46,7 @@ import {
   register,
   remember,
   runtimeOf,
+  setSpooledText,
   sign,
   signedBy,
   stripFiles,
@@ -2177,5 +2178,190 @@ test("channel mode: a run passed again without a target keeps no old one (the fi
     assert.equal(hooks.reply_payload_sending({ payload: { text: "answer" }, runId: "rt-9" }, ctx), undefined);
   } finally {
     cleanup();
+  }
+});
+
+// ---- 1b-7b-2 (#293, #297): a message the plugin spooled is answered later, and the person is told so ----
+function failingDispatch(core: { post: Post }, down = false): Post {
+  return async (socket, body, signature) => {
+    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+    if (down || message.type === "dispatch") throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+}
+
+test("channel mode: the turn of a message the plugin spooled tells Core so, and only that turn", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "held" }));
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir), masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:3"; // its own: no other test's marks
+    const event = { messageId: "4242", senderId: "222222", sessionKey: session, content: "hello", timestamp: 5 };
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    for (const runId of ["run-1", "run-2"]) {
+      const ctx = { runId, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      assert.deepEqual(await hooks.before_agent_run({ prompt: "p" }, ctx), { outcome: "block", reason: "klepa", message: "held" });
+    }
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.run_id, m.spooled]),
+      [["run-1", true], ["run-2", undefined]],
+    );
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("channel mode: with Core down, the turn of a message the plugin spooled shows Core's last spooled text", async () => {
+  const dir = spoolDir();
+  const { link: one, cleanup } = link(failingDispatch(fakeCore(() => ({})), true));
+  try {
+    setSpooledText("SAVED, answer soon");
+    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
+    const session = "agent:main:telegram:direct:222222:thread:222222:4";
+    const event = { messageId: "4243", senderId: "222222", sessionKey: session, content: "hello", timestamp: 5 };
+    await hooks.before_dispatch(event, { conversationId: "222222" });
+    const ctx = { runId: "run-1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), {
+      outcome: "block",
+      reason: "klepa-unreachable",
+      message: "SAVED, answer soon",
+    });
+    const later = { ...ctx, runId: "run-2" }; // a message never spooled: Core's absence is all it can say
+    assert.deepEqual(await hooks.before_agent_run({}, later), { outcome: "block", reason: "klepa-unreachable", message: UNREACHABLE });
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+// ---- 1b-7b-2 (#331): the conversation ids OpenClaw's targets take, and a topic's seen facts ----
+test("channel mode: every conversation id shape OpenClaw's targets take names its chat and topic", async () => {
+  const core = fakeCore(() => ({ handled: false }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const shapes: [string, string, string | undefined][] = [
+      ["222222", "222222", undefined],
+      ["telegram:222222", "222222", undefined],
+      ["tg:222222", "222222", undefined],
+      ["telegram:group:-100123", "-100123", undefined],
+      ["222222:topic:77", "222222", "77"],
+      ["222222:77", "222222", "77"],
+      ["tg:222222:77", "222222", "77"],
+    ];
+    let id = 5100;
+    for (const [conversationId] of shapes) {
+      id += 1;
+      const event = { messageId: String(id), senderId: "222222", sessionKey: MEMBER_SESSION, content: "x", timestamp: 1 };
+      await hooks.before_dispatch(event, { conversationId });
+    }
+    assert.deepEqual(
+      core.seen.map((m) => [m.chat_id, m.thread_id]),
+      shapes.map(([, chat, topic]) => [chat, topic]),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: message_received's telegram:<chat> and a topic's <chat>:topic:<n> are one message", async () => {
+  const core = fakeCore(() => ({ handled: false }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const voice = { path: "/in/file_9---v.ogg", contentType: "audio/ogg", kind: "audio" };
+    hooks.message_received(
+      { messageId: "5201", threadId: 77, media: [voice], providerUpdate: { id: "1104", kind: "message", messageId: "5201" } },
+      { conversationId: "telegram:222222" },
+    );
+    const event = { messageId: "5201", senderId: "222222", sessionKey: MEMBER_SESSION, content: "", timestamp: 1 };
+    await hooks.before_dispatch(event, { conversationId: "222222:topic:77" });
+    const sent = core.seen[0] ?? {};
+    assert.deepEqual([sent.chat_id, sent.thread_id, sent.update_id, sent.media], ["222222", "77", "1104", true]);
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-7b-2 review (I2, I3, I4) ----
+test("a failed turn reads the failure text Core gave its own run, not the last one given", async () => {
+  const core = fakeCore((m) =>
+    m.type === "turn_start"
+      ? { outcome: "pass" }
+      : { ok: true, instruction: "I", tools_allow: [], failure: m.sender_id === "111111" ? "OWNER TEXT" : "MEMBER TEXT" },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {});
+    const member = { runId: "run-m", chatId: "222222", senderId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
+    const owner = { runId: "run-o", chatId: "111111", senderId: "111111", sessionKey: "agent:main:telegram:direct:111111" };
+    await hooks.before_prompt_build({}, member);
+    await hooks.before_agent_run({}, member);
+    await hooks.before_prompt_build({}, owner); // the owner's turn starts while the member's runs
+    await hooks.before_agent_run({}, owner);
+    const failed = { text: "⚠️ a/b request failed (HTTP 500).", isError: true };
+    assert.deepEqual(hooks.reply_payload_sending({ payload: failed, runId: "run-m" }, {}), {
+      payload: { text: "MEMBER TEXT", isError: true },
+    });
+    assert.deepEqual(hooks.reply_payload_sending({ payload: failed, runId: "run-o" }, {}), {
+      payload: { text: "OWNER TEXT", isError: true },
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a message the spool could not keep is not told it was saved", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir), masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:5"; // its own session: no other test's mark
+    const event = { messageId: "5301", senderId: "222222", sessionKey: session, content: "hello", timestamp: 5 };
+    await hooks.before_dispatch(event, { conversationId: "not-a-chat" }); // no name the spool can write
+    assert.deepEqual(readdirSync(dir), []);
+    const ctx = { runId: "run-5301", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "p" }, ctx);
+    assert.equal(core.seen.find((m) => m.type === "turn_start")?.spooled, undefined);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("channel mode: two messages spooled in one session each tell their own turn", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir), masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:6";
+    for (const id of ["5401", "5402", "5401"]) { // the first dispatched again: still one mark
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: id, timestamp: 5 }, { conversationId: "222222" });
+    }
+    for (const runId of ["r1", "r2", "r3"]) {
+      const ctx = { runId, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt: "p" }, ctx);
+    }
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_start").map((m) => m.spooled),
+      [true, true, undefined],
+    );
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
   }
 });

@@ -550,14 +550,16 @@ export class Spool {
     this.dir = dir;
   }
 
-  write(facts: Record<string, Json | undefined>): void {
+  /** Whether the message was written: one the spool cannot name is not kept, and nobody may be told it was. */
+  write(facts: Record<string, Json | undefined>): boolean {
     const name = this.name(facts.chat_id, facts.message_id);
-    if (this.dir === undefined || name === undefined) return;
+    if (this.dir === undefined || name === undefined) return false;
     const path = join(this.dir, `${name}.json`);
     const temporary = join(this.dir, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
     writeFileSync(temporary, JSON.stringify(facts), { mode: 0o600, flag: "wx" });
     chmodSync(temporary, 0o600);
     renameSync(temporary, path);
+    return true;
   }
 
   /** Push up to SPOOL_PUSH spooled messages; each Core took is deleted. One push at a time. */
@@ -647,6 +649,59 @@ function promptFacts(event: HookFacts | undefined): Record<string, Json | undefi
 }
 
 const FAILURE = Symbol.for("klepa-adapter.failure");
+const SPOOLED = Symbol.for("klepa-adapter.spooled");
+const SPOOLED_TEXT = Symbol.for("klepa-adapter.spooled-text");
+const RUN_FAILURES = Symbol.for("klepa-adapter.run-failures");
+// a spooled message's turn may wait behind its session's running turn; past the replay's ten minutes it is no promise
+const SPOOLED_MS = 600_000;
+
+/** Channel mode (#293): per session, the messages of it this plugin spooled (by message id: when), until their turns. */
+function spooledSessions(): Map<string, Map<string, number>> {
+  const store = globalThis as unknown as Record<symbol, Map<string, Map<string, number>> | undefined>;
+  store[SPOOLED] ??= new Map();
+  return store[SPOOLED];
+}
+
+function noteSpooled(sessionKey: unknown, messageId: unknown): void {
+  if (typeof sessionKey !== "string" || typeof messageId !== "string") return;
+  const sessions = spooledSessions();
+  const marks = sessions.get(sessionKey) ?? new Map<string, number>();
+  sessions.delete(sessionKey);
+  if (!marks.has(messageId)) marks.set(messageId, Date.now()); // a message dispatched again is one mark
+  if (marks.size > KEEP_RUNS) marks.delete(marks.keys().next().value as string);
+  sessions.set(sessionKey, marks);
+  if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
+}
+
+/** Whether this session's turn is of a message the plugin spooled: each turn takes one mark, the oldest still due. */
+function takeSpooled(sessionKey: unknown): boolean {
+  if (typeof sessionKey !== "string") return false;
+  const sessions = spooledSessions();
+  const marks = sessions.get(sessionKey);
+  if (marks === undefined) return false;
+  let taken = false;
+  for (const [message, at] of marks) {
+    marks.delete(message);
+    if (Date.now() - at < SPOOLED_MS) {
+      taken = true;
+      break;
+    }
+  }
+  if (marks.size === 0) sessions.delete(sessionKey);
+  return taken;
+}
+
+/** #334: the failure text Core gave each run, by run id: the owner's differs from a member's. */
+function runFailures(): Map<string, string> {
+  const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  store[RUN_FAILURES] ??= new Map();
+  return store[RUN_FAILURES];
+}
+
+/** #297: Core's text for a spooled message, from its last heartbeat answer: what the plugin says with Core down. */
+export function setSpooledText(text: unknown): void {
+  if (typeof text === "string" && text.trim() !== "") failureStore()[SPOOLED_TEXT] = text;
+}
 
 /** Core's text for a turn that failed, as Core last sent it: the hooks of both registrations see one. */
 function failureStore(): Record<symbol, string | undefined> {
@@ -778,14 +833,15 @@ function replyOf(chat: string | undefined, content: string | undefined): string 
   return replies.findLast((reply) => reply.chat === chat && reply.text.includes(content))?.runId;
 }
 
-// OpenClaw's conversation: <chat>, telegram:<chat>, or a topic's <chat>:topic:<topic> (live, the test Klepa's tabs)
-const CONVERSATION = /^(?:telegram:)?(-?\d+)(?::(?:direct-)?topic:(\d+))?$/i;
+// OpenClaw's conversation: <chat>, telegram:<chat>, or a topic's <chat>:topic:<topic> (live, the test Klepa's tabs);
+// and the shapes its Telegram targets take besides (#331): tg:<chat>, telegram:group:<chat>, <chat>:<topic>
+const CONVERSATION = /^(?:(?:telegram|tg):)?(?:group:)?(-?\d+)(?::(?:(?:direct-)?topic:)?(\d+))?$/i;
 
 /** The chat of OpenClaw's conversation id. */
 function bare(chat: unknown): string | undefined {
   const id = text(chat);
   if (id === undefined) return undefined;
-  return CONVERSATION.exec(id)?.[1] ?? id.replace(/^telegram:/, "");
+  return CONVERSATION.exec(id)?.[1] ?? id.replace(/^(?:telegram|tg):/, "");
 }
 
 /** The topic of OpenClaw's conversation id, if it names one. */
@@ -1488,7 +1544,9 @@ export function hookHandlers(
         try {
           answer = await link.send("dispatch", facts);
         } catch (error) {
-          if (channel && (typeof facts.text === "string" || files)) spool.write(facts); // Core replays it once back
+          // Core replays it once back, and its turn says so (#293): only when the spool kept it
+          const kept = channel && (typeof facts.text === "string" || files) && spool.write(facts);
+          if (kept && !files) noteSpooled(facts.session_key, facts.message_id);
           if (!files) throw error;
           // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
           // file itself. Core takes the files from the spool, as they still wait in OpenClaw's folder.
@@ -1508,7 +1566,13 @@ export function hookHandlers(
         const facts = turnFacts(event, ctx);
         const answer = await link.send("prompt_built", facts);
         if (typeof answer.instruction !== "string") return undefined;
-        if (typeof answer.failure === "string") failureStore()[FAILURE] = answer.failure;
+        if (typeof answer.failure === "string") {
+          failureStore()[FAILURE] = answer.failure;
+          if (typeof facts.run_id === "string") {
+            runFailures().set(facts.run_id, answer.failure);
+            if (runFailures().size > KEEP_RUNS) runFailures().delete(runFailures().keys().next().value as string);
+          }
+        }
         const tools = Array.isArray(answer.tools_allow) ? answer.tools_allow.filter((t) => typeof t === "string") : [];
         if (typeof facts.run_id === "string") remember(instructedRuns(), facts.run_id);
         // OpenClaw transforms its own system prompt, never one a hook gives (final review, finding 1)
@@ -1520,20 +1584,23 @@ export function hookHandlers(
       }
     },
     async before_agent_run(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      const spooled = channel && takeSpooled(text(ctx?.sessionKey ?? event?.sessionKey));
+      // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
+      const unreachable = (spooled && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       try {
         const facts = turnFacts(event, ctx);
         // Core may have answered prompt_built after this plugin gave up waiting: then the prompt lacks Core's
         // instruction, and the run never reaches the model, whatever Core says of it.
         if (typeof facts.run_id !== "string" || !instructedRuns().has(facts.run_id)) {
           warn("turn_start: no instruction from Core");
-          return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
+          return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
         if (channel && !masker.hasTable()) {
           // the masks come with Core's heartbeat answer: without them the provider would see who writes (1b-6)
           warn("turn_start: no mask table from Core yet");
-          return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
+          return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
-        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event) });
+        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), spooled: spooled ? true : undefined });
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));
@@ -1546,10 +1613,10 @@ export function hookHandlers(
           }
           return { outcome: "pass" };
         }
-        return blockWith("klepa", typeof answer.message === "string" ? answer.message : UNREACHABLE, chatOf(ctx));
+        return blockWith("klepa", typeof answer.message === "string" ? answer.message : unreachable, chatOf(ctx));
       } catch (error) {
         warn(`turn_start: ${why(error)}`);
-        return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
+        return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
       }
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
@@ -1594,7 +1661,8 @@ export function hookHandlers(
       const payload = event?.payload;
       if (!isRecord(payload)) return undefined;
       const runId = text(event?.runId ?? ctx?.runId);
-      const failure = failureStore()[FAILURE];
+      // its own run's text (#334: the owner's differs); the last one given only for a run whose answer was lost
+      const failure = (runId !== undefined ? runFailures().get(runId) : undefined) ?? failureStore()[FAILURE];
       // OpenClaw sends its English error whatever errorPolicy says; for a turn that reached the model the person
       // reads Core's words instead. A turn this plugin blocked keeps Core's own text, without OpenClaw's wrapper.
       const passed = runId !== undefined && passedRuns().has(runId);
@@ -1843,6 +1911,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
       (answer) => {
         if (config.mode === "channel") processMasker().setTable(answer.mask);
+        if (config.mode === "channel") setSpooledText(answer.spooled_text);
         if (config.mode === "channel") spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);
