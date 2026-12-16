@@ -407,6 +407,7 @@ async def _restore_hold(
         )
     else:
         events.log("restore_report_unsent", {"epoch": epoch})
+    await _quiet_channel(cfg, events)  # #279: before the hold's own poller takes the family bot's token
     batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
     gatekeeper = Gatekeeper(
         cfg, api, journal, store, outbox, batcher, events,
@@ -434,6 +435,26 @@ async def _restore_hold(
     await _final_flush(outbox, service_outbox, events)
     events.log("core_stopped")
     return left.is_set()
+
+
+async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
+    """#279: in channel mode a gateway that outlived Core may hold the family bot's token, and a poller of Core's
+    beside it would share the token (Telegram answers 409). Its token file goes, and Core's own gateway is stopped;
+    the usual run after the hold starts it again, as at every start, and forgets people's sessions first."""
+    if cfg.host is None or cfg.host.mode != "channel":
+        return
+    cfg.channel_token_path.unlink(missing_ok=True)
+    try:
+        _, control = _gateway(cfg, load_or_create_key(cfg.adapter_key_path))
+    except (ConfigError, KeyFileError, OSError) as exc:  # no gateway of Core's to stop: nothing holds the token
+        if events is not None:
+            events.log("restore_gateway_unknown", {"error": type(exc).__name__})
+        return
+    if control is None:  # a gateway somebody else runs: the token file was its only way to the token
+        return
+    await control.stop()
+    if events is not None:
+        events.log("restore_gateway_stopped", None)
 
 
 @dataclass

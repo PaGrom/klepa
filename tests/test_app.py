@@ -531,3 +531,55 @@ def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, sho
     finally:
         journal.close()
         conn.close()
+
+
+# ---- 1b-7b-3 (#279): a restore in channel mode silences the gateway before its own intake polls ----
+def channel_cfg(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\n'
+    )
+    return make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
+
+
+class StoppedGateway:
+    def __init__(self):
+        self.stopped = 0
+
+    async def stop(self):
+        self.stopped += 1
+
+
+async def test_a_restore_in_channel_mode_takes_the_token_and_stops_the_gateway(
+    make_config, short_dir, tmp_path, monkeypatch
+):
+    from klepa_core import db
+    from klepa_core.events import EventLog
+
+    cfg = channel_cfg(make_config, short_dir, tmp_path)
+    app.init_layout(cfg)
+    cfg.channel_token_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg.channel_token_path.write_text("123:abc")  # a gateway that outlived Core may still hold it
+    gateway = StoppedGateway()
+    monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, gateway))
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    try:
+        await app._quiet_channel(cfg, EventLog(conn))
+        assert not cfg.channel_token_path.exists()
+        assert gateway.stopped == 1
+        assert "restore_gateway_stopped" in EventLog(conn).kinds()
+    finally:
+        conn.close()
+
+
+async def test_a_restore_in_fake_api_mode_leaves_the_gateway_alone(make_config, short_dir, tmp_path, monkeypatch):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\n'
+    )
+    cfg = make_config(text=BASE_CONFIG + section)
+    gateway = StoppedGateway()
+    monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, gateway))
+    await app._quiet_channel(cfg, None)
+    assert gateway.stopped == 0
