@@ -1233,7 +1233,7 @@ async def test_a_press_from_the_plugin_reaches_the_channel_intake(channel):
 
 
 async def test_a_send_the_plugin_cancelled_is_logged_by_its_kind_alone(channel):
-    adapter_server, adapter, conn, _journal = channel
+    _server, adapter, conn, _journal = channel
     for kind in ("notice", "no_run", "error", "unapproved"):
         status, answer = await adapter.send("send_cancelled", reason=kind, chat_id=str(MEMBER))
         assert (status, answer["ok"]) == (200, True)

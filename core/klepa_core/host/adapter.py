@@ -97,6 +97,7 @@ def _reason(message: dict[str, Any]) -> str:
 
 SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved"})  # the plugin's allow-list (1b-6)
 
+
 class BootSequence:
     """Within a boot each seq passes once, and one far behind the newest never does: messages sent at the same moment
     may arrive out of order, a repeat never passes. A boot that another replaced is never accepted again."""
