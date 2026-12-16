@@ -13,10 +13,10 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.files import FileTurns
-from klepa_core.host.intake import ChannelIntake
+from klepa_core.host.intake import FILE_HOLD_SECONDS, ChannelIntake
 from klepa_core.host.ledger import MISS_SECONDS, Ledger
 from klepa_core.host.queue import HostQueue
-from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS
+from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
 from klepa_core.host.turns import TurnRegistry
 
 NOW = 1_800_000_000.0
@@ -64,7 +64,7 @@ class Stand:
         )
         self.ledger = Ledger(
             self.conn, self.journal, outbox, cfg.locale, self.events, lambda: True,
-            clock=self.clock, mono=self.mono, boot=lambda: self.boot,
+            clock=self.clock, mono=self.mono, boot=lambda: self.boot, waits=self.intake.waits_for_files,
         )  # fmt: skip
 
     def later(self, seconds):
@@ -101,6 +101,46 @@ class Stand:
             "SELECT id FROM host_message WHERE kind = 'attachment' AND message_id = ?", (message_id,)
         ).fetchone()
         return int(row[0])
+
+    async def take_only(self, *, message_id=10, thread_id=None):
+        """A photo's dispatch alone: its file is journaled 'new', and the file loop has not taken it through yet."""
+        path = self.inbound / f"file_{message_id}---9a10.jpg"
+        path.write_bytes(b"\xff\xd8 a photo")
+        await self.intake.dispatch(
+            {
+                "sender_id": str(MEMBER),
+                "chat_id": str(MEMBER),
+                "message_id": str(message_id),
+                "session_key": f"agent:main:telegram:direct:{MEMBER}",
+                "text": "the gas meter",
+                "date": 1797320655000,
+                "update_id": str(5000 + message_id),
+                "thread_id": thread_id,
+                "media": True,
+                "files": [{"path": str(path), "content_type": "image/jpeg", "kind": "image"}],
+            }
+        )
+
+    async def text(self, words="and the passport too", *, message_id=11, thread_id=None):
+        """A member's text as OpenClaw dispatched it: True, Core keeps it and OpenClaw runs no turn."""
+        return await self.intake.dispatch(
+            {
+                "sender_id": str(MEMBER),
+                "chat_id": str(MEMBER),
+                "message_id": str(message_id),
+                "session_key": f"agent:main:telegram:direct:{MEMBER}",
+                "text": words,
+                "date": 1797320656000,
+                "update_id": str(5000 + message_id),
+                "thread_id": thread_id,
+            }
+        )
+
+    def replay(self):
+        return Replay(
+            self.conn, self.intake, self.turns, self.journal, self.rpc, self.events, lambda: self.ready,
+            lambda: self.boot, clock=self.clock, mono=self.mono,
+        )  # fmt: skip
 
     def end(self, row_id, run="replay"):
         """The run of the row ended with no answer the person got: blocked, refused, or its model failed."""
@@ -302,3 +342,104 @@ async def test_a_refused_start_retried_under_its_own_key_reaches_the_person(stan
     await stand.files.tick()
     assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
     assert stand.turns.replay_person(f"replay-{row_id}", None) == (MEMBER, MEMBER)
+
+
+# ---- #342: words sent while the chat's file is read go with it (v2's #198) ----
+async def test_a_text_sent_while_the_file_is_read_waits_and_reaches_the_model_after_it(stand, monkeypatch):
+    row_id = await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    assert await stand.text(message_id=11) is True  # Core keeps it: OpenClaw runs no turn on it
+    await stand.files.tick()
+    assert stand.calls == []
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    (call,) = stand.calls
+    assert call["idempotencyKey"] == f"replay-{row_id}"
+    message = call["message"]
+    assert message.index("the gas meter") < message.index("and the passport too")
+    [joined] = stand.conn.execute("SELECT joined_to FROM host_message WHERE kind = 'text'").fetchall()
+    assert joined[0] == row_id
+
+
+async def test_a_text_sent_before_the_file_loop_took_its_file_waits_too(stand):
+    await stand.take_only(message_id=10)
+    assert await stand.text(message_id=11) is True
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_a_text_in_another_topic_or_sent_before_the_file_does_not_wait(stand, monkeypatch, taken):
+    """`taken`: the file loop made the batch; otherwise the file is still journaled 'new' and the batcher may be open
+    (I3: nothing chat-wide holds a text)."""
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    monkeypatch.setattr(stand.queue, "files_open", lambda chat: True)
+    if taken:
+        await stand.photo(message_id=10, thread_id="77")
+    else:
+        await stand.take_only(message_id=10, thread_id="77")
+    assert await stand.text(message_id=11) is False  # the root conversation: OpenClaw's turn
+    assert await stand.text(message_id=9, thread_id="77") is False  # written before the photo
+
+
+async def test_a_held_text_is_not_replayed_while_its_file_is_read_and_is_once_the_batch_is_cancelled(
+    stand, monkeypatch
+):
+    row_id = await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text(message_id=11)
+    replay = stand.replay()
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    assert replay.due() == []
+    stand.conn.execute("UPDATE host_message SET cancelled_at = ?, answered_at = ? WHERE id = ?", (NOW, NOW, row_id))
+    [due] = replay.due()
+    assert due["message_id"] == 11  # the words go on their own
+
+
+async def test_a_held_text_is_not_told_lost_while_a_long_file_is_read(stand, monkeypatch):
+    await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text(message_id=11)
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS + 1)
+    assert stand.ledger.sweep() == 0
+    assert stand.lost_notes() == []
+
+
+async def test_a_held_text_goes_on_alone_once_the_hold_is_over(stand, monkeypatch):
+    """Final review of 1b-7b, I1: a file read for longer than the hold lets the text go to the replay within the
+    ledger's ten minutes, never to "lost"."""
+    await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text(message_id=11)
+    replay = stand.replay()
+    stand.later(FILE_HOLD_SECONDS - 1)
+    assert replay.due() == []
+    stand.later(2)
+    [due] = replay.due()
+    assert due["message_id"] == 11
+    assert stand.ledger.sweep() == 0
+
+
+async def test_a_text_joined_to_a_file_turn_is_never_handed_to_openclaw_again(stand, monkeypatch):
+    """I2: a dispatch of a joined text between the file turn's start and its close is handled: no second answer."""
+    await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text(message_id=11)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    assert await stand.text(message_id=11) is True
+
+
+async def test_a_text_held_for_a_batch_that_is_gone_goes_on_alone(stand, monkeypatch):
+    """M1: a batch whose message cannot be made any more lets the texts held for it go to the replay."""
+    await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text(message_id=11)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    monkeypatch.setattr(stand.queue, "_message", lambda row: None)
+    await stand.files.tick()
+    assert stand.calls == []
+    [row] = stand.conn.execute("SELECT joined_to FROM host_message WHERE kind = 'text'").fetchall()
+    assert row[0] is None
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    assert [r["message_id"] for r in stand.replay().due()] == [11]

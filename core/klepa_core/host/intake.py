@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import time
 from collections.abc import Callable
@@ -24,12 +25,12 @@ from typing import Any
 
 from ..aio import wake_or_stop
 from ..buttons import button_id
-from ..gatekeeper.service import CHANNEL_FILE, PART_STRIDE, Gatekeeper, taken_at_dispatch
+from ..gatekeeper.service import CHANNEL_FILE, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
 from .answers import ANSWER
-from .queue import HostQueue
+from .queue import PART_STRIDE, HostQueue
 
 # A message's own update id when OpenClaw gave none: negative, so it never meets one of Telegram's, and one per message.
 SYNTHETIC_BASE = 2**62
@@ -39,6 +40,9 @@ log = logging.getLogger(__name__)
 
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
+# #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
+# ledger's ten minutes, which the replay's window shares (final review of 1b-7b, I1)
+FILE_HOLD_SECONDS = 300.0
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
 _ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
@@ -139,21 +143,62 @@ class ChannelIntake:
                     return True
                 await self.gatekeeper.process(update_id, update)
             row = self.queue.conn.execute(
-                "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND kind = 'text' "
+                "SELECT * FROM host_message WHERE chat_id = ? AND message_id = ? AND kind = 'text' "
                 "AND answered_at IS NULL AND missed_at IS NULL",  # told lost: the person sends it again
                 (chat, message_id),
             ).fetchone()
-            if row is None:
+            if row is None or row["joined_to"] is not None:  # joined to a file turn: that turn answers it (I2)
                 return True
-            # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7)
-            if self.holding() or self.queue.held():
+            # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7).
+            # Or its sender's file of that chat and topic is still read: its words go with the file's turn (#342)
+            if self.holding() or self.queue.held() or self.waits_for_files(row):
                 self.queue.conn.execute(
-                    "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?", (self.clock(), row[0])
+                    "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
+                    (self.clock(), row["id"]),
                 )
                 return True
             # the run's prompt is this text: its digest pairs the run with this row, as v2's serving does
-            self.queue.handed_over(int(row[0]), text)
+            self.queue.handed_over(int(row["id"]), text)
             return False
+
+    def waits_for_files(self, row: sqlite3.Row) -> bool:
+        """#342 (v2's #198): a text whose sender's file, sent before it in that chat and topic, is not yet the model's:
+        taken and still journaled 'new' (until the batcher makes its batch), or a batch not yet issued. It waits for
+        the file's turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on
+        alone."""
+        if row["kind"] != "text" or self.clock() - float(row["created_at"]) >= FILE_HOLD_SECONDS:
+            return False
+        chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
+        thread = self._thread(row["source_update_id"])
+        for _, update in self.journal.pending():
+            message = update.get("message") or {}
+            if taken_at_dispatch(update) and self._before(message, chat, sender, message_id, thread):
+                return True
+        for batch in self.queue.conn.execute(
+            "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.sender_id = ? "
+            "AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL AND m.joined_to IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id)",
+            (chat, sender),
+        ):
+            if (
+                int(batch["message_id"]) % PART_STRIDE < message_id
+                and self._thread(batch["source_update_id"]) == thread
+            ):
+                return True
+        return False
+
+    def _thread(self, update_id: object) -> int | None:
+        message = (self.journal.get(int(update_id)) or {}).get("message") or {} if isinstance(update_id, int) else {}
+        thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
+        return thread if isinstance(thread, int) else None
+
+    @staticmethod
+    def _before(message: dict[str, Any], chat: int, sender: int, message_id: int, thread: int | None) -> bool:
+        """The journaled file's message is the sender's, in that chat and topic, and came before the text."""
+        mine = (message.get("chat") or {}).get("id") == chat and (message.get("from") or {}).get("id") == sender
+        part = message.get("message_id")
+        topic = message.get("message_thread_id") if message.get("is_topic_message") is True else None
+        return mine and isinstance(part, int) and part % PART_STRIDE < message_id and topic == thread
 
     async def press(self, facts: dict[str, Any]) -> bool:
         """Channel mode (1b-3): a press of Core's button, which the plugin took from OpenClaw, goes through the

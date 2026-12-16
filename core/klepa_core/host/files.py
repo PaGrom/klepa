@@ -27,7 +27,7 @@ from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal
 from .ledger import MISS_SECONDS
-from .queue import HostQueue
+from .queue import PART_STRIDE, HostQueue
 from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, session_key, thread_of
 from .turns import REPLAY_PREFIX, TurnRegistry
 
@@ -79,9 +79,12 @@ class FileTurns:
         if self.holding() or self.queue.held():
             return
         for row in self._waiting():
+            self._join_held(row)
             message = self.queue.issue(row)
-            if message is not None:
-                await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
+            if message is None:  # the batch is gone: the texts held for it go on alone (M1)
+                self.conn.execute("UPDATE host_message SET joined_to = NULL WHERE joined_to = ?", (row["id"],))
+                continue
+            await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
@@ -120,6 +123,27 @@ class FileTurns:
                 continue
             due.append(row)
         return due
+
+    def _join_held(self, batch: sqlite3.Row) -> None:
+        """#342: the texts its sender wrote after the files in that chat and topic, which Core kept off OpenClaw while
+        the files were read (ChannelIntake.waits_for_files), go with the files' turn, after them."""
+        thread = self.intake_thread(batch)
+        held = [
+            int(row["id"])
+            for row in self.conn.execute(
+                "SELECT m.* FROM host_message m WHERE m.kind = 'text' AND m.chat_id = ? AND m.sender_id = ? "
+                "AND m.message_id > ? AND m.spooled_at IS NOT NULL AND m.answered_at IS NULL AND m.missed_at IS NULL "
+                "AND m.cancelled_at IS NULL AND m.joined_to IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
+                "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.message_id",
+                (batch["chat_id"], batch["sender_id"], int(batch["message_id"]) % PART_STRIDE),
+            )
+            if self.intake_thread(row) == thread
+        ]
+        self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
+
+    def intake_thread(self, row: sqlite3.Row) -> int | None:
+        return thread_of((self.journal.get(int(row["source_update_id"])) or {}).get("message") or {})
 
     def _unanswered(self, boot: str, window_over: bool) -> list[sqlite3.Row]:
         """The batches whose turn the person got no answer from, to start once more within their ten minutes."""

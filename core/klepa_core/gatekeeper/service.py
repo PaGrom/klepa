@@ -22,7 +22,7 @@ from ..buttons import button_id
 from ..config import Config, Member
 from ..events import EventLog, utc_now_iso
 from ..evidence import EvidenceStore, IncomingFile, ingest_key
-from ..host.queue import HostQueue
+from ..host.queue import PART_STRIDE, HostQueue
 from ..journal import InboundJournal
 from ..processing.jobs import Jobs, job_kind
 from ..spaces import decide_space, is_private_caption
@@ -47,7 +47,6 @@ WORK_TICK_SECONDS = 1.0  # the update loop's nap with nothing new: a file waitin
 SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may finish
 # Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
 CHANNEL_FILE = "channel:"
-PART_STRIDE = 2**32  # channel mode: the message id of a message's file i is its own plus i times this (1b-5)
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own

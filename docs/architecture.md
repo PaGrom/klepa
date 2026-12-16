@@ -1854,7 +1854,18 @@ it:
   OpenClaw's opening with no end marker is stripped to the end of the text. A person's own words that only look like
   a file tag stay whole. Core's gate wants the registration.
 
-A text sent right after a file is answered on its own, before the file's turn (#342).
+- **Words after a file** (#342, v2's #198). A text whose sender's file in that chat and topic came before it and has
+  not reached the model yet waits for it: the file is taken and still journaled `new` (until the batcher makes its
+  batch), or in a batch not yet issued (`ChannelIntake.waits_for_files`). Core answers its dispatch `handled`, so
+  OpenClaw runs no turn on it, and marks the row spooled. `FileTurns` joins such texts to the batch just before it
+  starts the turn, and the model reads them after the files, in the messages' order, in one answer. The replay and the
+  ledger pass a held text over while it waits. It waits at most five minutes (`FILE_HOLD_SECONDS`), well inside the
+  ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
+  alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
+  joined to a file turn is that turn's: a dispatch of it again is answered handled.
+- **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through v2's
+  gatekeeper and cancels the reading as in v2. OpenClaw's hooks carry no forward facts for a single message, so a
+  forwarded cancel word is taken as the person's own (#363).
 
 ```mermaid
 sequenceDiagram
@@ -1873,8 +1884,11 @@ sequenceDiagram
     C->>C: file loop: gatekeeper.process each part
     Note over G: no run, nothing sent, nothing for the model
     C->>R: the batch (host_message kind attachment)
+    G->>P: before_dispatch (a text right after the file)
+    P->>C: dispatch {facts}
+    C-->>P: handled: it waits for the file (#342)
     R->>C: read, looked at for a draft
-    C->>C: FileTurns: preregister replay-<row>
+    C->>C: FileTurns: join the held texts,<br/>preregister replay-<row>
     C->>G: agent {served text, person's session, deliver true, idempotencyKey replay-<row>}
     G->>P: before_agent_run, tools (signed)
     G->>T: sendMessage (the answer)
@@ -2777,6 +2791,14 @@ flowchart LR
   - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text, the cloud unchanged), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told then fallen back from at 15 minutes, an unreachable Telegram not, the fallback kept over a restart, coming back after two minutes of answers, not when it does not stay up and backing off, none after the owner's leave, use only after the server answers, leave), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
   - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
+  - channel mode's phase-1 contract scenarios (1b-7b, spec §10): a burst of texts is answered with none lost and
+    none answered twice (OpenClaw joins a sender's texts that come within 300 ms into one dispatch, so Core sees one
+    message); two people's turns run side by side; a turn shows "typing" in its chat and topic; a press during a slow
+    turn is answered at once (#116); a text sent right after a voice note reaches the model in the voice note's turn,
+    after it (#342); the cancel word stops a long reading and keeps the file; one person's long scan does not hold
+    another's voice note; S5, an update delivered twice and a message under a new update id give one record and one
+    turn; S36, a shuffled album with a repeated photo is one turn with each photo kept once; S28, hostile file names
+    stay in the space's folder.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
 - **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
