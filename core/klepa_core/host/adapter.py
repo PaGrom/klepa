@@ -313,6 +313,8 @@ class AdapterServer:
         table = self.masks.table() if self.channel and self.masks is not None else None
         if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
             answer["mask"] = table
+        if self.channel:  # #297: what the plugin says itself, with Core down, of a message it spooled
+            answer["spooled_text"] = self.locale.text("spooled")
         return answer
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
@@ -382,7 +384,7 @@ class AdapterServer:
             "ok": True,
             "instruction": self.instruction + self._habits(sender_id) + recent,
             "tools_allow": [] if sender_id == self.queue.probe_peer else list(CHANNEL_TOOLS if self.channel else TOOLS),
-            "failure": self.locale.text("turn_failed"),  # what a person reads instead of OpenClaw's error
+            "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
 
     def _turn_reply(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
@@ -460,7 +462,9 @@ class AdapterServer:
         return {"ok": True}
 
     def _closed(self, run_id: str, outcome: str) -> None:
-        if self.turns.close(run_id, outcome != "error") is not None:
+        """One turn_closed per turn (#334): OpenClaw ends a run, then sends its reply, and both close it."""
+        first = self.turns.open(run_id)
+        if self.turns.close(run_id, outcome != "error") is not None and first:
             self.events.log("turn_closed", {"outcome": outcome})
 
     def _gate_probe(self, message: dict[str, Any]) -> str | None:
@@ -510,6 +514,17 @@ class AdapterServer:
             # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
             # session's first
             return {"outcome": "pass"} if target is None else {"outcome": "pass", "reply_to": target}
+        elif self.channel and message.get("spooled") is True:
+            # #293: Core missed the dispatch and the plugin spooled the message: Core's replay answers it
+            text = self.locale.text("spooled")
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
-            text = self.locale.text("turn_failed")
+            text = self._failure_text(sender_id)
+            if self.channel and chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
+                self.alerts.raise_("host_turn_refused", reason=turn.reason)
         return {"outcome": "block", "message": text}
+
+    def _failure_text(self, sender_id: int | None) -> str:
+        """turn_failed says the owner knows: the owner's own reads what broke without naming them (#334)."""
+        member = None if sender_id is None else self.queue.members.get(sender_id)
+        owner = member is not None and member.role == "owner"
+        return self.locale.text("turn_failed_owner" if owner else "turn_failed")

@@ -363,6 +363,11 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
 
+    def open(self, run_id: str) -> bool:
+        """The run has not ended yet."""
+        row = self.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None and row[0] is None
+
     def close(self, run_id: str, ok: bool = True) -> int | None:
         """Channel mode (v3): OpenClaw sent the run's answer to Telegram itself, or the run ended with none to send. Its
         message and the parts joined to it are answered and the run is over; the id of its message, or None for a run

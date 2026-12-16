@@ -1574,6 +1574,20 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
         assert "turn_closed" in events(live.cfg)
 
 
+async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(stand_args, fake_model):
+    """#330: a plain reply's thread id is a thread Klepa did not make. The person is answered, never told the topic is
+    unknown: the message is a turn in the chat's root conversation."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.topics[4321] = MEMBER
+        thread = {"message_thread_id": 4321, "is_topic_message": True}
+        live.telegram.add_text(MEMBER, "a reply in a thread", **thread)
+        await wait_until(lambda: any("to a reply in a thread" in text for text in live.sent()), timeout=60)
+        unknown = live.cfg.locale.text("topic_unknown")
+        assert not any(unknown in text for text in live.sent()), live.sent()
+
+
 async def test_channel_forwarded_text_is_not_the_persons_own(stand_args, fake_model):
     permit = {
         "statement": "the residence permit is valid until 2026-11-07",
@@ -1724,6 +1738,9 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
         await wait_until(lambda: answers_to(live, "while core was away"), timeout=120)
         await asyncio.sleep(20)
         assert len(answers_to(live, "while core was away")) == 1
+        # #293: a gate that blocked the run told the person their message is saved, never "ask again later"
+        refused = (live.cfg.locale.text("turn_failed"), "Klepa Core did not answer")
+        assert not any(any(part in text for part in refused) for text in live.sent()), live.sent()
         assert list(live.cfg.spool_dir.glob("*.json")) == []
         with closing(sqlite3.connect(f"file:{live.cfg.core_db_path}?mode=ro", uri=True)) as conn:
             rows = conn.execute("SELECT spooled_at IS NOT NULL, answered_at IS NOT NULL FROM host_message").fetchall()

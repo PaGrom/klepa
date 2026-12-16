@@ -583,6 +583,8 @@ health, below).
   - A message in Core's tab goes to the model.
   - A message in a tab Core does not know is never the model's. Core answers there with a fixed text (`topic_unknown`:
     this tab is no longer used, write in "Klepa") and logs `unknown_topic`.
+  - In channel mode (v3) a private-chat thread Klepa did not make is no tab: most are a plain reply's thread id. The
+    message is a turn in the chat's root conversation, never refused (#330). `topic_unknown` stays for forum topics.
 
 ```mermaid
 flowchart TD
@@ -1614,6 +1616,13 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   that goes through, the heartbeat included. Core also reads the folder every 5 s. Either way the entry goes through
   the channel intake like any message and is deleted, so one message is one row. A row a run already claimed is left
   to that run.
+- **What the person reads of a spooled message (#293, #297).** The plugin marks the session of a message it spooled
+  (2 minutes), and that session's next `turn_start` says `spooled: true`. A refused turn of it gets Core's `spooled`
+  text ("I saved your message and will answer it shortly"), not `turn_failed`, and raises no alert: the replay
+  answers it. With Core down at the turn, the plugin shows the `spooled_text` of Core's last heartbeat answer instead
+  of its own "Klepa Core did not answer". Any other refused turn of a person's message gets `turn_failed`, which says
+  the owner knows, and raises `host_turn_refused` for the owner (hourly). The owner's own failure text,
+  `turn_failed_owner`, says what broke without naming the owner (#334).
 - **A cut turn.** When the gateway dies mid-turn, OpenClaw resumes the turn itself after its restart. The resumed
   run's id is the Telegram id of the message, its prompt is OpenClaw's fixed "[System] Your previous turn was
   interrupted" text, and `inputProvenance.sourceTool` is `main_session_restart_recovery`. The plugin says `resumed`.
@@ -1662,7 +1671,9 @@ sequenceDiagram
     P--xC: dispatch (Core down or failing)
     P->>S: <chat>-<message id>.json (0600)
     G->>P: before_agent_run
-    P->>C: turn_start → refused: no row
+    P->>C: turn_start (spooled: true) → refused: no row
+    C-->>P: block, with the spooled text ("saved, will answer shortly")
+    Note over P,C: Core down at the turn: the plugin shows Core's last spooled_text
     Note over C: Core takes messages again
     P->>C: heartbeat ok, then spooled {facts}
     C->>C: channel intake: journal, gatekeeper, row (spooled_at)
@@ -1728,8 +1739,11 @@ never reaches the model:
 - **A topic's conversation.** In a topic OpenClaw names the conversation `<chat>:topic:<topic>` (plain:
   `<chat>`, elsewhere `telegram:<chat>`). The plugin takes the chat from any of these, and the topic from the first
   when it has none remembered. Klepa's topics live in their own table beside the inbound journal (`inbound.db`), not
-  in `core.db`; the gate reads them there. A dispatch Core cannot read (no sender, chat, message or text) is logged
-  as `channel_dispatch_unread`, never dropped unseen.
+  in `core.db`; the gate reads them there. The plugin also reads the shapes OpenClaw's Telegram targets take:
+  `tg:<chat>`, `telegram:group:<chat>` and `<chat>:<topic>` (#331). A dispatch Core cannot read (no sender, chat,
+  message or text) is logged as `channel_dispatch_unread`, and a press as `channel_press_unread`, with what was
+  missing and the chat id's shape (digits masked); the owner gets `host_update_unread` at most once a day. Neither is
+  dropped unseen.
 - **At Core's start** a press or message journaled but left `new` goes through the gatekeeper once, and the service
   part's failures stop Core as the poller's do.
 - **No forged press.** A person's turn may call only Core's tools, so OpenClaw's `message` tool is out of reach, and

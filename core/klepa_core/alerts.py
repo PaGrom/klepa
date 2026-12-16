@@ -40,6 +40,8 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_send_failed": 3600,
     "host_send_refused": 3600,
     "host_turn_failed": 3600,
+    "host_turn_refused": 3600,  # #334: a person was told the owner knows
+    "host_update_unread": 86400,  # #331
     "host_model_auth": 3600,
     "host_model_unavailable": 3600,
     "egress_failed": 3600,
