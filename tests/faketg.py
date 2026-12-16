@@ -19,6 +19,7 @@ class FakeTelegram:
     def __init__(self, token: str, username: str = "test_bot") -> None:
         self.token = token
         self.username = username
+        self.chats: dict[int, dict[str, Any]] = {}  # what getChat says of a private chat, by its id (1b-6)
         self.bot_id = 1  # what getMe says; the canary test sets one no other number in a request contains
         self.answered: list[dict[str, Any]] = []
         self._next_callback_id = 0
@@ -237,6 +238,7 @@ class FakeTelegram:
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
             "getMe": self._get_me,
+            "getChat": self._get_chat,
             "setMySettings": self._set_my_settings,
             "sendChatAction": self._chat_action,
             "createForumTopic": self._create_topic,
@@ -304,6 +306,11 @@ class FakeTelegram:
     async def _answer_callback(self, params: dict[str, Any]) -> bool:
         self.answered.append(params)
         return True
+
+    async def _get_chat(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A private chat as the Bot API gives it: its person's names (1b-6: Core masks the last name, username)."""
+        chat = int(params.get("chat_id", 0))
+        return copy.deepcopy(self.chats.get(chat, {"id": chat, "type": "private", "first_name": "Test"}))
 
     async def _get_me(self, params: dict[str, Any]) -> dict[str, Any]:
         return {

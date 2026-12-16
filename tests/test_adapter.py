@@ -1230,3 +1230,54 @@ async def test_a_press_from_the_plugin_reaches_the_channel_intake(channel):
     adapter_server.intake = types.SimpleNamespace(press=press)
     status, answer = await adapter.send("press", callback_id="cb1", data="klepa:" + "a" * 32, chat_id=str(MEMBER))
     assert (status, answer["ok"], taken) == (200, True, ["cb1"])
+
+
+async def test_a_send_the_plugin_cancelled_is_logged_by_its_kind_alone(channel):
+    _server, adapter, conn, _journal = channel
+    for kind in ("notice", "no_run", "error", "unapproved"):
+        status, answer = await adapter.send("send_cancelled", reason=kind, chat_id=str(MEMBER))
+        assert (status, answer["ok"]) == (200, True)
+    await adapter.send("send_cancelled", reason="made up", chat_id=str(MEMBER))
+    rows = conn.execute("SELECT data FROM event_log WHERE kind = 'send_cancelled' ORDER BY id").fetchall()
+    assert [json.loads(row[0]) for row in rows] == [
+        {"kind": "notice"},
+        {"kind": "no_run"},
+        {"kind": "error"},
+        {"kind": "unapproved"},
+        {"kind": "other"},
+    ]
+
+
+class FixedMasks:
+    def table(self):
+        return [{"id": str(MEMBER), "stand_in": "member1", "name": "M", "last_name": "Q", "username": "u"}]
+
+
+async def test_a_heartbeat_answer_carries_the_mask_table_in_channel_mode_only(server):
+    adapter_server, adapter, _conn, _journal = server
+    adapter_server.masks = FixedMasks()
+    _, body = await adapter.heartbeat()
+    assert "mask" not in body  # fake_api mode: the fake Bot API serves stand-ins already
+    adapter_server.channel = adapter_server.turns.channel = True
+    _, body = await adapter.heartbeat()
+    assert body["mask"] == FixedMasks().table()
+    adapter_server.masks = None
+    _, body = await adapter.heartbeat()
+    assert "mask" not in body  # no table: the plugin blocks people's turns until one comes
+
+
+class FixedRecent:
+    def block(self, telegram_id):  # as host/recent.py: nothing for anyone but a member
+        return "" if telegram_id is None else f"\n## What Klepa itself sent {telegram_id} lately\n- a reminder\n"
+
+
+async def test_a_persons_channel_turn_learns_what_klepa_itself_sent_them_lately(server):
+    adapter_server, adapter, _conn, _journal = server
+    adapter_server.recent = FixedRecent()
+    _, fake = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    assert "itself sent" not in fake["instruction"]  # fake_api mode: v2's served text says it
+    adapter_server.channel = adapter_server.turns.channel = True
+    _, answer = await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS)
+    assert answer["instruction"].endswith(f"\n## What Klepa itself sent {MEMBER} lately\n- a reminder\n")
+    _, other = await adapter.send("prompt_built", run_id="run-3", chat_id="999999", sender_id="999999")
+    assert "itself sent" not in other.get("instruction", "")

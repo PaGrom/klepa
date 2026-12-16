@@ -1476,12 +1476,12 @@ stateDiagram-v2
 
 The service bot's line names the state. Resume passes the start gate again.
 
-### Channel mode (v3, preview)
+### Channel mode (v3)
 
 In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
-to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above. `"channel"` is a preview: it
-needs `channel_preview = true`, Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API
-server. The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
+to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above, and goes once the family has
+moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
+(no preview flag since 1b-6). The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
 
 - **Who polls.** Core never polls the family bot, since two pollers on one token conflict.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
@@ -1882,6 +1882,120 @@ sequenceDiagram
     Note over C: no answer the person got: started once more,<br/>then the ledger's note
 ```
 
+#### What OpenClaw sends in channel mode
+
+Code: the plugin's `Approvals`, `NOTICES`, `reply_payload_sending` and `message_sending`; Core's `send_cancelled`.
+OpenClaw sends some texts of its own: notices after a restart, "couldn't deliver", error copy in English. The model's
+`message` tool is not in a person's tools, so a person's turn sends only its reply payloads. In channel mode the
+plugin lets out only what an admitted run or Core wrote:
+
+- **A run's reply.** `before_agent_run` opens the run's chat when the gate passes it. In `reply_payload_sending`
+  (which names the run), each payload of a run that passed the gate is approved for its chat, by a hash of its text
+  with OpenClaw's untrusted-content markers and all whitespace removed. OpenClaw rewrites the markers between the two
+  send hooks and splits a long text after `message_sending`, so one approval covers the whole reply. In
+  `message_sending` (which names no run), an approved text leaves once. An approval waits ten minutes for its send.
+  A reply whose hook named no chat is approved for any chat.
+- **The window.** `agent_end` comes before the run's last payload (by about 20 ms in the live capture), so a chat
+  stays open for its run's parts until 5 s after `agent_end`. A run that never ends closes its chat after 30 minutes.
+- **Notices first.** OpenClaw's restart and delivery notices are cancelled by their shape before any approval is
+  looked at, so one that lands while a chat is open never reaches the person.
+- **Errors.** A failed run's error payload carries `isError`. For a run that passed the gate, the person reads Core's
+  failure text instead (as since 1b-2), and the row closes as an error. An error payload of no admitted run is
+  cancelled.
+- **Core's block texts.** A blocked turn's message comes back wrapped ("Your message could not be sent: …") with no
+  run. It leaves, unwrapped, only if the plugin itself gave that message, for that chat, in the last minute.
+- **A reply that did not leave.** An admitted run's reply cancelled because its approval ran out is no answer: the
+  plugin tells Core `turn_sent {success: false}`, Core opens the message again, and its replay answers it. A second
+  send of a reply that already left is only cancelled.
+- **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`) and chat, never
+  its text, and logs `send_cancelled`.
+
+What still passes every hook: OpenClaw's "⚠️ Failed to download media", sent straight through the Telegram API when
+a file cannot be fetched. Files never hit OpenClaw's limit (1b-5), so this is not expected.
+
+```mermaid
+sequenceDiagram
+    participant G as OpenClaw gateway
+    participant P as Klepa plugin
+    participant C as Core
+    participant T as Telegram
+    G->>P: before_agent_run (run r, chat c)
+    P->>C: turn_start
+    C-->>P: pass
+    P->>P: open chat c
+    G->>P: agent_end (r)
+    P->>P: chat c open 5 s more
+    G->>P: reply_payload_sending {runId r, text}
+    alt r passed the gate
+        P->>P: approve hash(text) for c
+    else a block text the plugin gave
+        P->>P: approve it, unwrapped
+    else anything else
+        P-->>G: cancel
+        P--)C: send_cancelled {reason, chat}
+    end
+    G->>P: message_sending {to c, content}
+    alt an OpenClaw notice
+        P-->>G: cancel
+    else approved (used up) or chat c open
+        P-->>G: pass
+        G->>T: sendMessage
+    else
+        P-->>G: cancel
+        P--)C: send_cancelled {unapproved, chat}
+    end
+```
+
+#### What the model provider never sees
+
+Code: `klepa_core/host/masks.py` (`Masks`), the plugin's `Masker`.
+OpenClaw tells the model who writes: `{"sender":{"id":"<id>","name":"<first> <last>","username":"<username>"}}`, and
+the chat as `telegram:<id>`; a forward names its sender. A member's Telegram id, username and last name never reach
+the provider. First names go through, as the owner chose (spec §13):
+
+- **Core's table.** Core reads each member's last name and username from the Bot API (`getChat`) at start and every
+  hour, and gives every heartbeat answer the table: id, stand-in `member<k>` (k by Telegram id), name in Klepa, last
+  name, username. A member whose chat cannot be read keeps what was read before (`names_unread`). There is no table
+  until every member was read once, and an unread member is asked again every 30 s. A chat Telegram does not know
+  (a member who never wrote the bot) is read as one with no names.
+- **What the plugin learns itself.** `message_received` names the sender's Telegram name (first and last joined) and
+  username. A member's name of two words or more maps to their name in Klepa, and their username to their stand-in.
+- **The transforms.** One input rule and one output rule, each a function OpenClaw hands every text to (the input
+  after the file strip). Going in: the member's Telegram name; each last name, matched by its stem (one letter less,
+  for names of 5 letters or more) and up to 3 more letters, so its declined forms go too, as `Surname<k>`; each
+  username as `user<k>` (below); each id, not inside a longer number, as `member<k>`. Coming out:
+  `member<k>` back to the id and `Surname<k>` back to the last name.
+- **Usernames.** A username has a stand-in of its own, `user<k>`, which comes back as the username. A username can be
+  an everyday word, so it is masked after an `@`, and bare only as the value of a `username` field (OpenClaw's
+  sender header, escaped or not).
+- **Core's own prompt.** OpenClaw's transforms never touch a system prompt a hook gives, so the plugin masks Core's
+  instruction (the habits, what Klepa itself sent) itself.
+- **The gate.** Until a table came, `before_agent_run` blocks every turn. The heartbeat comes before the channel
+  opens, so a table is there before any message.
+
+```mermaid
+flowchart LR
+    B[Bot API getChat] -->|last name, username| M[Core: Masks, hourly]
+    M -->|heartbeat answer: table| K[plugin: Masker]
+    R[message_received: sender name, username] --> K
+    K --> I[input transform:<br/>name, Surname k, member k]
+    C[Core's instruction] --> K
+    I --> P[model provider]
+    P --> O[output transform:<br/>member k, Surname k back]
+    O --> T[the person's reply]
+```
+
+#### What Klepa itself sent
+
+Code: `klepa_core/host/recent.py` (`Recent`). Core's own lines (a reminder and its repeats, its question, a deadline
+offer or digest, the week summary) reach a person past OpenClaw, so the model's session never holds them. A person's
+turn gets, after Core's instruction and their habits, the last three Klepa started to them in the last day, oldest
+first: each one's local time, its text (whole lines, at most 400 characters) and the button they pressed on it, if
+any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
+"Today" needs no line: OpenClaw stamps every message with its date and time.
+
+#### Phase 1b's PRs
+
 Phase 1b ships as six PRs, with 1b-2 in two parts:
 
 | PR | What | State |
@@ -1891,8 +2005,8 @@ Phase 1b ships as six PRs, with 1b-2 in two parts:
 | 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | done |
 | 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | done |
 | 1b-4 | Readers, extraction, digests and week summaries as `agent` RPC jobs | done |
-| 1b-5 | Files: taken from OpenClaw's inbound folder at dispatch, their turn started by Core, `<file>` blocks stripped | this PR |
-| 1b-6 | The send allow-list, masking transforms, `channel_preview` lifted | |
+| 1b-5 | Files: taken from OpenClaw's inbound folder at dispatch, their turn started by Core, `<file>` blocks stripped | done |
+| 1b-6 | The send allow-list, masking transforms, what Klepa itself sent in a turn's prompt, `channel_preview` lifted | this PR |
 
 ## Core's tools
 

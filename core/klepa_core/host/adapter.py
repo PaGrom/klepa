@@ -95,6 +95,9 @@ def _reason(message: dict[str, Any]) -> str:
     return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
 
 
+SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved"})  # the plugin's allow-list (1b-6)
+
+
 class BootSequence:
     """Within a boot each seq passes once, and one far behind the newest never does: messages sent at the same moment
     may arrive out of order, a repeat never passes. A boot that another replaced is never accepted again."""
@@ -154,6 +157,8 @@ class AdapterServer:
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
+        self.recent: Any = None  # channel mode (1b-6): what Klepa itself sent the person lately (host/recent.py)
+        self.masks: Any = None  # channel mode (1b-6): members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # channel mode: the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
         self.path = path
@@ -225,6 +230,7 @@ class AdapterServer:
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
             "press": self._press,
+            "send_cancelled": self._send_cancelled,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -303,7 +309,11 @@ class AdapterServer:
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
-        return {"ok": not problems, "problems": problems}
+        answer: dict[str, Any] = {"ok": not problems, "problems": problems}
+        table = self.masks.table() if self.channel and self.masks is not None else None
+        if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
+            answer["mask"] = table
+        return answer
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
         """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. In channel
@@ -367,9 +377,10 @@ class AdapterServer:
                 "tools_allow": list(READER_TOOLS),
                 "failure": "",
             }
+        recent = self.recent.block(sender_id) if self.channel and self.recent is not None else ""  # 1b-6
         return {
             "ok": True,
-            "instruction": self.instruction + self._habits(sender_id),
+            "instruction": self.instruction + self._habits(sender_id) + recent,
             "tools_allow": [] if sender_id == self.queue.probe_peer else list(CHANNEL_TOOLS if self.channel else TOOLS),
             "failure": self.locale.text("turn_failed"),  # what a person reads instead of OpenClaw's error
         }
@@ -436,6 +447,13 @@ class AdapterServer:
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)
+        return {"ok": True}
+
+    def _send_cancelled(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Channel mode (1b-6): the plugin stopped a send OpenClaw made, as no admitted run or Core wrote it. Only
+        its kind is kept: a notice, a payload of no run, an error, or a text nobody approved."""
+        reason = message.get("reason")
+        self.events.log("send_cancelled", {"kind": reason if reason in SEND_CANCELLED else "other"})
         return {"ok": True}
 
     def _closed(self, run_id: str, outcome: str) -> None:

@@ -46,12 +46,14 @@ from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
 from .host.ledger import Ledger
+from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader, session_key
+from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
@@ -520,6 +522,8 @@ def _host(
     )
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     adapter.channel = cfg.host.mode == "channel"  # its intake comes with the gatekeeper
+    if adapter.channel:  # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
+        adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
@@ -1109,6 +1113,7 @@ async def run_service(
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
+                    host.adapter.masks = Masks(cfg.members, api, events)  # 1b-6: what the provider never sees
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
                 full_path = None
@@ -1219,6 +1224,8 @@ async def run_service(
                         if host is not None and host.adapter is not None and host.adapter.files is not None:
                             side_loops.append(("file_turns", host.adapter.files.run))
                             side_loops.append(("channel_files", host.adapter.intake.run_files))
+                        if host is not None and host.adapter is not None and host.adapter.masks is not None:
+                            side_loops.append(("masks", host.adapter.masks.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

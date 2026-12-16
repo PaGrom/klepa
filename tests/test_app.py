@@ -472,7 +472,7 @@ def test_channel_mode_gives_the_gateway_the_launcher_and_the_supervisor_its_gate
 
     section = (
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
-        'model = "anthropic/claude-x-1"\nmode = "channel"\nchannel_preview = true\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\n'
     )
     cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
     expect, control = app._gateway(cfg, b"k" * 32)
@@ -515,7 +515,7 @@ def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, sho
 
     section = (
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
-        'model = "anthropic/claude-x-1"\nmode = "channel"\nchannel_preview = true\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\n'
     )
     cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
     app.init_layout(cfg)

@@ -45,6 +45,19 @@ export const RECOVERY_NOTICES: readonly string[] = [
   "I'm continuing your interrupted request now (the gateway has just restarted).  Don't be concerned with the lack of typing; I am working behind the scenes and I'll send a message when I'm done!",
   "I couldn\u2019t confirm whether my previous reply reached this chat, so I won\u2019t resend it automatically. Please ask for any missing remainder.",
 ];
+// Channel mode (1b-6): every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
+// cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
+// (OpenClaw 2026.10.33: main-session-restart-recovery-*.mjs, agent-runner-run-*.mjs).
+export const NOTICES: readonly RegExp[] = [
+  /^I'm continuing your interrupted request now/,
+  /^I couldn\u2019t confirm whether my previous reply reached this chat/,
+  /^I couldn't confirm whether my previous reply reached this chat/,
+  /^I couldn't continue this session after a gateway restart/,
+  /^This interrupted turn could not resume after the Gateway restarted/,
+  /^I generated a reply but could not deliver it to this chat/,
+  /^Follow-up completed, but OpenClaw could not deliver it/,
+  /^Message delivered before gateway restart\./,
+];
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
@@ -115,7 +128,7 @@ export interface PluginApi {
 
 export interface TextReplacement {
   from: RegExp;
-  to: string;
+  to: string | ((match: string) => string); // OpenClaw hands both to String.prototype.replace (1b-6 live capture)
 }
 
 // What the heartbeat lists once OpenClaw has the file strip: Core's gate wants it in channel mode (1b-5).
@@ -128,7 +141,7 @@ const STRIPPED = "[a file's content: not shown here]";
  * opening: to the end marker that carries the opening marker's own id, which a document cannot know; or OpenClaw's
  * note for a file it could not read; or, for OpenClaw's opening with no end marker, to the end of the text: more,
  * never less. A person's own words that only look like a file tag stay whole. */
-export const FILE_STRIP: TextReplacement[] = [
+export const FILE_STRIP: (TextReplacement & { to: string })[] = [
   {
     from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=\\?"([^"\\\s>]+)\\?">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\\?"\1\\?">>>\s*(?:<\/file>)?/g,
     to: STRIPPED,
@@ -189,6 +202,7 @@ export interface HookFacts {
   callback?: unknown;
   threadId?: unknown;
   providerUpdate?: unknown;
+  metadata?: unknown; // message_received: senderName, senderUsername (1b-6 live capture)
   historyMessages?: unknown;
   messages?: unknown;
   media?: unknown;
@@ -724,6 +738,14 @@ function withoutControls(payload: Record<string, unknown>): Record<string, unkno
   return rest;
 }
 
+/** The admitted run whose recent reply in that chat is this text, as both send hooks see it: the newest. */
+function replyByHash(chat: string | undefined, content: string): string | undefined {
+  const hash = sendHash(content);
+  return recentReplies().findLast(
+    (reply) => (chat === undefined || reply.chat === chat) && passedRuns().has(reply.runId) && sendHash(reply.text) === hash,
+  )?.runId;
+}
+
 /** The run whose recent reply in that chat held a failed send's text: the newest, or undefined. */
 function replyOf(chat: string | undefined, content: string | undefined): string | undefined {
   const replies = recentReplies();
@@ -837,9 +859,246 @@ export function failureKind(error: unknown): string {
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
 const UNSIGNED = "Klepa could not sign this call.";
 
+// ---- masks (1b-6): what the model provider never sees ------------------------------------------------------------
+
+/** One member as Core's heartbeat answer gives it (host/masks.py). */
+export interface MaskRow {
+  id: string;
+  stand_in: string;
+  name: string;
+  last_name: string;
+  username: string;
+}
+
+const MASKER = Symbol.for("klepa-adapter.mask");
+const EDGE_BEFORE = "(?<![\\p{L}\\p{N}_])"; // a letter boundary for any script: JS's \b knows ASCII alone
+const EDGE_AFTER = "(?![\\p{L}\\p{N}_])";
+const STEM_FROM = 5; // a last name this long or longer is matched by its stem, which Russian declension keeps
+const ENDING = "\\p{L}{0,3}";
+
+function escaped(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isMaskRow(row: unknown): row is MaskRow {
+  return (
+    isRecord(row) &&
+    ["id", "stand_in", "name", "last_name", "username"].every((key) => typeof row[key] === "string") &&
+    /^\d+$/.test(row.id as string) &&
+    /^member\d+$/.test(row.stand_in as string)
+  );
+}
+
+/** Masks members' Telegram ids, usernames and last names in every model request, and maps them back on the way out
+ * (spec §6, §13: first names go through). Core's table comes with each heartbeat answer; message_received adds the
+ * name and username a member has in Telegram right now. Until a table came, no turn runs (the gate). */
+export class Masker {
+  private rows: MaskRow[] | undefined;
+  private readonly names = new Map<string, string>(); // a member's Telegram name of two words or more -> Klepa's
+  private readonly usernames = new Map<string, string>(); // a member's username, lower case -> its stand-in
+
+  setTable(rows: unknown): void {
+    if (!Array.isArray(rows)) return;
+    this.rows = rows.filter(isMaskRow);
+  }
+
+  hasTable(): boolean {
+    return this.rows !== undefined;
+  }
+
+  /** What message_received saw of a sender: only a member's counts. */
+  seen(senderId: unknown, senderName: unknown, senderUsername: unknown): void {
+    const row = this.rows?.find((entry) => entry.id === text(senderId));
+    if (row === undefined) return;
+    const name = typeof senderName === "string" ? senderName.trim() : "";
+    if (/\s/.test(name) && name !== row.name) this.names.set(name, row.name);
+    const username = typeof senderUsername === "string" ? senderUsername.trim().toLowerCase() : "";
+    if (username !== "") this.usernames.set(username, userOf(row));
+  }
+
+  /** The username message_received saw of a member Core has none for. */
+  private liveUsername(row: MaskRow): string {
+    for (const [username, standIn] of this.usernames) if (standIn === userOf(row)) return username;
+    return "";
+  }
+
+  mask(value: string): string {
+    const rows = this.rows ?? [];
+    let next = value;
+    for (const [name, klepa] of [...this.names].sort((a, b) => b[0].length - a[0].length)) {
+      next = next.replace(new RegExp(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
+    }
+    for (const row of rows) {
+      const last = row.last_name.trim();
+      if (last === "") continue;
+      const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
+      next = next.replace(new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu"), surnameOf(row));
+    }
+    const usernames = new Map(this.usernames);
+    for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), userOf(row));
+    for (const [username, standIn] of usernames) {
+      // after an @ anywhere; bare only as a username field (OpenClaw's sender JSON, escaped or not): a username may
+      // be an everyday word (final review, finding 4)
+      const name = escaped(username);
+      next = next.replace(new RegExp("(?<![\\p{L}\\p{N}_@.])@" + name + EDGE_AFTER, "giu"), `@${standIn}`);
+      const field = '(username(?:\\\\)*"\\s*:\\s*(?:\\\\)*")' + name + '(?=(?:\\\\)*")';
+      next = next.replace(new RegExp(field, "giu"), `$1${standIn}`);
+    }
+    for (const row of rows) next = next.replace(new RegExp(`(?<!\\d)${row.id}(?!\\d)`, "g"), row.stand_in);
+    return next;
+  }
+
+  unmask(value: string): string {
+    let next = value;
+    for (const row of this.rows ?? []) {
+      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), row.id);
+      if (row.last_name.trim() !== "") {
+        next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), row.last_name.trim());
+      }
+      const username = row.username.trim() || this.liveUsername(row);
+      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), username);
+    }
+    return next;
+  }
+}
+
+/** A username's stand-in: user<k> for member<k>. */
+function userOf(row: MaskRow): string {
+  return `user${row.stand_in.slice("member".length)}`;
+}
+
+/** A last name's stand-in: Surname<k> for member<k>. */
+function surnameOf(row: MaskRow): string {
+  return `Surname${row.stand_in.slice("member".length)}`;
+}
+
+/** The masks of this process, which both registrations and the transforms share. */
+export function processMasker(): Masker {
+  const store = globalThis as unknown as Record<symbol, Masker | undefined>;
+  store[MASKER] ??= new Masker();
+  return store[MASKER];
+}
+
+/** The transforms' rules: each takes a whole text (OpenClaw replaces the first match of `from`, here all of it). */
+export function maskRules(masker: Masker): { input: TextReplacement; output: TextReplacement } {
+  return {
+    input: { from: /[\s\S]+/, to: (whole: string) => masker.mask(whole) },
+    output: { from: /[\s\S]+/, to: (whole: string) => masker.unmask(whole) },
+  };
+}
+
+// ---- the allow-list (1b-6): what OpenClaw may send a person ------------------------------------------------------
+
+export const APPROVAL_FOR_MS = 10 * 60_000; // an approved text waits this long for its message_sending (a slow send)
+const ANY_CHAT = "*"; // an admitted run's reply whose hook named no chat (final review, finding 3)
+export const BLOCK_FOR_MS = 60_000; // a block text the plugin gave waits this long for OpenClaw to send it
+export const OPEN_AFTER_END_MS = 5_000; // a chat stays open for its run's parts this long after agent_end
+export const RUN_OPEN_FOR_MS = 30 * 60_000; // a run that never ends closes its chat after this
+const APPROVALS = Symbol.for("klepa-adapter.approvals");
+
+/** A reply's text as both send hooks see it: OpenClaw rewrites untrusted-content markers in between (spike round 3
+ * #16) and splits long texts after message_sending (round 4 #25), so markers and whitespace do not count. */
+export function sendHash(text: string): string {
+  const plain = text.replace(/<<<[^<>]*>>>|<<>>/g, "").replace(/\s+/g, "");
+  return createHash("sha256").update(plain, "utf8").digest("hex");
+}
+
+/** Which sends OpenClaw may make in channel mode: the texts of admitted runs, by chat, each once; a chat whose run is
+ * on, or ended under 5 s ago; and Core's block texts this plugin gave. Memory only, shared by both registrations. */
+export class Approvals {
+  private readonly texts = new Map<string, { hash: string; until: number }[]>();
+  private readonly runs = new Map<string, { chat: string; since: number }>();
+  private readonly closing = new Map<string, number>();
+  private readonly blocks: { text: string; chat: string | undefined; until: number }[] = [];
+  private readonly spentHashes = new Map<string, number>(); // a text's hash -> until when its send counts as done
+
+  private readonly now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  /** A run passed the gate: its chat is open until it ends. */
+  begin(runId: string, chat: string | undefined): void {
+    if (chat !== undefined) this.runs.set(runId, { chat, since: this.now() });
+  }
+
+  /** A run ended: its chat stays open for its last parts a little longer. */
+  end(runId: string | undefined): void {
+    const run = runId === undefined ? undefined : this.runs.get(runId);
+    if (run === undefined || runId === undefined) return;
+    this.runs.delete(runId);
+    this.closing.set(run.chat, Math.max(this.closing.get(run.chat) ?? 0, this.now() + OPEN_AFTER_END_MS));
+  }
+
+  /** Whether a run of the chat is on, or ended under 5 s ago. */
+  open(chat: string): boolean {
+    const now = this.now();
+    for (const [runId, run] of this.runs) {
+      if (now - run.since > RUN_OPEN_FOR_MS) this.runs.delete(runId);
+      else if (run.chat === chat) return true;
+    }
+    return (this.closing.get(chat) ?? 0) > now;
+  }
+
+  approve(chat: string | undefined, text: string): void {
+    if (chat === undefined) return this.approve(ANY_CHAT, text);
+    const list = (this.texts.get(chat) ?? []).filter((entry) => entry.until > this.now());
+    list.push({ hash: sendHash(text), until: this.now() + APPROVAL_FOR_MS });
+    this.texts.set(chat, list);
+  }
+
+  /** Whether the text was approved for the chat; the approval is used up. */
+  take(chat: string, text: string): boolean {
+    return this.takeIn(chat, text) || this.takeIn(ANY_CHAT, text);
+  }
+
+  private takeIn(chat: string, text: string): boolean {
+    const now = this.now();
+    const list = (this.texts.get(chat) ?? []).filter((entry) => entry.until > now);
+    const hash = sendHash(text);
+    const at = list.findIndex((entry) => entry.hash === hash);
+    if (at >= 0) {
+      list.splice(at, 1);
+      this.spentHashes.set(hash, now + APPROVAL_FOR_MS);
+    }
+    this.texts.set(chat, list);
+    return at >= 0;
+  }
+
+  /** Whether an approval of this text already let it out lately: a second send of it is no lost reply. */
+  spent(text: string): boolean {
+    const now = this.now();
+    for (const [hash, until] of this.spentHashes) if (until <= now) this.spentHashes.delete(hash);
+    return this.spentHashes.has(sendHash(text));
+  }
+
+  /** A block message this plugin returned: OpenClaw sends it back wrapped, with no run. */
+  issued(text: string, chat: string | undefined): void {
+    const now = this.now();
+    while (this.blocks.length > 0 && (this.blocks[0]?.until ?? 0) <= now) this.blocks.shift();
+    this.blocks.push({ text: text.trim(), chat, until: now + BLOCK_FOR_MS });
+  }
+
+  /** Whether the plugin gave this block text for this chat (or for a turn whose chat it could not tell). */
+  wasIssued(text: string, chat: string | undefined): boolean {
+    const now = this.now();
+    const plain = text.trim();
+    return this.blocks.some((e) => e.until > now && e.text === plain && (e.chat === undefined || e.chat === chat));
+  }
+}
+
+function sharedApprovals(): Approvals {
+  const store = globalThis as unknown as Record<symbol, Approvals | undefined>;
+  store[APPROVALS] ??= new Approvals();
+  return store[APPROVALS];
+}
+
 export interface Keeping {
   retries?: Retries; // the run's messages Core must hear
   spool?: Spool; // the messages Core did not take
+  approvals?: Approvals; // what OpenClaw may send a person (channel mode)
+  masker?: Masker; // what the model provider never sees (channel mode)
 }
 
 export function hookHandlers(
@@ -851,6 +1110,18 @@ export function hookHandlers(
   const channel = mode === "channel";
   const retries = keeping.retries ?? new Retries(warn);
   const spool = keeping.spool ?? new Spool(undefined);
+  const approvals = keeping.approvals ?? sharedApprovals();
+  const masker = keeping.masker ?? processMasker();
+  // a send this plugin stopped: Core hears its kind and chat, never its text
+  // OpenClaw sends a blocked turn's message back wrapped, with no run: only the ones given here may leave
+  const blockWith = (reason: string, message: string, chat?: string) => {
+    if (channel) approvals.issued(message, chat);
+    return { outcome: "block" as const, reason, message };
+  };
+  const cancelled = (kind: string, chat: string | undefined): { cancel: true } => {
+    link.send("send_cancelled", { reason: kind, chat_id: chat }).catch((error: unknown) => warn(`send_cancelled: ${why(error)}`));
+    return { cancel: true };
+  };
   const pushSpool = () => {
     spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
   };
@@ -915,7 +1186,9 @@ export function hookHandlers(
         if (typeof answer.failure === "string") failureStore()[FAILURE] = answer.failure;
         const tools = Array.isArray(answer.tools_allow) ? answer.tools_allow.filter((t) => typeof t === "string") : [];
         if (typeof facts.run_id === "string") remember(instructedRuns(), facts.run_id);
-        return { systemPrompt: answer.instruction, toolsAllow: tools };
+        // OpenClaw transforms its own system prompt, never one a hook gives (final review, finding 1)
+        const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
+        return { systemPrompt, toolsAllow: tools };
       } catch (error) {
         warn(`prompt_built: ${why(error)}`);
         return undefined; // without Core's instruction before_agent_run blocks the turn
@@ -928,18 +1201,23 @@ export function hookHandlers(
         // instruction, and the run never reaches the model, whatever Core says of it.
         if (typeof facts.run_id !== "string" || !instructedRuns().has(facts.run_id)) {
           warn("turn_start: no instruction from Core");
-          return { outcome: "block", reason: "klepa-unreachable", message: UNREACHABLE };
+          return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
+        }
+        if (channel && !masker.hasTable()) {
+          // the masks come with Core's heartbeat answer: without them the provider would see who writes (1b-6)
+          warn("turn_start: no mask table from Core yet");
+          return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
         }
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event) });
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
+          if (channel) approvals.begin(facts.run_id, chatOf(ctx));
           return { outcome: "pass" };
         }
-        const message = typeof answer.message === "string" ? answer.message : UNREACHABLE;
-        return { outcome: "block", reason: "klepa", message };
+        return blockWith("klepa", typeof answer.message === "string" ? answer.message : UNREACHABLE, chatOf(ctx));
       } catch (error) {
         warn(`turn_start: ${why(error)}`);
-        return { outcome: "block", reason: "klepa-unreachable", message: UNREACHABLE };
+        return blockWith("klepa-unreachable", UNREACHABLE, chatOf(ctx));
       }
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
@@ -965,10 +1243,20 @@ export function hookHandlers(
     },
     // A second layer behind the gatekeeper, which takes no files: a MEDIA line would make OpenClaw drop the whole
     // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
-    message_sending(event: { content?: unknown; to?: unknown } | undefined, _ctx: unknown) {
+    message_sending(event: { content?: unknown; to?: unknown } | undefined, ctx: HookFacts | undefined) {
       const content = typeof event?.content === "string" ? event.content.trim() : undefined;
-      if (content !== undefined && RECOVERY_NOTICES.includes(content)) return { cancel: true };
-      return undefined;
+      if (!channel) return content !== undefined && RECOVERY_NOTICES.includes(content) ? { cancel: true } : undefined;
+      // channel mode (1b-6): OpenClaw's notices first, then only what an admitted run or Core wrote
+      const chat = bare(event?.to) ?? chatOf(ctx);
+      if (content !== undefined && NOTICES.some((shape) => shape.test(content))) return cancelled("notice", chat);
+      if (chat !== undefined && content !== undefined && approvals.take(chat, content)) return undefined;
+      if (chat !== undefined && approvals.open(chat)) return undefined;
+      // an admitted run's reply that still did not leave: Core opens its message again, and its replay answers it
+      const lost = content === undefined || approvals.spent(content) ? undefined : replyByHash(chat, content);
+      if (lost !== undefined) {
+        retries.send(link, "turn_sent", { run_id: lost, success: false }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
+      }
+      return cancelled("unapproved", chat);
     },
     reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const payload = event?.payload;
@@ -1002,17 +1290,34 @@ export function hookHandlers(
       const telegram = isRecord(payload.channelData) && isRecord(payload.channelData.telegram);
       const drawn = "buttons" in payload || "interactive" in payload || "presentation" in payload || telegram;
       const controls = channel && drawn;
-      if (!failed && blocked === null && !media && !controls) return undefined;
-      const { mediaUrl: _url, mediaUrls: _urls, ...kept } = payload;
-      const rest = controls ? withoutControls(kept) : kept;
-      if (failed) return { payload: { ...rest, text: failure } };
-      return { payload: blocked === null ? rest : { ...rest, text: blocked[1] } };
+      let result: { payload: Record<string, unknown> } | undefined;
+      if (failed || blocked !== null || media || controls) {
+        const { mediaUrl: _url, mediaUrls: _urls, ...kept } = payload;
+        const rest = controls ? withoutControls(kept) : kept;
+        if (failed) result = { payload: { ...rest, text: failure } };
+        else result = { payload: blocked === null ? rest : { ...rest, text: blocked[1] } };
+      }
+      if (!channel) return result;
+      // channel mode (1b-6): an admitted run's payload, or Core's block text this plugin gave; nothing else
+      const final = (result?.payload ?? payload).text;
+      if (passed) {
+        if (typeof final === "string") approvals.approve(chat, final); // no chat named: any chat's send may take it
+        return result;
+      }
+      const given = blocked?.[1];
+      if (given !== undefined && approvals.wasIssued(given, chat)) {
+        approvals.approve(chat, given);
+        return result;
+      }
+      return cancelled(payload.isError === true ? "error" : "no_run", chat);
     },
     // Channel mode only (register() arms these hooks only then).
     message_received(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const messageId = text(event?.messageId ?? ctx?.messageId);
       if (messageId === undefined) return undefined;
       const update = isRecord(event?.providerUpdate) ? text(event.providerUpdate.id) : undefined;
+      const metadata = isRecord(event?.metadata) ? event.metadata : {};
+      masker.seen(event?.senderId ?? ctx?.senderId, metadata.senderName, metadata.senderUsername);
       const seen = seenMessages();
       const key = seenKey(ctx?.conversationId, messageId);
       seen.delete(key);
@@ -1037,6 +1342,7 @@ export function hookHandlers(
     async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const runId = text(ctx?.runId ?? event?.runId);
+        if (channel) approvals.end(runId); // agent_end comes before the run's reply payload (1b-6 live capture)
         // OpenClaw says success for a run whose provider call failed: that error is the last assistant message's
         // (1b-4 review C1). A job sends nothing (deliver: false), so no reply hook tells Core; its end does, by the
         // error's kind only, as the error's text may carry what the model read.
@@ -1154,7 +1460,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     }
     try {
       if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
-      api.registerTextTransforms({ input: FILE_STRIP });
+      const masks = maskRules(processMasker());
+      api.registerTextTransforms({ input: [...FILE_STRIP, masks.input], output: [masks.output] });
       registrations.push(STRIP_REGISTRATION);
     } catch (error) {
       warn(`the file strip was not registered: ${why(error)}`);
@@ -1165,6 +1472,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const beat = () => {
     link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
       (answer) => {
+        if (config.mode === "channel") processMasker().setTable(answer.mask);
         if (config.mode === "channel") spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);

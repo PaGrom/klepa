@@ -21,6 +21,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -1361,7 +1362,7 @@ def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
 
 
 # ---- channel mode (v3 phase 1b-1): OpenClaw polls the family bot, holding its token only while the gate stands ----
-CHANNEL = 'mode = "channel"\nchannel_preview = true\n'
+CHANNEL = 'mode = "channel"\n'  # no preview flag since 1b-6
 
 
 def channel_base(fake_tg):
@@ -1398,6 +1399,15 @@ def channel_stand(stand_args, fake_model):
 
 def events(cfg):
     return [row["kind"] for row in query(cfg, "SELECT kind FROM event_log ORDER BY id")]
+
+
+NOTICE_WORDS = ("interrupted request", "couldn't confirm", "couldn\u2019t confirm", "could not deliver", "Your message")
+
+
+def no_notices(live):
+    """None of OpenClaw's own notices reached the person (1b-6: the plugin's allow-list)."""
+    sent = [text for text in live.sent() if any(word in text for word in NOTICE_WORDS)]
+    assert sent == [], sent
 
 
 async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_model):
@@ -1510,6 +1520,8 @@ async def test_channel_command_and_stranger_never_reach_the_model(stand_args, fa
         await wait_until(lambda: query(live.cfg, answered), timeout=30)  # Core answered the command itself
         live.telegram.add_text(STRANGER, "let me in")
         await asyncio.sleep(3)  # apart: OpenClaw's debounce would join texts of one chat that come together
+        live.telegram.add_text(STRANGER, "/start")  # 1b-6: a stranger gets nothing, not even Core's word
+        await asyncio.sleep(3)
         live.telegram.add_text(MEMBER, "after both")  # the first run after the two: neither went before it
         await wait_until(lambda: len(fake_model.requests) > asked, timeout=60)
         await asyncio.sleep(2)
@@ -1517,6 +1529,7 @@ async def test_channel_command_and_stranger_never_reach_the_model(stand_args, fa
         assert people
         assert all("after both" in human for human in people), people
         assert not query(live.cfg, "SELECT 1 FROM host_message WHERE sender_id = ?", STRANGER)
+        assert not [item for item in live.telegram.sent if str(item["params"].get("chat_id")) == str(STRANGER)]
 
 
 async def test_a_silent_plugin_takes_the_token_and_stops_the_channel(stand_args, fake_model, monkeypatch):
@@ -1582,6 +1595,7 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
         await wait_until(replies, timeout=300)
         await asyncio.sleep(30)  # nothing answers it again
         assert len(replies()) == 1, replies()
+        no_notices(live)  # 1b-6: OpenClaw's restart notices are cancelled, even while the chat is open
         assert "turn_refused" not in events(live.cfg)
         row = query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0]
         assert row["answered_at"] is not None, [k for k in events(live.cfg) if k.startswith(("turn", "message_"))]
@@ -1901,3 +1915,72 @@ async def test_channel_a_voice_note_and_a_large_document_are_kept(stand_args, fa
         assert kept["size"] == len(big)
         await wait_until(lambda: media_left(live) == [], timeout=60)
         no_failure_texts(live)
+
+
+# ---- channel mode (v3 phase 1b-6): what the provider never sees, and what a person never gets ----------------------
+async def test_channel_no_model_request_holds_a_members_id_last_name_or_username(stand_args, fake_model):
+    """Core reads the member's last name and username from the Bot API; the plugin masks them, and the member's id,
+    in every request, and maps them back in the reply."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        live.telegram.add_text(MEMBER, "a note from Quaxley", **{"from": who})
+        await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=60)
+        bodies = [json.dumps({"system": r.system, "messages": r.messages}) for r in fake_model.requests[asked:]]
+        assert bodies
+        for secret in (str(MEMBER), "Quaxley", "wombatuser"):
+            assert not [body for body in bodies if secret in body], secret
+        assert any("member" in body and "Surname" in body for body in bodies)
+        answer = next(text for text in live.sent() if text.startswith("ANSWER to"))
+        assert "Quaxley" in answer  # mapped back on the way out
+        assert "send_cancelled" not in events(live.cfg)
+
+
+async def test_channel_a_failed_turn_gives_the_person_cores_words_and_nothing_of_openclaws(stand_args, fake_model):
+    def script(request):
+        if "Klepa start check" in request.human:
+            return fakemodel.Say("OK")
+        return fakemodel.Fail(500)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "hello?")
+        await wait_until(lambda: any("something broke on my side" in text for text in live.sent()), timeout=90)
+        await asyncio.sleep(5)
+        assert not [text for text in live.sent() if "⚠" in text or "AI service" in text], live.sent()
+        no_notices(live)
+
+
+async def test_channel_a_turn_knows_what_klepa_itself_sent_the_person_and_what_they_pressed(stand_args, fake_model):
+    fake_model.script = lambda request: fakemodel.Say("NOTED")
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", "first_name": "Zorka", "last_name": "Quaxley"}
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        conn = db.connect(live.cfg.core_db_path)
+        try:
+            now = datetime.now(UTC).isoformat()
+            payload = json.dumps({"chat_id": MEMBER, "text": "Time to water the plants with Quaxley"})
+            conn.execute(
+                "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, created_at, "
+                "updated_at) VALUES ('reminder:901:p', 'core', 'family', 'sendMessage', ?, ?, 'CONFIRMED', ?, ?)",
+                (MEMBER, payload, now, now),
+            )
+            conn.execute(
+                "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at, used_at) "
+                "VALUES ('b901', 'reminder_done:901', ?, 'reminder:901:p', 0, ?)",
+                (MEMBER, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        asked = len(fake_model.requests)
+        live.telegram.add_text(MEMBER, "did it")
+        await wait_until(lambda: "NOTED" in live.sent(), timeout=60)
+        systems = [r.system for r in fake_model.requests[asked:]]
+        # Core's own prompt is masked by the plugin: OpenClaw never transforms a hook's system prompt (final review)
+        assert any("water the plants with Surname" in system and "(pressed: done)" in system for system in systems)
+        assert not [system for system in systems if "Quaxley" in system]
