@@ -910,6 +910,7 @@ class FakeChannel:
         self.open_answer = True
         self.stuck_open = False  # a failed start whose stop nobody confirmed: still open, as far as Core knows
         self.status = True
+        self.quiet = False
 
     def scrub(self):
         self.scrubs += 1
@@ -1265,3 +1266,20 @@ async def test_a_channel_whose_gateway_is_gone_is_quiet(make):
     assert await supervisor._close_channel() is True
     assert channel.quiet is True
     assert channel.is_open is False
+
+
+async def test_a_closed_channel_whose_gateway_was_stopped_becomes_quiet(make):
+    """Review of 1b-7b-3, I1: an unconfirmed close ends in a forced stop; once no gateway runs, the System tab is
+    peeked."""
+    channel = FakeChannel()
+    channel.quiet = False
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
+    control.running = "process-1"
+    await supervisor._sync_channel()
+    assert channel.quiet is False  # a gateway runs: OpenClaw may poll any moment
+    control.running = None
+    supervisor._quiet_checked = float("-inf")
+    await supervisor._sync_channel()
+    assert channel.quiet is True
+    assert channel.scrubs >= 1

@@ -129,8 +129,9 @@ class ChannelIntake:
         known = thread is not None and topic_purpose(self.journal.conn, chat, thread) is not None
         facts = facts | {"thread_id": thread if known else None}
         update_id = as_id(facts.get("update_id"))
-        if update_id is None or not self._same(update_id, chat, message_id):
-            update_id = synthetic_update_id(chat, message_id)
+        synthetic = synthetic_update_id(chat, message_id)
+        if update_id is None or not self._same(update_id, chat, message_id) or self.journal.get(synthetic) is not None:
+            update_id = synthetic  # also when the message came first without its real id: a peek (#322), a lost memory
         files = facts.get("files")
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
             if await self._take_files(update_id, chat, sender, message_id, text, facts, files):

@@ -58,7 +58,7 @@ from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
-from .host.supervisor import Expectations, GatewayControl, GatewayState, HostTiming, Supervisor
+from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .journal import InboundJournal
@@ -460,15 +460,19 @@ async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
     cfg.channel_token_path.unlink(missing_ok=True)
     try:
         _, control = _gateway(cfg, load_or_create_key(cfg.adapter_key_path))
-    except (ConfigError, KeyFileError, OSError) as exc:  # no gateway of Core's to stop: nothing holds the token
+    except Exception as exc:  # no gateway of Core's to stop; the hold must start all the same (review, I2)
         if events is not None:
             events.log("restore_gateway_unknown", {"error": type(exc).__name__})
         return
     if control is None:  # a gateway somebody else runs: the token file was its only way to the token
         return
     await control.stop()
+    try:  # launchd's stop gives up quietly: the hold's poller may meet 409s, so say why
+        stopped = await control.process() is None
+    except GatewayUnknown:
+        stopped = False
     if events is not None:
-        events.log("restore_gateway_stopped", None)
+        events.log("restore_gateway_stopped" if stopped else "restore_gateway_stop_unconfirmed", None)
 
 
 @dataclass

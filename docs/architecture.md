@@ -1768,16 +1768,22 @@ never reaches the model:
   its buttons, while a used one keeps its greyed, ticked ones. The service part does the same in the System tab.
 - **The System tab while the channel is closed (#322).** In one-bot mode the owner's Status and Resume would wait at
   Telegram whenever OpenClaw's channel is closed: the gateway down or stopped, STARTING, a repair. The gate is
-  `quiet` once a stop is confirmed, or no gateway holds the token (none at Core's start, or its process gone). While
+  `quiet` once a stop is confirmed, or no gateway holds the token (none at Core's start, its process gone, or none
+  left after a forced stop: the supervisor looks for one at each status interval while the gate is closed). While
   it is quiet, Core peeks every 3 s (`host/peek.py`): `getUpdates` with no offset, which confirms nothing, so every
   update stays for OpenClaw. Of what it sees, Core takes only the owner's presses and texts in the System tab. It
   answers a press's callback itself, since nobody else will, and hands both to the channel intake as the plugin
-  would. The intake journals them under the ids the plugin's delivery gives, so OpenClaw's later delivery of the same
-  update changes nothing. A peek asks Telegram under the gate's lock, and `open` takes the lock first, so the
-  channel never opens while a peek runs.
+  would. The intake journals a press under the id the plugin's delivery gives, and a text under the message's own
+  synthetic id, which the intake looks for first even when the plugin names the real update id; so OpenClaw's later
+  delivery of the same update changes nothing. A peek asks Telegram under the gate's lock, and `open` takes the lock
+  first, so the channel never opens while a peek runs. Limits: with no offset Telegram gives the oldest 100 updates,
+  so after a long outage with a busy family the owner's newer press may lie past them until OpenClaw polls again
+  (`service_peek_full` is logged); and the peek asks only for messages and presses, which for that call narrows the
+  kinds Telegram keeps (OpenClaw names its own on every poll).
 - **A restore (#279).** After a restore Core starts into the hold, whose own intake polls the family bot. In channel
   mode a gateway that outlived Core may still hold the token. So the hold first deletes the token file and stops
-  Core's gateway (`restore_gateway_stopped`). Leaving the hold starts Core's usual run, which starts the gateway as at
+  Core's gateway (`restore_gateway_stopped`, or `restore_gateway_stop_unconfirmed` while its process still runs; a
+  gateway Core cannot build is logged and the hold starts all the same). Leaving the hold starts Core's usual run, which starts the gateway as at
   every start, and forgets people's sessions before any of their messages is served.
 
 ```mermaid

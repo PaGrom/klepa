@@ -12,7 +12,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.channel import ChannelGate
-from klepa_core.host.intake import ChannelIntake, press_update_id
+from klepa_core.host.intake import ChannelIntake, press_update_id, synthetic_update_id
 from klepa_core.host.peek import ServicePeek
 from klepa_core.host.queue import HostQueue
 
@@ -99,7 +99,7 @@ async def test_the_owners_system_tab_press_and_text_are_taken_once_and_nothing_i
     assert await peek.tick() == 2
     assert await peek.tick() == 0  # the same updates come back: Telegram keeps what nobody confirmed
     assert api.offsets == [None, None]
-    assert seen == [press_update_id(OWNER, "cb1"), 900]
+    assert seen == [press_update_id(OWNER, "cb1"), synthetic_update_id(OWNER, 50)]
     assert api.answered == ["cb1"]  # nobody else answers it while OpenClaw is down
 
 
@@ -202,3 +202,22 @@ async def test_the_gate_is_quiet_only_once_a_close_is_confirmed(tmp_path, monkey
     rpc.running_answer = False
     assert await gate.close()
     assert gate.quiet
+
+
+@pytest.mark.parametrize("update_id", ["900", None])
+async def test_openclaw_delivering_the_peeked_text_later_changes_nothing(stand, update_id):
+    """Review of 1b-7b-3, M1: the plugin names the real update id only while it remembers the update."""
+    intake, journal, seen, _, conn = stand
+    await ServicePeek(Gate(), Api([message(OWNER, SYSTEM)]), intake, OWNER, journal.conn, EventLog(conn)).tick()
+    facts = {"sender_id": str(OWNER), "chat_id": str(OWNER), "message_id": "50", "text": "status",
+             "thread_id": str(SYSTEM), "update_id": update_id}  # fmt: skip
+    await intake.dispatch(facts)
+    assert len(seen) == 1
+
+
+async def test_a_full_window_is_logged(stand):
+    """Review of 1b-7b-3, I3: with no offset Telegram gives the oldest 100; the owner's press may be past them."""
+    intake, journal, _, _, conn = stand
+    backlog = [message(MEMBER, None, update_id=1000 + n, message_id=n + 1) for n in range(100)]
+    await ServicePeek(Gate(), Api(backlog), intake, OWNER, journal.conn, EventLog(conn)).tick()
+    assert "service_peek_full" in EventLog(conn).kinds()

@@ -20,9 +20,10 @@ import sqlite3
 from typing import Any, Protocol
 
 from ..topics import SERVICE, topic_purpose
-from .intake import ChannelIntake, press_update_id
+from .intake import ChannelIntake, press_update_id, synthetic_update_id
 
 PEEK_EVERY_SECONDS = 3.0
+PEEK_WINDOW = 100  # Telegram's most per getUpdates: with no offset, always the oldest unconfirmed ones
 
 
 class _Gate(Protocol):
@@ -81,6 +82,8 @@ class ServicePeek:
             except Exception as exc:  # the next tick tries again
                 self.events.log("service_peek_failed", {"error": type(exc).__name__})
                 return 0
+        if len(updates) >= PEEK_WINDOW:  # the owner's newer updates may lie past the window until OpenClaw polls
+            self.events.log("service_peek_full", {"seen": len(updates)})
         taken = 0
         for update in updates:
             if isinstance(update, dict) and await self._take(update):
@@ -131,7 +134,9 @@ class ServicePeek:
         thread = self._system_tab(message, (message.get("from") or {}).get("id"))
         if thread is None or not isinstance(text, str) or not isinstance(message_id, int):
             return False
-        if self.intake.journal.get(update_id) is not None:
+        # journaled under the id the plugin's delivery always finds: the plugin names the real update id only while it
+        # remembers the update, and the intake looks for this one first (review of 1b-7b-3, M1)
+        if self.intake.journal.get(synthetic_update_id(self.owner, message_id)) is not None:
             return False
         date = message.get("date")
         facts = {
@@ -140,9 +145,7 @@ class ServicePeek:
             "message_id": str(message_id),
             "text": text,
             "date": date * 1000 if isinstance(date, int) else None,
-            "update_id": str(update_id),
             "thread_id": str(thread),
-            "session_key": f"agent:main:telegram:direct:{self.owner}:thread:{self.owner}:{thread}",
         }
         await self.intake.dispatch(facts)
         return True

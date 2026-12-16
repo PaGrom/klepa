@@ -543,11 +543,15 @@ def channel_cfg(make_config, short_dir, tmp_path):
 
 
 class StoppedGateway:
-    def __init__(self):
+    def __init__(self, *, stays=False):
         self.stopped = 0
+        self.stays = stays  # launchd's stop gives up quietly: the process may still run
 
     async def stop(self):
         self.stopped += 1
+
+    async def process(self):
+        return "process-1" if self.stays or not self.stopped else None
 
 
 async def test_a_restore_in_channel_mode_takes_the_token_and_stops_the_gateway(
@@ -583,3 +587,41 @@ async def test_a_restore_in_fake_api_mode_leaves_the_gateway_alone(make_config, 
     monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, gateway))
     await app._quiet_channel(cfg, None)
     assert gateway.stopped == 0
+
+
+async def test_a_restore_whose_gateway_will_not_stop_says_so(make_config, short_dir, tmp_path, monkeypatch):
+    from klepa_core import db
+    from klepa_core.events import EventLog
+
+    cfg = channel_cfg(make_config, short_dir, tmp_path)
+    app.init_layout(cfg)
+    monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, StoppedGateway(stays=True)))
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    try:
+        await app._quiet_channel(cfg, EventLog(conn))
+        kinds = EventLog(conn).kinds()
+        assert "restore_gateway_stop_unconfirmed" in kinds
+        assert "restore_gateway_stopped" not in kinds
+    finally:
+        conn.close()
+
+
+async def test_a_restore_whose_gateway_cannot_be_built_still_holds(make_config, short_dir, tmp_path, monkeypatch):
+    from klepa_core import db
+    from klepa_core.events import EventLog
+
+    cfg = channel_cfg(make_config, short_dir, tmp_path)
+    app.init_layout(cfg)
+
+    def broken(cfg, key):
+        raise ValueError("the reference table")
+
+    monkeypatch.setattr(app, "_gateway", broken)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    try:
+        await app._quiet_channel(cfg, EventLog(conn))  # the hold must start all the same
+        assert "restore_gateway_unknown" in EventLog(conn).kinds()
+    finally:
+        conn.close()
