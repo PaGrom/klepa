@@ -908,6 +908,25 @@ test("channel mode: a send is reported to Core by its run, failed or not, withou
   }
 });
 
+test("channel mode: a sent answer names its Telegram message, for the quick answers Core puts on it (#350)", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    await hooks.message_sent({ content: "Set it?", success: true, runId: "r3", messageId: "4321" }, {});
+    await hooks.message_sent({ content: "words", success: true, runId: "r4" }, {});
+    assert.deepEqual(
+      core.seen.map((m) => [m.type, m.run_id, m.message_id]),
+      [
+        ["turn_sent", "r3", "4321"],
+        ["turn_sent", "r4", undefined],
+      ],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: a run OpenClaw resumes after a restart says so when its prompt is built and at the gate", async () => {
   const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);

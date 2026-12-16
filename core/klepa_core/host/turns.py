@@ -320,6 +320,16 @@ class TurnRegistry:
             "UPDATE host_run SET reply_sent_at = ? WHERE run_id = ? AND reply_sent_at IS NULL", (self.clock(), run_id)
         )
 
+    def asked(self, run_id: str) -> tuple[int, int] | None:
+        """The chat and Telegram id of the person's message a run answers (1b-8: its quick answers are offered for
+        it)."""
+        row = self.conn.execute(
+            "SELECT m.chat_id, m.message_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            "WHERE r.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return None if row is None or row[0] is None or row[1] is None else (int(row[0]), int(row[1]))
+
     def telegram_message(self, host_message_id: int | None) -> int | None:
         """The Telegram id of the message a run answers: its reply quotes it (1b-7a, F2)."""
         if host_message_id is None:

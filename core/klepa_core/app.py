@@ -42,6 +42,7 @@ from .host.channel import ChannelGate
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
+from .host.ingress import IngressWatch
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -436,6 +437,18 @@ async def _restore_hold(
     await _final_flush(outbox, service_outbox, events)
     events.log("core_stopped")
     return left.is_set()
+
+
+def _ingress_watch(
+    cfg: Config, host: HostParts | None, api: BotApi, outbox: Outbox, events: EventLog
+) -> IngressWatch | None:
+    """Channel mode with an own Bot API server (#381): a member's big file is told at once while OpenClaw downloads
+    it."""
+    if host is None or host.adapter is None or not host.adapter.channel or api.local_dir is None:
+        return None
+    db_path = reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
+    members = [member.telegram_id for member in cfg.members]
+    return IngressWatch(db_path, members, outbox, lambda: cfg.locale.text("big_file_downloading"), events)
 
 
 def _service_peek(
@@ -1180,6 +1193,7 @@ async def run_service(
                         botapi=cfg.botapi_dir,
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
+                    host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.masks = Masks(cfg.members, api, events)  # 1b-6: what the provider never sees
                 if cfg.service_in_family and service_bot is not None:
@@ -1238,6 +1252,9 @@ async def run_service(
                     # quick answers: buttons under the model's question, a press its person's message (2026-12-04)
                     answers = QuickAnswers(conn, outbox, host.queue)
                     host.tools.answers, host.queue.answered = answers, answers.withdraw
+                    if host.adapter is not None and host.adapter.channel:  # 1b-8 (#350): on OpenClaw's sent answer
+                        answers.channel = True
+                        host.adapter.answer_sent = answers.attach
                     # stage 5: workflows the family taught; Core runs them on a person's press
                     head = next(member.person_id for member in cfg.members if member.role == "owner")
                     flows = Workflows(conn, events, owner=head, members={m.person_id: m.name for m in cfg.members})
@@ -1296,6 +1313,9 @@ async def run_service(
                             side_loops.append(("channel_files", host.adapter.intake.run_files))
                         if host is not None and host.adapter is not None and host.adapter.masks is not None:
                             side_loops.append(("masks", host.adapter.masks.run))
+                        ingress = _ingress_watch(cfg, host, api, outbox, events)
+                        if ingress is not None:  # #381: a big file is told while it downloads
+                            side_loops.append(("ingress", ingress.run))
                         peek = _service_peek(cfg, host, api, journal, events)
                         if peek is not None:  # #322: the System tab hears the owner while the channel is closed
                             side_loops.append(("service_peek", peek.run))

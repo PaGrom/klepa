@@ -219,3 +219,51 @@ def test_an_answer_button_is_in_klepas_namespace_and_old_ones_still_resolve(setu
     assert re.fullmatch(r"klepa:[0-9a-f]{32}", data)
     assert answer_text(conn, {"data": data}) == "Set it"
     assert answer_text(conn, {"data": button_id(data)}) == "Set it"
+
+
+# ---- channel mode (1b-8, #350): OpenClaw sends the model's answer; Core puts the buttons on it, and a press is the
+# person's word the replay brings to the model ----
+def test_in_channel_mode_the_offered_answers_go_on_the_sent_answer(setup):
+    answers, _, _, _, conn, _ = setup
+    answers.channel = True
+    answers.offer(OWNER, 10, ["Set it", "At 22:00"])
+    assert answers.attach(OWNER, 10, 4321) is True
+    edit = conn.execute("SELECT method, chat_id, payload FROM outbound WHERE idempotency_key = ?",
+                        (f"answers:{OWNER}:4321",)).fetchone()  # fmt: skip
+    assert edit["method"] == "editMessageReplyMarkup"
+    payload = json.loads(edit["payload"])
+    assert payload["message_id"] == 4321
+    labels = [button["text"] for row in payload["reply_markup"]["inline_keyboard"] for button in row]
+    assert labels == ["Set it", "At 22:00"]
+    keys = {row[0] for row in conn.execute("SELECT outbound_key FROM button_action")}
+    assert keys == {f"answers:{OWNER}:4321"}
+    assert answers.attach(OWNER, 10, 4322) is False  # once: a long answer's later parts get none
+
+
+def test_in_channel_mode_nothing_is_attached_without_an_offer(setup):
+    answers, _, _, _, conn, _ = setup
+    answers.channel = True
+    assert answers.attach(OWNER, 10, 4321) is False
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+
+
+async def test_in_channel_mode_a_press_is_a_message_the_replay_takes_at_once(setup):
+    answers, attachments, queue, journal, conn, _ = setup
+    answers.channel = True
+    attachments.channel = True
+    answers.offer(OWNER, 10, ["Set it", "At 22:00"])
+    answers.attach(OWNER, 10, 900)
+    conn.execute("UPDATE outbound SET state = 'CONFIRMED'")  # the edit went: Telegram answers it with a bare true
+    markup = json.loads(conn.execute("SELECT payload FROM outbound").fetchone()[0])["reply_markup"]
+    extra = type("Extra", (), {"markup": markup})
+    await attachments.press(press(journal, extra, 1), update_id=77)
+    row = conn.execute("SELECT * FROM host_message WHERE source_update_id = 77").fetchone()
+    assert row["kind"] == "text"
+    assert row["spooled_at"] is not None
+    assert row["spooled_at"] <= queue.clock() - 15  # no spool grace to wait out
+    assert row["forwarded"] == 0
+    retired = conn.execute(
+        "SELECT payload FROM outbound WHERE idempotency_key LIKE ? ORDER BY id DESC",
+        (f"retired:answers:{OWNER}:900|%",),
+    ).fetchone()
+    assert retired is not None  # greyed, the pressed one ticked

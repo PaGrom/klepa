@@ -18,7 +18,7 @@ import shutil
 import sqlite3
 import stat
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,6 @@ from ..gatekeeper.service import CHANNEL_FILE, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
-from .answers import ANSWER
 from .queue import PART_STRIDE, HostQueue
 
 # A message's own update id when OpenClaw gave none: negative, so it never meets one of Telegram's, and one per message.
@@ -102,6 +101,8 @@ class ChannelIntake:
         self.files_waiting = asyncio.Event()  # a dispatch took files: the file loop keeps them
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
+        # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
+        self.pressed: Callable[[int], Awaitable[None]] | None = None
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
         """True: handled, no turn (Core answered, or nobody may be); False: the turn goes on to the gate, which admits
@@ -228,9 +229,6 @@ class ChannelIntake:
         if missing or sender is None or chat is None or not isinstance(callback_id, str) or not isinstance(data, str):
             self._unread("press", missing, facts)  # #331: told, as an unreadable message is
             return True
-        if self._quick_answer(data):
-            # a quick answer from before the switch: its text has no turn to go to in channel mode (review of 1b-3)
-            return True
         message_id = as_id(facts.get("message_id"))
         if message_id is None:  # an old bare button: OpenClaw lost the press's message, so it is the button's own
             message_id = self._button_message(data)
@@ -241,6 +239,8 @@ class ChannelIntake:
                 self.journal.append_batch([update], self._now())
             if self.journal.state(update_id) == "new":
                 await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
+        if self.pressed is not None:  # outside the lock: the replay's call to the gateway may take a while
+            await self.pressed(update_id)
         return True
 
     async def settle(self) -> None:
@@ -408,10 +408,6 @@ class ChannelIntake:
                         stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
                     ) and now - info.st_mtime > SERVED_SECONDS:
                         path.unlink()
-
-    def _quick_answer(self, data: str) -> bool:
-        row = self.queue.conn.execute("SELECT action FROM button_action WHERE id = ?", (button_id(data),)).fetchone()
-        return row is not None and str(row[0]).startswith(ANSWER)
 
     def _button_message(self, data: str) -> int | None:
         """The message that carries the button `data` names (ruling of 1b-3: its id is 128 random bits)."""

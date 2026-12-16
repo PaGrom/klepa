@@ -1780,7 +1780,9 @@ export function hookHandlers(
         const content = typeof event.content === "string" && event.content.length > 0 ? event.content : undefined;
         const runId = text(event.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event.to), content);
         if (runId !== undefined) {
-          retries.send(link, "turn_sent", { run_id: runId, success: true }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
+          // 1b-8 (#350): the answer's Telegram message, which Core puts the model's quick answers on
+          const sent = { run_id: runId, success: true, message_id: text(event.messageId) };
+          retries.send(link, "turn_sent", sent).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
         }
         return undefined;
       }

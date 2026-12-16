@@ -33,6 +33,7 @@ class FakeTelegram:
         self.documents: list[dict[str, Any]] = []
         # an own Bot API server in --local mode (2026-12-05): getFile puts the file in this folder and gives its path
         self.local_dir: Path | None = None
+        self.get_file_delay = 0.0  # seconds a getFile takes: the own server downloading a big file (#381)
         self.by_id: list[dict[str, Any]] = []  # files Core sent by Telegram's id for them, without an upload
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
@@ -277,6 +278,8 @@ class FakeTelegram:
         return copy.deepcopy(batch)
 
     async def _get_file(self, params: dict[str, Any]) -> Any:
+        if self.get_file_delay:
+            await asyncio.sleep(self.get_file_delay)
         entry = self.files.get(params.get("file_id"))
         if entry is None:
             return web.json_response(

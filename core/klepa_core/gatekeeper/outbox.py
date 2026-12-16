@@ -253,9 +253,20 @@ class Outbox:
             return (await send())[1]
 
     def message_id(self, key: str) -> int | None:
-        """Telegram's message id of a confirmed send, by idempotency key."""
-        row = self.conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
-        return None if row is None or row[0] is None else int(row[0])
+        """Telegram's message id of a confirmed send, by idempotency key. A confirmed edit of a message's buttons
+        names the message it edited (1b-8, #350: Core's quick answers on OpenClaw's sent answer); Telegram answers
+        the edit with a bare true."""
+        row = self.conn.execute(
+            "SELECT telegram_message_id, method, state, payload FROM outbound WHERE idempotency_key=?", (key,)
+        ).fetchone()
+        if row is None:
+            return None
+        if row[0] is not None:
+            return int(row[0])
+        if row[1] == "editMessageReplyMarkup" and row[2] == "CONFIRMED":
+            edited = json.loads(row[3]).get("message_id")
+            return edited if isinstance(edited, int) and not isinstance(edited, bool) else None
+        return None
 
     def recover(self) -> int:
         """After a crash, a send that may have left becomes UNKNOWN (never resent automatically)."""
