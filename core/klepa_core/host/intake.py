@@ -18,7 +18,7 @@ import shutil
 import sqlite3
 import stat
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -102,7 +102,8 @@ class ChannelIntake:
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
         # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
-        self.pressed: Callable[[int], Awaitable[None]] | None = None
+        self.pressed: Callable[[int], Coroutine[Any, Any, None]] | None = None
+        self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
         """True: handled, no turn (Core answered, or nobody may be); False: the turn goes on to the gate, which admits
@@ -239,8 +240,10 @@ class ChannelIntake:
                 self.journal.append_batch([update], self._now())
             if self.journal.state(update_id) == "new":
                 await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
-        if self.pressed is not None:  # outside the lock: the replay's call to the gateway may take a while
-            await self.pressed(update_id)
+        if self.pressed is not None:  # in the background: the gateway call outlasts the plugin's 5 s for the answer
+            task = asyncio.create_task(self.pressed(update_id))
+            self._replays.add(task)
+            task.add_done_callback(self._replays.discard)
         return True
 
     async def settle(self) -> None:

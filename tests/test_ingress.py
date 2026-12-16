@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -50,13 +51,13 @@ def db(tmp_path):
     conn.close()
 
 
-def admit(conn, event_id, message, *, status="pending", channel="telegram"):
+def admit(conn, event_id, message, *, status="pending", channel="telegram", ago=0.0):
     update = {"update_id": int(event_id), "message": message}  # as OpenClaw 2026.10.33 keeps it
     payload = "null" if message is None else json.dumps({"version": 1, "updateId": int(event_id), "update": update})
     conn.execute(
         "INSERT INTO channel_ingress_events(queue_name, event_id, channel_id, account_id, status, payload_json, "
-        "received_at, updated_at) VALUES ('telegram:default', ?, ?, 'default', ?, ?, 1, 1)",
-        (event_id, channel, status, payload),
+        "received_at, updated_at) VALUES ('telegram:default', ?, ?, 'default', ?, ?, ?, ?)",
+        (event_id, channel, status, payload, *[int((time.time() - ago) * 1000)] * 2),  # OpenClaw's are in ms
     )
     conn.commit()
 
@@ -116,6 +117,24 @@ async def test_nothing_else_is_told(db, message, status):
     admit(conn, "0001", message, status=status)
     assert await watch(path, outbox).tick() == 0
     assert outbox.sent == []
+
+
+async def test_an_update_from_hours_ago_is_not_told(db):
+    """Only a download still on its way: a row OpenClaw left failed long ago is not news (a Klepa first started)."""
+    path, conn = db
+    admit(conn, "0001", a_file(), status="failed", ago=2 * 3600)
+    assert await watch(path).tick() == 0
+
+
+async def test_a_data_folder_with_odd_characters_is_read(tmp_path):
+    folder = tmp_path / "data ?#%"
+    folder.mkdir()
+    path = folder / "openclaw.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(SCHEMA)
+    admit(conn, "0001", a_file())
+    conn.close()
+    assert await watch(path).tick() == 1
 
 
 async def test_another_channels_rows_are_not_read(db):

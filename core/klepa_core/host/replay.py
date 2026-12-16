@@ -194,7 +194,10 @@ class Replay:
             (update_id,),
         ).fetchone()
         if row is not None:
-            await self._replay(row)
+            try:
+                await self._replay(row)
+            except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time
+                log.exception("the replay of a press failed")
 
     async def _replay(self, row: sqlite3.Row) -> None:
         boot = self.boot()

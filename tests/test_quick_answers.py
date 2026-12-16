@@ -253,7 +253,8 @@ async def test_in_channel_mode_a_press_is_a_message_the_replay_takes_at_once(set
     attachments.channel = True
     answers.offer(OWNER, 10, ["Set it", "At 22:00"])
     answers.attach(OWNER, 10, 900)
-    conn.execute("UPDATE outbound SET state = 'CONFIRMED'")  # the edit went: Telegram answers it with a bare true
+    conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 900")  # as the send loop confirms
+    # an edit: by the message it edited (Outbox._unbutton)
     markup = json.loads(conn.execute("SELECT payload FROM outbound").fetchone()[0])["reply_markup"]
     extra = type("Extra", (), {"markup": markup})
     await attachments.press(press(journal, extra, 1), update_id=77)

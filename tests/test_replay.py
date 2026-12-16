@@ -356,7 +356,31 @@ async def test_a_quick_answer_press_is_replayed_at_once_as_the_persons_own_word(
     assert stand.row(900)["forwarded"] == 0
 
 
-async def test_a_press_waits_for_the_gateway_to_be_ready(stand):
+def a_press(stand, update_id=77, message_id=900):
+    """A quick answer pressed, as the gatekeeper leaves it in channel mode: a row spooled a minute ago."""
+    key = f"answers:{MEMBER}:{message_id}"
+    Outbox(stand.conn, None, stand.events).enqueue_unbutton(key, MEMBER, message_id, {"inline_keyboard": []})
+    stand.conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("b" * 32, "answer:Yes", MEMBER, key, NOW + 3600),
+    )
+    pressed = {"message_id": message_id, "chat": {"id": MEMBER}}
+    stand.journal.append_batch(
+        [{"update_id": update_id, "callback_query": {"id": "cb", "from": {"id": MEMBER}, "data": "klepa:" + "b" * 32,
+                                                     "message": pressed}}],
+        "t",
+    )  # fmt: skip
+    stand.queue.enqueue(update_id, MEMBER, message_id, MEMBER, int(NOW))
+    stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE source_update_id = ?", (NOW - 60, update_id))
+
+
+async def test_a_press_while_the_gateway_is_not_ready_is_replayed_once_it_is(stand):
+    a_press(stand)
     stand.ready = False
-    await stand.replay.press(77)  # no row, and no gateway: nothing
+    await stand.replay.press(77)
+    await stand.replay.tick()
     assert stand.calls == []
+    stand.ready = True
+    await stand.replay.tick()
+    await stand.replay.press(77)  # a late one: done already
+    assert [call["message"] for call in stand.calls] == ["Yes"]

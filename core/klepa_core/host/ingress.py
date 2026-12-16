@@ -8,9 +8,9 @@ every few seconds: for a member's own message whose file is over the cloud's 20 
 reply in the message's topic.
 
 The table is OpenClaw's own, not a contract: its shape is checked once, and if it is not what this reads, Core logs
-`ingress_unread` and stops looking. Nothing else depends on it; only the word would not come. Core takes the file
-itself later through its own intake, under the same key, so the line is never said twice. Only with an own Bot API
-server (#137): the cloud's hands a bot no file over 20 MB at all.
+`ingress_unread` and stops looking. Nothing else depends on it; only the word would not come early. The key keeps the
+line once over a restart of Core; in channel mode the gatekeeper takes the file from Core's own copy and says nothing
+of its size. Only with an own Bot API server (#137): the cloud's hands a bot no file over 20 MB at all.
 """
 
 from __future__ import annotations
@@ -18,7 +18,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import sqlite3
+import time
+import urllib.parse
 from collections import OrderedDict
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -26,9 +29,12 @@ from typing import Any, Protocol
 
 from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
 
+log = logging.getLogger(__name__)
+
 EVERY_SECONDS = 2.0
 KEEP_SEEN = 1000
-_COLUMNS = {"channel_id", "event_id", "status", "payload_json"}
+RECENT_SECONDS = 3600.0  # a download still on its way; an older row OpenClaw left failed is no news
+_COLUMNS = {"channel_id", "event_id", "status", "payload_json", "received_at"}
 _FILES = ("document", "video", "audio", "voice", "animation", "video_note")
 
 
@@ -52,6 +58,7 @@ class IngressWatch:
         events: _Events,
         *,
         every: float = EVERY_SECONDS,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.db_path = db_path
         self.members = set(members)
@@ -59,6 +66,8 @@ class IngressWatch:
         self.text = text
         self.events = events
         self.every = every
+        self.clock = clock
+        self._unopened = False  # its file would not open: told once
         self.unread = False  # the table is not what this reads: no more asking
         self._seen: OrderedDict[str, None] = OrderedDict()
 
@@ -91,9 +100,13 @@ class IngressWatch:
 
     def _read(self) -> list[tuple[str, object]] | None:
         """The telegram updates OpenClaw admitted and has not finished; None when its table is not what this reads."""
+        uri = f"file:{urllib.parse.quote(str(self.db_path))}?mode=ro"
         try:
-            conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=0.2)
-        except sqlite3.Error:
+            conn = sqlite3.connect(uri, uri=True, timeout=0.2)
+        except sqlite3.Error as exc:
+            if not self._unopened:
+                self._unopened = True
+                log.warning("OpenClaw's state database did not open: %s", type(exc).__name__)
             return []
         try:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(channel_ingress_events)")}
@@ -103,7 +116,8 @@ class IngressWatch:
                 return None
             rows: list[tuple[str, object]] = conn.execute(
                 "SELECT event_id, payload_json FROM channel_ingress_events WHERE channel_id = 'telegram' "
-                "AND status != 'completed'"
+                "AND status != 'completed' AND received_at > ?",
+                (int((self.clock() - RECENT_SECONDS) * 1000),),  # OpenClaw's times are in milliseconds
             ).fetchall()
         except sqlite3.Error:  # busy or locked: the next tick looks again
             return []

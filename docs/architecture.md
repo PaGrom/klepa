@@ -2025,12 +2025,13 @@ is sent, with its own edit:
 - **On the sent answer.** The plugin's `message_sent` names the Telegram message OpenClaw sent
   (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
   of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. Only the
-  first sent part gets them; a long answer's later parts get none. A confirmed edit names the message it edited
-  (`Outbox.message_id`), so a press finds its message by that key, as v2's found it by its send's.
+  first sent part gets them; a long answer's later parts get none. The send loop confirms an edit under the message
+  it edited, so a press finds its message by that key, as v2's found it by its send's.
 - **A press is the person's word.** The plugin hands the press to Core (1b-3); the gatekeeper's press path checks it,
   greys the buttons with the pressed one ticked, and queues the person's text message with the button's label.
   No OpenClaw run ever brings that message, so `Replay.press` runs it at once through the `agent` RPC, on the
-  person's session, and not as forwarded text. The spool's #313 wait, which is for an OpenClaw run queued behind
+  person's session, and not as forwarded text. It runs in the background: the plugin has its answer to the press
+  at once, as the gateway call may outlast the 5 s it waits. The spool's #313 wait, which is for an OpenClaw run queued behind
   another, does not apply. If the gateway is not ready, the replay's ticks take it later.
 - **The person's own words** spend the buttons, as in v2.
 
@@ -2073,10 +2074,11 @@ into its state database before it downloads anything: table `channel_ingress_eve
 completes the row after the dispatch. Core reads that table read-only every 2 s, with an own Bot API server only:
 
 - For a member's own message in a private chat with a file over 20 MB and up to 2000 MB, Core queues v2's line once,
-  as a reply in the message's topic, under v2's key `big:<chat>:<message>`. When Core later takes the file through
-  its gatekeeper, the same key makes sure the line is not sent a second time.
-- Rows Core has looked at are remembered (the last 1000). A completed row, another channel's row, a group's message,
-  a small file or one too large for any Bot API is passed over.
+  as a reply in the message's topic, under v2's key `big:<chat>:<message>`. The key keeps it once over a restart of
+  Core too. In channel mode the gatekeeper takes the file from Core's own copy and says nothing of its size.
+- Rows Core has looked at are remembered (the last 1000). A completed row, a row received over an hour ago (one
+  OpenClaw left failed), another channel's row, a group's message, a small file or one too large for any Bot API is
+  passed over.
 - **Upgrade note.** The table is OpenClaw's own, not a contract (checked on 2026.10.33). Core checks the columns it
   reads once. If they are not there, it logs `ingress_unread` and stops looking; nothing else depends on it, only
   the line would not come early. Check this event after an OpenClaw upgrade.
@@ -2097,7 +2099,6 @@ sequenceDiagram
     T-->>G: the file
     G->>DB: completed
     G->>C: dispatch (1b-5): the file's turn
-    Note over C: the gatekeeper's own line has the same key: not sent again
 ```
 
 What still passes every hook: OpenClaw's "⚠️ Failed to download media", sent straight through the Telegram API when
@@ -2571,6 +2572,8 @@ Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host
 - **A press is the person's message:** the press, checked as every press is (its chat, its message, one use, a day's life), spends the message's buttons and leaves them in sight, disabled, the pressed one marked green with a tick (Bot API `disabled` and `style`; the owner, 2026-12-04), and goes into the host queue as the person's own text message with the button's text. The model reads "At 22:00" as the person's answer; for the night of a reminder it is the person's yes in a later message, as typed.
 - **The person's own words disable them:** any message of the person's own, text or file, spends the chat's unpressed quick answers; their buttons stay in sight, disabled, none marked (the owner, 2026-12-04).
 - A yes or no the model writes as a word ("true") is taken as one for every tool.
+- In channel mode OpenClaw sends the answer, and Core puts the buttons on it once it is sent; see "Quick answers in
+  channel mode (1b-8, #350)".
 
 ```mermaid
 sequenceDiagram
@@ -2962,11 +2965,12 @@ flowchart LR
     mode the owner's Status press is answered while the gateway is down, once.
   - quick answers and big files in channel mode (1b-8): `tests/test_quick_answers.py` (the offer goes on the sent
     answer once, none without an offer, a press is a message the replay takes), `tests/test_replay.py` (a press is
-    replayed at once as the person's word, in its topic, without #313's wait), `tests/test_adapter.py` (the sent
-    answer's id reaches the quick answers), `tests/test_channel_intake.py` (a quick answer's press goes through the
-    gatekeeper and to the replay), `tests/adapter/adapter.test.ts` (`message_sent` names its message),
-    `tests/test_ingress.py` (a member's big file told once in its topic, every kind of file, nothing else, an unknown
-    table logged once); live: the buttons come on OpenClaw's sent question and a press reaches the model as the
+    replayed at once as the person's word, in its topic, without #313's wait; one while the gateway is not ready,
+    once it is), `tests/test_adapter.py` (the sent answer's id reaches the quick answers),
+    `tests/test_channel_intake.py` (a quick answer's press goes through the gatekeeper and to the replay, answered
+    before the replay ends), `tests/adapter/adapter.test.ts` (`message_sent` names its message),
+    `tests/test_ingress.py` (a member's big file told once in its topic, every kind of file, nothing else, an hour-old
+    row not, a data folder with odd characters, an unknown table logged once); live: the buttons come on OpenClaw's sent question and a press reaches the model as the
     person's word, once; a 25 MB file is told before its download ends, once.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
