@@ -109,6 +109,35 @@ export interface PluginApi {
     namespace: string;
     handler: (ctx: never) => unknown;
   }): void;
+  // rewrites of every model request's text (OpenClaw 2026.10): String.replace with each, in turn
+  registerTextTransforms?(transforms: { input?: TextReplacement[]; output?: TextReplacement[] }): void;
+}
+
+export interface TextReplacement {
+  from: RegExp;
+  to: string;
+}
+
+// What the heartbeat lists once OpenClaw has the file strip: Core's gate wants it in channel mode (1b-5).
+export const STRIP_REGISTRATION = "transforms:files";
+const STRIPPED = "[a file's content: not shown here]";
+
+/** Channel mode (1b-5): no raw file content reaches the model. Core takes a message's files at dispatch, before
+ * OpenClaw reads them, so this is a second guard: OpenClaw inlines a small text file into the turn, and repeats it on
+ * one line, quotes escaped, in later turns' context (the live capture). Each rule strips from OpenClaw's `<file name=`
+ * opening: to the end marker that carries the opening marker's own id, which a document cannot know; or OpenClaw's
+ * note for a file it could not read; or, for any other shape, to the end of the text: more, never less. */
+export const FILE_STRIP: TextReplacement[] = [
+  {
+    from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=\\?"([^"\\\s>]+)\\?">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\\?"\1\\?">>>\s*(?:<\/file>)?/g,
+    to: STRIPPED,
+  },
+  { from: /<file name=[^>]*>\s*\[[^\]<>\n]{0,200}\]\s*<\/file>/g, to: STRIPPED },
+  { from: /<file name=[\s\S]*$/, to: STRIPPED },
+];
+
+export function stripFiles(text: string): string {
+  return FILE_STRIP.reduce((next, rule) => next.replace(rule.from, rule.to), text);
 }
 
 // The press of an old button whose data was bare (before #273): OpenClaw makes it this text for the model (1b-3).
@@ -1116,6 +1145,13 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       registrations.push(PRESS_REGISTRATION);
     } catch (error) {
       warn(`the press handler was not registered: ${why(error)}`);
+    }
+    try {
+      if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
+      api.registerTextTransforms({ input: FILE_STRIP });
+      registrations.push(STRIP_REGISTRATION);
+    } catch (error) {
+      warn(`the file strip was not registered: ${why(error)}`);
     }
   }
   const sha256 = fileSha256(source);
