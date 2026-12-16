@@ -342,6 +342,7 @@ CHANNEL = dataclasses.replace(
     bot_api_port=8081,
     channel_token_path=Path("/data/keys/channel-bot.token"),
     spool_dir=Path("/data/spool"),
+    botapi_dir=Path("/data/botapi"),
     member_ids=(111111, 222222),
     readers=(2**51 + 7,),
 )
@@ -354,6 +355,9 @@ def test_channel_table_points_openclaw_at_the_local_bot_api():
     assert table["channels.telegram.allowFrom"] == ["111111", "222222"]  # the members' Telegram ids, no peers
     assert table["channels.telegram.dms"] == {}
     assert table["channels.telegram.mediaMaxMb"] == 2000
+    # the local Bot API's getFile gives an absolute path: OpenClaw reads only under these roots, and else tells the
+    # person in English that the download failed (#341)
+    assert table["channels.telegram.trustedLocalFileRoots"] == ["/data/botapi"]
     # presses reach the plugin only with buttons on: off, OpenClaw answers a press and drops it (1b-3)
     assert table["channels.telegram.capabilities.inlineButtons"] == "dm"
     assert table["tools.message.crossContext.allowWithinProvider"] is False
@@ -379,6 +383,7 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
 def test_the_fake_api_table_keeps_its_shape():
     table = ref.table(dataclasses.replace(SETTINGS, readers=(2**51 + 7,)), LAYOUT)
     assert "channels.telegram.mediaMaxMb" not in table
+    assert "channels.telegram.trustedLocalFileRoots" not in table
     assert table["channels.telegram.capabilities.inlineButtons"] == "off"
     assert "tools.message.crossContext.allowWithinProvider" not in table
     assert table["channels.telegram.dms"] == {str(2**51 + 7): {"historyLimit": 1}}
@@ -397,3 +402,4 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
     assert settings.channel_token_path == cfg.channel_token_path
     assert settings.bot_api_port == cfg.bot_api_port
     assert settings.member_ids == tuple(member.telegram_id for member in cfg.members)
+    assert settings.botapi_dir == cfg.botapi_dir

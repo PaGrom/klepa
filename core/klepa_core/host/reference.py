@@ -266,6 +266,7 @@ class HostSettings:
     channel_token_path: Path | None = None
     member_ids: tuple[int, ...] = ()
     spool_dir: Path | None = None  # channel mode: the messages Core did not take, one file each, written by the adapter
+    botapi_dir: Path | None = None  # channel mode: the local Bot API server's files, which OpenClaw reads itself
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -310,6 +311,7 @@ def settings_of(cfg: Config, key: bytes) -> HostSettings:
         channel_token_path=cfg.channel_token_path,
         member_ids=tuple(member.telegram_id for member in cfg.members),
         spool_dir=cfg.spool_dir,
+        botapi_dir=cfg.botapi_dir,
     )
 
 
@@ -349,7 +351,7 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "logging.file": str(layout.gateway_log),
     }
     if settings.mode == "channel":
-        assert settings.channel_token_path is not None
+        assert settings.channel_token_path is not None and settings.botapi_dir is not None
         values |= {
             "channels.telegram.apiRoot": f"http://127.0.0.1:{settings.bot_api_port}",  # the local Bot API server
             "channels.telegram.tokenFile": str(settings.channel_token_path),
@@ -357,6 +359,9 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             "channels.telegram.dms": {},
             # a file over the limit makes OpenClaw tell the person in English, past every hook (spike round 3 #19)
             "channels.telegram.mediaMaxMb": 2000,
+            # the local Bot API's getFile gives an absolute path, which OpenClaw reads only under these roots: else it
+            # tells the person in English that the download failed (#341)
+            "channels.telegram.trustedLocalFileRoots": [str(settings.botapi_dir)],
             # presses of Core's buttons reach the plugin only with buttons on: off, OpenClaw answers a press and drops
             # it (1b-3 live capture). A reply's own buttons are dropped in reply_payload_sending: only Core's
             # outbox sends buttons.
