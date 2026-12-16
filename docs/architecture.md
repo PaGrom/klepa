@@ -1840,8 +1840,11 @@ it:
   starts while Klepa is paused.
 - **No answer.** A turn the person got no answer from is started once more, as `replay-<row>-again`. That covers a
   turn that was blocked, refused, failed to start, had its reply never sent, or died with its gateway past the resume
-  window. If that one fails too, the ledger tells the person ten minutes after the first start, as for a text. The
-  time the batch was being read does not count.
+  window. A start whose call failed goes again under the same key, unless its run came after all. If the second
+  start brings no answer either, the ledger tells the person ten minutes after it, as for a text. The time the
+  batch was being read does not count.
+- **One owner.** The parts Core took are its file loop's alone: settle takes the loop's lock, and a dispatch of the
+  same message without its files leaves them to the loop.
 - **Sweeping.** Settle removes Core's copies that no `new` update needs, and orphans after 24 hours. The own Bot API
   server's copies, which OpenClaw read, go an hour after they came. That happens at settle and on every file
   message.

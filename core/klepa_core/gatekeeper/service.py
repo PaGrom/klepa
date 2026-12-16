@@ -47,6 +47,7 @@ WORK_TICK_SECONDS = 1.0  # the update loop's nap with nothing new: a file waitin
 SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may finish
 # Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
 CHANNEL_FILE = "channel:"
+PART_STRIDE = 2**32  # channel mode: the message id of a message's file i is its own plus i times this (1b-5)
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
@@ -127,11 +128,14 @@ class Gatekeeper:
 
     async def process_taken(self) -> None:
         """Channel mode (1b-5): the files Core took at dispatch, kept off the dispatch, which OpenClaw waits for only
-        5 s. In the messages' order; one waiting for its retry waits, and the chat's later ones wait behind it."""
+        5 s. In the messages' order, an album's parts after its first; one waiting for its retry is passed over."""
         now = time.monotonic()
         taken = [(update_id, update) for update_id, update in self.journal.pending() if taken_at_dispatch(update)]
-        # by message, not by update id: an album's later parts have synthetic ids, below its first part's
-        taken.sort(key=lambda item: int((item[1].get("message") or {}).get("message_id") or 0))
+        # by message, not by update id: an album's later parts have synthetic ids, below its first part's; a part's
+        # message id is its message's plus its index times PART_STRIDE (re-review of 1b-5, N3)
+        taken.sort(
+            key=lambda item: divmod(int((item[1].get("message") or {}).get("message_id") or 0), PART_STRIDE)[::-1]
+        )
         for update_id, update in taken:
             if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
                 continue

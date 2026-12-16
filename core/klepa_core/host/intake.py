@@ -24,7 +24,7 @@ from typing import Any
 
 from ..aio import wake_or_stop
 from ..buttons import button_id
-from ..gatekeeper.service import CHANNEL_FILE, Gatekeeper
+from ..gatekeeper.service import CHANNEL_FILE, PART_STRIDE, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
@@ -35,7 +35,6 @@ from .queue import HostQueue
 SYNTHETIC_BASE = 2**62
 # 1b-5: OpenClaw makes an album one message, under its last photo's id. Each file is its own part for v2's batch: part
 # i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
-PART_STRIDE = 2**32
 log = logging.getLogger(__name__)
 
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
@@ -134,7 +133,11 @@ class ChannelIntake:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([self._update(update_id, chat, sender, message_id, text, facts)], self._now())
             if self.journal.state(update_id) == "new":
-                await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
+                update = self.journal.get(update_id) or {}
+                if taken_at_dispatch(update):  # its files came at a dispatch before: the file loop keeps them
+                    self.files_waiting.set()
+                    return True
+                await self.gatekeeper.process(update_id, update)
             row = self.queue.conn.execute(
                 "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND kind = 'text' "
                 "AND answered_at IS NULL AND missed_at IS NULL",  # told lost: the person sends it again
@@ -181,7 +184,7 @@ class ChannelIntake:
         """At the start: updates journaled but left 'new' by a stop or a failure go through the gatekeeper, as the
         poller's start does in fake_api mode (review of 1b-3, I4). Then the files Core took that no update needs any
         more go."""
-        async with self._lock:
+        async with self._lock, self._files_lock:  # the file loop's parts are its own (re-review of 1b-5, N1)
             await self.gatekeeper.process_pending()
             self._sweep()
 

@@ -316,3 +316,54 @@ async def test_the_dispatch_only_takes_and_journals_and_the_file_loop_keeps(ch):
     await settled(intake)
     assert journal.state(5001) == "done"
     assert len(evidence(conn)) == 1
+
+
+def slow_keep(intake, monkeypatch):
+    """Keeping a file takes a while (its hash runs in a thread): others may run meanwhile."""
+    real = intake.gatekeeper._keep
+
+    async def keep(*args, **kwargs):
+        intake.keeps = getattr(intake, "keeps", 0) + 1
+        await asyncio.sleep(0.01)
+        await real(*args, **kwargs)
+
+    monkeypatch.setattr(intake.gatekeeper, "_keep", keep)
+
+
+async def test_a_file_left_waiting_at_a_restart_is_kept_once_by_settle_and_the_file_loop_together(ch, monkeypatch):
+    """At Core's start, settle and the file loop both find the file waiting: one keeps it (re-review N1)."""
+    intake, conn, journal, inbound, _ = ch
+    slow_keep(intake, monkeypatch)
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await asyncio.gather(intake.settle(), intake.process_files(), intake.process_files())
+    await settled(intake)
+    assert intake.keeps == 1
+    assert journal.state(5001) == "done"
+    assert [row["state"] for row in evidence(conn)] == ["stored"]
+
+
+async def test_a_file_message_dispatched_again_without_its_files_is_left_to_the_file_loop(ch, monkeypatch):
+    """The plugin's memory of the files may be gone at a second dispatch: the journaled part is the file loop's."""
+    intake, conn, _, inbound, _ = ch
+    slow_keep(intake, monkeypatch)
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    again = facts([]) | {"files": None}
+    await asyncio.gather(intake.dispatch(again), intake.process_files())
+    await settled(intake)
+    assert intake.keeps == 1
+    assert [row["state"] for row in evidence(conn)] == ["stored"]
+
+
+async def test_an_albums_parts_are_kept_together_before_the_chats_next_message(ch):
+    """A part's message id is its message's plus its index times PART_STRIDE: the album is one batch, and the photo
+    sent after it is the next (re-review N3)."""
+    intake, conn, _, inbound, _ = ch
+    one = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 one", content_type="image/jpeg", kind="image")
+    two = saved(inbound, "file_2---9a11.jpg", b"\xff\xd8 two", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([one, two], message_id=5, update_id="5005"))
+    three = saved(inbound, "file_3---9a12.jpg", b"\xff\xd8 three", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([three], message_id=6, update_id="5006"))
+    await settled(intake)
+    assert [row["message_id"] for row in evidence(conn)] == [5, 5 + PART_STRIDE, 6]

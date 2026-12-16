@@ -171,9 +171,10 @@ async def test_a_refused_start_is_tried_again_once_then_left_to_the_ledger(stand
     await stand.files.tick()
     assert stand.events_of("file_turn_failed") == ['{"error": "RuntimeError"}']  # its kind only: never the text
     stand.later(ENDED_GRACE_SECONDS + 1)
-    await stand.files.tick()  # once more, under a key of its own: the gateway may keep the first one's
+    await stand.files.tick()  # once more, under the same key: the gateway may have taken the first (re-review N2)
     await stand.files.tick()
     assert len(stand.events_of("file_turn_failed")) == 2
+    assert [row[0] for row in stand.conn.execute("SELECT run_id FROM host_run")] == [f"replay-{row_id}"]
     stand.fail = False
     stand.later(60)
     await stand.files.tick()
@@ -275,3 +276,29 @@ async def test_a_file_turn_never_answered_is_told_lost_ten_minutes_after_it_star
     stand.later(MISS_SECONDS / 2)
     stand.ledger.sweep()
     assert stand.lost_notes() == [f"lost:{MEMBER}:10"]
+
+
+async def test_a_start_whose_call_failed_though_the_gateway_took_it_is_not_started_again(stand):
+    """The CLI gave up on the answer, but the run came (re-review N2): it is the turn, and no second one starts."""
+    row_id = await stand.photo()
+    stand.fail = True
+    await stand.files.tick()
+    run = f"replay-{row_id}"
+    stand.conn.execute("UPDATE host_run SET prompt_built_at = ? WHERE run_id = ?", (stand.clock(), run))
+    stand.fail = False
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert stand.calls == []
+    ended = stand.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0]
+    assert ended is None  # live again: its own end or reply closes the row
+
+
+async def test_a_refused_start_retried_under_its_own_key_reaches_the_person(stand):
+    row_id = await stand.photo()
+    stand.fail = True
+    await stand.files.tick()
+    stand.fail = False
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+    assert stand.turns.replay_person(f"replay-{row_id}", None) == (MEMBER, MEMBER)

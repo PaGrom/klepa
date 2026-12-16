@@ -8,9 +8,10 @@ Here nothing serves it, so Core starts the person's turn itself, as its replay d
 run first, then asks the gateway's agent RPC to run v2's served text of the batch on the person's own session, with
 delivery on. The run is admitted, prompted and closed as a replay is.
 
-A turn with no answer the person got (blocked by a pause, refused, its start refused by the gateway, its reply never
-sent, or dead with its gateway) is started once more, under a key of its own; after that the ledger tells the person
-ten minutes after the first start, as for a text (the final review of 1b-5, C1).
+A turn with no answer the person got (blocked by a pause, refused, its reply never sent, or dead with its gateway) is
+started once more, under a key of its own; one whose start's call failed, under the same key, unless its run came
+after all. After that the ledger tells the person, ten minutes after the second start, as for a text (the final
+review of 1b-5, C1, and its re-review, N2).
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ class FileTurns:
         self.clock = clock
         self.mono = mono
         self._ready_since: tuple[str, float] | None = None  # the boot, and when it became ready (monotonic)
+        self._refused: set[str] = set()  # runs whose start's call failed, though the gateway may have taken them
 
     async def tick(self) -> None:
         boot = self.boot()
@@ -82,10 +84,24 @@ class FileTurns:
                 await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
+            first = f"{REPLAY_PREFIX}{int(row['id'])}"
+            run_id = f"{first}{AGAIN}"
+            if first in self._refused:  # its start's call failed: the gateway may have taken it all the same
+                self._refused.discard(first)
+                took = self.conn.execute(
+                    "SELECT 1 FROM host_run WHERE run_id = ? AND prompt_built_at IS NOT NULL", (first,)
+                ).fetchone()
+                if took is not None:  # it did: the run is the turn, live again (re-review of 1b-5, N2)
+                    self.conn.execute(
+                        "UPDATE host_run SET ended_at = NULL, succeeded = NULL WHERE run_id = ?", (first,)
+                    )
+                    continue
+                self.conn.execute("DELETE FROM host_run WHERE run_id = ?", (first,))
+                run_id = first  # under the same key: the gateway runs it once whatever became of the first call
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row["id"]))
             message = self.queue.message_of(row)
             if message is not None:
-                await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}", message, boot)
+                await self._start(row, run_id, message, boot)
 
     def _waiting(self) -> list[sqlite3.Row]:
         """The batches whose turn may start now, oldest first: a chat's later batch waits for its earlier one. Never
@@ -142,6 +158,7 @@ class FileTurns:
         except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's
             log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
             self.turns.ended(run_id)
+            self._refused.add(run_id)
             self.events.log("file_turn_failed", {"error": type(exc).__name__})
             return
         self.events.log("file_turn_started", {"chat_id": int(row["chat_id"])})
