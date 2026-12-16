@@ -1,0 +1,172 @@
+"""Channel mode (v3 phase 1b-5): Core starts the turn of a member's files.
+
+OpenClaw sends a photo to the model as an image and inlines a text file whenever a turn runs on a message with files,
+and nothing in its config or its hooks stops that (the 1b-5 live capture). So Core takes such a message's files at
+dispatch and OpenClaw runs no turn on it (host/intake.py). The files go through v2's gatekeeper into one batch, a
+host_message of kind 'attachment', which v2's fake Bot API served once it was ready: read, and looked at for a draft.
+Here nothing serves it, so Core starts the person's turn itself, as its replay does (host/replay.py): it registers the
+run first, then asks the gateway's agent RPC to run v2's served text of the batch on the person's own session, with
+delivery on. The run is admitted, prompted and closed as a replay is.
+
+A turn with no answer the person got (blocked by a pause, refused, its reply never sent, or dead with its gateway) is
+started once more, under a key of its own; one whose start's call failed, under the same key, unless its run came
+after all. After that the ledger tells the person, ten minutes after the second start, as for a text (the final
+review of 1b-5, C1, and its re-review, N2).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from ..aio import sleep_or_stop
+from ..events import EventLog
+from ..journal import InboundJournal
+from .ledger import MISS_SECONDS
+from .queue import HostQueue
+from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, session_key, thread_of
+from .turns import REPLAY_PREFIX, TurnRegistry
+
+log = logging.getLogger(__name__)
+
+TICK_SECONDS = 1.0  # a short reading ends in seconds: the person should not wait for the tick too
+AGAIN = "-again"  # the run id of a file turn's second start: the gateway may keep the first one's key
+
+Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+class FileTurns:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        queue: HostQueue,
+        turns: TurnRegistry,
+        journal: InboundJournal,
+        rpc: Rpc,
+        events: EventLog,
+        ready: Callable[[], bool],
+        boot: Callable[[], str | None],
+        *,
+        holding: Callable[[], bool] = lambda: False,
+        clock: Callable[[], float] = time.time,
+        mono: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.conn = conn
+        self.queue = queue
+        self.turns = turns
+        self.journal = journal
+        self.rpc = rpc
+        self.events = events
+        self.ready = ready  # the gateway runs with its channel open
+        self.boot = boot
+        self.holding = holding  # the owner paused Klepa: the files are kept, and their turn waits for Resume
+        self.clock = clock
+        self.mono = mono
+        self._ready_since: tuple[str, float] | None = None  # the boot, and when it became ready (monotonic)
+        self._refused: set[str] = set()  # runs whose start's call failed, though the gateway may have taken them
+
+    async def tick(self) -> None:
+        boot = self.boot()
+        if not self.ready() or boot is None:
+            self._ready_since = None
+            return
+        if self._ready_since is None or self._ready_since[0] != boot:
+            self._ready_since = (boot, self.mono())
+        if self.holding() or self.queue.held():
+            return
+        for row in self._waiting():
+            message = self.queue.issue(row)
+            if message is not None:
+                await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
+        window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
+        for row in self._unanswered(boot, window_over):
+            first = f"{REPLAY_PREFIX}{int(row['id'])}"
+            run_id = f"{first}{AGAIN}"
+            if first in self._refused:  # its start's call failed: the gateway may have taken it all the same
+                self._refused.discard(first)
+                took = self.conn.execute(
+                    "SELECT 1 FROM host_run WHERE run_id = ? AND prompt_built_at IS NOT NULL", (first,)
+                ).fetchone()
+                if took is not None:  # it did: the run is the turn, live again (re-review of 1b-5, N2)
+                    self.conn.execute(
+                        "UPDATE host_run SET ended_at = NULL, succeeded = NULL WHERE run_id = ?", (first,)
+                    )
+                    continue
+                self.conn.execute("DELETE FROM host_run WHERE run_id = ?", (first,))
+                run_id = first  # under the same key: the gateway runs it once whatever became of the first call
+            self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row["id"]))
+            message = self.queue.message_of(row)
+            if message is not None:
+                await self._start(row, run_id, message, boot)
+
+    def _waiting(self) -> list[sqlite3.Row]:
+        """The batches whose turn may start now, oldest first: a chat's later batch waits for its earlier one. Never
+        behind a text, which OpenClaw has (the final review of 1b-5, I2)."""
+        rows = self.conn.execute(
+            "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.answered_at IS NULL "
+            "AND m.joined_to IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.id"
+        ).fetchall()
+        behind: set[int] = set()
+        due = []
+        for row in rows:
+            chat = int(row["chat_id"])
+            if chat in behind or not self.queue.ready(row):
+                behind.add(chat)
+                continue
+            due.append(row)
+        return due
+
+    def _unanswered(self, boot: str, window_over: bool) -> list[sqlite3.Row]:
+        """The batches whose turn the person got no answer from, to start once more within their ten minutes."""
+        now = self.clock()
+        return self.conn.execute(
+            "SELECT m.* FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.kind = 'attachment' AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
+            "AND m.joined_to IS NULL AND m.replayed_at IS NULL AND u.issued_at > ? "
+            # no live run of this gateway holds it
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
+            "AND r.expires_at > ? AND r.boot_id = ?) AND ("
+            # its run ended with no answer the person got: blocked, refused, failed, or its reply never sent
+            "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at <= ?) "
+            # its run died with the gateway, and OpenClaw did not resume it in time
+            "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
+            "AND r.boot_id != ?)) "
+            # Core stopped between its issue and its start
+            "OR (u.issued_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id))) "
+            "ORDER BY m.id",
+            (now - MISS_SECONDS, now, boot, now - ENDED_GRACE_SECONDS, int(window_over), boot,
+             now - ENDED_GRACE_SECONDS),
+        ).fetchall()  # fmt: skip
+
+    async def _start(self, row: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> None:
+        row_id = int(row["id"])
+        source = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
+        self.turns.preregister(run_id, boot, row_id)
+        params = {
+            "message": str(message.get("text", "")),
+            "sessionKey": session_key(int(row["chat_id"]), thread_of(source)),
+            "deliver": True,
+            "idempotencyKey": run_id,  # a retry after a lost answer runs it once
+        }
+        try:
+            await self.rpc(params)
+        except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's
+            log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
+            self.turns.ended(run_id)
+            self._refused.add(run_id)
+            self.events.log("file_turn_failed", {"error": type(exc).__name__})
+            return
+        self.events.log("file_turn_started", {"chat_id": int(row["chat_id"])})
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await self.tick()
+            except Exception:  # one bad tick must not end Core's other loops
+                log.exception("the file turn tick failed")
+            await sleep_or_stop(stop, TICK_SECONDS)

@@ -45,6 +45,9 @@ from .receipts import ReceiptBatcher
 
 WORK_TICK_SECONDS = 1.0  # the update loop's nap with nothing new: a file waiting to be fetched again is due
 SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may finish
+# Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
+CHANNEL_FILE = "channel:"
+PART_STRIDE = 2**32  # channel mode: the message id of a message's file i is its own plus i times this (1b-5)
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
@@ -94,6 +97,7 @@ class Gatekeeper:
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
         self._attempts: dict[int, int] = {}
         self.topics: Topics | None = None  # the family bot's tabs, when Telegram has them on
+        self.channel_files: Path | None = None  # channel mode: the files Core took from OpenClaw, until it keeps them
         # one-bot mode (2026-12-13): the service part takes the owner's System tab, replies to its messages and
         # presses of its buttons; none of it reaches the model
         self.service: Callable[[dict[str, Any]], Awaitable[None]] | None = None
@@ -121,6 +125,22 @@ class Gatekeeper:
             if self.journal.state(update_id) != "new":  # the other loop took it meanwhile
                 continue
             await self.process(update_id, update)
+
+    async def process_taken(self) -> None:
+        """Channel mode (1b-5): the files Core took at dispatch, kept off the dispatch, which OpenClaw waits for only
+        5 s. In the messages' order, an album's parts after its first; one waiting for its retry is passed over."""
+        now = time.monotonic()
+        taken = [(update_id, update) for update_id, update in self.journal.pending() if taken_at_dispatch(update)]
+        # by message, not by update id: an album's later parts have synthetic ids, below its first part's; a part's
+        # message id is its message's plus its index times PART_STRIDE (re-review of 1b-5, N3)
+        taken.sort(
+            key=lambda item: divmod(int((item[1].get("message") or {}).get("message_id") or 0), PART_STRIDE)[::-1]
+        )
+        for update_id, update in taken:
+            if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
+                continue
+            if self.journal.state(update_id) == "new":
+                await self.process(update_id, update)
 
     async def _take_press(self, update_id: int, update: dict[str, Any]) -> None:
         """The poller's press: handled at once, but a quick answer, being the person's message, only has its callback
@@ -415,6 +435,9 @@ class Gatekeeper:
         assert c.chat_id is not None
         assert c.message_id is not None
         space_id = self._space_for(c)  # before the download: a failed download must not reopen the album
+        if att.file_id.startswith(CHANNEL_FILE):
+            await self._ingest_taken(update_id, c, space_id)
+            return
         local = self.api.local_dir is not None  # an own Bot API server (#137): files up to 2 GB, from its disk
         limit = LOCAL_MAX_BYTES if local else self.cfg.max_file_bytes
         if att.file_size is not None and att.file_size > limit:
@@ -447,6 +470,31 @@ class Gatekeeper:
         except (NotSent, Ambiguous, TooManyRequests, Unauthorized, DownloadFailed) as exc:
             self._retry_later(update_id, c, exc)
             return
+        await self._keep(update_id, c, space_id, data, source)
+
+    async def _ingest_taken(self, update_id: int, c: Classified, space_id: str) -> None:
+        """Channel mode (1b-5): the file is already on Core's disk, taken from OpenClaw at dispatch. Nothing to fetch;
+        a file gone from Core's folder will not come back."""
+        att = c.attachment
+        assert att is not None
+        assert c.chat_id is not None
+        source = None if self.channel_files is None else self.channel_files / att.file_id.removeprefix(CHANNEL_FILE)
+        if source is None or not source.is_file() or source.is_symlink():
+            self._give_up(update_id, c, "channel_file_missing")
+            return
+        if source.stat().st_size > LOCAL_MAX_BYTES:
+            source.unlink()
+            self._too_large(update_id, c, space_id)
+            return
+        self.batcher.hold(c.chat_id, update_id)
+        await self._keep(update_id, c, space_id, b"", source)
+
+    async def _keep(self, update_id: int, c: Classified, space_id: str, data: bytes, source: Path | None) -> None:
+        """The file is here: into the store, then its reading, then its batch."""
+        att = c.attachment
+        assert att is not None
+        assert c.chat_id is not None
+        assert c.message_id is not None
         try:
             # a document the space holds and that is settled takes this sending as an arrival (#62)
             incoming = self._incoming(update_id, c, data, space_id)
@@ -457,7 +505,7 @@ class Gatekeeper:
             self._retry_later(update_id, c, exc)
             return
         if source is not None:
-            with contextlib.suppress(OSError):  # the server's copy: Core keeps its own now
+            with contextlib.suppress(OSError):  # the server's copy, or the one taken from OpenClaw: Core keeps its own
                 source.unlink()
         self._settled(update_id)
         if self.jobs is not None:
@@ -511,10 +559,14 @@ class Gatekeeper:
         self.outbox.enqueue_text(
             f"too_large:{c.chat_id}:{c.message_id}",
             c.chat_id,
-            self.cfg.locale.text("too_large_local" if self.api.local_dir is not None else "too_large"),
+            self.cfg.locale.text("too_large_local" if self._own_server() else "too_large"),
             reply_to=c.message_id,
         )
         self.journal.mark(update_id, "done", "too_large")
+
+    def _own_server(self) -> bool:
+        """Files come from an own Bot API server, up to 2 GB: in channel mode always (OpenClaw's local root)."""
+        return self.channel_files is not None or self.api.local_dir is not None
 
     async def _fail_with_the_service_part(self, stop: asyncio.Event) -> None:
         """A failure around the service part's update (the journal, the database) goes up like the poller's own."""
@@ -622,3 +674,12 @@ class Gatekeeper:
                 elif copied:
                     self.alerts.documents_ok()
             await sleep_or_stop(stop, self.copy_interval)
+
+
+def taken_at_dispatch(update: dict[str, Any]) -> bool:
+    """A channel file's update (1b-5): its file is one Core took from OpenClaw's folder."""
+    message = update.get("message") or {}
+    photos = message.get("photo")
+    files = [photos[-1] if isinstance(photos, list) and photos else None]
+    files += [message.get(kind) for kind in ("document", "voice", "audio", "video")]
+    return any(isinstance(f, dict) and str(f.get("file_id", "")).startswith(CHANNEL_FILE) for f in files)

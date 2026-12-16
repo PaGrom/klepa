@@ -9,14 +9,22 @@ ledger row: one row per (chat, message id), claimed by the one run that answers 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import logging
+import os
+import re
+import shutil
+import stat
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
+from ..aio import wake_or_stop
 from ..buttons import button_id
-from ..gatekeeper.service import Gatekeeper
+from ..gatekeeper.service import CHANNEL_FILE, PART_STRIDE, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
@@ -25,6 +33,16 @@ from .queue import HostQueue
 
 # A message's own update id when OpenClaw gave none: negative, so it never meets one of Telegram's, and one per message.
 SYNTHETIC_BASE = 2**62
+# 1b-5: OpenClaw makes an album one message, under its last photo's id. Each file is its own part for v2's batch: part
+# i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
+log = logging.getLogger(__name__)
+
+FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
+ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
+SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
+# OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
+_ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
+_SAVED_NAME = re.compile(r"\A(?P<stem>.+)---[0-9a-fA-F-]+(?P<ext>\.[A-Za-z0-9]{1,10})?\Z")
 
 
 def synthetic_update_id(chat_id: int, message_id: int) -> int:
@@ -65,12 +83,20 @@ class ChannelIntake:
         *,
         clock: Callable[[], float] = time.time,
         holding: Callable[[], bool] = lambda: False,
+        inbound: Path | None = None,
+        kept: Path | None = None,
+        botapi: Path | None = None,
     ) -> None:
         self.gatekeeper = gatekeeper
         self.journal = journal
         self.queue = queue
         self.clock = clock
         self.holding = holding  # the owner paused Klepa: Core answers, and the message waits for Resume (1b-3)
+        self.inbound = inbound  # 1b-5: OpenClaw's folder of the files it saved, which Core takes them from
+        self.kept = kept  # and Core's own, where each waits under its update's id until the store keeps it
+        self.botapi = botapi  # the own Bot API server's folder, whose copies OpenClaw read (swept at settle)
+        self.files_waiting = asyncio.Event()  # a dispatch took files: the file loop keeps them
+        self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
@@ -98,11 +124,20 @@ class ChannelIntake:
         update_id = as_id(facts.get("update_id"))
         if update_id is None or not self._same(update_id, chat, message_id):
             update_id = synthetic_update_id(chat, message_id)
+        files = facts.get("files")
+        if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
+            if await self._take_files(update_id, chat, sender, message_id, text, facts, files):
+                return True  # the message is Core's: its turn comes once its files are read (host/files.py)
+            facts = facts | {"media": True}  # none of its files could be taken: unsupported, as before 1b-5
         async with self._lock:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([self._update(update_id, chat, sender, message_id, text, facts)], self._now())
             if self.journal.state(update_id) == "new":
-                await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
+                update = self.journal.get(update_id) or {}
+                if taken_at_dispatch(update):  # its files came at a dispatch before: the file loop keeps them
+                    self.files_waiting.set()
+                    return True
+                await self.gatekeeper.process(update_id, update)
             row = self.queue.conn.execute(
                 "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND kind = 'text' "
                 "AND answered_at IS NULL AND missed_at IS NULL",  # told lost: the person sends it again
@@ -147,9 +182,169 @@ class ChannelIntake:
 
     async def settle(self) -> None:
         """At the start: updates journaled but left 'new' by a stop or a failure go through the gatekeeper, as the
-        poller's start does in fake_api mode (review of 1b-3, I4)."""
-        async with self._lock:
+        poller's start does in fake_api mode (review of 1b-3, I4). Then the files Core took that no update needs any
+        more go."""
+        async with self._lock, self._files_lock:  # the file loop's parts are its own (re-review of 1b-5, N1)
             await self.gatekeeper.process_pending()
+            self._sweep()
+
+    # ---- 1b-5: a message's files ----
+
+    async def _take_files(
+        self,
+        update_id: int,
+        chat: int,
+        sender: int,
+        message_id: int,
+        text: str,
+        facts: dict[str, Any],
+        files: list[Any],
+    ) -> bool:
+        """Move each file OpenClaw saved into Core's folder, journal it as its own part of the message and take it
+        through the gatekeeper. OpenClaw awaits this before it stages a file for a turn, and it runs no turn: no model
+        gets the file itself. False when no file could be taken."""
+        caption = None if _ENVELOPE.match(text) or not text.strip() else text
+        album = f"channel:{chat}:{message_id}" if len(files) > 1 else None
+        parts: list[int] = []
+        async with self._lock:
+            for index, fact in enumerate(files):
+                part = message_id + index * PART_STRIDE
+                part_update = update_id if index == 0 else synthetic_update_id(chat, part)
+                if self.journal.get(part_update) is None:
+                    size = self._take(part_update, fact)
+                    if size is None:
+                        continue
+                    update = self._file_update(part_update, chat, sender, part, fact, size, facts)
+                    if index == 0 and caption is not None:
+                        update["message"]["caption"] = caption
+                    if album is not None:
+                        update["message"]["media_group_id"] = album
+                    self.journal.append_batch([update], self._now())
+                parts.append(part_update)
+        self.files_waiting.set()  # kept off the dispatch, which OpenClaw waits for only 5 s (final review I1)
+        self._sweep_served()  # Core settles only when it starts: the server's copies go as more files come
+        return bool(parts)
+
+    async def process_files(self) -> None:
+        """One pass of the file loop: the files taken at dispatch go through the gatekeeper, one at a time, while
+        people's texts go on (they wait on the intake's lock, never on this one)."""
+        if self.gatekeeper.holding is not None:  # in the HOLD of restore what came in waits in the journal
+            return
+        async with self._files_lock:
+            await self.gatekeeper.process_taken()
+
+    async def run_files(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            self.files_waiting.clear()
+            try:
+                await self.process_files()
+            except Exception:  # one bad pass must not end Core's other loops
+                log.exception("the file loop failed")
+            await wake_or_stop(self.files_waiting, stop, FILE_TICK_SECONDS)
+
+    def _take(self, part_update: int, fact: Any) -> int | None:
+        """Move one file into Core's folder; its size, or None if it is not one OpenClaw saved. A file moved before a
+        stop is there already (the message's spooled copy names a path that is gone)."""
+        assert self.inbound is not None
+        assert self.kept is not None
+        target = self.kept / str(part_update)
+        if target.is_file() and not target.is_symlink():
+            return target.stat().st_size
+        source = self._saved(fact)
+        if source is None:
+            self.gatekeeper.events.log("channel_file_refused", {"reason": "not_saved_by_openclaw"})
+            return None
+        self.kept.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.kept, 0o700)
+        try:
+            try:
+                os.replace(source, target)  # one volume: OpenClaw's state and Core's data are both in data_dir
+            except OSError as exc:
+                if exc.errno != 18:  # EXDEV: another volume after all
+                    raise
+                shutil.copyfile(source, target, follow_symlinks=False)
+                source.unlink()
+            info = target.lstat()
+            if not stat.S_ISREG(info.st_mode):  # swapped for a link between the look and the move
+                target.unlink()
+                self.gatekeeper.events.log("channel_file_refused", {"reason": "not_a_file"})
+                return None
+            os.chmod(target, 0o600)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                target.unlink()
+            self.gatekeeper.events.log("channel_file_refused", {"reason": type(exc).__name__})
+            return None
+        return info.st_size
+
+    def _saved(self, fact: Any) -> Path | None:
+        """The path, if it is a regular file directly in OpenClaw's folder of saved files: no link, no other folder."""
+        assert self.inbound is not None
+        raw = fact.get("path") if isinstance(fact, dict) else None
+        if not isinstance(raw, str) or not os.path.isabs(raw):
+            return None
+        path = Path(raw)
+        try:
+            info = path.lstat()
+            inside = path.resolve(strict=True).parent == self.inbound.resolve(strict=True)
+        except OSError:
+            return None
+        return path if inside and stat.S_ISREG(info.st_mode) else None
+
+    def _file_update(
+        self, part_update: int, chat: int, sender: int, part: int, fact: Any, size: int, facts: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The part's update, as Telegram would have sent the file on its own, with the file's id naming Core's copy."""
+        update = self._update(part_update, chat, sender, part, "", facts | {"media": True})
+        kind = fact.get("kind") if isinstance(fact, dict) else None
+        mime = fact.get("content_type") if isinstance(fact, dict) else None
+        mime = mime if isinstance(mime, str) and mime else None
+        file: dict[str, Any] = {"file_id": f"{CHANNEL_FILE}{part_update}", "file_size": size}
+        if mime is not None:
+            file["mime_type"] = mime
+        if kind == "image":
+            update["message"]["photo"] = [file]
+            return update
+        if kind == "audio" and mime == "audio/ogg":
+            update["message"]["voice"] = file
+            return update
+        name = _saved_name(fact.get("path")) if isinstance(fact, dict) else None
+        if name is not None:
+            file["file_name"] = name
+        field = {"audio": "audio", "video": "video"}.get(str(kind), "document")
+        update["message"][field] = file
+        return update
+
+    def _sweep(self) -> None:
+        """Core's taken files that no update needs: its update ended (kept, or given up), or none names it and its
+        message's spooled copy would have come long ago."""
+        self._sweep_served()
+        if self.kept is None or not self.kept.is_dir():
+            return
+        now = self.clock()
+        for path in self.kept.iterdir():
+            update_id = as_id(path.name)
+            state = None if update_id is None else self.journal.state(update_id)
+            orphan = state is None and now - path.lstat().st_mtime > ORPHAN_SECONDS
+            if orphan or state not in (None, "new"):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+
+    def _sweep_served(self) -> None:
+        """The own Bot API server's copies of members' files (<folder>/<bot>/<kind>/<file>): OpenClaw reads one and
+        saves its own copy, which Core takes, so the server's is nobody's once read. Never the server's databases,
+        its folder for downloads under way, nor what a link points to."""
+        if self.botapi is None or not self.botapi.is_dir():
+            return
+        now = self.clock()
+        for kind in (kind for bot in _folders(self.botapi) for kind in _folders(bot) if kind.name != "temp"):
+            with contextlib.suppress(OSError):
+                for path in kind.iterdir():
+                    info = path.lstat()
+                    if (
+                        stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                    ) and now - info.st_mtime > SERVED_SECONDS:
+                        path.unlink()
 
     def _quick_answer(self, data: str) -> bool:
         row = self.queue.conn.execute("SELECT action FROM button_action WHERE id = ?", (button_id(data),)).fetchone()
@@ -192,3 +387,21 @@ class ChannelIntake:
         if thread is not None:
             message |= {"message_thread_id": thread, "is_topic_message": True}
         return {"update_id": update_id, "message": message}
+
+
+def _saved_name(raw: object) -> str | None:
+    """A document's own name from OpenClaw's file name: `<stem>---<uuid><ext>` (1b-5 live capture)."""
+    if not isinstance(raw, str):
+        return None
+    match = _SAVED_NAME.match(os.path.basename(raw))
+    if match is None:
+        return None
+    return match["stem"] + (match["ext"] or "")
+
+
+def _folders(parent: Path) -> list[Path]:
+    """The real folders in `parent`, never a link to one, and not the server's folder for temp files."""
+    try:
+        return [p for p in parent.iterdir() if p.name != "tmp" and stat.S_ISDIR(p.lstat().st_mode)]
+    except OSError:
+        return []

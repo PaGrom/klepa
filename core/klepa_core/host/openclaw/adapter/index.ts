@@ -109,6 +109,36 @@ export interface PluginApi {
     namespace: string;
     handler: (ctx: never) => unknown;
   }): void;
+  // rewrites of every model request's text (OpenClaw 2026.10): String.replace with each, in turn
+  registerTextTransforms?(transforms: { input?: TextReplacement[]; output?: TextReplacement[] }): void;
+}
+
+export interface TextReplacement {
+  from: RegExp;
+  to: string;
+}
+
+// What the heartbeat lists once OpenClaw has the file strip: Core's gate wants it in channel mode (1b-5).
+export const STRIP_REGISTRATION = "transforms:files";
+const STRIPPED = "[a file's content: not shown here]";
+
+/** Channel mode (1b-5): no raw file content reaches the model. Core takes a message's files at dispatch, before
+ * OpenClaw reads them, so this is a second guard: OpenClaw inlines a small text file into the turn, and repeats it on
+ * one line, quotes escaped, in later turns' context (the live capture). Each rule strips from OpenClaw's `<file name=`
+ * opening: to the end marker that carries the opening marker's own id, which a document cannot know; or OpenClaw's
+ * note for a file it could not read; or, for OpenClaw's opening with no end marker, to the end of the text: more,
+ * never less. A person's own words that only look like a file tag stay whole. */
+export const FILE_STRIP: TextReplacement[] = [
+  {
+    from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=\\?"([^"\\\s>]+)\\?">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\\?"\1\\?">>>\s*(?:<\/file>)?/g,
+    to: STRIPPED,
+  },
+  { from: /<file name=[^>]*>\s*\[[^\]<>\n]{0,200}\]\s*<\/file>/g, to: STRIPPED },
+  { from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=[\s\S]*$/, to: STRIPPED },
+];
+
+export function stripFiles(text: string): string {
+  return FILE_STRIP.reduce((next, rule) => next.replace(rule.from, rule.to), text);
 }
 
 // The press of an old button whose data was bare (before #273): OpenClaw makes it this text for the model (1b-3).
@@ -625,16 +655,39 @@ const SEEN = Symbol.for("klepa-adapter.seen");
 const REPLIES = Symbol.for("klepa-adapter.replies");
 const KEEP_SEEN = 200;
 
+/** A file OpenClaw saved of a message, as Core takes it (1b-5): its path in OpenClaw's media folder. */
+interface FileFact {
+  path: string;
+  content_type?: string;
+  kind?: string;
+}
+
 interface Seen {
   thread_id?: string;
   update_id?: string;
   media?: boolean;
+  files?: FileFact[];
 }
 
-/** Channel mode: the message came with a file, a photo, a voice note or a sticker. Core reads none yet (1b-5). */
+/** Channel mode: the message came with a file, a photo, a voice note or a sticker. */
 function withMedia(event: HookFacts | undefined): boolean {
   const some = (value: unknown) => Array.isArray(value) && value.length > 0;
   return some(event?.media) || some(event?.originalMedia) || event?.mediaStagingPending === true;
+}
+
+/** The files OpenClaw saved of a message, in their order (an album is one message: 1b-5's live capture). Core takes
+ * each from its path at dispatch, before OpenClaw stages it for a turn, so no model sees the file itself. */
+function savedFiles(event: HookFacts | undefined): FileFact[] | undefined {
+  const files: FileFact[] = [];
+  for (const fact of Array.isArray(event?.media) ? event.media : []) {
+    if (!isRecord(fact) || typeof fact.path !== "string" || fact.path === "") continue;
+    files.push({
+      path: fact.path,
+      ...(typeof fact.contentType === "string" ? { content_type: fact.contentType } : {}),
+      ...(typeof fact.kind === "string" ? { kind: fact.kind } : {}),
+    });
+  }
+  return files.length > 0 ? files : undefined;
 }
 
 /** Channel mode: what message_received saw of a message, by its id, for before_dispatch, which sees less (the
@@ -831,14 +884,20 @@ export function hookHandlers(
             thread_id: seen?.thread_id ?? topicOf(ctx?.conversationId),
             update_id: seen?.update_id,
             media: seen?.media === true ? true : undefined,
+            files: seen?.files as Json | undefined,
           });
         }
+        const files = channel && Array.isArray(facts.files) && facts.files.length > 0;
         let answer: Answer;
         try {
           answer = await link.send("dispatch", facts);
         } catch (error) {
-          if (channel && typeof facts.text === "string") spool.write(facts); // Core replays it once it is back
-          throw error;
+          if (channel && (typeof facts.text === "string" || files)) spool.write(facts); // Core replays it once back
+          if (!files) throw error;
+          // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
+          // file itself. Core takes the files from the spool, as they still wait in OpenClaw's folder.
+          warn(`dispatch: ${why(error)}`);
+          return { handled: true };
         }
         if (channel) pushSpool();
         if (answer.handled !== true) return undefined;
@@ -957,7 +1016,12 @@ export function hookHandlers(
       const seen = seenMessages();
       const key = seenKey(ctx?.conversationId, messageId);
       seen.delete(key);
-      seen.set(key, { thread_id: text(event?.threadId), update_id: update, media: withMedia(event) });
+      seen.set(key, {
+        thread_id: text(event?.threadId),
+        update_id: update,
+        media: withMedia(event),
+        files: savedFiles(event),
+      });
       for (const oldest of seen.keys()) {
         if (seen.size <= KEEP_SEEN) break;
         seen.delete(oldest);
@@ -1087,6 +1151,13 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       registrations.push(PRESS_REGISTRATION);
     } catch (error) {
       warn(`the press handler was not registered: ${why(error)}`);
+    }
+    try {
+      if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
+      api.registerTextTransforms({ input: FILE_STRIP });
+      registrations.push(STRIP_REGISTRATION);
+    } catch (error) {
+      warn(`the file strip was not registered: ${why(error)}`);
     }
   }
   const sha256 = fileSha256(source);

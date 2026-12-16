@@ -40,6 +40,7 @@ from .host.answers import QuickAnswers
 from .host.api import HostApi
 from .host.channel import ChannelGate
 from .host.egress import EgressProxy
+from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
@@ -664,6 +665,24 @@ def _replay(
     )  # fmt: skip
 
 
+def _file_turns(
+    cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
+) -> FileTurns:
+    """Channel mode (v3 phase 1b-5): Core starts the turn of a member's files once they are read, through the gateway's
+    agent RPC, as its replay does."""
+    assert host.adapter is not None
+    supervisor, adapter = host.supervisor, host.adapter
+
+    def ready() -> bool:
+        gate = supervisor.channel
+        return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+
+    return FileTurns(
+        conn, host.queue, adapter.turns, journal, _agent_rpc(cfg), events, ready, lambda: adapter.boots.boot_id,
+        holding=lambda: supervisor.paused,
+    )  # fmt: skip
+
+
 def _ledger_parts(
     cfg: Config, host: HostParts | None
 ) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[bool]] | None]:
@@ -1078,10 +1097,18 @@ async def run_service(
                     and cfg.host is not None
                     and cfg.host.mode == "channel"
                 ):
+                    gatekeeper.channel_files = cfg.channel_files_dir  # 1b-5: the files Core takes from OpenClaw
                     host.adapter.intake = ChannelIntake(  # v3: OpenClaw read it
-                        gatekeeper, journal, host.queue, holding=lambda: host.supervisor.paused
+                        gatekeeper,
+                        journal,
+                        host.queue,
+                        holding=lambda: host.supervisor.paused,
+                        inbound=reference.layout_of(cfg).inbound_media,
+                        kept=cfg.channel_files_dir,
+                        botapi=cfg.botapi_dir,
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
+                    host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
                 full_path = None
@@ -1189,6 +1216,9 @@ async def run_service(
                         side_loops.append(("ledger", ledger.run))
                         if host is not None and host.adapter is not None and host.adapter.replay is not None:
                             side_loops.append(("replay", host.adapter.replay.run))
+                        if host is not None and host.adapter is not None and host.adapter.files is not None:
+                            side_loops.append(("file_turns", host.adapter.files.run))
+                            side_loops.append(("channel_files", host.adapter.intake.run_files))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

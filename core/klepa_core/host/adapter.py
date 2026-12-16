@@ -154,6 +154,7 @@ class AdapterServer:
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
+        self.files: Any = None  # channel mode: the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
         self.path = path
         self.key = key

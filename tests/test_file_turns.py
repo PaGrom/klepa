@@ -1,0 +1,304 @@
+"""Channel mode (v3 phase 1b-5): a member's files are Core's message, and OpenClaw runs no turn on it. Once the batch is
+ready (read, and looked at for a draft), Core starts the person's turn itself through the gateway's agent RPC, with
+delivery on, on the person's own session, and v2's served text of the batch is the turn's message."""
+
+import asyncio
+
+import pytest
+
+from helpers import MEMBER, Clock, host_peers
+from klepa_core.events import EventLog
+from klepa_core.evidence import EvidenceStore
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.gatekeeper.receipts import ReceiptBatcher
+from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.files import FileTurns
+from klepa_core.host.intake import ChannelIntake
+from klepa_core.host.ledger import MISS_SECONDS, Ledger
+from klepa_core.host.queue import HostQueue
+from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS
+from klepa_core.host.turns import TurnRegistry
+
+NOW = 1_800_000_000.0
+BOOT = "boot-current-1"
+
+
+class Stand:
+    def __init__(self, core_db, tmp_path):
+        cfg, self.conn, self.journal = core_db
+        cfg.incoming_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.clock, self.mono = Clock(NOW), Clock(5_000.0)
+        self.events = EventLog(self.conn)
+        self.queue = HostQueue(
+            self.conn, self.journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=self.clock
+        )
+        outbox = self.outbox = Outbox(self.conn, None, self.events)
+        batcher = ReceiptBatcher(outbox, self.journal, 0.0, cfg.locale, host=self.queue)
+        store = EvidenceStore(self.conn, cfg.incoming_dir, cfg.documents_dir, b"k" * 32, cfg.timezone, self.events)
+        gatekeeper = Gatekeeper(cfg, None, self.journal, store, outbox, batcher, self.events, host=self.queue)
+        self.inbound = tmp_path / "inbound"
+        self.inbound.mkdir()
+        kept = tmp_path / "channel-files"
+        gatekeeper.channel_files = kept
+        self.intake = ChannelIntake(
+            gatekeeper, self.journal, self.queue, clock=self.clock, inbound=self.inbound, kept=kept
+        )
+        self.turns = TurnRegistry(self.conn, self.queue, clock=self.clock, channel=True)
+        self.calls: list[dict] = []
+        self.fail = False
+        self.ready = True
+        self.paused = False
+        self.boot: str | None = BOOT
+        self.files = FileTurns(
+            self.conn,
+            self.queue,
+            self.turns,
+            self.journal,
+            self.rpc,
+            self.events,
+            lambda: self.ready,
+            lambda: self.boot,
+            holding=lambda: self.paused,
+            clock=self.clock,
+            mono=self.mono,
+        )
+        self.ledger = Ledger(
+            self.conn, self.journal, outbox, cfg.locale, self.events, lambda: True,
+            clock=self.clock, mono=self.mono, boot=lambda: self.boot,
+        )  # fmt: skip
+
+    def later(self, seconds):
+        self.clock.advance(seconds)
+        self.mono.advance(seconds)
+
+    async def rpc(self, params):
+        if self.fail:
+            raise RuntimeError("gateway call failed")
+        self.calls.append(params)
+        return {"status": "accepted"}
+
+    async def photo(self, *, message_id=10, thread_id=None, caption="the gas meter"):
+        path = self.inbound / f"file_{message_id}---9a10.jpg"
+        path.write_bytes(b"\xff\xd8 a photo")
+        await self.intake.dispatch(
+            {
+                "sender_id": str(MEMBER),
+                "chat_id": str(MEMBER),
+                "message_id": str(message_id),
+                "session_key": f"agent:main:telegram:direct:{MEMBER}",
+                "text": caption,
+                "date": 1797320655000,
+                "update_id": str(5000 + message_id),
+                "thread_id": thread_id,
+                "media": True,
+                "files": [{"path": str(path), "content_type": "image/jpeg", "kind": "image"}],
+            }
+        )
+        await self.intake.process_files()  # the file loop's pass
+        for _ in range(5):
+            await asyncio.sleep(0)  # the batch's timer makes the message
+        row = self.conn.execute(
+            "SELECT id FROM host_message WHERE kind = 'attachment' AND message_id = ?", (message_id,)
+        ).fetchone()
+        return int(row[0])
+
+    def end(self, row_id, run="replay"):
+        """The run of the row ended with no answer the person got: blocked, refused, or its model failed."""
+        self.turns.ended(f"{run}-{row_id}" if run == "replay" else run)
+
+    def lost_notes(self):
+        return [
+            row[0]
+            for row in self.conn.execute("SELECT idempotency_key FROM outbound WHERE idempotency_key LIKE 'lost:%'")
+        ]
+
+    def events_of(self, kind):
+        return [row[0] for row in self.conn.execute("SELECT data FROM event_log WHERE kind = ?", (kind,))]
+
+
+@pytest.fixture
+def stand(core_db, tmp_path):
+    return Stand(core_db, tmp_path)
+
+
+async def test_a_ready_batch_starts_the_persons_turn_once_with_cores_text_of_it(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    await stand.files.tick()  # never twice
+    (call,) = stand.calls
+    assert call["sessionKey"] == f"agent:main:telegram:direct:{MEMBER}"
+    assert call["deliver"] is True
+    assert call["idempotencyKey"] == f"replay-{row_id}"
+    assert "the gas meter" in call["message"]
+    assert "· record ev" in call["message"]  # v2's served text: the model reads the file through Core
+    run = stand.conn.execute("SELECT host_message_id, boot_id FROM host_run WHERE run_id = ?", (f"replay-{row_id}",))
+    assert tuple(run.fetchone()) == (row_id, BOOT)
+    assert stand.turns.replay_person(f"replay-{row_id}", None) == (MEMBER, MEMBER)  # admitted on the person's session
+    assert len(stand.events_of("file_turn_started")) == 1
+
+
+async def test_a_batch_sent_in_a_topic_is_answered_there(stand):
+    await stand.photo(thread_id="77")
+    await stand.files.tick()
+    assert stand.calls[0]["sessionKey"] == f"agent:main:telegram:direct:{MEMBER}:thread:{MEMBER}:77"
+
+
+async def test_a_batch_being_read_waits(stand, monkeypatch):
+    await stand.photo()
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.files.tick()
+    assert stand.calls == []
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+
+
+@pytest.mark.parametrize("why", ["paused", "not_ready", "no_boot"])
+async def test_nothing_starts_while_klepa_is_paused_or_the_gateway_cannot_run_it(stand, why):
+    await stand.photo()
+    stand.paused, stand.ready = why == "paused", why != "not_ready"
+    stand.boot = None if why == "no_boot" else BOOT
+    await stand.files.tick()
+    assert stand.calls == []
+    stand.paused, stand.ready, stand.boot = False, True, BOOT
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+
+
+async def test_a_refused_start_is_tried_again_once_then_left_to_the_ledger(stand):
+    row_id = await stand.photo()
+    stand.fail = True
+    await stand.files.tick()
+    assert stand.events_of("file_turn_failed") == ['{"error": "RuntimeError"}']  # its kind only: never the text
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()  # once more, under the same key: the gateway may have taken the first (re-review N2)
+    await stand.files.tick()
+    assert len(stand.events_of("file_turn_failed")) == 2
+    assert [row[0] for row in stand.conn.execute("SELECT run_id FROM host_run")] == [f"replay-{row_id}"]
+    stand.fail = False
+    stand.later(60)
+    await stand.files.tick()
+    assert stand.calls == []  # twice is all: the ledger tells the person
+    stand.later(MISS_SECONDS)
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS)
+    stand.ledger.sweep()
+    assert stand.lost_notes() == [f"lost:{MEMBER}:10"]
+    assert row_id
+
+
+@pytest.mark.parametrize("how", ["blocked", "send_failed"])
+async def test_a_file_turn_with_no_answer_the_person_got_is_started_again_once(stand, how):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    run = f"replay-{row_id}"
+    if how == "blocked":  # a pause or a refusal at turn_start: the run ends, its row stays open
+        stand.end(row_id)
+    else:  # its reply closed the row, then OpenClaw failed to send it
+        stand.conn.execute("UPDATE host_message SET answered_at = ? WHERE id = ?", (stand.clock(), row_id))
+        assert stand.turns.reopen(run) == row_id
+    await stand.files.tick()
+    assert len(stand.calls) == 1  # a failed send is reported a little after the end
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [run, f"{run}-again"]
+    assert stand.calls[1]["message"] == stand.calls[0]["message"]
+    stand.end(row_id, run=f"{run}-again")
+    stand.later(60)
+    await stand.files.tick()
+    assert len(stand.calls) == 2
+
+
+async def test_a_file_turn_that_died_with_the_gateway_is_started_again_after_the_resume_window(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.boot = "boot-after-a-crash"
+    await stand.files.tick()
+    assert len(stand.calls) == 1  # OpenClaw may resume it itself
+    stand.later(RESUME_WINDOW_SECONDS + 1)
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_an_answered_file_turn_is_never_started_again(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.conn.execute("UPDATE host_message SET answered_at = ? WHERE id = ?", (stand.clock(), row_id))
+    stand.end(row_id)
+    stand.later(MISS_SECONDS / 2)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+
+
+async def test_a_text_left_open_does_not_hold_the_chats_files(stand):
+    """A text of the chat with no update of its own (OpenClaw's, or a paused one the ledger told lost) is never
+    in the way of a later photo (final review I2)."""
+    stand.conn.execute(
+        "INSERT INTO host_message(kind, chat_id, sender_id, message_id, source_update_id, date, created_at, missed_at) "
+        "VALUES ('text', ?, ?, 5, 5005, 0, ?, ?)",
+        (MEMBER, MEMBER, stand.clock(), stand.clock()),
+    )
+    await stand.photo()
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+
+
+async def test_a_chats_later_batch_waits_for_its_earlier_one(stand, monkeypatch):
+    first = await stand.photo(message_id=10)
+    await stand.photo(message_id=11)
+    real = stand.queue.ready
+    monkeypatch.setattr(stand.queue, "ready", lambda row: int(row["id"]) != first and real(row))
+    await stand.files.tick()
+    assert stand.calls == []
+    monkeypatch.setattr(stand.queue, "ready", real)
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{first}", f"replay-{first + 1}"]
+
+
+async def test_a_file_turn_never_answered_is_told_lost_ten_minutes_after_it_started(stand, monkeypatch):
+    """The ledger's note, as for a text; the time a batch was read does not count (Review Focus 5)."""
+    await stand.photo()
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    stand.later(MISS_SECONDS * 2)  # read for long
+    stand.ledger.sweep()
+    assert stand.lost_notes() == []
+    monkeypatch.undo()
+    row_id = int(stand.conn.execute("SELECT id FROM host_message WHERE kind = 'attachment'").fetchone()[0])
+    await stand.files.tick()
+    stand.end(row_id)  # no answer, and none from its second start either
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    stand.end(row_id, run=f"replay-{row_id}-again")
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS / 2)
+    stand.ledger.sweep()
+    assert stand.lost_notes() == []
+    stand.later(MISS_SECONDS / 2)
+    stand.ledger.sweep()
+    assert stand.lost_notes() == [f"lost:{MEMBER}:10"]
+
+
+async def test_a_start_whose_call_failed_though_the_gateway_took_it_is_not_started_again(stand):
+    """The CLI gave up on the answer, but the run came (re-review N2): it is the turn, and no second one starts."""
+    row_id = await stand.photo()
+    stand.fail = True
+    await stand.files.tick()
+    run = f"replay-{row_id}"
+    stand.conn.execute("UPDATE host_run SET prompt_built_at = ? WHERE run_id = ?", (stand.clock(), run))
+    stand.fail = False
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert stand.calls == []
+    ended = stand.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0]
+    assert ended is None  # live again: its own end or reply closes the row
+
+
+async def test_a_refused_start_retried_under_its_own_key_reaches_the_person(stand):
+    row_id = await stand.photo()
+    stand.fail = True
+    await stand.files.tick()
+    stand.fail = False
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+    assert stand.turns.replay_person(f"replay-{row_id}", None) == (MEMBER, MEMBER)
