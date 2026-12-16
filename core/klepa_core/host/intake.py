@@ -451,11 +451,21 @@ class ChannelIntake:
         return {"update_id": update_id, "message": message}
 
 
+_SHAPE_TOKENS = frozenset({"telegram", "tg", "group", "topic", "direct", "thread"})
+
+
 def _shape(raw: object) -> str:
-    """An id's shape for the log: digits masked, at most 40 characters."""
+    """An id's shape for the log, never the id: digits are N, letters x, the known tokens kept; at most 40 characters
+    (review M7: a username form would be a name)."""
     if raw is None:
         return "none"
-    return re.sub(r"\d+", "N", str(raw))[:40]
+
+    def word(match: re.Match[str]) -> str:
+        if match.group(0).lower() in _SHAPE_TOKENS:
+            return match.group(0)
+        return re.sub(r"\d+|[^\W\d_]+", lambda run: "N" if run.group(0)[0].isdigit() else "x", match.group(0))
+
+    return re.sub(r"\w+", word, str(raw))[:40]
 
 
 def _saved_name(raw: object) -> str | None:

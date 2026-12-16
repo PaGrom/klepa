@@ -484,3 +484,10 @@ async def test_a_press_without_its_data_is_logged_too(pressed):
     channel, conn, _ = pressed
     assert await channel.press({**press(), "data": None}) is True
     assert unread_events(conn) == [("channel_press_unread", {"missing": ["data"], "chat": "N"})]
+
+
+async def test_an_unreadable_chat_name_is_masked_too(intake):
+    """Review M7: a username-shaped chat id keeps only the known tokens of its shape."""
+    channel, conn, _, _ = intake
+    assert await channel.dispatch({**facts("hello"), "chat_id": "telegram:@someone_42"}) is True
+    assert unread_events(conn) == [("channel_dispatch_unread", {"missing": ["chat"], "chat": "telegram:@x_N"})]

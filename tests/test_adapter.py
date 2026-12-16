@@ -1319,6 +1319,16 @@ async def test_a_channel_turn_whose_dispatch_was_spooled_is_held_with_the_spoole
     assert adapter_server.alerts.raised == []
 
 
+async def test_a_spooled_turn_refused_for_a_reason_no_replay_mends_gets_the_failure_text(channel):
+    """Review M1: only a turn refused for want of its row is the replay's; a session or topic refusal is not."""
+    adapter_server, adapter, _, _ = channel
+    ids = {**CHANNEL_IDS, "session_key": "agent:main:telegram:group:-100"}  # no session of a person's chat
+    await adapter.send("prompt_built", run_id="run-1", **ids)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **ids, spooled=True)
+    assert turn["message"] == adapter_server.locale.text("turn_failed")
+    assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
+
+
 async def test_a_refused_channel_turn_of_a_person_alerts_the_owner(channel):
     """#334: turn_failed says the owner knows: a refused turn of a person's message tells the owner."""
     adapter_server, adapter, _, _ = channel
@@ -1345,11 +1355,31 @@ async def test_the_heartbeat_answer_carries_the_spooled_text_in_channel_mode(cha
     assert answer["spooled_text"] == adapter_server.locale.text("spooled")
 
 
-async def test_a_channel_turn_logs_one_close(channel):
-    """#334: OpenClaw ends a run, then sends its reply: one turn_closed, not two outcomes."""
+def closes(conn):
+    return [
+        json.loads(row[0])["outcome"] for row in conn.execute("SELECT data FROM event_log WHERE kind = 'turn_closed'")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("order", "outcome"),
+    [
+        (["end", "reply"], "ended"),  # OpenClaw's usual order: the end cannot know a reply follows
+        (["end", "error"], "ended"),  # the error itself is turn_failed's
+        (["reply"], "replied"),
+        (["reply", "end"], "replied"),  # a retried turn_end lands second
+        (["error", "end"], "error"),
+        (["end"], "ended"),
+    ],
+)
+async def test_a_channel_turn_logs_one_close_by_whichever_closed_it(channel, order, outcome):
+    """#334: OpenClaw ends a run and sends its reply, in either order: one turn_closed, by the first that closed it."""
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")
     await channel_turn(adapter, "run-1", "hi")
-    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
-    await adapter.send("turn_reply", run_id="run-1", error=False)
-    assert EventLog(conn).kinds().count("turn_closed") == 1
+    for step in order:
+        if step == "end":
+            await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+        else:
+            await adapter.send("turn_reply", run_id="run-1", error=step == "error")
+    assert closes(conn) == [outcome]

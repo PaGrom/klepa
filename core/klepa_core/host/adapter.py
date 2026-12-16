@@ -132,6 +132,10 @@ class BootSequence:
         return None
 
 
+# #293: the refusals of a turn whose message Core never got; the spool brings it, and the replay answers it
+SPOOL_MENDS = frozenset({"no_issued_message", "prompt_unmatched", "no_prompt_build"})
+
+
 class AdapterServer:
     def __init__(
         self,
@@ -434,7 +438,7 @@ class AdapterServer:
                 self.reader.on_reply(replied[1], ok, None if ok else _reason(message))
             return {"ok": True}
         if message.get("success") is True:
-            self._closed(run_id, "no_reply")
+            self._closed(run_id, "ended")
         else:  # blocked or failed: no longer live, so its row is the replay's (1b-2b)
             self.turns.ended(run_id)
         return {"ok": True}
@@ -462,8 +466,10 @@ class AdapterServer:
         return {"ok": True}
 
     def _closed(self, run_id: str, outcome: str) -> None:
-        """One turn_closed per turn (#334): OpenClaw ends a run, then sends its reply, and both close it."""
-        first = self.turns.open(run_id)
+        """One turn_closed per turn (#334), by whichever closed its message first: OpenClaw ends a run and sends its
+        reply in either order, and both close it. An end cannot know whether a reply follows: its outcome is
+        "ended"; a failed reply is turn_failed's to tell."""
+        first = not self.turns.answered(run_id)
         if self.turns.close(run_id, outcome != "error") is not None and first:
             self.events.log("turn_closed", {"outcome": outcome})
 
@@ -514,7 +520,7 @@ class AdapterServer:
             # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
             # session's first
             return {"outcome": "pass"} if target is None else {"outcome": "pass", "reply_to": target}
-        elif self.channel and message.get("spooled") is True:
+        elif self.channel and message.get("spooled") is True and turn.reason in SPOOL_MENDS:
             # #293: Core missed the dispatch and the plugin spooled the message: Core's replay answers it
             text = self.locale.text("spooled")
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
