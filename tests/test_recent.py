@@ -87,7 +87,8 @@ def test_a_long_text_is_cut_at_a_whole_line(core_db):
     lines = [f"line {n} " + "x" * 90 for n in range(10)]
     send(conn, "reminder:8:a", member.telegram_id, "\n".join(lines))
     block = recent(conn).block(member.telegram_id)
-    assert "line 2" in block and "line 4" not in block
+    assert "line 2" in block
+    assert "line 4" not in block
 
 
 def test_a_stranger_or_no_member_has_no_block(core_db):

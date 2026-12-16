@@ -78,7 +78,8 @@ class Recent:
                 continue
             at = datetime.fromisoformat(created_at).astimezone(self.timezone).strftime("%Y-%m-%d %H:%M")
             press = self.conn.execute(
-                "SELECT action FROM button_action WHERE outbound_key = ? AND used_at IS NOT NULL ORDER BY used_at LIMIT 1",
+                "SELECT action FROM button_action WHERE outbound_key = ? AND used_at IS NOT NULL "
+                "ORDER BY used_at LIMIT 1",
                 (key,),
             ).fetchone()
             pressed = "" if press is None else f" (pressed: {_pressed(str(press[0]))})"
