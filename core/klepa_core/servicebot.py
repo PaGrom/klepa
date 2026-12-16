@@ -117,6 +117,9 @@ class ServiceBot:
         self.probe = probe
         self.clock = clock
         self.supervisor = supervisor  # the Pause and Resume buttons, when a host is set up
+        # one-bot v3 channel mode: OpenClaw answers every callback before Core sees the press, and Telegram takes one
+        # answer (#319): Core's word goes in the System tab instead
+        self.channel = False
         self.on_restore_done: Callable[[], None] | None = None  # set in the HOLD of restore (stage 4c part 4B)
         # A model the account no longer has: its models as buttons, and the owner's press picks the next one
         # (2026-12-08). Klepa never picks a model itself.
@@ -424,6 +427,17 @@ class ServiceBot:
                 await self.send_status(f"status:press:{action_id}")
             except Exception as exc:  # the press is still answered (stage 1b's deferred minor)
                 self.events.log("status_failed", {"error": type(exc).__name__})
+        if self.channel:
+            if not valid and self._is_owner(chat, sender) and isinstance(msg.get("message_id"), int):
+                thread = msg.get("message_thread_id") if msg.get("is_topic_message") is True else None
+                self.outbox.enqueue_text(
+                    f"expired:{chat['id']}:{msg['message_id']}",
+                    int(chat["id"]),
+                    self.cfg.locale.service_text("button_expired"),
+                    reply_to=int(msg["message_id"]),
+                    thread=thread if isinstance(thread, int) else None,
+                )
+            return
         try:
             await self.api.answer_callback_query(
                 str(callback["id"]), None if valid else self.cfg.locale.service_text("button_expired")

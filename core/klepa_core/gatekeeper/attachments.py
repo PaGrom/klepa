@@ -112,6 +112,9 @@ class Attachments:
         # The family may write in any of the languages Klepa speaks: a cancel word of each of them counts.
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
+        # v3 channel mode: OpenClaw answers every callback before Core sees the press, and Telegram takes one answer
+        # (#319): Core's word goes in the chat instead
+        self.channel = False
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
         self.deadlines: Deadlines | None = None  # stage 4b part 2: offers of the archive's deadlines, and questions
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
@@ -381,11 +384,33 @@ class Attachments:
                 answer = None  # a quick answer: the person's message with its text
         if answered:  # the poller answered its callback when it put the press behind the chat's queue
             return
+        if self.channel:
+            if answer is not None:
+                self._tell_in_chat(row, c, answer)
+            return
         try:
             assert c.callback_id is not None
             await self.api.answer_callback_query(c.callback_id, answer)
         except (TelegramError, NotSent, Ambiguous) as exc:
             self.events.log("press_answer_failed", {"error": type(exc).__name__})
+
+    def _tell_in_chat(self, row: sqlite3.Row | None, c: Classified, answer: str) -> None:
+        """#319: a press that is no good, told as a short reply to its message, once per message. An expired button's
+        message loses its buttons; a used one's stay greyed with their tick, and an unknown one's message may not be
+        Core's."""
+        if c.chat_id is None or c.message_id is None:
+            return
+        if (
+            row is not None
+            and row["used_at"] is None
+            and float(row["expires_at"]) <= self.clock()
+            and row["chat_id"] == c.chat_id
+            and self._on_its_message(str(row["outbound_key"]), c.message_id)
+        ):
+            self.outbox.enqueue_unbutton(f"unbutton:{c.chat_id}:{c.message_id}", c.chat_id, c.message_id)
+        self.outbox.enqueue_text(
+            f"expired:{c.chat_id}:{c.message_id}", c.chat_id, answer, reply_to=c.message_id, thread=c.thread_id
+        )
 
     def _cancel_pressed(self, row: sqlite3.Row, c: Classified) -> bool:
         """A cancel button: it and the others on its message are spent, and its batches cancelled, in one transaction

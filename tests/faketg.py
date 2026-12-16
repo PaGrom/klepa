@@ -303,7 +303,18 @@ class FakeTelegram:
             "file_path": entry["path"],
         }
 
-    async def _answer_callback(self, params: dict[str, Any]) -> bool:
+    async def _answer_callback(self, params: dict[str, Any]) -> Any:
+        """A callback is answered once, as real Telegram does (#319): a second answer is refused."""
+        if any(answer.get("callback_query_id") == params.get("callback_query_id") for answer in self.answered):
+            self.refused.append(("answerCallbackQuery", params))
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error_code": 400,
+                    "description": "Bad Request: query is too old and response timeout expired or query ID is invalid",
+                },
+                status=400,
+            )
         self.answered.append(params)
         return True
 

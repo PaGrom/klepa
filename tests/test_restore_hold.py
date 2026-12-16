@@ -3,6 +3,7 @@ journals what people send and answers them once with a fixed text; the owner get
 that button lets Core go on, serving what was journalled meanwhile."""
 
 import asyncio
+import contextlib
 import sqlite3
 from contextlib import closing
 
@@ -136,3 +137,36 @@ async def test_without_a_service_bot_the_hold_still_holds(fake_tg, service_tg, m
     fake_tg.add_text(OWNER, "hello")
     await run_until(cfg, lambda: len(hold_replies(fake_tg, OWNER)) == 1)
     assert query(cfg, "SELECT 1 FROM event_log WHERE kind='restore_report_unsent'")
+
+
+async def test_the_hold_quiets_the_channel_before_its_intake_polls(
+    fake_tg, service_tg, make_config, install, monkeypatch
+):
+    """#279: in channel mode a gateway that outlived Core holds the family bot's token: the hold's own poller would
+    share it (409). The channel is quiet first; the usual run after the hold starts the gateway and forgets sessions."""
+    from klepa_core import app
+    from klepa_core.gatekeeper.service import Gatekeeper
+
+    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+    order = []
+
+    async def quiet(cfg, events):
+        order.append("quiet")
+
+    real = Gatekeeper.poll_forever
+
+    async def poll(self, stop):
+        order.append("poll")
+        return await real(self, stop)
+
+    monkeypatch.setattr(app, "_quiet_channel", quiet)
+    monkeypatch.setattr(Gatekeeper, "poll_forever", poll)
+    stop = asyncio.Event()
+    task = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05, retry_seconds=0.2, documents_grace=0.0))
+    try:
+        await until(lambda: "poll" in order, task)
+    finally:
+        stop.set()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(task, 10)
+    assert order[:2] == ["quiet", "poll"]

@@ -30,7 +30,7 @@ import pytest
 
 import fakemodel
 from fakereaders import processing_config, processing_section
-from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_port, query, wait_until, with_service_bot
+from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_port, in_family, query, wait_until, with_service_bot
 from klepa_core import app as core_app
 from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
@@ -99,6 +99,7 @@ async def live_stand(
     extra="",
     timing=None,
     base=None,
+    one_bot=False,
 ):
     own_model = model is None  # stage 2: the gate's model probe needs a model, so every stand has one
     if own_model:
@@ -114,7 +115,10 @@ async def live_stand(
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
         f"api_port = {free_port()}\nproxy_port = {free_port()}\ngateway_port = {free_port()}\n"
     )
-    text = with_service_bot(base or BASE_CONFIG, install["service_token_file"], service_tg.url) + section + extra
+    if one_bot:  # the service part in the family bot's System tab (#370)
+        text = in_family(base or BASE_CONFIG) + section + extra
+    else:
+        text = with_service_bot(base or BASE_CONFIG, install["service_token_file"], service_tg.url) + section + extra
     cfg = make_config(api_root=fake_tg.url, text=text)
     if True:  # the scripted model, reached through the egress proxy like the real one
         cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
@@ -1482,9 +1486,11 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model):
+def channel_stand(stand_args, fake_model, *, one_bot=False):
     base = channel_base(stand_args[2])
-    return live_stand(*stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=own_server(stand_args[2]))
+    return live_stand(
+        *stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=own_server(stand_args[2]), one_bot=one_bot
+    )
 
 
 def events(cfg):
@@ -1750,7 +1756,8 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
 async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_model):
     """1b-3: a press of Core's button (klepa:<id>) comes through the plugin's interactive handler, and an old bare
     button's press through before_dispatch; Core's press path answers both (here: the button no longer works), and
-    neither reaches the model."""
+    neither reaches the model. #319: OpenClaw answered each callback already, and Telegram takes one answer, so the
+    person reads Core's word as a reply in the chat, once for the message."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
@@ -1759,10 +1766,51 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         expired = live.cfg.locale.text("button_expired")
         live.telegram.press(MEMBER, message, "klepa:" + "a" * 32)
         live.telegram.press(MEMBER, message, "b" * 32)
-        await wait_until(lambda: len([a for a in live.telegram.answered if a.get("text") == expired]) == 2, timeout=60)
+        await wait_until(lambda: any(expired in text for text in live.sent()), timeout=60)
         await asyncio.sleep(5)
+        assert [text for text in live.sent() if expired in text] == [expired]  # one notice for the message
+        assert len(live.telegram.answered) == 2  # OpenClaw's, one per press
+        assert not [m for m, _ in live.telegram.refused if m == "answerCallbackQuery"]  # Core answered none again
+        assert "press_answer_failed" not in events(live.cfg)
         assert len(fake_model.requests) == asked
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
+
+
+# ---- one-bot channel mode (1b-7b-3, #322, #370): the System tab while OpenClaw's channel is closed ----
+def status_lines(live):
+    """The service part's status lines: they come with the Status button."""
+
+    def status(item):
+        rows = (item["params"].get("reply_markup") or {}).get("inline_keyboard") or [[{}]]
+        return rows[0][0].get("text") == "Status"
+
+    return [item for item in live.telegram.sent if status(item)]
+
+
+async def test_channel_one_bot_system_tab_hears_the_owner_while_the_channel_is_closed(stand_args, fake_model):
+    """#322: the gateway dies, so nothing polls the family bot until its channel opens again. Core peeks at the
+    updates, confirming none, and the owner's Status press in the System tab is answered meanwhile; OpenClaw's later
+    delivery of the same press changes nothing."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    stand_args[2].has_topics_enabled = True
+    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+        await channel_open(live)
+        await wait_until(lambda: status_lines(live), timeout=120)
+        line = status_lines(live)[-1]
+        thread = line["params"]["message_thread_id"]
+        closed = events(live.cfg).count("channel_closed")
+        os.kill(live.agent().process.pid, signal.SIGKILL)
+        await wait_until(lambda: events(live.cfg).count("channel_closed") > closed, timeout=120)
+        before = len(status_lines(live))
+        message = line["message"] | {"message_thread_id": thread, "is_topic_message": True}
+        live.telegram.press(OWNER, message, line["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+        await wait_until(lambda: len(status_lines(live)) > before, timeout=60)
+        assert "service_peeked" in events(live.cfg)
+        assert {item["params"]["message_thread_id"] for item in status_lines(live)} == {thread}
+        await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=180)
+        await asyncio.sleep(5)  # OpenClaw now reads the same press: Core takes it once
+        assert len(status_lines(live)) == before + 1
+        assert not [m for m, _ in live.telegram.refused if m == "getUpdates"]
 
 
 # ---- channel mode (v3 1b-7b): the spec's phase-1 contract scenarios on the fake front (§10) ----
@@ -1843,7 +1891,8 @@ async def test_channel_a_press_during_a_slow_turn_is_answered_at_once(stand_args
         message = {"message_id": 4243, "date": 1797320655, "chat": {"id": MEMBER, "type": "private"}, "text": "a note"}
         expired = live.cfg.locale.text("button_expired")
         live.telegram.press(MEMBER, message, "klepa:" + "c" * 32)
-        await wait_until(lambda: any(a.get("text") == expired for a in live.telegram.answered), timeout=8)
+        # #319: Core's word is a reply in the chat (OpenClaw answered the callback)
+        await wait_until(lambda: any(expired in text for text in live.sent()), timeout=8)
         assert not any("ANSWER to slow question" in text for text in live.sent())  # answered before the turn ended
 
 

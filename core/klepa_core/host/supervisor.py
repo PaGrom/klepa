@@ -153,6 +153,7 @@ class ChannelControl(Protocol):
     """Channel mode's gate on the family bot's token (host/channel.py)."""
 
     is_open: bool
+    quiet: bool  # closed for sure: Core may peek at the owner's System tab (#322)
 
     def scrub(self) -> None: ...
 
@@ -281,6 +282,7 @@ class Supervisor:
         # Channel mode (v3 phase 1b): OpenClaw has the family bot's token only while the gate stands (host/channel.py)
         self.channel = channel
         self._channel_checked = float("-inf")
+        self._quiet_checked = float("-inf")  # when Core last looked for a gateway behind a closed, unquiet gate
         # Channel mode: the gate's probes are agent RPC runs (deliver: false) on sessions of their own, new for every
         # probe; the adapter knows them by these keys. Set by the app with the channel.
         self.agent_probe: Callable[[str, float], Awaitable[Mapping[str, Any] | None]] | None = None
@@ -550,6 +552,8 @@ class Supervisor:
             return
         wanted = self.heartbeat_fresh() and (self.state is GatewayState.RUNNING or self.paused)
         now = self.mono()
+        if not channel.is_open and not channel.quiet:
+            await self._settle_quiet(now)
         if wanted and not channel.is_open:
             if now < self._channel_retry_at:
                 return
@@ -589,6 +593,21 @@ class Supervisor:
                 self.gated_boot = None
                 self._set(GatewayState.STARTING, "channel_lost")
 
+    async def _settle_quiet(self, now: float) -> None:
+        """A closed channel whose stop nobody confirmed is quiet once no gateway runs, e.g. after a forced stop: the
+        owner's System tab is peeked again (#322; review of 1b-7b-3, I1). Looked at once per status interval."""
+        assert self.channel is not None
+        if not self.control.managed or now - self._quiet_checked < self.timing.channel_status:
+            return
+        self._quiet_checked = now
+        try:
+            process = await self.control.process()
+        except GatewayUnknown:
+            return
+        if process is None:
+            self.channel.scrub()
+            self.channel.quiet = True
+
     async def _channel_at_start(self) -> None:
         """Core starts: no gateway it runs keeps the token. With none running the file is only removed (its launcher
         removes it again); one that outlived Core is stopped quietly unless it confirms the stop (live run of 1b-1)."""
@@ -600,6 +619,7 @@ class Supervisor:
                 process = "unknown"
             if process is None:
                 self.channel.scrub()
+                self.channel.quiet = True  # no gateway runs: nothing polls the family bot
                 return
         if not await self.channel.close():
             self.events.log("channel_stop_forced", {"at": "start"})
@@ -612,6 +632,7 @@ class Supervisor:
         if await self._channel_gateway_gone():
             self.channel.scrub()
             self.channel.is_open = False
+            self.channel.quiet = True  # the gateway that held the token is gone
             self._channel_process = None
             self.events.log("channel_closed", {"gateway": "gone"})
             return True

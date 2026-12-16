@@ -49,6 +49,7 @@ from .host.ledger import Ledger
 from .host.masks import Masks
 from .host.messages import OwnMessages
 from .host.outbox import HostOutbox, joined
+from .host.peek import ServicePeek
 from .host.peers import Peers, probe_peer
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
@@ -57,7 +58,7 @@ from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
-from .host.supervisor import Expectations, GatewayControl, GatewayState, HostTiming, Supervisor
+from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .journal import InboundJournal
@@ -407,6 +408,7 @@ async def _restore_hold(
         )
     else:
         events.log("restore_report_unsent", {"epoch": epoch})
+    await _quiet_channel(cfg, events)  # #279: before the hold's own poller takes the family bot's token
     batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
     gatekeeper = Gatekeeper(
         cfg, api, journal, store, outbox, batcher, events,
@@ -434,6 +436,43 @@ async def _restore_hold(
     await _final_flush(outbox, service_outbox, events)
     events.log("core_stopped")
     return left.is_set()
+
+
+def _service_peek(
+    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, events: EventLog
+) -> ServicePeek | None:
+    """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed."""
+    if not cfg.service_in_family or host is None or host.adapter is None or host.adapter.intake is None:
+        return None
+    gate = host.supervisor.channel
+    if not isinstance(gate, ChannelGate):
+        return None
+    owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
+    return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events)
+
+
+async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
+    """#279: in channel mode a gateway that outlived Core may hold the family bot's token, and a poller of Core's
+    beside it would share the token (Telegram answers 409). Its token file goes, and Core's own gateway is stopped;
+    the usual run after the hold starts it again, as at every start, and forgets people's sessions first."""
+    if cfg.host is None or cfg.host.mode != "channel":
+        return
+    cfg.channel_token_path.unlink(missing_ok=True)
+    try:
+        _, control = _gateway(cfg, load_or_create_key(cfg.adapter_key_path))
+    except Exception as exc:  # no gateway of Core's to stop; the hold must start all the same (review, I2)
+        if events is not None:
+            events.log("restore_gateway_unknown", {"error": type(exc).__name__})
+        return
+    if control is None:  # a gateway somebody else runs: the token file was its only way to the token
+        return
+    await control.stop()
+    try:  # launchd's stop gives up quietly: the hold's poller may meet 409s, so say why
+        stopped = await control.process() is None
+    except GatewayUnknown:
+        stopped = False
+    if events is not None:
+        events.log("restore_gateway_stopped" if stopped else "restore_gateway_stop_unconfirmed", None)
 
 
 @dataclass
@@ -1127,6 +1166,10 @@ async def run_service(
                     and cfg.host.mode == "channel"
                 ):
                     gatekeeper.channel_files = cfg.channel_files_dir  # 1b-5: the files Core takes from OpenClaw
+                    if gatekeeper.attachments is not None:  # #319: OpenClaw answered each press's callback already
+                        gatekeeper.attachments.channel = True
+                    if cfg.service_in_family and service_bot is not None:
+                        service_bot.channel = True
                     host.adapter.intake = ChannelIntake(  # v3: OpenClaw read it
                         gatekeeper,
                         journal,
@@ -1253,6 +1296,9 @@ async def run_service(
                             side_loops.append(("channel_files", host.adapter.intake.run_files))
                         if host is not None and host.adapter is not None and host.adapter.masks is not None:
                             side_loops.append(("masks", host.adapter.masks.run))
+                        peek = _service_peek(cfg, host, api, journal, events)
+                        if peek is not None:  # #322: the System tab hears the owner while the channel is closed
+                            side_loops.append(("service_peek", peek.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:

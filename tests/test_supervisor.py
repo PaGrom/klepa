@@ -910,6 +910,7 @@ class FakeChannel:
         self.open_answer = True
         self.stuck_open = False  # a failed start whose stop nobody confirmed: still open, as far as Core knows
         self.status = True
+        self.quiet = False
 
     def scrub(self):
         self.scrubs += 1
@@ -1241,3 +1242,44 @@ def test_resume_starts_the_replay_window_of_what_the_pause_held(make, core_db):
     stamps = [row[0] for row in conn.execute("SELECT spooled_at FROM host_message ORDER BY message_id")]
     assert stamps[0] > 1_000_000
     assert stamps[1] is None
+
+
+# ---- 1b-7b-3 (#322): the gate is quiet, and Core may peek at the System tab, only once nothing polls ----
+async def test_with_no_gateway_at_cores_start_the_channel_is_quiet(make):
+    channel = FakeChannel()
+    channel.quiet = False
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
+    async with running(supervisor):
+        await wait_until(lambda: channel.scrubs >= 1)
+        assert channel.quiet is True
+    assert channel.closes == 0  # nothing to close: no gateway held the token
+
+
+async def test_a_channel_whose_gateway_is_gone_is_quiet(make):
+    channel = FakeChannel(closes=False)  # a stop nobody confirms
+    channel.quiet = False
+    channel.is_open = True
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
+    control.running = None  # the gateway that held the token died
+    assert await supervisor._close_channel() is True
+    assert channel.quiet is True
+    assert channel.is_open is False
+
+
+async def test_a_closed_channel_whose_gateway_was_stopped_becomes_quiet(make):
+    """Review of 1b-7b-3, I1: an unconfirmed close ends in a forced stop; once no gateway runs, the System tab is
+    peeked."""
+    channel = FakeChannel()
+    channel.quiet = False
+    control = FakeControl(managed=True)
+    supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
+    control.running = "process-1"
+    await supervisor._sync_channel()
+    assert channel.quiet is False  # a gateway runs: OpenClaw may poll any moment
+    control.running = None
+    supervisor._quiet_checked = float("-inf")
+    await supervisor._sync_channel()
+    assert channel.quiet is True
+    assert channel.scrubs >= 1
