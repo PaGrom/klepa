@@ -1014,7 +1014,7 @@ test("channel mode: a message Core did not take is spooled once, by its chat and
   }
 });
 
-test("channel mode: a spooled message keeps its files, which wait in OpenClaw's folder for Core", async () => {
+test("channel mode: a spooled message keeps its files, which wait in OpenClaw's folder for Core, and runs no turn", async () => {
   const dir = spoolDir();
   const down: Post = async () => {
     throw new Error("connect ENOENT");
@@ -1025,9 +1025,12 @@ test("channel mode: a spooled message keeps its files, which wait in OpenClaw's 
     const file = { path: "/in/scan---a.pdf", contentType: "application/pdf", kind: "document" };
     hooks.message_received({ messageId: "9", media: [file] }, { conversationId: "telegram:222222" });
     const event = { messageId: "9", senderId: "222222", sessionKey: MEMBER_SESSION, content: "the lease" };
-    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    // a message with files is Core's whatever happens: a turn of OpenClaw's would show the model the file itself
+    assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
     const facts = JSON.parse(readFileSync(join(dir, "222222-9.json"), "utf8")) as Record<string, unknown>;
     assert.deepEqual(facts.files, [{ path: "/in/scan---a.pdf", content_type: "application/pdf", kind: "document" }]);
+    const plain = { messageId: "10", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello" };
+    assert.equal(await hooks.before_dispatch(plain, { conversationId: "222222" }), undefined); // a text: as before
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });
@@ -1398,12 +1401,18 @@ test("two files are both stripped, and what is between them stays", () => {
   assert.ok(out.includes("\nbetween\n"));
 });
 
-test("a file with no end marker is stripped to the end: more, never less", () => {
+test("a file of OpenClaw's with no end marker is stripped to the end: more, never less", () => {
   const cut = `ask\n<file name="a.txt">\n<<<EXTERNAL_UNTRUSTED_CONTENT id="${ID}">>>\nSECRET and the rest`;
   assert.equal(asOpenClaw(cut).includes("SECRET"), false);
   assert.ok(asOpenClaw(cut).startsWith("ask\n"));
-  const unknown = `ask\n<file name="a.txt">SECRET in a shape OpenClaw never used</file>\nmore SECRET`;
-  assert.equal(asOpenClaw(unknown).includes("SECRET"), false);
+  const escaped = `ask\n<file name=\\"a.txt\\"> <<<EXTERNAL_UNTRUSTED_CONTENT id=\\"${ID}\\">>> SECRET, cut`;
+  assert.equal(asOpenClaw(escaped).includes("SECRET"), false);
+});
+
+test("a person's own words that only look like a file tag stay whole", () => {
+  for (const words of ['send <file name="report.xml"> back', 'xml: <file name="a"/> and then the rest']) {
+    assert.equal(asOpenClaw(words), words);
+  }
 });
 
 test("OpenClaw's note for a file it could not read is stripped alone", () => {

@@ -126,14 +126,15 @@ const STRIPPED = "[a file's content: not shown here]";
  * OpenClaw reads them, so this is a second guard: OpenClaw inlines a small text file into the turn, and repeats it on
  * one line, quotes escaped, in later turns' context (the live capture). Each rule strips from OpenClaw's `<file name=`
  * opening: to the end marker that carries the opening marker's own id, which a document cannot know; or OpenClaw's
- * note for a file it could not read; or, for any other shape, to the end of the text: more, never less. */
+ * note for a file it could not read; or, for OpenClaw's opening with no end marker, to the end of the text: more,
+ * never less. A person's own words that only look like a file tag stay whole. */
 export const FILE_STRIP: TextReplacement[] = [
   {
     from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=\\?"([^"\\\s>]+)\\?">>>[\s\S]*?<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\\?"\1\\?">>>\s*(?:<\/file>)?/g,
     to: STRIPPED,
   },
   { from: /<file name=[^>]*>\s*\[[^\]<>\n]{0,200}\]\s*<\/file>/g, to: STRIPPED },
-  { from: /<file name=[\s\S]*$/, to: STRIPPED },
+  { from: /<file name=[^>]*>\s*<<<EXTERNAL_UNTRUSTED_CONTENT id=[\s\S]*$/, to: STRIPPED },
 ];
 
 export function stripFiles(text: string): string {
@@ -886,12 +887,17 @@ export function hookHandlers(
             files: seen?.files as Json | undefined,
           });
         }
+        const files = channel && Array.isArray(facts.files) && facts.files.length > 0;
         let answer: Answer;
         try {
           answer = await link.send("dispatch", facts);
         } catch (error) {
-          if (channel && typeof facts.text === "string") spool.write(facts); // Core replays it once it is back
-          throw error;
+          if (channel && (typeof facts.text === "string" || files)) spool.write(facts); // Core replays it once back
+          if (!files) throw error;
+          // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
+          // file itself. Core takes the files from the spool, as they still wait in OpenClaw's folder.
+          warn(`dispatch: ${why(error)}`);
+          return { handled: true };
         }
         if (channel) pushSpool();
         if (answer.handled !== true) return undefined;
