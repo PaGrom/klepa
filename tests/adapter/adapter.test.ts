@@ -1996,6 +1996,17 @@ const HIDDEN = [
   "&#x60;a\n\nevil.example&#x60;",
   "sberbank\u00ad.ru and evil\u200d.com and evil\u2060.com and evil\u0301.com",
   "flat for [a](b) and 1.2.3.4/x",
+  // the second re-review's I1: an invisible character beside an address is no part of a word
+  "evil.example\u00ad",
+  "evil.example\u200b next",
+  "\u00ad@durov1",
+  "x \u200b@durov1 y",
+  "evil.example\u0301",
+  "evil.example\ufeff/path",
+  // its minors: CRLF and a lone CR around fences and pairs, a table in any mode
+  "```\r\ncode\r\n```\r\nsee evil.example",
+  "`a\rb evil.example ` c",
+  "| `x | http://evil.example/p` | y |\n|---|---|---|\n| 1 | 2 | 3 |",
 ];
 
 // a live address in Telegram's sense, looser than defuse's own: a scheme, www., a mention, a dotted name, an IP
@@ -2058,9 +2069,18 @@ test("defuse: a long hostile reply takes linear time", () => {
 // is rendered by OpenClaw's own Telegram Markdown, defused with and without that renderer as the last check, and no
 // link may come out; then fragments of the known tricks, joined at random
 const RUNTIME = process.env.KLEPA_TEST_RUNTIME;
-const installed = RUNTIME === undefined ? undefined : readdirSync(RUNTIME).filter((n) => n.startsWith("openclaw-")).sort().at(-1);
+// the OpenClaw this branch pins (runtime/package-lock.json), never another install left beside it
+const PINNED = (
+  JSON.parse(readFileSync(new URL("../../core/klepa_core/host/openclaw/runtime/package-lock.json", import.meta.url), "utf8")) as {
+    packages: Record<string, { version?: string }>;
+  }
+).packages["node_modules/openclaw"]?.version;
+const installed =
+  RUNTIME === undefined ? undefined : readdirSync(RUNTIME).find((n) => n.startsWith(`openclaw-${PINNED}-`));
 const entry = installed === undefined ? undefined : join(RUNTIME as string, installed, "node_modules/openclaw/openclaw.mjs");
 const skipRender = { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" };
+
+const TABLE_MODES = ["code", "bullets", "off", "block"];
 
 function renderedLive(html: string): string | undefined {
   if (/<a[\s>]/i.test(html)) return "anchor";
@@ -2075,8 +2095,10 @@ test("defuse: OpenClaw's own renderer makes no link of any vector", skipRender, 
   assert.ok(loadRenderer(inside) !== null, "and from a file inside its package");
   for (const vector of HIDDEN) {
     for (const out of [defuse(vector), defuse(vector, render)]) {
-      const html = render(out);
-      assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+      for (const tableMode of TABLE_MODES) {
+        const html = render(out, { tableMode });
+        assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+      }
     }
   }
   assert.equal(defuse("**Bold** and [a](https://x.example)", render), "**Bold** and a `https://x.example`"); // kept
@@ -2088,15 +2110,17 @@ test("defuse: fragments of the known tricks, joined at random, never render a li
   const pieces = ["evil.example", "http://evil.example/p", "@durov1", "a@b.cc", "www.evil", "`", "``", "```", "*", "**",
     "_", "~~", "||", "[", "]", "(", ")", "<", ">", "!", "\\", "&#46;", "&amp;", "<b>", "</b>", "<a href='", "'>", "</a>",
     " ", "x", ".", "/", ":", "[x]: ", "ev0123456789abcdef0123", "# ", "- ", "> ", "&#96;", "t.me/x", "\u00ad", "\n",
-    "\n\n", "\n~~~\n", "\n    ", "1.2.3.4"];
+    "\n\n", "\n~~~\n", "\n    ", "1.2.3.4", "\u200b", "\ufeff", "\r\n", "\r", "|", "\n|---|---|\n"];
   let seed = 20261216;
   const next = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
   for (let i = 0; i < 20_000; i++) {
     let vector = "";
     for (let k = 2 + next(9); k > 0; k--) vector += pieces[next(pieces.length)];
     const out = defuse(vector, render);
-    const html: string = render(out);
-    assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+    for (const tableMode of ["code", "bullets"]) {
+      const html: string = render(out, { tableMode });
+      assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+    }
   }
 });
 
@@ -2119,7 +2143,13 @@ test("defuse: the renderer register() gives loads at its first use, and a failed
   const broken: Render = () => {
     throw new Error("did not load");
   };
-  assert.equal(defuse("**Bold** see evil.example", broken), "Bold see `evil.example`");
+  // a renderer that fails gives the flat form, not every word with a dot in code (the second re-review)
+  assert.equal(defuse("**Bold** at 10:30, i.e. soon: see evil.example", broken), "Bold at 10:30, i.e. soon: see `evil.example`");
+  assert.equal(defuse("a".repeat(40_000) + " evil.example", render), "a".repeat(40_000) + " `evil.example`"); // flat
+  assert.equal(
+    defuse("```\r\ncode evil.example\r\n```\r\nsee evil.example"),
+    "```\ncode evil.example\n```\nsee `evil.example`",
+  ); // CRLF: the fence closes
 });
 
 test("channel mode: the heartbeat names the renderer only when it loaded", () => {

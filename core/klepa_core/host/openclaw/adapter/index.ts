@@ -146,6 +146,7 @@ export const STRIP_REGISTRATION = "transforms:files";
 // 1b-7a: OpenClaw's own Telegram renderer checks every reply's defused text; without it no reply goes out formatted
 export const RENDER_REGISTRATION = "render:telegram";
 const RENDERER_PATH = "dist/extensions/telegram/api.js"; // in OpenClaw's package, beside openclaw.mjs
+const RENDER_WARM_MS = 60_000;
 const STRIPPED = "[a file's content: not shown here]";
 
 /** Channel mode (1b-5): no raw file content reaches the model. Core takes a message's files at dispatch, before
@@ -997,25 +998,28 @@ function userOf(row: MaskRow): string {
 // check is OpenClaw's own renderer (the final re-review: a second model of Markdown misses what the real one does): a
 // link, or anything live outside code in its HTML, sends the text with no formatting at all. Every repetition is
 // bounded.
-// a word character in any alphabet, with its combining marks and invisible format characters: a soft hyphen before
-// the dot still makes a host name to OpenClaw's linkify (the final re-review's I1)
+// a character of a host name's label in any alphabet, with its combining marks and invisible format characters: a
+// soft hyphen before the dot still makes a host name to OpenClaw's linkify (the final re-review's I1)
 const L = "\\p{L}\\p{N}\\p{M}\\p{Cf}_";
+// a word character, what an address may not be glued to: an invisible character beside one is no part of a word, so
+// it does not stop the address being coded (the second re-review's I1)
+const W = "\\p{L}\\p{N}_";
 const LABEL = `[${L}-]{1,63}`; // one label of a host name
 const HOST = `(?:${LABEL}\\.){1,10}(?:\\p{L}{2,63}|xn--[a-z0-9-]{1,59})(?::\\d{1,5})?`;
 const ADDRESS_SOURCE = [
-  `(?<![${L}.-])(?:(?:https?|tg|ftp)://|www\\.)[^\\s<>\`*]{1,2048}`,
-  `(?<![${L}.-])${HOST}/[^\\s<>\`*]{0,2048}`,
-  `(?<![${L}.-])\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/[^\\s<>\`*]{0,2048})?`,
-  `(?<![${L}.+-])[${L}.+-]{1,64}@(?:${LABEL}\\.){1,10}${LABEL}`,
-  `(?<![${L}@])@[a-z0-9_]{4,32}(?![${L}@])`,
-  `(?<![${L}.@/-])${HOST}(?![${L}@/-])(?!\\.[${L}-])`,
-  `(?<![${L}])(?:tg|mailto):[^\\s<>\`*]{1,2048}`,
+  `(?<![${W}.-])(?:(?:https?|tg|ftp)://|www\\.)[^\\s<>\`*]{1,2048}`,
+  `(?<![${W}.-])${HOST}/[^\\s<>\`*]{0,2048}`,
+  `(?<![${W}.-])\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/[^\\s<>\`*]{0,2048})?`,
+  `(?<![${W}.+-])[${L}.+-]{1,64}@(?:${LABEL}\\.){1,10}${LABEL}`,
+  `(?<![${W}@])@[a-z0-9_]{4,32}(?![${W}@])`,
+  `(?<![${W}.@/-])${HOST}(?![${W}@/-])(?!\\.[${W}-])`,
+  `(?<![${W}])(?:tg|mailto):[^\\s<>\`*]{1,2048}`,
 ].join("|");
 const ADDRESS = new RegExp(ADDRESS_SOURCE, "giu");
 // what may be live, looser than ADDRESS: a scheme, www., an @mention, a dot between a letter and a word of two
 // letters or more wherever it stands (xhttp://…, a.b@c.d), or an IP address; the last checks and the flat form use it
 const LIVE = new RegExp(
-  `(?:https?|tg|ftp)://|www\\.|(?<![${L}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${L}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
+  `(?:https?|tg|ftp)://|www\\.|(?<![${W}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${W}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
   "iu",
 );
 const LINK_LABEL = "((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){0,500})"; // one level of brackets inside
@@ -1040,7 +1044,10 @@ const ESCAPED = /\\+(?=[!-/:-@[-`{-~])/g; // CommonMark's backslash escapes: the
 const RECORD_ID = / ?\([^()\n]{0,40}?\bev[0-9a-f]{20}\)| ?\bev[0-9a-f]{20}\b/g;
 
 /** OpenClaw's Markdown to Telegram's HTML, as its Telegram channel sends a reply. */
-export type Render = (markdown: string) => string;
+export type Render = (markdown: string, options?: { tableMode?: string }) => string;
+// OpenClaw renders a table by its channel's configured mode: the check renders in every one
+const TABLE_MODES = ["code", "bullets", "off", "block"];
+const RENDER_LIMIT = 30_000; // a longer reply is not rendered for the check (its time is OpenClaw's): it goes flat
 
 function decoded(value: string): string {
   let text = value;
@@ -1069,23 +1076,8 @@ function codeParts(value: string): string[] {
     if (code === (parts.length % 2 === 0)) parts[parts.length - 1] += text;
     else parts.push(text);
   };
-  const lines = value.split(/(?<=\n)/);
-  for (let n = 0; n < lines.length; n++) {
-    const line = lines[n] as string;
-    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    const mark = fence?.[1];
-    if (fence !== null && mark !== undefined && !(mark.startsWith("`") && line.slice(fence[0].length).includes("`"))) {
-      const sign = mark.startsWith("`") ? "`" : "~";
-      const closes = (next: string) => {
-        const run = /^ {0,3}(`+|~+)[ \t]*\n?$/.exec(next)?.[1];
-        return run !== undefined && run.startsWith(sign) && run.length >= mark.length;
-      };
-      let end = n + 1;
-      while (end < lines.length && !closes(lines[end] as string)) end++;
-      add(true, lines.slice(n, end + 1).join(""));
-      n = end;
-      continue;
-    }
+  // equal backtick runs on one piece of a line pair into code; a run nothing closes becomes a space
+  const pairs = (line: string) => {
     const runs = [...line.matchAll(/`+/g)];
     const closer = new Map<number, number>(); // each run's next run of the same length on the line
     const last = new Map<number, number>();
@@ -1113,6 +1105,34 @@ function codeParts(value: string): string[] {
       i = close;
     }
     add(false, line.slice(at));
+  };
+  const table = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$/m.test(value); // a delimiter row
+  const lines = value.split(/(?<=\n)/);
+  for (let n = 0; n < lines.length; n++) {
+    const line = lines[n] as string;
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    const mark = fence?.[1];
+    if (fence !== null && mark !== undefined && !(mark.startsWith("`") && line.slice(fence[0].length).includes("`"))) {
+      const sign = mark.startsWith("`") ? "`" : "~";
+      const closes = (next: string) => {
+        const run = /^ {0,3}(`+|~+)[ \t]*\n?$/.exec(next)?.[1];
+        return run !== undefined && run.startsWith(sign) && run.length >= mark.length;
+      };
+      let end = n + 1;
+      while (end < lines.length && !closes(lines[end] as string)) end++;
+      add(true, lines.slice(n, end + 1).join(""));
+      n = end;
+      continue;
+    }
+    // a table's row is split into its cells first (GFM), so a pair never spans a cell
+    if (table && line.includes("|")) {
+      for (const piece of line.split(/(\|)/)) {
+        if (piece === "|") add(false, piece);
+        else pairs(piece);
+      }
+    } else {
+      pairs(line);
+    }
   }
   return parts;
 }
@@ -1167,12 +1187,10 @@ function leaks(value: string): boolean {
 
 /** Whether OpenClaw's own rendering of the text has a link, or anything live outside code. */
 function rendersLive(value: string, render: Render): boolean {
-  let html: string;
-  try {
-    html = render(value);
-  } catch {
-    return true; // a text the renderer cannot take is not sent as Markdown
-  }
+  return TABLE_MODES.some((tableMode) => htmlLive(render(value, { tableMode })));
+}
+
+function htmlLive(html: string): boolean {
   if (/<a[\s>]/i.test(html)) return true;
   const text = html
     .replace(/<pre[\s>][\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>/g, " ")
@@ -1200,17 +1218,22 @@ function flattened(value: string): string {
  * `render`: OpenClaw's renderer, the last word; null: it could not be loaded, so nothing is sent formatted;
  * undefined: this plugin's own reading alone (the unit tests). */
 export function defuse(value: string, render?: Render | null): string {
-  const normal = decoded(value.replace(RECORD_ID, "")).replace(ESCAPED, "").replace(RECORD_ID, "");
-  if (render === null) return flattened(normal);
+  const lines = value.replace(/\r\n?/g, "\n"); // Markdown's line ends, which code pairing and fences go by
+  const normal = decoded(lines.replace(RECORD_ID, "")).replace(ESCAPED, "").replace(RECORD_ID, "");
+  if (render === null || (render !== undefined && normal.length > RENDER_LIMIT)) return flattened(normal);
   const out = codeParts(normal)
     .map((part, index) => (index % 2 === 1 ? part : defusedPart(part)))
     .join("");
-  const live = (text: string) => leaks(text) || (render !== undefined && rendersLive(text, render));
-  if (!live(out)) return out;
-  const flat = flattened(normal);
-  // a word the flat form left plain but OpenClaw still links: every word with a dot, an @ or a colon in code
-  if (render === undefined || !rendersLive(flat, render)) return flat;
-  return flat.replace(/(`[^`\n]*`)|(\S*[.@:]\S*)/gu, (all, code: string | undefined) => code ?? coded(all));
+  try {
+    const live = (text: string) => leaks(text) || (render !== undefined && rendersLive(text, render));
+    if (!live(out)) return out;
+    const flat = flattened(normal);
+    // a word the flat form left plain but OpenClaw still links: every word with a dot, an @ or a colon in code
+    if (render === undefined || !rendersLive(flat, render)) return flat;
+    return flat.replace(/(`[^`\n]*`)|(\S*[.@:]\S*)/gu, (all, code: string | undefined) => code ?? coded(all));
+  } catch {
+    return flattened(normal); // a renderer that failed, as with none
+  }
 }
 
 /** The OpenClaw package the gateway runs from: its launchers may run a file inside it, so the nearest folder up that
@@ -1235,10 +1258,10 @@ export function lazyRenderer(entry: string | undefined, failed: (reason: string)
     return null;
   }
   let loaded: Render | null | undefined;
-  return (markdown) => {
+  return (markdown, options) => {
     if (loaded === undefined) loaded = loadRenderer(entry, failed);
     if (loaded === null) throw new Error("OpenClaw's renderer did not load");
-    return loaded(markdown);
+    return loaded(markdown, options);
   };
 }
 
@@ -1258,7 +1281,7 @@ export function loadRenderer(
     };
     const render = api.markdownToTelegramHtml;
     if (typeof render !== "function") throw new Error("no markdownToTelegramHtml");
-    const checked = (markdown: string) => String(render(markdown));
+    const checked: Render = (markdown, options) => String(render(markdown, options ?? {}));
     if (!checked("a `b` http://c.example").includes("<code>b</code>")) throw new Error("an unexpected rendering");
     return checked;
   } catch (error) {
@@ -1765,10 +1788,15 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const warn = quietLogger(api.logger);
   const spool = new Spool(config.mode === "channel" ? config.spoolDir : undefined);
   // channel mode: OpenClaw's own renderer, the last check of every reply (null: nothing goes out formatted)
-  const render =
-    config.mode === "channel" ? lazyRenderer(process.argv[1], (reason) => warn(`renderer: ${reason}`)) : undefined;
-  const handlers = hookHandlers(link, warn, config.mode, { retries: processRetries(warn), spool, render });
   const registrations: string[] = [];
+  // a renderer that fails to load leaves the heartbeat: Core's gate stops the host and the owner hears of it
+  const unrendered = (reason: string) => {
+    warn(`renderer: ${reason}`);
+    const at = registrations.indexOf(RENDER_REGISTRATION);
+    if (at >= 0) registrations.splice(at, 1);
+  };
+  const render = config.mode === "channel" ? lazyRenderer(process.argv[1], unrendered) : undefined;
+  const handlers = hookHandlers(link, warn, config.mode, { retries: processRetries(warn), spool, render });
   for (const name of config.mode === "channel" ? [...HOOKS, ...CHANNEL_HOOKS] : HOOKS) {
     try {
       api.on(name, handlers[name as HookName] as (event: never, ctx: never) => unknown);
@@ -1789,8 +1817,17 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     } catch (error) {
       warn(`the press handler was not registered: ${why(error)}`);
     }
-    if (render !== null) registrations.push(RENDER_REGISTRATION);
-    else warn("OpenClaw's Telegram renderer could not be loaded: replies go out unformatted");
+    if (render !== null && render !== undefined) {
+      registrations.push(RENDER_REGISTRATION);
+      // loaded a minute after the start, off its timed path, so a failed load is heard before a reply needs it
+      setTimeout(() => {
+        try {
+          render("");
+        } catch {
+          // unrendered() took the registration away
+        }
+      }, RENDER_WARM_MS).unref();
+    } else warn("OpenClaw's Telegram renderer could not be found: replies go out unformatted");
     try {
       if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
       const masks = maskRules(processMasker());
