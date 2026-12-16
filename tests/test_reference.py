@@ -396,7 +396,7 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
     text = (
         "\n[host]\n"
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
-        'mode = "channel"\nchannel_preview = true\n'
+        'mode = "channel"\n'
     )
     local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     cfg = make_config(text=local + text)
