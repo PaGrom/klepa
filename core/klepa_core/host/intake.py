@@ -35,6 +35,7 @@ SYNTHETIC_BASE = 2**62
 # i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
 PART_STRIDE = 2**32
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
+SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
 _ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
 _SAVED_NAME = re.compile(r"\A(?P<stem>.+)---[0-9a-fA-F-]+(?P<ext>\.[A-Za-z0-9]{1,10})?\Z")
@@ -80,6 +81,7 @@ class ChannelIntake:
         holding: Callable[[], bool] = lambda: False,
         inbound: Path | None = None,
         kept: Path | None = None,
+        botapi: Path | None = None,
     ) -> None:
         self.gatekeeper = gatekeeper
         self.journal = journal
@@ -88,6 +90,7 @@ class ChannelIntake:
         self.holding = holding  # the owner paused Klepa: Core answers, and the message waits for Resume (1b-3)
         self.inbound = inbound  # 1b-5: OpenClaw's folder of the files it saved, which Core takes them from
         self.kept = kept  # and Core's own, where each waits under its update's id until the store keeps it
+        self.botapi = botapi  # the own Bot API server's folder, whose copies OpenClaw read (swept at settle)
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
@@ -211,6 +214,7 @@ class ChannelIntake:
             for part_update in parts:
                 if self.journal.state(part_update) == "new":
                     await self.gatekeeper.process(part_update, self.journal.get(part_update) or {})
+        self._sweep_served()  # Core settles only when it starts: the server's copies go as more files come
         return bool(parts)
 
     def _take(self, part_update: int, fact: Any) -> int | None:
@@ -289,6 +293,7 @@ class ChannelIntake:
     def _sweep(self) -> None:
         """Core's taken files that no update needs: its update ended (kept, or given up), or none names it and its
         message's spooled copy would have come long ago."""
+        self._sweep_served()
         if self.kept is None or not self.kept.is_dir():
             return
         now = self.clock()
@@ -299,6 +304,22 @@ class ChannelIntake:
             if orphan or state not in (None, "new"):
                 with contextlib.suppress(OSError):
                     path.unlink()
+
+    def _sweep_served(self) -> None:
+        """The own Bot API server's copies of members' files (<folder>/<bot>/<kind>/<file>): OpenClaw reads one and
+        saves its own copy, which Core takes, so the server's is nobody's once read. Never the server's databases,
+        its folder for downloads under way, nor what a link points to."""
+        if self.botapi is None or not self.botapi.is_dir():
+            return
+        now = self.clock()
+        for kind in (kind for bot in _folders(self.botapi) for kind in _folders(bot) if kind.name != "temp"):
+            with contextlib.suppress(OSError):
+                for path in kind.iterdir():
+                    info = path.lstat()
+                    if (
+                        stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                    ) and now - info.st_mtime > SERVED_SECONDS:
+                        path.unlink()
 
     def _quick_answer(self, data: str) -> bool:
         row = self.queue.conn.execute("SELECT action FROM button_action WHERE id = ?", (button_id(data),)).fetchone()
@@ -351,3 +372,11 @@ def _saved_name(raw: object) -> str | None:
     if match is None:
         return None
     return match["stem"] + (match["ext"] or "")
+
+
+def _folders(parent: Path) -> list[Path]:
+    """The real folders in `parent`, never a link to one, and not the server's folder for temp files."""
+    try:
+        return [p for p in parent.iterdir() if p.name != "tmp" and stat.S_ISDIR(p.lstat().st_mode)]
+    except OSError:
+        return []

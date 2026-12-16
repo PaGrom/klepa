@@ -1105,6 +1105,7 @@ async def run_service(
                         holding=lambda: host.supervisor.paused,
                         inbound=reference.layout_of(cfg).inbound_media,
                         kept=cfg.channel_files_dir,
+                        botapi=cfg.botapi_dir,
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns

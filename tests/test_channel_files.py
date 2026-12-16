@@ -255,3 +255,47 @@ async def test_settle_sweeps_what_no_new_update_needs(ch):
     os.utime(kept / "778", (NOW - 60, NOW - 60))
     await intake.settle()
     assert sorted(path.name for path in kept.iterdir()) == ["778"]
+
+
+async def test_settle_sweeps_the_bot_api_servers_copies_once_openclaw_read_them(ch, tmp_path):
+    """OpenClaw reads a file from the own Bot API server's folder and keeps its own copy, which Core takes: the
+    server's copy is nobody's after that, and an hour is long past any read."""
+    intake, *_ = ch
+    botapi = tmp_path / "botapi"
+    bot = botapi / "123456:token-folder"
+    (bot / "photos").mkdir(parents=True)
+    (bot / "temp").mkdir()
+    old, fresh, binlog, temp = (
+        bot / "photos" / "file_1.jpg",
+        bot / "photos" / "file_2.jpg",
+        bot / "td.binlog",
+        bot / "temp" / "x",
+    )
+    outside = tmp_path / "elsewhere.jpg"
+    for path in (old, fresh, binlog, temp, outside):
+        path.write_bytes(b"x")
+    link = bot / "photos" / "link.jpg"
+    link.symlink_to(outside)
+    for path in (old, binlog, temp, outside):
+        os.utime(path, (NOW - 7200, NOW - 7200))
+    os.utime(link, (NOW - 7200, NOW - 7200), follow_symlinks=False)
+    os.utime(fresh, (NOW - 60, NOW - 60))
+    intake.botapi = botapi
+    await intake.settle()
+    assert not old.exists()
+    assert not link.is_symlink()  # the link goes, never what it points to
+    for path in (fresh, binlog, temp, outside):
+        assert path.exists()
+
+
+async def test_a_file_message_sweeps_the_servers_old_copies_too(ch, tmp_path):
+    """Core settles only when it starts: a Klepa that runs for weeks sweeps the server's copies as files come."""
+    intake, _, _, inbound, _ = ch
+    old = tmp_path / "botapi" / "123456:token-folder" / "documents" / "file_1.pdf"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"x")
+    os.utime(old, (NOW - 7200, NOW - 7200))
+    intake.botapi = tmp_path / "botapi"
+    photo = saved(inbound, "file_2---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    assert await intake.dispatch(facts([photo])) is True
+    assert not old.exists()
