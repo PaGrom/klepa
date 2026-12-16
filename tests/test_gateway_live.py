@@ -1537,17 +1537,20 @@ async def test_a_silent_plugin_takes_the_token_and_stops_the_channel(stand_args,
         assert "getUpdates" not in fake_tg.calls  # the channel stopped: nobody polls the family bot
 
 
-async def test_channel_photo_is_answered_unsupported_and_never_reaches_the_model(stand_args, fake_model):
-    async with channel_stand(stand_args, fake_model) as live:
+async def test_channel_a_photo_in_klepas_tab_is_answered_there(stand_args, fake_model, tmp_path):
+    """1b-5 (was 1b-2's "unsupported" photo): OpenClaw runs no turn on a photo; Core's turn over it answers in the tab
+    it was sent in."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
         await channel_open(live)
-        asked = len(fake_model.requests)
-        thread = chat_topic(live)
-        topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
-        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), **topic)  # no channel file is read yet (1b-5)
-        unsupported = live.cfg.locale.text("unsupported")
-        await wait_until(lambda: unsupported in live.sent(), timeout=60)
-        await asyncio.sleep(2)
-        assert len(fake_model.requests) == asked
+        thread = seed_chat_topic(live)
+        topic = {"message_thread_id": thread, "is_topic_message": True}
+        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), **topic)
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
+        [answer] = [item for item in live.telegram.sent if item["params"].get("text") == "FILE TURN 1"]
+        assert answer["params"].get("message_thread_id") == thread
+        assert live.cfg.locale.text("unsupported") not in live.sent()
         assert not query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'text'")
 
 
