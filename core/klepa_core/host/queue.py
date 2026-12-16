@@ -358,6 +358,25 @@ class HostQueue:
                 updates.append({"update_id": update_id, "message": message})
         return updates
 
+    def issue(self, row: sqlite3.Row) -> dict[str, Any] | None:
+        """Channel mode (1b-5): one waiting batch of files, issued and acknowledged at once for Core's own start of
+        its turn. Never a burst of texts joined to it: OpenClaw has those. None when its journal entry is gone."""
+        now = self.clock()
+        message = self._message(row)
+        if message is None:  # never leave the chat waiting on it
+            self.conn.execute("UPDATE host_message SET answered_at=? WHERE id=?", (now, row["id"]))
+            return None
+        self.conn.execute(
+            "INSERT INTO host_update(update_id, host_message_id, issued_at, acked_at) VALUES (?, ?, ?, ?)",
+            (self._next_update_id(now), row["id"], now, now),
+        )
+        self._keep_digest(int(row["id"]), message)
+        return message
+
+    def message_of(self, row: sqlite3.Row) -> dict[str, Any] | None:
+        """The message a row was served as, made again (channel mode: a file turn started once more)."""
+        return self._message(row)
+
     def _keep_digest(self, host_message_id: int, message: dict[str, Any]) -> None:
         kept = self.digests.setdefault(host_message_id, [])
         digest = text_digest(str(message.get("text", "")))

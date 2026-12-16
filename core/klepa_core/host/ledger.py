@@ -29,6 +29,11 @@ MISS_SECONDS = 600.0
 TICK_SECONDS = 30.0
 # a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
 LOOKBACK_SECONDS = 24 * 3600.0
+# when a row's ten minutes start: a text's arrival; a batch of files' issue, Core's start of its turn (1b-5)
+SINCE = (
+    "CASE WHEN m.kind = 'attachment' THEN COALESCE((SELECT MIN(u.issued_at) FROM host_update u "
+    "WHERE u.host_message_id = m.id), m.created_at) ELSE m.created_at END"
+)
 
 
 class Ledger:
@@ -68,11 +73,13 @@ class Ledger:
             self._first_seen.clear()
             return 0
         now, mono = self.clock(), self.mono()
-        rows = self.conn.execute(
-            "SELECT m.id, m.chat_id, m.message_id, m.source_update_id, m.created_at, m.replayed_at FROM host_message m "
-            "WHERE m.kind = 'text' AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
-            "AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
-            "AND ((r.expires_at > ? AND r.ended_at IS NULL) OR r.succeeded = 1)) AND m.created_at > ?",
+        rows = self.conn.execute(  # a batch of files counts from Core's start of its turn, never while it is read
+            f"SELECT m.id, m.chat_id, m.message_id, m.source_update_id, {SINCE} AS since, m.replayed_at "
+            "FROM host_message m WHERE (m.kind = 'text' OR (m.kind = 'attachment' AND EXISTS (SELECT 1 FROM "
+            "host_update u WHERE u.host_message_id = m.id))) AND m.answered_at IS NULL AND m.missed_at IS NULL "
+            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r "
+            "WHERE r.host_message_id = m.id AND ((r.expires_at > ? AND r.ended_at IS NULL) OR r.succeeded = 1)) "
+            f"AND {SINCE} > ?",
             (now, now - LOOKBACK_SECONDS),
         ).fetchall()
         open_ids = {int(row["id"]) for row in rows}
@@ -80,7 +87,7 @@ class Ledger:
         missed = 0
         for row in rows:
             seen = self._first_seen.setdefault(int(row["id"]), mono)
-            if mono - seen < self.miss_after or now - float(row["created_at"]) < self.miss_after:
+            if mono - seen < self.miss_after or now - float(row["since"]) < self.miss_after:
                 continue
             if row["replayed_at"] is not None and now - float(row["replayed_at"]) < self.miss_after:
                 continue  # a replay has its own ten minutes

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..aio import wake_or_stop
 from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, Gatekeeper
 from ..journal import InboundJournal
@@ -34,6 +36,9 @@ SYNTHETIC_BASE = 2**62
 # 1b-5: OpenClaw makes an album one message, under its last photo's id. Each file is its own part for v2's batch: part
 # i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
 PART_STRIDE = 2**32
+log = logging.getLogger(__name__)
+
+FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
@@ -91,6 +96,8 @@ class ChannelIntake:
         self.inbound = inbound  # 1b-5: OpenClaw's folder of the files it saved, which Core takes them from
         self.kept = kept  # and Core's own, where each waits under its update's id until the store keeps it
         self.botapi = botapi  # the own Bot API server's folder, whose copies OpenClaw read (swept at settle)
+        self.files_waiting = asyncio.Event()  # a dispatch took files: the file loop keeps them
+        self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
@@ -211,11 +218,26 @@ class ChannelIntake:
                         update["message"]["media_group_id"] = album
                     self.journal.append_batch([update], self._now())
                 parts.append(part_update)
-            for part_update in parts:
-                if self.journal.state(part_update) == "new":
-                    await self.gatekeeper.process(part_update, self.journal.get(part_update) or {})
+        self.files_waiting.set()  # kept off the dispatch, which OpenClaw waits for only 5 s (final review I1)
         self._sweep_served()  # Core settles only when it starts: the server's copies go as more files come
         return bool(parts)
+
+    async def process_files(self) -> None:
+        """One pass of the file loop: the files taken at dispatch go through the gatekeeper, one at a time, while
+        people's texts go on (they wait on the intake's lock, never on this one)."""
+        if self.gatekeeper.holding is not None:  # in the HOLD of restore what came in waits in the journal
+            return
+        async with self._files_lock:
+            await self.gatekeeper.process_taken()
+
+    async def run_files(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            self.files_waiting.clear()
+            try:
+                await self.process_files()
+            except Exception:  # one bad pass must not end Core's other loops
+                log.exception("the file loop failed")
+            await wake_or_stop(self.files_waiting, stop, FILE_TICK_SECONDS)
 
     def _take(self, part_update: int, fact: Any) -> int | None:
         """Move one file into Core's folder; its size, or None if it is not one OpenClaw saved. A file moved before a

@@ -125,6 +125,19 @@ class Gatekeeper:
                 continue
             await self.process(update_id, update)
 
+    async def process_taken(self) -> None:
+        """Channel mode (1b-5): the files Core took at dispatch, kept off the dispatch, which OpenClaw waits for only
+        5 s. In the messages' order; one waiting for its retry waits, and the chat's later ones wait behind it."""
+        now = time.monotonic()
+        taken = [(update_id, update) for update_id, update in self.journal.pending() if taken_at_dispatch(update)]
+        # by message, not by update id: an album's later parts have synthetic ids, below its first part's
+        taken.sort(key=lambda item: int((item[1].get("message") or {}).get("message_id") or 0))
+        for update_id, update in taken:
+            if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
+                continue
+            if self.journal.state(update_id) == "new":
+                await self.process(update_id, update)
+
     async def _take_press(self, update_id: int, update: dict[str, Any]) -> None:
         """The poller's press: handled at once, but a quick answer, being the person's message, only has its callback
         answered at once and goes to the update loop after what the chat sent before it (#116)."""
@@ -657,3 +670,12 @@ class Gatekeeper:
                 elif copied:
                     self.alerts.documents_ok()
             await sleep_or_stop(stop, self.copy_interval)
+
+
+def taken_at_dispatch(update: dict[str, Any]) -> bool:
+    """A channel file's update (1b-5): its file is one Core took from OpenClaw's folder."""
+    message = update.get("message") or {}
+    photos = message.get("photo")
+    files = [photos[-1] if isinstance(photos, list) and photos else None]
+    files += [message.get(kind) for kind in ("document", "voice", "audio", "video")]
+    return any(isinstance(f, dict) and str(f.get("file_id", "")).startswith(CHANNEL_FILE) for f in files)

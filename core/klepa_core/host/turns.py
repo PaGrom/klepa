@@ -325,7 +325,7 @@ class TurnRegistry:
         )
         row = self.conn.execute(
             "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
-            "AND m.kind = 'text' AND m.answered_at IS NOT NULL AND m.missed_at IS NULL",
+            "AND m.kind IN ('text', 'attachment') AND m.answered_at IS NOT NULL AND m.missed_at IS NULL",
             (run_id,),
         ).fetchone()
         if row is None:

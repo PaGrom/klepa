@@ -7,6 +7,10 @@ host_message of kind 'attachment', which v2's fake Bot API served once it was re
 Here nothing serves it, so Core starts the person's turn itself, as its replay does (host/replay.py): it registers the
 run first, then asks the gateway's agent RPC to run v2's served text of the batch on the person's own session, with
 delivery on. The run is admitted, prompted and closed as a replay is.
+
+A turn with no answer the person got (blocked by a pause, refused, its start refused by the gateway, its reply never
+sent, or dead with its gateway) is started once more, under a key of its own; after that the ledger tells the person
+ten minutes after the first start, as for a text (the final review of 1b-5, C1).
 """
 
 from __future__ import annotations
@@ -21,14 +25,15 @@ from typing import Any
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal
+from .ledger import MISS_SECONDS
 from .queue import HostQueue
-from .replay import session_key, thread_of
+from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, session_key, thread_of
 from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 1.0  # a short reading ends in seconds: the person should not wait for the tick too
-BATCH = 10
+AGAIN = "-again"  # the run id of a file turn's second start: the gateway may keep the first one's key
 
 Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -47,6 +52,7 @@ class FileTurns:
         *,
         holding: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.time,
+        mono: Callable[[], float] = time.monotonic,
     ) -> None:
         self.conn = conn
         self.queue = queue
@@ -58,40 +64,84 @@ class FileTurns:
         self.boot = boot
         self.holding = holding  # the owner paused Klepa: the files are kept, and their turn waits for Resume
         self.clock = clock
+        self.mono = mono
+        self._ready_since: tuple[str, float] | None = None  # the boot, and when it became ready (monotonic)
 
     async def tick(self) -> None:
         boot = self.boot()
-        if not self.ready() or boot is None or self.holding():
+        if not self.ready() or boot is None:
+            self._ready_since = None
             return
-        # v2's own choice of what is ready and in which order; only batches of files, as nothing else waits here
-        for update in self.queue.serve(None, BATCH, lambda _id, kind: kind == "attachment"):
-            row = self.conn.execute(
-                "SELECT m.* FROM host_update u JOIN host_message m ON m.id = u.host_message_id WHERE u.update_id = ?",
-                (update["update_id"],),
-            ).fetchone()
-            self.conn.execute(
-                "UPDATE host_update SET acked_at = ? WHERE update_id = ?", (self.clock(), update["update_id"])
-            )
-            if row is not None:
-                await self._start(row, update["update_id"], str(update["message"].get("text", "")), boot)
+        if self._ready_since is None or self._ready_since[0] != boot:
+            self._ready_since = (boot, self.mono())
+        if self.holding() or self.queue.held():
+            return
+        for row in self._waiting():
+            message = self.queue.issue(row)
+            if message is not None:
+                await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
+        window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
+        for row in self._unanswered(boot, window_over):
+            self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row["id"]))
+            message = self.queue.message_of(row)
+            if message is not None:
+                await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}", message, boot)
 
-    async def _start(self, row: sqlite3.Row, update_id: int, text: str, boot: str) -> None:
+    def _waiting(self) -> list[sqlite3.Row]:
+        """The batches whose turn may start now, oldest first: a chat's later batch waits for its earlier one. Never
+        behind a text, which OpenClaw has (the final review of 1b-5, I2)."""
+        rows = self.conn.execute(
+            "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.answered_at IS NULL "
+            "AND m.joined_to IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.id"
+        ).fetchall()
+        behind: set[int] = set()
+        due = []
+        for row in rows:
+            chat = int(row["chat_id"])
+            if chat in behind or not self.queue.ready(row):
+                behind.add(chat)
+                continue
+            due.append(row)
+        return due
+
+    def _unanswered(self, boot: str, window_over: bool) -> list[sqlite3.Row]:
+        """The batches whose turn the person got no answer from, to start once more within their ten minutes."""
+        now = self.clock()
+        return self.conn.execute(
+            "SELECT m.* FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
+            "WHERE m.kind = 'attachment' AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
+            "AND m.joined_to IS NULL AND m.replayed_at IS NULL AND u.issued_at > ? "
+            # no live run of this gateway holds it
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
+            "AND r.expires_at > ? AND r.boot_id = ?) AND ("
+            # its run ended with no answer the person got: blocked, refused, failed, or its reply never sent
+            "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at <= ?) "
+            # its run died with the gateway, and OpenClaw did not resume it in time
+            "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
+            "AND r.boot_id != ?)) "
+            # Core stopped between its issue and its start
+            "OR (u.issued_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id))) "
+            "ORDER BY m.id",
+            (now - MISS_SECONDS, now, boot, now - ENDED_GRACE_SECONDS, int(window_over), boot,
+             now - ENDED_GRACE_SECONDS),
+        ).fetchall()  # fmt: skip
+
+    async def _start(self, row: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> None:
         row_id = int(row["id"])
-        run_id = f"{REPLAY_PREFIX}{row_id}"
-        message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
+        source = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         self.turns.preregister(run_id, boot, row_id)
         params = {
-            "message": text,
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(message)),
+            "message": str(message.get("text", "")),
+            "sessionKey": session_key(int(row["chat_id"]), thread_of(source)),
             "deliver": True,
             "idempotencyKey": run_id,  # a retry after a lost answer runs it once
         }
         try:
             await self.rpc(params)
-        except Exception as exc:  # the gateway refused or did not answer: forgotten, and tried again next tick
+        except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's
             log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
-            self.conn.execute("DELETE FROM host_run WHERE run_id = ? AND prompt_built_at IS NULL", (run_id,))
-            self.conn.execute("DELETE FROM host_update WHERE update_id = ?", (update_id,))
+            self.turns.ended(run_id)
             self.events.log("file_turn_failed", {"error": type(exc).__name__})
             return
         self.events.log("file_turn_started", {"chat_id": int(row["chat_id"])})

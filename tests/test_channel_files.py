@@ -64,7 +64,8 @@ def facts(files, *, text=ENVELOPE, message_id=10, update_id="5001", thread_id=No
     }
 
 
-async def settled():
+async def settled(intake):
+    await intake.process_files()  # off the dispatch: the file loop's pass
     for _ in range(5):  # the batch's timer (0 s here) makes the message
         await asyncio.sleep(0)
 
@@ -86,7 +87,7 @@ async def test_a_photo_with_its_caption_is_kept_by_core_and_openclaw_runs_no_tur
     intake, conn, _, inbound, kept = ch
     photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
     assert await intake.dispatch(facts([photo], text="the gas meter")) is True  # handled: no turn of OpenClaw's
-    await settled()
+    await settled(intake)
     assert evidence(conn) == [
         {
             "kind": "photo",
@@ -108,7 +109,7 @@ async def test_a_document_keeps_its_name_and_openclaws_envelope_is_no_caption(ch
     intake, conn, _, inbound, _ = ch
     pdf = saved(inbound, "scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
     await intake.dispatch(facts([pdf]))
-    await settled()
+    await settled(intake)
     (row,) = evidence(conn)
     assert (row["kind"], row["original_name"], row["mime"], row["caption"]) == (
         "file",
@@ -124,7 +125,7 @@ async def test_a_voice_note_is_a_voice_note_and_another_sound_an_audio_file(ch):
     song = saved(inbound, "song---1d2e.mp3", b"ID3", content_type="audio/mpeg", kind="audio")
     await intake.dispatch(facts([voice], message_id=10, update_id="5001"))
     await intake.dispatch(facts([song], message_id=11, update_id="5002"))
-    await settled()
+    await settled(intake)
     assert [(row["kind"], row["original_name"]) for row in evidence(conn)] == [("voice", None), ("audio", "song.mp3")]
 
 
@@ -133,7 +134,7 @@ async def test_an_album_is_one_batch_of_its_files_answering_the_real_message(ch)
     first = saved(inbound, "file_4---70d1.jpg", b"\xff\xd8 one", content_type="image/jpeg", kind="image")
     second = saved(inbound, "file_5---6873.jpg", b"\xff\xd8 two", content_type="image/jpeg", kind="image")
     assert await intake.dispatch(facts([first, second], message_id=5, update_id="1003")) is True
-    await settled()
+    await settled(intake)
     rows = evidence(conn)
     assert [row["message_id"] for row in rows] == [5, 5 + PART_STRIDE]  # one item per file; the second is no real id
     assert rows[0]["media_group_id"] == rows[1]["media_group_id"] is not None  # an album, as v2 knows one
@@ -146,9 +147,9 @@ async def test_the_same_message_twice_is_one_record(ch):
     intake, conn, _, inbound, _ = ch
     photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
     await intake.dispatch(facts([photo]))
-    await settled()
+    await settled(intake)
     assert await intake.dispatch(facts([photo])) is True  # a spooled copy: its file is gone, its record kept
-    await settled()
+    await settled(intake)
     assert len(evidence(conn)) == 1
     assert len(attachment_rows(conn)) == 1
 
@@ -180,7 +181,7 @@ async def test_a_path_that_is_not_a_file_openclaw_saved_is_refused(ch, tmp_path,
     if where == "folder":
         path.mkdir()
     await intake.dispatch(facts([{"path": str(path), "content_type": "image/jpeg", "kind": "image"}]))
-    await settled()
+    await settled(intake)
     assert evidence(conn) == []
     assert outside.read_bytes() == b"not for Core"  # never moved
     assert not kept.exists() or not any(kept.iterdir())
@@ -195,7 +196,7 @@ async def test_a_file_core_moved_before_a_crash_is_ingested_at_the_next_dispatch
     (kept / "5001").write_bytes(b"\xff\xd8 moved")
     gone = {"path": str(inbound / "file_1---9a10.jpg"), "content_type": "image/jpeg", "kind": "image"}
     await intake.dispatch(facts([gone]))
-    await settled()
+    await settled(intake)
     assert len(evidence(conn)) == 1
 
 
@@ -213,6 +214,7 @@ async def test_cores_copy_is_its_own(ch, monkeypatch):
 
     monkeypatch.setattr(intake.gatekeeper, "process", look)
     await intake.dispatch(facts([photo]))
+    await settled(intake)
     assert seen == {"mode": 0o600, "dir": 0o700}
 
 
@@ -227,7 +229,7 @@ async def test_a_file_missing_from_cores_folder_at_ingest_is_given_up(ch):
 
     intake.gatekeeper.process = lose
     await intake.dispatch(facts([photo]))
-    await settled()
+    await settled(intake)
     assert evidence(conn) == []
     assert journal.state(5001) == "failed"
 
@@ -237,7 +239,7 @@ async def test_a_message_whose_files_were_all_refused_is_unsupported_as_before(c
     outside = tmp_path / "x.jpg"
     outside.write_bytes(b"x")
     assert await intake.dispatch(facts([{"path": str(outside), "kind": "image"}])) is True
-    await settled()
+    await settled(intake)
     (payload,) = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound")]
     assert payload["text"] == intake.gatekeeper.cfg.locale.text("unsupported")
 
@@ -246,7 +248,7 @@ async def test_settle_sweeps_what_no_new_update_needs(ch):
     intake, _, _, inbound, kept = ch
     photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
     await intake.dispatch(facts([photo]))
-    await settled()
+    await settled(intake)
     kept.mkdir(mode=0o700, exist_ok=True)
     (kept / "5001").write_bytes(b"a copy of a done update")  # its update is done
     (kept / "777").write_bytes(b"left by a crash a day ago")  # no update names it
@@ -299,3 +301,18 @@ async def test_a_file_message_sweeps_the_servers_old_copies_too(ch, tmp_path):
     photo = saved(inbound, "file_2---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
     assert await intake.dispatch(facts([photo])) is True
     assert not old.exists()
+
+
+async def test_the_dispatch_only_takes_and_journals_and_the_file_loop_keeps(ch):
+    """OpenClaw waits 5 s for a dispatch, and keeping a large file takes longer: the dispatch answers once the files
+    are moved and journaled, and the file loop keeps them (final review I1)."""
+    intake, conn, journal, inbound, kept = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    assert await intake.dispatch(facts([photo])) is True
+    assert journal.state(5001) == "new"
+    assert evidence(conn) == []
+    assert list(inbound.iterdir()) == []
+    assert [p.name for p in kept.iterdir()] == ["5001"]
+    await settled(intake)
+    assert journal.state(5001) == "done"
+    assert len(evidence(conn)) == 1

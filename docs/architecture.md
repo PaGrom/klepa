@@ -1821,27 +1821,35 @@ it:
   last photo's id.
 - **The take.** In `before_dispatch`, which OpenClaw awaits, Core moves each file into `<data>/channel-files/` under
   its part's update id, mode 0600. It takes only a regular file directly in OpenClaw's inbound folder, never a
-  link. With the file gone, OpenClaw has nothing to show the model. Core answers `handled`, so no run starts and
-  nothing is sent.
+  link. With the file gone, OpenClaw has nothing to show the model. Core journals each part and answers `handled`,
+  so no run starts and nothing is sent. OpenClaw waits 5 s for a dispatch, and keeping a large file takes longer, so
+  Core's file loop keeps the parts after the answer. A dispatch Core does not answer in time is spooled and claimed
+  all the same: the files wait in OpenClaw's folder until Core takes them from the spool.
 - **The parts.** Each file is a part of its own: the first keeps the message's update id, and the others get
   synthetic ids at `message_id + i·2³²`. The caption rides on the first. OpenClaw's envelope (`[Telegram …] Name:`)
   is no caption. Several files share one `media_group_id`. A message whose files were all refused is answered
   "unsupported".
-- **The gatekeeper.** Each part is journaled and goes through v2's gatekeeper. Its `file_id` is
+- **The gatekeeper.** Core's file loop takes each journaled part through v2's gatekeeper, in the messages' order.
+  Its `file_id` is
   `channel:<update id>`, so the gatekeeper reads Core's own copy and calls no `getFile`. The batcher makes one
   `attachment` row of the batch, and the readers read it.
 - **The turn.** Once the batch is ready (read, and looked at for a draft), `FileTurns` starts the person's turn
   itself, as a replay: it registers `replay-<row>` on the gateway's boot, then calls `agent` with v2's served text of
   the batch, on the person's own session (their topic too), with `deliver: true`. OpenClaw sends the answer, and the
-  run closes the row as any turn does. A refused start is forgotten and tried again. Nothing starts while Klepa is
-  paused.
+  run closes the row as any turn does. A chat's later batch waits for its earlier one, never for a text. Nothing
+  starts while Klepa is paused.
+- **No answer.** A turn the person got no answer from is started once more, as `replay-<row>-again`. That covers a
+  turn that was blocked, refused, failed to start, had its reply never sent, or died with its gateway past the resume
+  window. If that one fails too, the ledger tells the person ten minutes after the first start, as for a text. The
+  time the batch was being read does not count.
 - **Sweeping.** Settle removes Core's copies that no `new` update needs, and orphans after 24 hours. The own Bot API
   server's copies, which OpenClaw read, go an hour after they came. That happens at settle and on every file
   message.
 - **A second guard.** The plugin's input transform (`registerTextTransforms`, registration `transforms:files`)
   strips any `<file name=…>` block from every model request. It strips to the end marker that carries the opening
   marker's own id, which a document cannot know. It does the same in the block's one-line repeat in later turns.
-  Any other shape is stripped to the end of the text. Core's gate wants the registration.
+  OpenClaw's opening with no end marker is stripped to the end of the text. A person's own words that only look like
+  a file tag stay whole. Core's gate wants the registration.
 
 A text sent right after a file is answered on its own, before the file's turn (#342).
 
@@ -1857,8 +1865,9 @@ sequenceDiagram
     G->>P: message_received {media: [{path, contentType, kind}]}
     G->>P: before_dispatch
     P->>C: dispatch {facts, files}
-    C->>C: move each file to channel-files/<part update> (0600),<br/>journal the part, gatekeeper.process
-    C-->>P: handled
+    C->>C: move each file to channel-files/<part update> (0600),<br/>journal the part
+    C-->>P: handled (Core down or slow: spooled, still handled)
+    C->>C: file loop: gatekeeper.process each part
     Note over G: no run, nothing sent, nothing for the model
     C->>R: the batch (host_message kind attachment)
     R->>C: read, looked at for a draft
@@ -1867,6 +1876,7 @@ sequenceDiagram
     G->>P: before_agent_run, tools (signed)
     G->>T: sendMessage (the answer)
     P->>C: turn_reply: the row is closed
+    Note over C: no answer the person got: started once more,<br/>then the ledger's note
 ```
 
 Phase 1b ships as six PRs, with 1b-2 in two parts:

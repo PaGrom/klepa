@@ -1218,6 +1218,7 @@ async def run_service(
                             side_loops.append(("replay", host.adapter.replay.run))
                         if host is not None and host.adapter is not None and host.adapter.files is not None:
                             side_loops.append(("file_turns", host.adapter.files.run))
+                            side_loops.append(("channel_files", host.adapter.intake.run_files))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:
