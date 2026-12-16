@@ -43,6 +43,9 @@ MIN_PAGES = 2  # images in one batch that make a draft
 # model's run is alive, and at most this long after the host took the batch (the owner's word, 2026-10-26: many pages
 # of small text take a model long; ten minutes is also when Core alerts the owner to a silent model).
 HOLD_SECONDS = 600.0
+# channel mode (1b-7a): OpenClaw sends a run's reply within milliseconds of its end; a reply that has not left this long
+# after it (tool calls alone, a reply the plugin cancelled, a lost report) holds the PDF no longer (final review I3)
+REPLY_GRACE_SECONDS = 30.0
 MAX_PAGES = 100  # pages of one draft, as Core's renderer draws them (processing.pages.MAX_PAGES)
 PDF_SIDE = 3508  # pixels: a HEIC page for the PDF, A4 at 300 dpi (processing.pages.MAX_SIDE)
 MAX_PDF_BYTES = 50 << 20  # what Telegram takes from a bot as a document
@@ -139,6 +142,7 @@ class Drafts:
         jobs_dir: Path,
         album_quiet_seconds: float = 60.0,
         hold_seconds: float = HOLD_SECONDS,
+        channel: bool = False,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn = conn
@@ -151,6 +155,8 @@ class Drafts:
         self.jobs_dir = jobs_dir
         self.album_quiet = album_quiet_seconds  # a late item may still make an album personal (#15)
         self.hold = hold_seconds
+        # channel mode (1b-7a, F3): OpenClaw ends a run before it sends the run's reply, so the PDF waits for the send
+        self.channel = channel
         self.clock = clock
         # Each loop's own wake-up (2b-2's M1): deciding never waits for drawing, which may take a minute.
         self.wake = asyncio.Event()  # deciding: batches to look at
@@ -467,6 +473,15 @@ class Drafts:
         ).fetchone()
         if run is not None:
             return True
+        if self.channel:
+            unsent = self.conn.execute(
+                "SELECT 1 FROM host_run r JOIN host_message rm ON rm.id = r.host_message_id WHERE rm.chat_id = ? "
+                "AND r.ended_at > ? AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
+                "LIMIT 1",
+                (draft["chat_id"], now - REPLY_GRACE_SECONDS),
+            ).fetchone()
+            if unsent is not None:
+                return True
         row = self.conn.execute(
             "SELECT 1 FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
             "WHERE (m.draft_id = ? OR m.id = ?) AND m.answered_at IS NULL AND m.cancelled_at IS NULL "

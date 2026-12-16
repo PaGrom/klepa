@@ -4,10 +4,16 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   Approvals,
+  defuse,
+  lazyRenderer,
+  loadRenderer,
+  RENDER_REGISTRATION,
+  type Render,
   Masker,
   CHANNEL_HOOKS,
   CoreLink,
@@ -882,7 +888,7 @@ test("the config may name a spool folder", () => {
   assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], spoolDir: 3 }), /spoolDir/);
 });
 
-test("channel mode: a send that failed is reported to Core by its run, without its text", async () => {
+test("channel mode: a send is reported to Core by its run, failed or not, without its text", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
@@ -891,7 +897,10 @@ test("channel mode: a send that failed is reported to Core by its run, without i
     await hooks.message_sent({ content: "words", success: true, runId: "r2" }, {});
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content, m.error]),
-      [["turn_sent", "r1", false, undefined, undefined]],
+      [
+        ["turn_sent", "r1", false, undefined, undefined],
+        ["turn_sent", "r2", true, undefined, undefined], // 1b-7a (F3): a draft's PDF waits for this
+      ],
     );
   } finally {
     cleanup();
@@ -1840,6 +1849,332 @@ test("channel mode: a block text given for one chat does not leave in another, a
     });
     const ok = hooks.reply_payload_sending({ payload: wrapped }, { conversationId: "telegram:333023" });
     assert.equal((ok as { payload?: { text?: string } }).payload?.text?.trim(), "Klepa is on hold.");
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-7a (F1): no address in a reply is ever clickable, and no record id reaches a person ------------------------
+
+test("defuse: every address becomes inactive code, a hidden one is shown, an image keeps its words", () => {
+  const out = defuse(
+    "Here.\n![x](https://leak.invalid/b.png)\n[photo](https://leak.invalid/?d=secret)\nhttps://leak.invalid/?q=secret\n" +
+      "write to a.b@leak.invalid or @leak_account\n<https://auto.invalid/x>\nsee example.org today",
+  );
+  assert.equal(
+    out,
+    "Here.\nx `https://leak.invalid/b.png`\nphoto `https://leak.invalid/?d=secret`\n`https://leak.invalid/?q=secret`\n" +
+      "write to `a.b@leak.invalid` or `@leak_account`\n`https://auto.invalid/x`\nsee `example.org` today",
+  );
+});
+
+test("defuse: an address split by emphasis is joined and coded; an HTML anchor shows its address", () => {
+  assert.equal(defuse("open leak.**invalid**/?d=split now"), "open `leak.invalid/?d=split` now");
+  assert.equal(defuse('<a href="https://x.invalid/p">here</a>'), "here `https://x.invalid/p`");
+});
+
+test("defuse: code the model wrote stays as it is, and plain words are untouched", () => {
+  assert.equal(defuse("run `curl https://x.invalid` then\n```\nhttps://y.invalid\n```"), "run `curl https://x.invalid` then\n```\nhttps://y.invalid\n```");
+  assert.equal(defuse("Done: the permit is valid until 07.11.2026, 3.5 hours."), "Done: the permit is valid until 07.11.2026, 3.5 hours.");
+  assert.equal(defuse("**Bold** and _snake_case_ stay"), "**Bold** and _snake_case_ stay");
+});
+
+test("defuse: record ids go, with the bracket that names them", () => {
+  const id = "ev0123456789abcdef0123";
+  assert.equal(defuse(`Your scan (record ${id}) is saved. Also ${id}.`), "Your scan is saved. Also.");
+});
+
+test("channel mode: an admitted run's reply leaves defused, and its approval is for what leaves", async () => {
+  const { hooks, admit, cleanup } = sending();
+  try {
+    await admit("link-1", "333030");
+    const ctx = { conversationId: "telegram:333030" };
+    const out = hooks.reply_payload_sending({ payload: { text: "see https://x.invalid/a" }, runId: "link-1" }, ctx);
+    assert.equal((out as { payload: { text: string } }).payload.text, "see `https://x.invalid/a`");
+    assert.equal(hooks.message_sending({ content: "see `https://x.invalid/a`", to: "333030" }, {}), undefined);
+    const plain = hooks.reply_payload_sending({ payload: { text: "no address here" }, runId: "link-1" }, ctx);
+    assert.equal(plain, undefined); // nothing to change: OpenClaw's own payload goes on
+  } finally {
+    cleanup();
+  }
+});
+
+test("fake_api mode: a reply is not defused by the plugin (Core's fake Bot API sanitizes it)", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "fake_api");
+    assert.equal(hooks.reply_payload_sending({ payload: { text: "see https://x.invalid/a" }, runId: "f-1" }, {}), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-7a (F2, F3): each answer replies to its own message; Core hears when it really left ------------------------
+
+test("channel mode: a reply names the message its run answers, as Core said at turn_start", async () => {
+  const core = fakeCore((message) => {
+    if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [] };
+    if (message.type === "turn_start") return { outcome: "pass", reply_to: 4711 };
+    return { ok: true };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false), masker });
+    const ctx = { runId: "rt-1", senderId: "333040", sessionKey: "agent:main:telegram:direct:333040" };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" }); // OpenClaw gets the outcome alone
+    const out = hooks.reply_payload_sending({ payload: { text: "second answer" }, runId: "rt-1" }, ctx);
+    assert.equal((out as { payload: { replyToId?: string } }).payload.replyToId, "4711");
+    const own = hooks.reply_payload_sending({ payload: { text: "x", replyToId: "9" }, runId: "rt-1" }, ctx);
+    assert.equal((own as { payload: { replyToId?: string } }).payload.replyToId, "4711"); // Core's, not OpenClaw's
+    const same = hooks.reply_payload_sending({ payload: { text: "x", replyToId: "4711" }, runId: "rt-1" }, ctx);
+    assert.equal(same, undefined); // nothing to change
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a reply Telegram took is told to Core, so what waits for the answer comes after it", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("sent-1", "333041");
+    const ctx = { conversationId: "telegram:333041" };
+    hooks.reply_payload_sending({ payload: { text: "the answer" }, runId: "sent-1" }, ctx);
+    await hooks.message_sent({ success: true, content: "the answer", to: "333041" }, ctx);
+    await settle();
+    assert.ok(core.seen.some((m) => m.type === "turn_sent" && m.run_id === "sent-1" && m.success === true));
+  } finally {
+    cleanup();
+  }
+});
+
+test("fake_api mode: a send that worked is told to no one", async () => {
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "fake_api");
+    await hooks.message_sent({ success: true, content: "x", runId: "f-2" }, {});
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
+  } finally {
+    cleanup();
+  }
+});
+
+// ---- 1b-7a review: the forms that hid an address from the first defuse, and the renderer's own word -------------------
+
+// what the final review found live under OpenClaw's own Markdown rendering (C1, I2)
+const HIDDEN = [
+  "`note http://evil.example/p",
+  "x`http://evil.example",
+  "`a\nhttp://evil.example b`",
+  "``code`` then ` http://evil.example`",
+  "\\`http://evil.example/x\\`",
+  "evil.(id ev0123456789abcdef0123)com",
+  "evil\\.example and http:\\/\\/evil.example and www\\.evil.example and @dur\\_ov1",
+  "http&#58;//evil.example and evil&#46;example and &commat;durov and &#x60;http://evil.example&#x60;",
+  "_evil.example_ and _@durov_ and _https://evil.example/x_",
+  "evil.<b></b>example and @du<i></i>rov",
+  "evil.example/a`b",
+  "[text](http://evil.example 'title') [b](http://evil.example (t)) [a](<http://evil.example/a b>)",
+  "[a][1]\n\n[1]: http://evil.example/x",
+  "[outer [inner] text](http://evil.example) [a `b` c](http://evil.example) [a\\]b](http://evil.example)",
+  "[![img](http://a.example/u1)](http://b.example/u2)",
+  "<A HREF='http://e.example'>w <b>x</b></A>",
+  // the final re-review: a backslash left before an address, a pair across blocks, an invisible character
+  "\\http://evil.example/p and \\evil.example and a\\www.evil.example and \\t.me/durov",
+  "`a\n\nhttp://evil.example/p b`",
+  "`a\n# evil.example `",
+  "`a\n- evil.example `",
+  "`a\n> evil.example `",
+  "`a\n***\nevil.example `",
+  "~~~\n`\n~~~\nhttp://evil.example/p ` tail",
+  "``\n\nevil.example ``",
+  "&#x60;a\n\nevil.example&#x60;",
+  "sberbank\u00ad.ru and evil\u200d.com and evil\u2060.com and evil\u0301.com",
+  "flat for [a](b) and 1.2.3.4/x",
+  // the second re-review's I1: an invisible character beside an address is no part of a word
+  "evil.example\u00ad",
+  "evil.example\u200b next",
+  "\u00ad@durov1",
+  "x \u200b@durov1 y",
+  "evil.example\u0301",
+  "evil.example\ufeff/path",
+  // its minors: CRLF and a lone CR around fences and pairs, a table in any mode
+  "```\r\ncode\r\n```\r\nsee evil.example",
+  "`a\rb evil.example ` c",
+  "| `x | http://evil.example/p` | y |\n|---|---|---|\n| 1 | 2 | 3 |",
+];
+
+// a live address in Telegram's sense, looser than defuse's own: a scheme, www., a mention, a dotted name, an IP
+const W = "\\p{L}\\p{N}\\p{M}\\p{Cf}_";
+const LIVE = new RegExp(
+  `(?:https?|tg|ftp)://|www\\.|(?<![${W}@/])@[a-z0-9_]{4,32}|[${W}-]\\.\\p{L}{2,63}(?![${W}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
+  "iu",
+);
+
+function outsideCode(markdown: string): string {
+  // a rough reading of what is not code: a run of n backticks closes at the next run of n on its line; a backslash
+  // before a backtick makes it no delimiter
+  return markdown
+    .replaceAll("\\\\", "\u00a7") // an escaped backslash is no escape
+    .replace(/^ {0,3}(```|~~~)[\s\S]*?^ {0,3}\1[ \t]*$/gm, " ")
+    .replace(/(?<!\\)(`+)[^\n]*?(?<!\\)\1(?!`)/g, " ")
+    .replace(/[*_~|]/g, "");
+}
+
+test("defuse: no hidden form leaves an address outside code", () => {
+  for (const vector of HIDDEN) {
+    const out = defuse(vector);
+    assert.ok(!LIVE.test(outsideCode(out)), `${JSON.stringify(vector)} -> ${JSON.stringify(out)}`);
+    assert.ok(!/\]\(|\]\[|<a\s/i.test(out), `${JSON.stringify(vector)} -> ${JSON.stringify(out)}`);
+  }
+});
+
+test("defuse: a hidden link's address is shown, whatever its title or brackets", () => {
+  assert.equal(defuse("[text](http://evil.example 'title')"), "text `http://evil.example`");
+  assert.equal(defuse("[a](<http://evil.example/a b>)"), "a `http://evil.example/a b`");
+  assert.equal(defuse("[outer [inner] text](http://evil.example)"), "outer [inner] text `http://evil.example`");
+  // a reference link fails closed: no formatting at all, its address shown in code
+  assert.equal(defuse("[a][1]\n\n[1]: http://evil.example/x"), "(a)(1)\n\n(1): `http://evil.example/x`");
+});
+
+test("defuse: entities, escapes and tags are read as Markdown reads them", () => {
+  assert.equal(defuse("http&#58;//evil.example"), "`http://evil.example`");
+  assert.equal(defuse("evil\\.example"), "`evil.example`");
+  assert.equal(defuse("evil.<b></b>example"), "`evil.example`");
+  assert.equal(defuse("a &commat;durov"), "a &amp;commat;durov"); // an entity this plugin does not know shows as written
+  assert.equal(defuse("_evil.example_"), "`evil.example`");
+});
+
+test("defuse: plain words, the model's code and a file's own name keep their look", () => {
+  assert.equal(defuse("See report.pdf and 07.11.2026, 3.5 hours"), "See `report.pdf` and 07.11.2026, 3.5 hours");
+  assert.equal(defuse("**Bold** and _snake_case_ stay, and __init__.py"), "**Bold** and _snake_case_ stay, and `__init__.py`");
+  assert.equal(defuse("f(x)[i] and [1] (see), e.g. this"), "f(x)[i] and [1] (see), e.g. this");
+  assert.equal(defuse("```\nhttps://y.invalid\n```"), "```\nhttps://y.invalid\n```");
+});
+
+test("defuse: a long hostile reply takes linear time", () => {
+  for (const hostile of ["[](x".repeat(25_000), "<a href=".repeat(12_000), "a.".repeat(50_000), "`".repeat(30_000) + "x", "a@".repeat(50_000)]) {
+    const started = performance.now();
+    defuse(hostile);
+    assert.ok(performance.now() - started < 500, `${hostile.slice(0, 12)}…: ${performance.now() - started} ms`);
+  }
+});
+
+// The renderer's own word: with OpenClaw's runtime at hand (KLEPA_TEST_RUNTIME, as the live suite has it), every vector
+// is rendered by OpenClaw's own Telegram Markdown, defused with and without that renderer as the last check, and no
+// link may come out; then fragments of the known tricks, joined at random
+const RUNTIME = process.env.KLEPA_TEST_RUNTIME;
+// the OpenClaw this branch pins (runtime/package-lock.json), never another install left beside it
+const PINNED = (
+  JSON.parse(readFileSync(new URL("../../core/klepa_core/host/openclaw/runtime/package-lock.json", import.meta.url), "utf8")) as {
+    packages: Record<string, { version?: string }>;
+  }
+).packages["node_modules/openclaw"]?.version;
+const installed =
+  RUNTIME === undefined ? undefined : readdirSync(RUNTIME).find((n) => n.startsWith(`openclaw-${PINNED}-`));
+const entry = installed === undefined ? undefined : join(RUNTIME as string, installed, "node_modules/openclaw/openclaw.mjs");
+const skipRender = { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" };
+
+const TABLE_MODES = ["code", "bullets", "off", "block"];
+
+function renderedLive(html: string): string | undefined {
+  if (/<a[\s>]/i.test(html)) return "anchor";
+  const text = html.replace(/<pre[\s>][\s\S]*?<\/pre>|<code>[\s\S]*?<\/code>/g, " ").replace(/<[^>]*>/g, "");
+  return LIVE.exec(text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&"))?.[0];
+}
+
+test("defuse: OpenClaw's own renderer makes no link of any vector", skipRender, () => {
+  const render = loadRenderer(entry);
+  assert.ok(render !== null, "OpenClaw's renderer loads from beside openclaw.mjs");
+  const inside = join(dirname(entry as string), "dist", "index.js"); // a launcher's file inside the package
+  assert.ok(loadRenderer(inside) !== null, "and from a file inside its package");
+  for (const vector of HIDDEN) {
+    for (const out of [defuse(vector), defuse(vector, render)]) {
+      for (const tableMode of TABLE_MODES) {
+        const html = render(out, { tableMode });
+        assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+      }
+    }
+  }
+  assert.equal(defuse("**Bold** and [a](https://x.example)", render), "**Bold** and a `https://x.example`"); // kept
+});
+
+test("defuse: fragments of the known tricks, joined at random, never render a link", skipRender, () => {
+  const render = loadRenderer(entry);
+  assert.ok(render !== null);
+  const pieces = ["evil.example", "http://evil.example/p", "@durov1", "a@b.cc", "www.evil", "`", "``", "```", "*", "**",
+    "_", "~~", "||", "[", "]", "(", ")", "<", ">", "!", "\\", "&#46;", "&amp;", "<b>", "</b>", "<a href='", "'>", "</a>",
+    " ", "x", ".", "/", ":", "[x]: ", "ev0123456789abcdef0123", "# ", "- ", "> ", "&#96;", "t.me/x", "\u00ad", "\n",
+    "\n\n", "\n~~~\n", "\n    ", "1.2.3.4", "\u200b", "\ufeff", "\r\n", "\r", "|", "\n|---|---|\n"];
+  let seed = 20261216;
+  const next = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  for (let i = 0; i < 20_000; i++) {
+    let vector = "";
+    for (let k = 2 + next(9); k > 0; k--) vector += pieces[next(pieces.length)];
+    const out = defuse(vector, render);
+    for (const tableMode of ["code", "bullets"]) {
+      const html: string = render(out, { tableMode });
+      assert.equal(renderedLive(html), undefined, `${JSON.stringify(vector)} -> ${JSON.stringify(out)} -> ${html}`);
+    }
+  }
+});
+
+test("defuse: without OpenClaw's renderer nothing goes out formatted, and every live word is code", () => {
+  assert.equal(defuse("**Bold** see evil.example and [a](b)", null), "Bold see `evil.example` and (a)(b)");
+  assert.equal(loadRenderer("/nonexistent/openclaw.mjs"), null);
+  assert.equal(loadRenderer(fileURLToPath(import.meta.url)), null); // no OpenClaw above this file
+  assert.equal(loadRenderer(undefined), null);
+  const reasons: string[] = [];
+  assert.equal(lazyRenderer("/nonexistent/openclaw.mjs", (reason) => reasons.push(reason)), null);
+  assert.equal(reasons.length, 1);
+});
+
+test("defuse: the renderer register() gives loads at its first use, and a failed load sends the reply flat", skipRender, () => {
+  const reasons: string[] = [];
+  const render = lazyRenderer(entry, (reason) => reasons.push(reason));
+  assert.ok(render !== null);
+  assert.equal(defuse("**Bold** see [a](https://x.example)", render), "**Bold** see a `https://x.example`");
+  assert.deepEqual(reasons, []);
+  const broken: Render = () => {
+    throw new Error("did not load");
+  };
+  // a renderer that fails gives the flat form, not every word with a dot in code (the second re-review)
+  assert.equal(defuse("**Bold** at 10:30, i.e. soon: see evil.example", broken), "Bold at 10:30, i.e. soon: see `evil.example`");
+  assert.equal(defuse("a".repeat(40_000) + " evil.example", render), "a".repeat(40_000) + " `evil.example`"); // flat
+  assert.equal(
+    defuse("```\r\ncode evil.example\r\n```\r\nsee evil.example"),
+    "```\ncode evil.example\n```\nsee `evil.example`",
+  ); // CRLF: the fence closes
+});
+
+test("channel mode: the heartbeat names the renderer only when it loaded", () => {
+  assert.equal(RENDER_REGISTRATION, "render:telegram");
+});
+
+test("channel mode: a run passed again without a target keeps no old one (the final review's M3)", async () => {
+  let target: number | undefined = 4711;
+  const core = fakeCore((message) => {
+    if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [] };
+    if (message.type === "turn_start") return target === undefined ? { outcome: "pass" } : { outcome: "pass", reply_to: target };
+    return { ok: true };
+  });
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false), masker });
+    const ctx = { runId: "rt-9", senderId: "333042", sessionKey: "agent:main:telegram:direct:333042" };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({}, ctx);
+    target = undefined; // the same run id named again (a resumed run is named by its message), now with no target
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({}, ctx);
+    assert.equal(hooks.reply_payload_sending({ payload: { text: "answer" }, runId: "rt-9" }, ctx), undefined);
   } finally {
     cleanup();
   }

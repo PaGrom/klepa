@@ -439,3 +439,69 @@ def test_delete_jobs_with_none_listed_is_done_and_a_failed_delete_fails(tmp_path
     runtime, layout, _ = setup(tmp_path)
     assert delete_jobs(runtime, layout, run=Jobs([KEY])) is True
     assert delete_jobs(runtime, layout, run=Jobs(["agent:main:klepa-job:7"], delete_code=1)) is False
+
+
+# ---- 1b-7a: channel mode keys a person's sessions by their chat, one more per topic ----------------------------------
+def test_forget_chat_forgets_the_chats_session_and_each_of_its_topics_and_no_other_chat(tmp_path):
+    from klepa_core.host.sessions import forget_chat
+
+    runtime, layout, _ = setup(tmp_path)
+    base = "agent:main:telegram:direct:22"
+    mine = [base, f"{base}:thread:22:777"]
+    others = ["agent:main:telegram:direct:222", "agent:main:telegram:direct:2", "agent:main:klepa-job:7"]
+    gateway = Jobs([*mine, *others])
+    assert forget_chat(runtime, layout, base, run=gateway) is True
+    deleted = [params["key"] for method, params in gateway.calls if method == "sessions.delete"]
+    reset = [params["key"] for method, params in gateway.calls if method == "sessions.reset"]
+    assert deleted == mine
+    assert reset == mine
+
+
+def test_forget_chat_with_no_session_listed_still_resets_the_chats_own(tmp_path):
+    from klepa_core.host.sessions import forget_chat
+
+    runtime, layout, _ = setup(tmp_path)
+    gateway = Jobs(["agent:main:telegram:direct:9"])
+    assert forget_chat(runtime, layout, "agent:main:telegram:direct:22", run=gateway) is True
+    assert ("sessions.reset", {"key": "agent:main:telegram:direct:22", "reason": "reset"}) in gateway.calls
+
+
+def test_forget_chat_fails_when_one_forget_fails(tmp_path):
+    from klepa_core.host.sessions import forget_chat
+
+    runtime, layout, _ = setup(tmp_path)
+    gateway = Jobs(["agent:main:telegram:direct:22"], delete_code=1)
+    assert forget_chat(runtime, layout, "agent:main:telegram:direct:22", run=gateway) is False
+
+
+def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, monkeypatch):
+    """Channel mode (1b-7a, F5): OpenClaw keys a person's session by their chat id, not v2's stand-in; Core forgets
+    that chat's sessions, its topics' too, and holds people's turns while a restore's forget waits."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from helpers import host_peers
+    from klepa_core import app
+    from klepa_core.events import EventLog
+
+    chats = []
+
+    async def forgets(key):
+        chats.append(key)
+        return True
+
+    monkeypatch.setattr(app, "_forget_chat", lambda cfg: forgets)
+    cfg, conn, _ = core_db
+    mark(conn)
+    peers = host_peers(cfg, 2**51 + 7)
+    queue = SimpleNamespace(peers=peers, held=lambda: False)
+    host = SimpleNamespace(queue=queue, supervisor=SimpleNamespace(may_release=bool))
+    channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel"))
+    forget = app._restore_forget(channel, host, conn, EventLog(conn))
+    expected = [f"agent:main:telegram:direct:{m.telegram_id}" for m in cfg.members]
+    assert [key for _, key in forget.members.values()] == expected
+    assert forget.forget is forgets
+    jobs = {job.name: job for job in app._daily_jobs(channel, SimpleNamespace(daily=None), None, host, conn)}
+    pruner = jobs["forget_sessions"].run.__self__
+    assert [key for _, key in pruner.members.values()] == expected
+    assert pruner.forget is forgets

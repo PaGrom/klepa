@@ -21,7 +21,14 @@ from zoneinfo import ZoneInfo
 from .. import instance
 from ..config import Config
 from .peers import probe_peer, reader_peer, stand_in
-from .supervisor import CHANNEL_HOOKS, PRESS_REGISTRATION, REQUIRED_HOOKS, STRIP_REGISTRATION, Expectations
+from .supervisor import (
+    CHANNEL_HOOKS,
+    PRESS_REGISTRATION,
+    RENDER_REGISTRATION,
+    REQUIRED_HOOKS,
+    STRIP_REGISTRATION,
+    Expectations,
+)
 
 PLUGIN_ID = "klepa-adapter"
 MODEL_PROFILE = "anthropic:klepa"  # the gateway's auth profile for the model: `host login` stores the token there
@@ -138,8 +145,9 @@ FIXED: dict[str, Any] = {
     "channels.telegram.streaming.mode": "off",
     "channels.telegram.linkPreview": False,
     # the owner's live run of 2026-12-01: an answer is a reply to the person's message (OpenClaw's default is "off");
-    # "first": the first part of a long answer replies, the rest follow it. Core still checks the target (spec 4.2).
-    "channels.telegram.replyToMode": "first",
+    # "all" (1b-7a, F2): "first" quotes only a turn's first answer, so a message queued behind a running turn got none;
+    # every part names its target, which Core sets (channel mode: the plugin, from turn_start) and checks (spec 4.2).
+    "channels.telegram.replyToMode": "all",
     "channels.telegram.configWrites": False,
     "channels.telegram.reactionNotifications": "off",
     "channels.telegram.ackReaction": "",
@@ -418,7 +426,9 @@ def expectations(reference: Mapping[str, Any], adapter_sha256: str, version: str
     table, the model, the runtime, and the OpenClaw release the adapter was proven with (spec 14.1)."""
     channel = reference[f"plugins.entries.{PLUGIN_ID}.config"].get("mode") == "channel"
     return Expectations(
-        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS | {PRESS_REGISTRATION, STRIP_REGISTRATION} if channel else REQUIRED_HOOKS,
+        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS | {PRESS_REGISTRATION, STRIP_REGISTRATION, RENDER_REGISTRATION}
+        if channel
+        else REQUIRED_HOOKS,
         plugin_sha256=adapter_sha256,
         policy=policy(reference),
         model=str(reference["agents.defaults.model.primary"]),

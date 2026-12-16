@@ -426,3 +426,19 @@ async def test_a_dispatch_core_cannot_read_is_logged_never_dropped_unseen(intake
     assert await channel.dispatch({**facts("hello"), "chat_id": f"{MEMBER}:topic:77"}) is True
     assert rows(conn) == []
     assert "channel_dispatch_unread" in [row[0] for row in conn.execute("SELECT kind FROM event_log")]
+
+
+async def test_while_a_restores_forget_waits_a_members_text_is_kept_and_starts_no_turn(core_db):
+    """1b-7a (F5): after a restore the members' sessions still hold turns from after the snapshot; until Core forgot
+    them, a text is kept for the replay, as while paused."""
+    cfg, conn, journal = core_db
+    events = EventLog(conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue.held = lambda: True
+    outbox = Outbox(conn, None, events)
+    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
+    channel = ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW)
+    assert await channel.dispatch(facts("hello")) is True
+    assert conn.execute("SELECT spooled_at FROM host_message").fetchone()[0] == NOW
+    assert queue.digests == {}
