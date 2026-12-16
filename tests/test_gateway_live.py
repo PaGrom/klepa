@@ -1830,7 +1830,6 @@ def no_failure_texts(live):
     assert "try again" not in sent  # OpenClaw's own words, in English, past every hook
 
 
-@pytest.mark.smoke
 async def test_channel_a_photo_is_read_then_answered_by_cores_turn(stand_args, fake_model, tmp_path):
     """1b-5: a member's photo is Core's: OpenClaw runs no turn on it and never shows the model the picture; Core
     keeps it, reads it, and starts the person's turn on their own session with its text, which OpenClaw delivers."""
