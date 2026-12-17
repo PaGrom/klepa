@@ -55,6 +55,7 @@ MAX_REPEATS = 3  # the default; the person may choose another number, or none: u
 EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for what is not urgent)
 DONE = "reminder_done:"
 LATER = "reminder_later:"
+NIGHT_DRIFT_SECONDS = 5 * 60.0  # a yes to a night time holds this much later: "in a minute" counted again (#407)
 
 
 class ReminderRefused(Exception):
@@ -667,10 +668,12 @@ class Reminders:
             self._night_asked[(person, chat_id)] = (moment.isoformat(), message_id)
 
     def night_answered(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> bool:
-        """The person's own later message answers the question about this very moment: only then is the night allowed,
-        and once."""
+        """The person's own later message answers the question about this very moment, or one up to a few minutes
+        after it (the model counts "in a minute" again in each turn): only then is the night allowed, and once."""
         asked = self._night_asked.get((person, chat_id))
-        if asked is None or message_id is None or asked[0] != moment.isoformat() or message_id <= asked[1]:
+        if asked is None or message_id is None or message_id <= asked[1]:
+            return False
+        if not 0 <= (moment - datetime.fromisoformat(asked[0])).total_seconds() <= NIGHT_DRIFT_SECONDS:
             return False
         del self._night_asked[(person, chat_id)]
         return True

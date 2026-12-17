@@ -624,6 +624,25 @@ def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
         remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30", "night": True}, run_id="run-3")
 
 
+def test_a_yes_holds_while_the_model_recounts_in_a_minute(box):
+    """The rehearsal (2026-12-17): "in a minute" late at night, the model counts the time again in each turn, so the
+    moment it calls with after the person's yes is a minute or two after the one it asked about."""
+    turn(box, OWNER, "run-1", "remind me in a minute", 10)
+    remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:14"})
+    turn(box, OWNER, "run-2", "yes, at night", 11)
+    later = {"text": "tea", "date": "2027-01-15", "time": "23:16", "night": True}
+    assert remind(box, later, run_id="run-2")["status"] == "set"
+    assert tuple(box[0].conn.execute("SELECT at_time, night_ok FROM reminder").fetchone()) == ("23:16", 1)
+
+
+def test_a_yes_does_not_hold_for_an_earlier_time(box):
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:28", "night": True}, run_id="run-2")
+
+
 def test_moving_into_the_night_is_asked_too(box):
     turn(box, OWNER, "run-1", "remind", 10)
     item = remind(box, {"text": "tea", "date": "2027-01-15", "time": "20:00"})["id"]
