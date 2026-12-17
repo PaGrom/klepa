@@ -147,6 +147,17 @@ class Environment:
     sleep_disabled: bool | None
 
 
+# A family message Core itself failed to send (#398). Not an edit or an unbutton (nothing was lost), not the host's
+# answers (a refusal has its own alert, and a held answer was asked again of the person), not a block (its own alert),
+# a withdrawal, or a mark a restore or a snapshot left.
+UNDELIVERED = (
+    "state = 'FAILED' AND bot = 'family' AND origin = 'core' "
+    "AND method IN ('sendMessage', 'sendDocument', 'sendPhoto') "
+    "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore', 'snapshot') AND updated_at >= ?"
+)
+NAME_CUT = 80  # a long file name is cut, so a full list still fits one message
+
+
 class Health:
     def __init__(
         self,
@@ -230,8 +241,7 @@ class Health:
         )
         unread = self.unread()
         undelivered = self._count(  # a family message Telegram refused; a block and a withdrawal are said elsewhere
-            "SELECT COUNT(*) FROM outbound WHERE state = 'FAILED' AND bot = 'family' "
-            "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore') AND updated_at >= ?",
+            f"SELECT COUNT(*) FROM outbound WHERE {UNDELIVERED}",
             window,
         )
         env = self.environment() if env is None else env
@@ -285,18 +295,29 @@ class Health:
         )
 
     def attention(self) -> list[str]:
-        """The items of the owner's "needs attention" message (#398): originals whose reading failed, and family
-        messages Telegram refused in the last 48 hours. Another member's private file is not named, and a message is
-        told by whom and when, never by its text."""
+        """The items of the owner's "needs attention" message (#398), newest first and messages before files, so a
+        new item shows above a long list: family messages Core failed to send in the last 48 hours, told by whom and
+        when, never by their text; then originals whose reading failed, by name, except another member's private file.
+        """
         loc = self.cfg.locale
         owner = next((m.person_id for m in self.cfg.members if m.role == "owner"), None)
         names = {m.person_id: m.name for m in self.cfg.members}
         by_chat = {m.telegram_id: m.name for m in self.cfg.members}
         items: list[str] = []
+        window = datetime.fromtimestamp(self.clock() - UNKNOWN_WINDOW_SECONDS, UTC).isoformat(timespec="milliseconds")
+        for row in self.conn.execute(
+            f"SELECT chat_id, last_error, updated_at FROM outbound WHERE {UNDELIVERED} "
+            "ORDER BY updated_at DESC, id DESC",
+            (window,),
+        ):
+            person = by_chat.get(int(row[0]), loc.service_text("attention_somebody"))
+            items.append(
+                loc.service_text("attention_undelivered", person=person, when=self._local(row[2]), error=row[1] or "?")
+            )
         for row in self.conn.execute(
             "SELECT e.original_name, e.received_at, e.authenticated_subject, s.kind, s.owner_person_id "
             "FROM evidence e JOIN space s ON s.space_id = e.space_id "
-            "WHERE e.state = 'failed' AND s.kind != 'test' ORDER BY e.received_at, e.id"
+            "WHERE e.state = 'failed' AND s.kind != 'test' ORDER BY e.received_at DESC, e.id DESC"
         ):
             when = self._local(row[1])
             if row[3] == "personal" and row[4] != owner:
@@ -304,18 +325,8 @@ class Health:
                 items.append(loc.service_text("attention_unread_private", person=person, when=when))
             else:
                 name = row[0] or loc.service_text("attention_unnamed")
+                name = name if len(name) <= NAME_CUT else name[: NAME_CUT - 1] + "…"
                 items.append(loc.service_text("attention_unread", name=name, when=when))
-        window = datetime.fromtimestamp(self.clock() - UNKNOWN_WINDOW_SECONDS, UTC).isoformat(timespec="milliseconds")
-        for row in self.conn.execute(
-            "SELECT chat_id, last_error, updated_at FROM outbound WHERE state = 'FAILED' AND bot = 'family' "
-            "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore') AND updated_at >= ? "
-            "ORDER BY updated_at, id",
-            (window,),
-        ):
-            person = by_chat.get(int(row[0]), loc.service_text("attention_somebody"))
-            items.append(
-                loc.service_text("attention_undelivered", person=person, when=self._local(row[2]), error=row[1] or "?")
-            )
         return items
 
     def _full_path(self) -> tuple[str, bool]:

@@ -671,11 +671,11 @@ def _failed_reading(conn, evidence_id, name, space="shared", who="owner", at="20
     )
 
 
-def _failed_send(conn, key, chat_id, error, updated_at, bot="family"):
+def _failed_send(conn, key, chat_id, error, updated_at, bot="family", origin="core", method="sendMessage"):
     conn.execute(
         "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, last_error, bot, created_at, "
-        "updated_at) VALUES (?, 'core', 'sendMessage', ?, '{\"text\": \"SECRET-text\"}', 'FAILED', ?, ?, ?, ?)",
-        (key, chat_id, error, bot, updated_at, updated_at),
+        "updated_at) VALUES (?, ?, ?, ?, '{\"text\": \"SECRET-text\"}', 'FAILED', ?, ?, ?, ?)",
+        (key, origin, method, chat_id, error, bot, updated_at, updated_at),
     )
 
 
@@ -757,3 +757,46 @@ async def test_the_attention_list_is_checked_while_core_runs(running, setup):
     await wait_until(lambda: _attention_texts(conn))
     stop.set()
     await task
+
+
+async def test_only_messages_core_failed_to_send_are_told(running, setup):
+    """#398 review I1, I2: a failed edit or unbutton lost nothing; a host's refusal has its own alert and a held answer
+    was asked again of the person; a snapshot's mark is not a failure."""
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    at = "2026-10-05T07:00:00.000+00:00"
+    _failed_send(conn, "edit", 222222, "400", at, method="editMessageText")
+    _failed_send(conn, "unbutton", 222222, "400", at, method="editMessageReplyMarkup")
+    _failed_send(conn, "host", 222222, "held_expired", at, origin="host")
+    _failed_send(conn, "copy", 222222, "snapshot", at)
+    assert not bot.send_attention()
+    assert "not delivered in 48 h: 0" in bot.health.line(Probe(True))[0]
+    _failed_send(conn, "card", 222222, "400", at, method="sendDocument")
+    assert bot.send_attention()
+
+
+async def test_a_new_item_shows_above_a_long_list(running, setup):
+    """#398 review I3: with more items than fit, the newest are the ones shown."""
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    for i in range(25):
+        _failed_reading(conn, f"e{i}", f"scan-{i}.pdf", at=f"2026-10-0{1 + i % 4}T06:{i:02d}:00.000+00:00")
+    _failed_send(conn, "r1", 222222, "NotSent", "2026-10-05T07:00:00.000+00:00")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert text.splitlines()[1].startswith("• Not delivered")
+
+
+async def test_a_long_file_name_is_cut(running, setup):
+    """#398 review M2: twenty long names must still fit one Telegram message."""
+    bot, _, _, _ = running
+    _, conn = setup
+    for i in range(30):
+        _failed_reading(conn, f"e{i}", f"{i}-" + "x" * 300 + ".pdf")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert len(text) < 4096
