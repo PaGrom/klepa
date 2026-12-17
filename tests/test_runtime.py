@@ -318,3 +318,54 @@ def test_token_stored_lists_the_provider(tmp_path):
     assert rt.model_token_stored(runtime, layout, "openai", run=run) is True
     assert seen[-1][seen[-1].index("--provider") + 1] == "openai"
     assert rt.model_token_stored(runtime, layout, run=run) is False  # anthropic:klepa is not listed
+
+
+# ---- #310, #337: the gateway's RPC without the params on a command line ----
+def test_a_gateway_call_hands_its_params_through_stdin_never_argv(tmp_path):
+    """macOS shows every process's arguments to every local user: a person's words never go there."""
+    runtime = rt.Runtime(tmp_path / "runtime")
+    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
+    seen = {}
+
+    def answering(argv, *, env=None, timeout=600.0, input=None):
+        seen.update(argv=argv, env=env, input=input, timeout=timeout)
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"status": "accepted"}), "")
+
+    params = {"message": "a private word", "sessionKey": "agent:main:x"}
+    answer = rt.gateway_call(runtime, layout, "agent", params, timeout_ms=30000, run=answering, timeout=45)
+    assert answer == {"status": "accepted"}
+    assert "a private word" not in " ".join(seen["argv"])
+    assert seen["argv"][:2] == [str(runtime.node), str(rt.GATEWAY_CALL)]
+    assert seen["argv"][2] == str(runtime.openclaw_entry.parent)
+    assert json.loads(seen["input"]) == {"method": "agent", "params": params, "timeoutMs": 30000}
+    assert seen["env"]["OPENCLAW_PROFILE"] == rt.PROFILE
+    assert seen["env"]["OPENCLAW_STATE_DIR"] == str(layout.state_dir)
+    assert seen["timeout"] == 45
+    assert rt.GATEWAY_CALL.is_file()
+
+
+@pytest.mark.parametrize(
+    ("code", "stdout", "stderr"),
+    [(1, "", "Error: a private word was refused"), (0, "not json", ""), (0, "[1]", "")],
+)
+def test_a_failed_gateway_call_raises_without_its_params(tmp_path, code, stdout, stderr):
+    runtime = rt.Runtime(tmp_path / "runtime")
+    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
+
+    def failing(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, code, stdout, stderr)
+
+    with pytest.raises(rt.HostRuntimeError) as raised:
+        rt.gateway_call(runtime, layout, "agent", {"message": "a private word"}, timeout_ms=1, run=failing)
+    assert "agent" in str(raised.value)
+
+
+def test_a_gateway_call_that_does_not_run_raises(tmp_path):
+    runtime = rt.Runtime(tmp_path / "runtime")
+    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
+
+    def slow(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    with pytest.raises(rt.HostRuntimeError, match="did not run"):
+        rt.gateway_call(runtime, layout, "agent", {}, timeout_ms=1, run=slow)

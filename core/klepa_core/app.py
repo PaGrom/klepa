@@ -673,16 +673,14 @@ def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
 
 
 def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
-    """The gateway's agent RPC, off the event loop (a CLI call starts Node): Core's replays (1b-2b) and background jobs
-    (1b-4). The words go on the CLI's command line (it takes no other way), which `ps` shows to every local user of
-    the Mac: a call over the gateway's socket instead is an open issue. Its error names them, so callers log only the
-    error's kind."""
+    """The gateway's agent RPC, off the event loop (a call starts Node): Core's replays (1b-2b) and background jobs
+    (1b-4). The words go through the call's stdin, never a command line `ps` shows to every local user of the Mac
+    (#310, #337). Its error may name them, so callers log only the error's kind."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
     async def rpc(params: dict[str, object]) -> dict[str, object]:
-        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--timeout", "30000")
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=45)
+        return await asyncio.to_thread(rt.gateway_call, runtime, layout, "agent", params, timeout_ms=30000, timeout=45)
 
     return rpc
 
