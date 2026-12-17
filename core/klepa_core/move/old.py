@@ -162,6 +162,15 @@ class OldKlepa:
                     return str(row[0]).strip()
         return None
 
+    def delivered(self) -> int:
+        """How many messages the old Klepa has delivered: a new one after `--back` says it answers again."""
+        with self.connect() as conn:
+            try:
+                return int(conn.execute("SELECT COUNT(*) FROM delivery_queue_entries WHERE status = 'completed'")
+                           .fetchone()[0])  # fmt: skip
+            except sqlite3.OperationalError:
+                return 0
+
     def busy(self) -> list[str]:
         """What the old Klepa is still doing: deliveries not done, tasks running. Empty when it is quiet."""
         checks = (

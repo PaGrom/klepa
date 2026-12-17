@@ -153,6 +153,7 @@ pause_button = "Pause"
 restore_done_button = "leave"
 restore_left = "left"
 restore_none = "none"
+move_report = "{minutes} {reminders} {skipped} {changed} {habits} {facts} {left_out}"
 restore_rollback = " rollback"
 restore_report = "{generation}{snapshot_at}{hours}{hidden}{shown}{unmatched}{not_read}{recreated}{set_aside}\
 {not_sent}{skipped}{messages}{members}{rollback}"

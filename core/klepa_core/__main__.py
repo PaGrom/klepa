@@ -101,6 +101,12 @@ def _parser() -> argparse.ArgumentParser:
     leave = restore.add_mutually_exclusive_group(required=True)
     leave.add_argument("--snapshot", type=Path)
     leave.add_argument("--done", action="store_true", help="leave the hold after a restore, Core stopped")
+    moving = commands.add_parser("move")  # stage 6: the family moves from the old Klepa (docs/move.md)
+    moving.add_argument("--config", required=True, type=Path)
+    what = moving.add_mutually_exclusive_group()
+    what.add_argument("--draft", action="store_true", help="write the move file from the old Klepa")
+    what.add_argument("--check", action="store_true", help="say what keeps the move file from applying")
+    what.add_argument("--back", action="store_true", help="emergency: stop this install, start the old Klepa again")
     setup_run = commands.add_parser("setup")  # the installer's questions (docs/setup.md)
     setup_run.add_argument("--instance")
     setup_run.add_argument("--from", dest="from_step", choices=STEP_NAMES)
@@ -203,6 +209,32 @@ def _service(action: str, config: Path | None) -> int:
     else:
         print(f"{who}: {macos.status(instance=name)}")
     return 0
+
+
+def _move(cfg: Config, args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from .move import cutover, movefile
+    from .move.old import OldKlepa, OldKlepaError
+
+    deps = cutover.Deps()
+    try:
+        if args.draft:
+            path = movefile.write_draft(cfg, OldKlepa.open(deps.old_root), datetime.now(UTC))
+            print(f"klepa-core: the move file is {path}; complete it, then: move --check")
+            return 0
+        if args.check:
+            problems = movefile.check(movefile.load(cfg), OldKlepa.open(deps.old_root), cfg, datetime.now(UTC))
+            for problem in problems:
+                print(f"klepa-core: {problem}")
+            print("klepa-core: the move file is ready" if not problems else "klepa-core: the move file is not ready")
+            return 1 if problems else 0
+    except (movefile.MoveFileError, OldKlepaError) as exc:
+        print(f"klepa-core: {exc}", file=sys.stderr)
+        return 1
+    if args.back:
+        return cutover.back(cfg, deps)
+    return cutover.run(cfg, args.config, deps)
 
 
 def _upgrade(args: argparse.Namespace) -> int:
@@ -338,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.snapshot,
                 agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed",
             )
+        if args.command == "move":
+            return _move(cfg, args)
         if args.command == "host":
             return _host(cfg, args.action)
         if args.command == "botapi":
