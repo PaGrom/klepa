@@ -228,13 +228,29 @@ class Health:
             now - JOB_RUNNING_LATE_SECONDS,
             now - JOB_QUEUED_LATE_SECONDS,
         )
+        unread = self._count(  # an original whose reading failed: stored, but nothing it says is searchable (#398)
+            "SELECT COUNT(*) FROM evidence e JOIN space s ON s.space_id = e.space_id "
+            "WHERE e.state = 'failed' AND s.kind != 'test'"
+        )
+        undelivered = self._count(  # a family message Telegram refused; a block and a withdrawal are said elsewhere
+            "SELECT COUNT(*) FROM outbound WHERE state = 'FAILED' AND bot = 'family' "
+            "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore') AND updated_at >= ?",
+            window,
+        )
         env = self.environment() if env is None else env
         privacy = privacy_head(self.conn)  # the owner types it at a restore (stage 4c part 4A)
         free = env.disk_free
         disk = loc.service_text("disk_unknown") if free is None else loc.service_text("disk_free", gb=free // 10**9)
         asleep = env.sleep_disabled
         sleep = loc.service_text({True: "sleep_off", False: "sleep_on", None: "sleep_unknown"}[asleep])
-        checks_ok = inbox == 0 and stuck == 0 and (free is None or free >= DISK_LOW_BYTES) and asleep is not False
+        checks_ok = (
+            inbox == 0
+            and stuck == 0
+            and unread == 0
+            and undelivered == 0
+            and (free is None or free >= DISK_LOW_BYTES)
+            and asleep is not False
+        )
         full_path, full_path_ok = self._full_path()
         names = {m.person_id: m.name for m in self.cfg.members}
         blocked = [names.get(person, person) for person in blocked_people(self.conn)]
@@ -253,6 +269,8 @@ class Health:
             unknown_sends=unknown,
             inbox=inbox,
             stuck=stuck,
+            unread=unread,
+            undelivered=undelivered,
             disk=disk,
             sleep=sleep,
             privacy=loc.service_text("privacy_head", seq=privacy["seq"], hash=str(privacy["hash"])[:8]),

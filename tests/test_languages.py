@@ -115,6 +115,8 @@ def test_service_texts_render(code):
         unknown_sends=0,
         inbox=0,
         stuck=0,
+        unread=0,
+        undelivered=0,
         disk=loc.service_text("disk_free", gb=50),
         sleep=loc.service_text("sleep_off"),
         privacy=loc.service_text("privacy_head", seq=2, hash="0f0f0f0f"),

@@ -764,8 +764,10 @@ sequenceDiagram
 **The daily line.** Once a day (09:00 by default; skipped when all is well and a status line went out less than 12
 hours before, such as the first start's one: `alert_state` `status_line`; one that needs attention always goes) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
-and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
-readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
+and sends left unconfirmed in the last 48 hours; family messages Telegram refused in the last 48 hours (not counting
+a member who blocked the bot, said below, or a message taken back); inbound updates still unhandled an hour after they
+arrived; readings running for over six hours or queued for over a day; originals whose reading failed, kept but with
+nothing searchable from them (sending the file again reads it again); all by count, never by name or text; free disk space where Core keeps its data (under 5 GB
 needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
 unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); the privacy journal's head, `seq` and the first 8 hex of its hash, which the owner types at a restore; and when the watchdog last ran ("Needs attention" after 15 minutes
 without a round: then the watchdog itself is not running); the daily full path's last result (below); and the members
