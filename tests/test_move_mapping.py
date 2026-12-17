@@ -88,6 +88,14 @@ def test_the_person_may_be_named_only_in_the_delivery():
     assert p.reminder["recipients"] == ["member2"]
 
 
+def test_the_delivery_wins_over_the_chat_the_job_was_made_in():
+    """The rehearsal (#405): member2 asked the old Klepa to remind the owner; the job was made in member2's chat and is
+    delivered to the owner's."""
+    row = cron_job("a", "0 9 * * *", to=22)
+    row["job"]["delivery"] |= {"channel": "telegram", "to": "telegram:11"}
+    assert propose(job(row), PEOPLE, ZONE, NOW).reminder["recipients"] == ["owner"]
+
+
 def test_a_job_in_another_zone_than_the_installs_waits_for_a_hand():
     """Reminders keep the install's zone: a job kept in another needs its times settled by hand."""
     other = propose(job(cron_job("a", "0 9 * * *", to=11, tz="Asia/Tokyo")), PEOPLE, ZONE, NOW)

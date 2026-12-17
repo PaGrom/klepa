@@ -35,15 +35,16 @@ class Proposal:
 
 
 def _person(job: dict[str, Any]) -> int | None:
-    key = job.get("sessionKey")
-    if isinstance(key, str):
-        found = _DIRECT.search(key)
-        if found:
-            return int(found.group(1))
+    """Whom the old Klepa delivers the job to; else the chat it was made in (one person may ask for another, #405)."""
     delivery = job.get("delivery")
     to = delivery.get("to") if isinstance(delivery, dict) else None
     if isinstance(to, str):
         found = _TO.fullmatch(to.strip())
+        if found:
+            return int(found.group(1))
+    key = job.get("sessionKey")
+    if isinstance(key, str):
+        found = _DIRECT.search(key)
         if found:
             return int(found.group(1))
     return None
