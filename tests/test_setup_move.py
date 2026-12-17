@@ -11,7 +11,8 @@ import pytest
 from fakeold import cron_job, make_old
 from helpers import MEMBER, OWNER, TEST_TOKEN
 from klepa_core.config import load_config
-from klepa_core.setup import MOVE_STEP_NAMES, run_steps, steps, texts, ui
+from klepa_core.host.runtime import HostRuntimeError
+from klepa_core.setup import MOVE_STEP_NAMES, discover, run_steps, steps, texts, ui
 from klepa_core.setup.state import Progress
 
 
@@ -27,6 +28,7 @@ class Calls:
 def move_ctx(tmp_path, monkeypatch, fake_tg, short_dir):
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     (tmp_path / "home").mkdir()
+    monkeypatch.setattr(discover, "mac_locale", lambda: "en")  # `defaults` is macOS's; CI also runs on Linux
     (tmp_path / "agents").mkdir()
     old = make_old(
         tmp_path / "old", jobs=[cron_job("pills", "30 10 * * *", to=OWNER, tz="Europe/Berlin")], allow=[OWNER, MEMBER],
@@ -133,7 +135,7 @@ def test_the_gateway_installs_without_the_token_file(tmp_path, short_dir, make_c
     def stop(*args, **kwargs):
         raise Reached
 
-    with pytest.raises(Reached):
+    with pytest.raises((Reached, HostRuntimeError)):  # off a Mac the pinned Node is refused, after the token
         host.install(cfg, bot="123", run=stop, fetch=stop, say=lambda line: None)
     assert cfg.host_token_path.exists()
 
@@ -152,6 +154,7 @@ def test_setup_again_goes_on_with_the_move_steps(tmp_path, monkeypatch) -> None:
     from klepa_core.setup import run as setup_run
 
     monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path / "programs")
+    monkeypatch.setattr(discover, "mac_locale", lambda: "en")
     progress = Progress(tmp_path / "programs" / "trial" / "setup.json")
     progress.set_answer("move_from", str(tmp_path / "old"))
     seen = {}
