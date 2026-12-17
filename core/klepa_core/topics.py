@@ -44,12 +44,23 @@ def topic_purpose(conn: sqlite3.Connection, chat_id: int, thread_id: int) -> str
 
 class Topics:
     def __init__(
-        self, conn: sqlite3.Connection, api: BotApi, names: dict[str, str], members: set[int], events: EventLog
+        self,
+        conn: sqlite3.Connection,
+        api: BotApi,
+        names: dict[str, str],
+        members: set[int],
+        events: EventLog,
+        *,
+        tabbed: set[int] | None = None,
     ) -> None:
         self.conn = conn
         self.api = api
         self.names = names
         self.members = members  # a member's private chat has her Telegram id
+        # the chats that get tabs; None: every member's. One-bot mode tabs the owner's chat only (the owner,
+        # 2026-12-17): the others stay a plain chat, and a tab made there before is left in Telegram (deleting it
+        # deletes its messages), only no longer used
+        self.tabbed = tabbed
         self.events = events
         self.enabled = False
         self.started = False  # Telegram answered once this run: `enabled` is what it said
@@ -100,7 +111,7 @@ class Topics:
         rows = self.conn.execute("SELECT chat_id, purpose, thread_id FROM topic").fetchall()
         for chat_id, purpose, thread in rows:
             chat, thread, name = int(chat_id), int(thread), self.names.get(str(purpose))
-            if name is None or chat not in self.members or self._named(chat, thread) == name:
+            if name is None or not self._tabs(chat) or self._named(chat, thread) == name:
                 continue
             params: dict[str, object] = {"chat_id": chat, "message_thread_id": thread, "name": name}
             icon = await self._icon(str(purpose))
@@ -173,7 +184,7 @@ class Topics:
 
     async def thread(self, chat_id: int, purpose: str = CHAT) -> int | None:
         """The chat's topic for `purpose`, made the first time it is needed; None sends without one."""
-        if chat_id not in self.members:
+        if not self._tabs(chat_id):
             return None
         await self.ensure_started()
         if not self.enabled:
@@ -181,6 +192,10 @@ class Topics:
         # one tab per chat: the outbox, the host's answers and its typing may all ask for a new chat's at once
         async with self._chat_locks.setdefault(chat_id, asyncio.Lock()):
             return await self._thread(chat_id, purpose)
+
+    def _tabs(self, chat_id: int) -> bool:
+        """The chat gets tabs: a member's, and one of the tabbed when only some are."""
+        return chat_id in self.members and (self.tabbed is None or chat_id in self.tabbed)
 
     async def _thread(self, chat_id: int, purpose: str) -> int | None:
         row = self.conn.execute(

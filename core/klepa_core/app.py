@@ -283,9 +283,11 @@ async def _topics(cfg: Config, journal: InboundJournal, api: BotApi, alerts: Ale
     a message in a tab Core does not know never reaches the model, even when Telegram has not answered yet; a start
     without an answer is tried again on its own (`keep_starting`) and on a later send."""
     names = {CHAT: cfg.locale.text("topic_chat")}
-    if cfg.service_in_family:  # one-bot mode: the owner's System tab
+    tabbed = None
+    if cfg.service_in_family:  # one-bot mode: the owner's System tab, and tabs only in the owner's chat (2026-12-17)
         names[SERVICE] = cfg.locale.text("topic_service")
-    topics = Topics(journal.conn, api, names, set(cfg.members_by_telegram_id()), events)
+        tabbed = {member.telegram_id for member in cfg.members if member.role == "owner"}
+    topics = Topics(journal.conn, api, names, set(cfg.members_by_telegram_id()), events, tabbed=tabbed)
 
     def refused(_reason: str) -> None:
         alerts.raise_("topics_unavailable")

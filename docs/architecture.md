@@ -542,9 +542,16 @@ Every record belongs to a space: `shared`, or `personal:<member>`.
 Code: `klepa_core/topics.py`, `klepa_core/telegram/client.py`, `klepa_core/gatekeeper/service.py`. Design:
 `2026-12-13-klepa-one-bot-design.md` (the owner, 2026-12-13).
 
-Telegram gives a bot's private chats tabs (topics, Bot API 9.3). Every chat with the family bot then shows Telegram's
-own "All" tab and Core's "Klepa" tab. In one-bot mode the owner's chat also has a "System" tab (Service bot and
+Telegram gives a bot's private chats tabs (topics, Bot API 9.3). A tabbed chat with the family bot then shows
+Telegram's own "All" tab and Core's "Klepa" tab (every member's chat in two-bot mode; the owner's only in one-bot mode). In one-bot mode the owner's chat also has a "System" tab (Service bot and
 health, below).
+- **Tabs only in the owner's chat, in one-bot mode** (the owner, 2026-12-17: the tabs are there for the System
+  messages; the others need none). Topic mode is on for the bot, but Core makes tabs ("Klepa", "System") only in the
+  owner's chat (`Topics(tabbed=…)`). Every other member's chat has no tab of Core's, and Telegram shows it as a plain
+  chat (checked live: no tab strip, no "All"); Klepa writes there without a thread, and what the member writes goes
+  to the model as a message outside the tabs. A tab made in a member's chat before this is left in Telegram
+  (deleting it would delete its messages), only no longer used. In two-bot mode every member's chat is tabbed, as
+  before.
 - **Names and icons.** The names come from the locale and carry no emoji. Telegram draws an icon before every tab's
   name, so Core picks it from Telegram's own set (`getForumTopicIconStickers`): 💬 for Klepa, 🤖 for System (the
   owner, 2026-12-13). If the set cannot be read, or has no such emoji, the tab gets Telegram's default icon; a
@@ -567,10 +574,10 @@ health, below).
   while the start waits for the network.
 - **One tab per chat, even at once.** The family outbox, the host's answers and its typing may ask for a new chat's
   tab at the same moment; a per-chat lock makes it once.
-- **One tab per member chat.** The tab is made (`createForumTopic`) the first time Core sends there. Its id is kept
+- **One tab per tabbed chat.** The tab is made (`createForumTopic`) the first time Core sends there. Its id is kept
   in the inbound journal's file, not in `core.db`. A restore brings back a `core.db` up to a day old, and the Bot API
   cannot list a private chat's topics, so ids kept there would be forgotten and every tab made again.
-- **Every send of the family bot goes into the tab.** `BotApi` adds `message_thread_id` to every method that puts
+- **Every send of the family bot into a tabbed chat goes into the tab.** `BotApi` adds `message_thread_id` to every method that puts
   something in a chat (`THREADED`), unless the caller chose a tab itself. The service bot's `BotApi` has no topics. In one-bot mode the service outbox
   shares the family `BotApi` and always names the System tab itself (or, with no tab, none at all).
 - **A tab that is gone.** When Telegram answers "thread not found", the tab is forgotten, made again, and the send
@@ -582,7 +589,9 @@ health, below).
   - A message outside the tabs ("All", or an app without tabs) goes to the model as before.
   - A message in Core's tab goes to the model.
   - A message in a tab Core does not know is never the model's. Core answers there with a fixed text (`topic_unknown`:
-    this tab is no longer used, write in "Klepa") and logs `unknown_topic`.
+    this tab is no longer used, write in "Klepa") and logs `unknown_topic`. (v2 poller only. In an untabbed member's
+    chat this can happen only with a tab left from before whose id Core lost; the text then names a tab that member
+    no longer has: a known limit, #393.)
   - In channel mode (v3) a private-chat thread Klepa did not make is no tab: most are a plain reply's thread id. The
     message is never refused (#330): Core journals it without a thread, so its row, the replay and file turns belong
     to the chat's root conversation. OpenClaw's own run of it still runs on its thread session, with that session's
@@ -598,7 +607,9 @@ flowchart TD
     K -->|no: forgotten or not Core's| F[fixed answer in that tab]
     S[any send of the family bot] --> T{topics on?}
     T -->|no| P[sent as before]
-    T -->|yes| C[the chat's tab, made once] --> R{thread not found?}
+    T -->|yes| O{a tabbed chat? one-bot mode: the owner's only}
+    O -->|no| P2[sent without a thread: a plain chat]
+    O -->|yes| C[the chat's tab, made once] --> R{thread not found?}
     R -->|no| D[delivered in the tab]
     R -->|yes| A[forget, make it again, send once more]
 ```
