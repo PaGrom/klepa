@@ -398,6 +398,10 @@ def stub_sdk(root: Path, body: str) -> Path:
             "  setInterval(() => {}, 1000); return {ok: true};\n}\n",  # a handle left open: still ends at once
             {"ok": True},
         ),
+        (
+            'export async function callGatewayFromCli() { return {text: "a\u2028b"}; }\n',  # JSON leaves it raw
+            {"text": "a\u2028b"},
+        ),
     ],
 )
 def test_the_gateway_call_script_answers_through_whatever_the_sdk_prints(tmp_path, body, answer):
