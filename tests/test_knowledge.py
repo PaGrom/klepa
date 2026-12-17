@@ -6,7 +6,7 @@ import pytest
 
 from helpers import Clock
 from klepa_core.events import EventLog
-from klepa_core.knowledge import Knowledge, MessageSource, RecordSource, Refused
+from klepa_core.knowledge import Knowledge, MessageSource, MigratedSource, RecordSource, Refused
 
 DOC = RecordSource("ev1", 1, "Residence permit. Valid until 07.11.2026. Holder: the owner.")
 NEWER = RecordSource("ev2", 1, "Residence permit, extended. Valid until 07.11.2027.")
@@ -564,3 +564,47 @@ def test_retired_facts_are_not_journalled(kept):
     second = extraction_of(conn, "ev1", "v2")
     assert kept[0].retire_extracted("ev1", set(), second) == 1
     assert journalled(conn) == []
+
+
+# ---- stage 6: what the old Klepa knew, moved once (the owner's ruling, 2026-12-17) ----------------------------------
+NOTES = MigratedSource("USER.md", "Prefers short answers. Our car is blue. Call him by his first name.")
+
+
+def test_a_migrated_habit_is_marked_and_listed(memory):
+    knowledge, _, _ = memory
+    habit = knowledge.learn_habit(
+        person="owner", kind="length", value="short answers", quote="Prefers short answers.", source=NOTES
+    )
+    [item] = [item for item in knowledge.recall([], person="owner") if item["id"] == f"habit:{habit}"]
+    assert item["source"] == {"migrated": "USER.md"}
+
+
+def test_a_migrated_habit_keeps_the_limits(memory):
+    knowledge, _, _ = memory
+    long_text = MigratedSource("USER.md", "x " * 100)
+    with pytest.raises(Refused):
+        knowledge.learn_habit(person="owner", kind="length", value="x " * 61, quote="x " * 61, source=long_text)
+    with pytest.raises(Refused):  # the quote must be in the source
+        knowledge.learn_habit(
+            person="owner", kind="tone", value="calm", quote="calm", source=MigratedSource("USER.md", "other")
+        )
+
+
+def test_the_persons_own_word_replaces_a_migrated_habit(memory):
+    knowledge, _, _ = memory
+    knowledge.learn_habit(person="owner", kind="length", value="short answers", quote="short answers", source=NOTES)
+    said = MessageSource(42, 9, "long answers please")
+    new = knowledge.learn_habit(person="owner", kind="length", value="long answers", quote="long answers", source=said)
+    assert [row["id"] for row in knowledge.habits("owner")] == [new]
+
+
+def test_a_migrated_fact_is_confirmed_and_marked(memory):
+    knowledge, _, _ = memory
+    made = knowledge.remember(
+        person="owner", space="shared", statement="the car is blue", quote="Our car is blue.", source=NOTES,
+        external=False,
+    )  # fmt: skip
+    row = knowledge.fact(["shared"], made.key)
+    assert (row["status"], row["migrated_from"]) == ("confirmed", "USER.md")
+    [item] = [item for item in knowledge.recall(["shared"]) if item["id"] == f"fact:{made.key}"]
+    assert item["source"] == {"migrated": "USER.md"}
