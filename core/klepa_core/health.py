@@ -240,7 +240,7 @@ class Health:
             now - JOB_QUEUED_LATE_SECONDS,
         )
         unread = self.unread()
-        undelivered = self._count(  # a family message Telegram refused; a block and a withdrawal are said elsewhere
+        undelivered = self._count(  # a family message Core failed to send (UNDELIVERED)
             f"SELECT COUNT(*) FROM outbound WHERE {UNDELIVERED}",
             window,
         )
