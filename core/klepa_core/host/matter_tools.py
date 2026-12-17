@@ -45,7 +45,8 @@ SAME_AT_NIGHT = " The new time is in their quiet hours: ask that in the same que
 NIGHT_UNASKED = (
     "Not set yet, and nothing failed: Core had not asked about this time, so a yes said before allows nothing. The "
     "night needs the person's own yes: ask the person now, in your own words, whether at night all the same or at "
-    "another time; on their yes in their next message, call again with night. Never tell them it could not be set"
+    "another time; on their yes in their next message, call again with the same date and time, and night: true. "
+    "Never tell them it could not be set"
 )
 
 
