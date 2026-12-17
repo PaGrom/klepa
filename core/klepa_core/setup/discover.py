@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import json
 import plistlib
 import re
 import socket
+import sqlite3
 import subprocess
 import tomllib
 from collections.abc import Callable, Iterable
@@ -71,13 +71,13 @@ def token_hashes(configs: Iterable[Path], old_openclaw: Path | None) -> set[str]
             file = _table(raw, section).get("token_file")
             if isinstance(file, str):
                 files.append(Path(file))
-    if old_openclaw is not None:
-        with contextlib.suppress(OSError, ValueError):
-            telegram = json.loads(old_openclaw.read_text()).get("channels", {}).get("telegram", {})
-            if isinstance(telegram.get("botToken"), str):
-                hashes.add(_hash(telegram["botToken"]))
-            if isinstance(telegram.get("tokenFile"), str):
-                files.append(Path(telegram["tokenFile"]))
+    if old_openclaw is not None:  # inline, a token file, or its secret store (stage 6): the old Klepa reads them all
+        from ..move.old import OldKlepa, OldKlepaError
+
+        with contextlib.suppress(OldKlepaError, OSError, sqlite3.Error):
+            token = OldKlepa.open(old_openclaw.parent).token()
+            if token is not None:
+                hashes.add(_hash(token))
     for file in files:
         with contextlib.suppress(OSError, UnicodeDecodeError):
             text = file.read_text()

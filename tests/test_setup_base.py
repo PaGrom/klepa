@@ -71,6 +71,15 @@ def test_token_hashes_of_other_installs_and_the_old_klepa(tmp_path):
     assert hashes == {hashlib.sha256(t.encode()).hexdigest() for t in ("111:AAA", "222:BBB", "333:CCC")}
 
 
+def test_a_stored_token_of_the_old_klepa_is_hashed(tmp_path):
+    """Stage 6: the old Klepa keeps its token in its secret store, and a new install must not take it unasked."""
+    from fakeold import make_old
+
+    root = make_old(tmp_path / "old", token="444:DDD", token_mode="store")
+    hashes = discover.token_hashes([], root / "openclaw.json")
+    assert hashes == {hashlib.sha256(b"444:DDD").hexdigest()}
+
+
 def test_ports_of_other_installs(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text("[telegram]\nbot_api_port = 8090\n[host]\napi_port = 19211\n")
