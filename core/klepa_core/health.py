@@ -228,10 +228,7 @@ class Health:
             now - JOB_RUNNING_LATE_SECONDS,
             now - JOB_QUEUED_LATE_SECONDS,
         )
-        unread = self._count(  # an original whose reading failed: stored, but nothing it says is searchable (#398)
-            "SELECT COUNT(*) FROM evidence e JOIN space s ON s.space_id = e.space_id "
-            "WHERE e.state = 'failed' AND s.kind != 'test'"
-        )
+        unread = self.unread()
         undelivered = self._count(  # a family message Telegram refused; a block and a withdrawal are said elsewhere
             "SELECT COUNT(*) FROM outbound WHERE state = 'FAILED' AND bot = 'family' "
             "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore') AND updated_at >= ?",
@@ -279,6 +276,47 @@ class Health:
             blocked=", ".join(blocked) if blocked else loc.service_text("blocked_none"),
         )
         return text, fine
+
+    def unread(self) -> int:
+        """Originals whose reading failed: stored, but nothing they say is searchable (#398)."""
+        return self._count(
+            "SELECT COUNT(*) FROM evidence e JOIN space s ON s.space_id = e.space_id "
+            "WHERE e.state = 'failed' AND s.kind != 'test'"
+        )
+
+    def attention(self) -> list[str]:
+        """The items of the owner's "needs attention" message (#398): originals whose reading failed, and family
+        messages Telegram refused in the last 48 hours. Another member's private file is not named, and a message is
+        told by whom and when, never by its text."""
+        loc = self.cfg.locale
+        owner = next((m.person_id for m in self.cfg.members if m.role == "owner"), None)
+        names = {m.person_id: m.name for m in self.cfg.members}
+        by_chat = {m.telegram_id: m.name for m in self.cfg.members}
+        items: list[str] = []
+        for row in self.conn.execute(
+            "SELECT e.original_name, e.received_at, e.authenticated_subject, s.kind, s.owner_person_id "
+            "FROM evidence e JOIN space s ON s.space_id = e.space_id "
+            "WHERE e.state = 'failed' AND s.kind != 'test' ORDER BY e.received_at, e.id"
+        ):
+            when = self._local(row[1])
+            if row[3] == "personal" and row[4] != owner:
+                person = names.get(row[4] or row[2], row[4] or row[2])
+                items.append(loc.service_text("attention_unread_private", person=person, when=when))
+            else:
+                name = row[0] or loc.service_text("attention_unnamed")
+                items.append(loc.service_text("attention_unread", name=name, when=when))
+        window = datetime.fromtimestamp(self.clock() - UNKNOWN_WINDOW_SECONDS, UTC).isoformat(timespec="milliseconds")
+        for row in self.conn.execute(
+            "SELECT chat_id, last_error, updated_at FROM outbound WHERE state = 'FAILED' AND bot = 'family' "
+            "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore') AND updated_at >= ? "
+            "ORDER BY updated_at, id",
+            (window,),
+        ):
+            person = by_chat.get(int(row[0]), loc.service_text("attention_somebody"))
+            items.append(
+                loc.service_text("attention_undelivered", person=person, when=self._local(row[2]), error=row[1] or "?")
+            )
+        return items
 
     def _full_path(self) -> tuple[str, bool]:
         """The daily full path's last result (stage 4c), and whether it is not a failure."""

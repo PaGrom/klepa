@@ -776,6 +776,22 @@ means trouble. The Status button under the line sends a fresh one. Its id is one
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
 
+**Needs attention (#398).** Besides the counts in the line, the service bot sends the owner a list, checked every ten
+minutes: each original whose reading failed (by its name, or as "a private file" of a member for another member's
+personal space) and each family message Telegram refused in the last 48 hours (to whom and when, never its text; a
+block and a message taken back are said elsewhere). It goes when the list changes, and the same list again only a day
+later (`alert_state` class `attention:<digest of the list>`); at most 20 items, the rest counted. Sending a file again
+reads it again, which takes it off the list.
+
+```mermaid
+flowchart LR
+    T[every 10 min] --> L{list empty?}
+    L -- yes --> C[forget the last list]
+    L -- no --> D{same list told<br>in the last day?}
+    D -- yes --> W[wait]
+    D -- no --> S[System tab: Needs attention<br>names, whom and when]
+```
+
 **What a button carries** (#273): `klepa:<id>`, where `<id>` is the button's `button_action` row: 128 random bits,
 with the chat, the message, the lifetime and whether it was used. The `klepa:` namespace is for the move to OpenClaw's
 own Telegram channel (v3), where the Klepa plugin claims presses by namespace. A press is read in either form

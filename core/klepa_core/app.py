@@ -354,7 +354,7 @@ def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
 
 def _service_loops(cfg: Config, bot: ServiceBot, service_outbox: Outbox) -> list[tuple[str, Loop]]:
     """The service bot polls its own bot; in one-bot mode the family poller hands it its updates instead."""
-    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run)]
+    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run), ("attention", bot.attention_forever)]
     if not cfg.service_in_family:
         loops.insert(0, ("service_bot", bot.poll_forever))
     return loops
