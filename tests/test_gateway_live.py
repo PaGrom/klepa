@@ -1776,6 +1776,75 @@ async def test_channel_presses_reach_core_and_never_the_model(stand_args, fake_m
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE kind = 'text'")[0]["n"] == 0
 
 
+# ---- 1b-8 (#350): the model's quick answers in channel mode ----
+async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_persons_word(stand_args, fake_model):
+    """The model offers answers with Core's tool and asks; OpenClaw sends the question, and Core puts the buttons on
+    it. A press reaches the model as the person's own message with the button's text, and the buttons go grey with
+    the pressed one ticked."""
+
+    def script(request):
+        if request.human == "remind me about the dentist" and not request.tool_results:
+            return fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "Tomorrow"]})
+        if request.human == "remind me about the dentist":
+            return fakemodel.Say("QUESTION: when shall I remind you?")
+        return fakemodel.Say(f"ANSWER to {request.human}")  # OpenClaw puts the time before a replayed message
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "remind me about the dentist")
+        await wait_until(lambda: any("QUESTION:" in text for text in live.sent()), timeout=90)
+        question = next(item for item in live.telegram.sent if "QUESTION:" in item["params"].get("text", ""))
+        sent_id = question["message"]["message_id"]
+
+        def buttons():
+            return [edit for edit in live.telegram.unbuttoned if edit.get("message_id") == sent_id]
+
+        await wait_until(lambda: buttons(), timeout=30)
+        keyboard = buttons()[0]["reply_markup"]["inline_keyboard"]
+        labels = [button["text"] for row in keyboard for button in row]
+        assert labels == ["Tonight", "Tomorrow"]
+        data = [button["callback_data"] for row in keyboard for button in row]
+        assert all(each.startswith("klepa:") for each in data)
+        live.telegram.press(MEMBER, question["message"], data[1])
+        pressed_at = asyncio.get_running_loop().time()
+        await wait_until(lambda: any(text.endswith("] Tomorrow") for text in live.sent()), timeout=90)
+        assert asyncio.get_running_loop().time() - pressed_at < 30  # at once: no wait for a run that never comes
+        await wait_until(lambda: len(buttons()) >= 2, timeout=30)
+        greyed = [button for row in buttons()[-1]["reply_markup"]["inline_keyboard"] for button in row]
+        assert [button["text"] for button in greyed] == ["Tonight", "\u2713 Tomorrow"]
+        assert all("disabled" in button for button in greyed)
+        await asyncio.sleep(3)
+        assert len([text for text in live.sent() if text.endswith("] Tomorrow")]) == 1  # once
+        asked = [request.human for request in fake_model.requests if request.human.endswith("] Tomorrow")]
+        assert len(asked) == 1
+        rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
+        assert [row["forwarded"] for row in rows] == [0]  # the person's own word
+        no_notices(live)
+
+
+# ---- 1b-8 (#381): a big file is told at once while OpenClaw downloads it ----
+async def test_channel_a_big_file_is_told_at_once_while_it_downloads(stand_args, fake_model):
+    """OpenClaw hands a message over only once its file is downloaded, minutes for a gigabyte on the own Bot API
+    server. Core reads the update OpenClaw admitted first and tells the person at once, as v2 did, once."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    fake_tg = stand_args[2]
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        fake_tg.get_file_delay = 25.0  # the download
+        sent = live.telegram.add_document(MEMBER, "archive.zip", b"PK\x03\x04 test", mime="application/zip",
+                                          file_size=25 * 1024 * 1024)  # fmt: skip
+        downloading = live.cfg.locale.text("big_file_downloading")
+        started = asyncio.get_running_loop().time()
+        await wait_until(lambda: downloading in live.sent(), timeout=20)
+        assert asyncio.get_running_loop().time() - started < 20  # before the download ended
+        told = next(item for item in live.telegram.sent if item["params"].get("text") == downloading)
+        assert told["params"]["reply_parameters"]["message_id"] == sent["message"]["message_id"]
+        await wait_until(lambda: any("archive.zip" in text or "ANSWER" in text for text in live.sent()), timeout=120)
+        assert [text for text in live.sent() if text == downloading] == [downloading]  # once
+        assert "ingress_unread" not in events(live.cfg)
+
+
 # ---- one-bot channel mode (1b-7b-3, #322, #370): the System tab while OpenClaw's channel is closed ----
 def status_lines(live):
     """The service part's status lines: they come with the Status button."""

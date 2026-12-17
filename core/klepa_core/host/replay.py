@@ -33,6 +33,7 @@ from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal
 from .adapter import as_id
+from .answers import answer_text
 from .intake import ChannelIntake
 from .ledger import MISS_SECONDS
 from .turns import REPLAY_PREFIX, TurnRegistry
@@ -182,16 +183,39 @@ class Replay:
             if still:
                 await self._replay(still[0])
 
+    async def press(self, update_id: int) -> None:
+        """1b-8 (#350): a quick answer pressed is the person's word, and no run of OpenClaw's ever brings it, so it is
+        replayed at once, without #313's wait for one behind a run of that chat."""
+        if not self.ready() or self.boot() is None:
+            return  # the ticks take it once the gateway runs
+        row = self.conn.execute(
+            "SELECT * FROM host_message WHERE source_update_id = ? AND kind = 'text' AND replayed_at IS NULL "
+            "AND answered_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL",
+            (update_id,),
+        ).fetchone()
+        if row is not None:
+            try:
+                await self._replay(row)
+            except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time
+                log.exception("the replay of a press failed")
+
     async def _replay(self, row: sqlite3.Row) -> None:
         boot = self.boot()
-        message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
-        text = message.get("text")
+        update = self.journal.get(int(row["source_update_id"])) or {}
+        press = update.get("callback_query")
+        if isinstance(press, dict):  # 1b-8 (#350): a quick answer pressed, the person's word with the button's text
+            message = press.get("message") or {}
+            text = answer_text(self.conn, press)
+        else:
+            message = update.get("message") or {}
+            text = message.get("text")
         row_id = int(row["id"])
         self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))
         if boot is None or not isinstance(text, str) or not text:
             return  # nothing Core can say again: the ledger tells it lost
         run_id = f"{REPLAY_PREFIX}{row_id}"
-        if not self._model_saw(row_id):  # whether it was forwarded is lost: never the person's own words
+        if not isinstance(press, dict) and not self._model_saw(row_id):  # whether it was forwarded is lost: never
+            # the person's own words (a press is: their own tap)
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
         params = {

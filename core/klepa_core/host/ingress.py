@@ -1,0 +1,158 @@
+"""Channel mode (v3 1b-8, #381): a big file is told at once while it downloads.
+
+OpenClaw handles a Telegram update only once its media is downloaded, and with the own Bot API server a file of a
+gigabyte or two takes minutes; Core hears of the message only then. v2 told the person at once that a big file was
+downloading (`big_file_downloading`). OpenClaw admits each raw update into its state database before it downloads
+anything (`channel_ingress_events`, OpenClaw 2026.10.33) and completes the row after. Core reads that table, read-only,
+every few seconds: for a member's own message whose file is over the cloud's 20 MB, it sends v2's line once, as a
+reply in the message's topic.
+
+The table is OpenClaw's own, not a contract: its shape is checked once, and if it is not what this reads, Core logs
+`ingress_unread` and stops looking. Nothing else depends on it; only the word would not come early. The key keeps the
+line once over a restart of Core; in channel mode the gatekeeper takes the file from Core's own copy and says nothing
+of its size. Only with an own Bot API server (#137): the cloud's hands a bot no file over 20 MB at all.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import sqlite3
+import time
+import urllib.parse
+from collections import OrderedDict
+from collections.abc import Callable, Collection
+from pathlib import Path
+from typing import Any, Protocol
+
+from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
+
+log = logging.getLogger(__name__)
+
+EVERY_SECONDS = 2.0
+KEEP_SEEN = 1000
+RECENT_SECONDS = 3600.0  # a download still on its way; an older row OpenClaw left failed is no news
+_COLUMNS = {"channel_id", "event_id", "status", "payload_json", "received_at"}
+_FILES = ("document", "video", "audio", "voice", "animation", "video_note")
+
+
+class _Outbox(Protocol):
+    def enqueue_text(
+        self, key: str, chat_id: int, text: str, reply_to: int | None = None, *, thread: int | None = None
+    ) -> bool: ...
+
+
+class _Events(Protocol):
+    def log(self, kind: str, data: dict[str, Any] | None = None) -> None: ...
+
+
+class IngressWatch:
+    def __init__(
+        self,
+        db_path: Path,
+        members: Collection[int],
+        outbox: _Outbox,
+        text: Callable[[], str],
+        events: _Events,
+        *,
+        every: float = EVERY_SECONDS,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.db_path = db_path
+        self.members = set(members)
+        self.outbox = outbox
+        self.text = text
+        self.events = events
+        self.every = every
+        self.clock = clock
+        self._unopened = False  # its file would not open: told once
+        self.unread = False  # the table is not what this reads: no more asking
+        self._seen: OrderedDict[str, None] = OrderedDict()
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set() and not self.unread:
+            await self.tick()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), self.every)
+
+    async def tick(self) -> int:
+        """Look once; how many lines were queued. OpenClaw's database is read off the loop; Core's own is written on
+        it."""
+        if self.unread or not self.db_path.exists():
+            return 0
+        rows = await asyncio.to_thread(self._read)
+        if rows is None:
+            self.unread = True
+            self.events.log("ingress_unread", None)
+            return 0
+        told = 0
+        for event_id, payload in rows:
+            if event_id in self._seen:
+                continue
+            self._seen[event_id] = None
+            while len(self._seen) > KEEP_SEEN:
+                self._seen.popitem(last=False)
+            if self._tell(payload):
+                told += 1
+        return told
+
+    def _read(self) -> list[tuple[str, object]] | None:
+        """The telegram updates OpenClaw admitted and has not finished; None when its table is not what this reads."""
+        uri = f"file:{urllib.parse.quote(str(self.db_path))}?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=0.2)
+        except sqlite3.Error as exc:
+            if not self._unopened:
+                self._unopened = True
+                log.warning("OpenClaw's state database did not open: %s", type(exc).__name__)
+            return []
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(channel_ingress_events)")}
+            if not columns:
+                return []  # not made yet: OpenClaw makes it at its first update
+            if not columns >= _COLUMNS:
+                return None
+            rows: list[tuple[str, object]] = conn.execute(
+                "SELECT event_id, payload_json FROM channel_ingress_events WHERE channel_id = 'telegram' "
+                "AND status != 'completed' AND received_at > ?",
+                (int((self.clock() - RECENT_SECONDS) * 1000),),  # OpenClaw's times are in milliseconds
+            ).fetchall()
+        except sqlite3.Error:  # busy or locked: the next tick looks again
+            return []
+        finally:
+            conn.close()
+        return rows
+
+    def _tell(self, payload: object) -> bool:
+        try:
+            update = json.loads(payload) if isinstance(payload, str) else None
+        except ValueError:
+            return False
+        if isinstance(update, dict) and isinstance(update.get("update"), dict):  # {"version": 1, "update": ...}
+            update = update["update"]
+        message = update.get("message") if isinstance(update, dict) else None
+        if not isinstance(message, dict):
+            return False
+        chat = (message.get("chat") or {}).get("id")
+        sender = (message.get("from") or {}).get("id")
+        message_id = message.get("message_id")
+        if chat != sender or chat not in self.members or not isinstance(message_id, int):
+            return False
+        size = max((_size(message.get(kind)) for kind in _FILES), default=0)
+        if size <= CLOUD_MAX_BYTES or size > LOCAL_MAX_BYTES:  # quick to download, or told it is too large
+            return False
+        thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
+        return self.outbox.enqueue_text(
+            f"big:{chat}:{message_id}",
+            chat,
+            self.text(),
+            reply_to=message_id,
+            thread=thread if isinstance(thread, int) else None,
+        )
+
+
+def _size(item: object) -> int:
+    size = item.get("file_size") if isinstance(item, dict) else None
+    return size if isinstance(size, int) and not isinstance(size, bool) else 0

@@ -1,0 +1,175 @@
+"""1b-8 (#381): a big file is told at once while OpenClaw downloads it, from the raw update OpenClaw admits first."""
+
+import json
+import sqlite3
+import time
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.botapi import LOCAL_MAX_BYTES
+from klepa_core.host.ingress import IngressWatch
+
+MB = 1024 * 1024
+# OpenClaw 2026.10.33's table, as its state database holds it
+SCHEMA = """CREATE TABLE channel_ingress_events (
+  queue_name TEXT NOT NULL, event_id TEXT NOT NULL, channel_id TEXT NOT NULL, account_id TEXT NOT NULL,
+  status TEXT NOT NULL, lane_key TEXT, payload_json TEXT NOT NULL, metadata_json TEXT, received_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, claim_token TEXT, claim_owner TEXT, claimed_at INTEGER, attempts INTEGER NOT NULL
+  DEFAULT 0, last_attempt_at INTEGER, last_error TEXT, failed_reason TEXT, failed_at INTEGER, completed_at INTEGER,
+  completed_metadata_json TEXT, PRIMARY KEY (queue_name, event_id)) STRICT"""
+
+
+class Outbox:
+    def __init__(self):
+        self.sent = []
+        self.keys = set()
+
+    def enqueue_text(self, key, chat_id, text, reply_to=None, *, thread=None):
+        if key in self.keys:
+            return False
+        self.keys.add(key)
+        self.sent.append((key, chat_id, text, reply_to, thread))
+        return True
+
+
+class Events:
+    def __init__(self):
+        self.kinds = []
+
+    def log(self, kind, data=None):
+        self.kinds.append(kind)
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "openclaw.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(SCHEMA)
+    conn.commit()
+    yield path, conn
+    conn.close()
+
+
+def admit(conn, event_id, message, *, status="pending", channel="telegram", ago=0.0):
+    update = {"update_id": int(event_id), "message": message}  # as OpenClaw 2026.10.33 keeps it
+    payload = "null" if message is None else json.dumps({"version": 1, "updateId": int(event_id), "update": update})
+    conn.execute(
+        "INSERT INTO channel_ingress_events(queue_name, event_id, channel_id, account_id, status, payload_json, "
+        "received_at, updated_at) VALUES ('telegram:default', ?, ?, 'default', ?, ?, ?, ?)",
+        (event_id, channel, status, payload, *[int((time.time() - ago) * 1000)] * 2),  # OpenClaw's are in ms
+    )
+    conn.commit()
+
+
+def a_file(sender=MEMBER, *, size=25 * MB, kind="document", chat=None, thread=None, message_id=40):
+    message = {"message_id": message_id, "chat": {"id": sender if chat is None else chat}, "from": {"id": sender},
+               kind: {"file_id": "f", "file_size": size}}  # fmt: skip
+    if thread is not None:
+        message |= {"message_thread_id": thread, "is_topic_message": True}
+    return message
+
+
+def watch(path, outbox=None, events=None):
+    return IngressWatch(path, {MEMBER, OWNER}, outbox or Outbox(), lambda: "downloading", events or Events())
+
+
+async def test_a_members_big_file_is_told_once_as_a_reply(db):
+    path, conn = db
+    outbox = Outbox()
+    w = watch(path, outbox)
+    admit(conn, "0001", a_file())
+    assert await w.tick() == 1
+    assert await w.tick() == 0
+    assert outbox.sent == [(f"big:{MEMBER}:40", MEMBER, "downloading", 40, None)]
+
+
+async def test_a_big_file_in_a_topic_is_told_in_that_topic(db):
+    path, conn = db
+    outbox = Outbox()
+    admit(conn, "0001", a_file(thread=77))
+    await watch(path, outbox).tick()
+    assert outbox.sent[0][4] == 77
+
+
+@pytest.mark.parametrize("kind", ["video", "audio", "voice", "animation", "video_note"])
+async def test_every_kind_of_file_counts(db, kind):
+    path, conn = db
+    admit(conn, "0001", a_file(kind=kind))
+    assert await watch(path).tick() == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "status"),
+    [
+        (a_file(), "completed"),  # downloaded already: OpenClaw hands it over now
+        (a_file(size=5 * MB), "pending"),  # quick to download
+        (a_file(size=LOCAL_MAX_BYTES + 1), "pending"),  # too large for any Bot API: told so in its turn
+        (a_file(sender=999), "pending"),  # not a member
+        (a_file(chat=-100), "pending"),  # a group
+        (None, "pending"),  # no payload
+        ({"message_id": 40, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "text": "hi"}, "pending"),
+    ],
+)
+async def test_nothing_else_is_told(db, message, status):
+    path, conn = db
+    outbox = Outbox()
+    admit(conn, "0001", message, status=status)
+    assert await watch(path, outbox).tick() == 0
+    assert outbox.sent == []
+
+
+async def test_an_update_from_hours_ago_is_not_told(db):
+    """Only a download still on its way: a row OpenClaw left failed long ago is not news (a Klepa first started)."""
+    path, conn = db
+    admit(conn, "0001", a_file(), status="failed", ago=2 * 3600)
+    assert await watch(path).tick() == 0
+
+
+async def test_a_data_folder_with_odd_characters_is_read(tmp_path):
+    folder = tmp_path / "data ?#%"
+    folder.mkdir()
+    path = folder / "openclaw.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(SCHEMA)
+    admit(conn, "0001", a_file())
+    conn.close()
+    assert await watch(path).tick() == 1
+
+
+async def test_another_channels_rows_are_not_read(db):
+    path, conn = db
+    admit(conn, "0001", a_file(), channel="discord")
+    assert await watch(path).tick() == 0
+
+
+async def test_a_table_of_another_shape_is_logged_once_and_no_longer_read(tmp_path):
+    path = tmp_path / "openclaw.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE channel_ingress_events (id TEXT)")
+    conn.commit()
+    conn.close()
+    events = Events()
+    w = watch(path, events=events)
+    assert await w.tick() == 0
+    assert await w.tick() == 0
+    assert events.kinds == ["ingress_unread"]
+    assert w.unread
+
+
+async def test_no_database_yet_is_looked_for_again_quietly(tmp_path):
+    events = Events()
+    w = watch(tmp_path / "missing.sqlite", events=events)
+    assert await w.tick() == 0
+    assert events.kinds == []
+    assert not w.unread
+
+
+async def test_a_database_without_the_table_yet_is_looked_at_again_quietly(tmp_path):
+    path = tmp_path / "openclaw.sqlite"
+    sqlite3.connect(path).close()
+    events = Events()
+    w = watch(path, events=events)
+    assert await w.tick() == 0
+    assert events.kinds == []
+    assert not w.unread

@@ -1,6 +1,7 @@
 """Channel mode (v3 phase 1b-2): a message OpenClaw read reaches Core through before_dispatch, goes through v2's own
 gatekeeper, and becomes a ledger row (a host_message) that one run of the sender's session claims."""
 
+import asyncio
 import hashlib
 import json
 
@@ -322,7 +323,9 @@ async def test_a_thread_core_does_not_know_is_no_topic(intake, given):
     assert "message_thread_id" not in gatekeeper.journal.get(5001)["message"]
 
 
-async def test_a_quick_answer_from_before_the_switch_is_not_taken(pressed):
+async def test_a_quick_answer_press_goes_through_the_gatekeeper(pressed):
+    """1b-8 (#350): the press is the person's word, which the replay brings to the model; one from before the switch
+    too, as the button still says what the person chose."""
     channel, conn, seen = pressed
     conn.execute(
         "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at, "
@@ -335,7 +338,40 @@ async def test_a_quick_answer_from_before_the_switch_is_not_taken(pressed):
         ("c" * 32, MEMBER),
     )
     assert await channel.press(press("klepa:" + "c" * 32)) is True
-    assert seen == []
+    assert len(seen) == 1
+
+
+async def test_a_press_is_handed_to_the_replay_once_the_gatekeeper_took_it(pressed):
+    """1b-8 (#350): a quick answer's press is the person's word the replay runs at once."""
+    channel, _, seen = pressed
+    handed = []
+
+    async def replay(update_id):
+        handed.append(update_id)
+
+    channel.pressed = replay
+    await channel.press(press())
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert handed == [seen[0][0]]
+
+
+async def test_a_press_is_answered_before_its_replay_ends(pressed):
+    """The replay's call to the gateway may take longer than the plugin waits for the press's answer (5 s)."""
+    channel, _, _ = pressed
+    go, handed = asyncio.Event(), []
+
+    async def replay(update_id):
+        await go.wait()
+        handed.append(update_id)
+
+    channel.pressed = replay
+    assert await asyncio.wait_for(channel.press(press()), 1) is True
+    assert handed == []
+    go.set()
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert len(handed) == 1
 
 
 async def test_presses_of_two_chats_with_one_callback_id_are_two_presses(pressed):

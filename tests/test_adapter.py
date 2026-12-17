@@ -813,10 +813,11 @@ async def test_a_turn_end_in_fake_api_mode_changes_nothing(server):
     assert conn.execute("SELECT answered_at FROM host_message").fetchone()[0] is None
 
 
-async def test_channel_tools_leave_out_the_buttons_that_ride_on_the_fake_api(channel):
+async def test_channel_tools_offer_quick_answers_too(channel):
+    """1b-8 (#350): Core puts them on OpenClaw's sent answer."""
     _, adapter, _, _ = channel
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
-    assert "klepa__offer_answers" not in built["tools_allow"]
+    assert "klepa__offer_answers" in built["tools_allow"]
     assert "klepa__remember" in built["tools_allow"]
 
 
@@ -1383,3 +1384,16 @@ async def test_a_channel_turn_logs_one_close_by_whichever_closed_it(channel, ord
         else:
             await adapter.send("turn_reply", run_id="run-1", error=step == "error")
     assert closes(conn) == [outcome]
+
+
+# ---- 1b-8 (#350): OpenClaw sent the model's answer; Core puts the offered quick answers on it ----
+async def test_a_sent_answer_tells_core_its_telegram_id_for_the_quick_answers(channel):
+    adapter_server, adapter, _, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    seen = []
+    adapter_server.answer_sent = lambda chat, asked, sent: seen.append((chat, asked, sent))
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="4321")
+    await adapter.send("turn_sent", run_id="run-1", success=True)  # no id: nothing to put buttons on
+    await adapter.send("turn_sent", run_id="run-1", success=False, message_id="4322")
+    assert seen == [(MEMBER, 10, 4321)]

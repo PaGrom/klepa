@@ -253,7 +253,7 @@ class Outbox:
             return (await send())[1]
 
     def message_id(self, key: str) -> int | None:
-        """Telegram's message id of a confirmed send, by idempotency key."""
+        """Telegram's message id of a confirmed send, by idempotency key (a confirmed edit's: the message it edited)."""
         row = self.conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
         return None if row is None or row[0] is None else int(row[0])
 

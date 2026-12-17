@@ -159,6 +159,8 @@ class AdapterServer:
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
+        # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
+        self.answer_sent: Callable[[int, int, int], object] | None = None
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
         self.recent: Any = None  # channel mode (1b-6): what Klepa itself sent the person lately (host/recent.py)
@@ -453,6 +455,10 @@ class AdapterServer:
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)
+            sent = as_id(message.get("message_id"))
+            asked = self.turns.asked(run_id) if sent is not None else None
+            if sent is not None and asked is not None and self.answer_sent is not None:
+                self.answer_sent(asked[0], asked[1], sent)  # 1b-8 (#350): the quick answers go on it
             return {"ok": True}
         if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)

@@ -209,9 +209,8 @@ def test_the_instruction_names_the_matter_tools_and_not_the_old_ones():
         assert len(text) <= 5000
 
 
-def test_the_channel_instruction_names_no_quick_answers_and_the_rest_stays():
-    channel = instruction("en", channel=True)
-    assert OFFER_ANSWERS not in channel
-    assert OFFER_ANSWERS in instruction("en")
-    assert channel == instruction("en").replace(f" Buttons: {OFFER_ANSWERS}.", "")
-    assert set(TOOLS) - set(CHANNEL_TOOLS) == {OFFER_ANSWERS}
+def test_the_channel_instruction_names_quick_answers_too():
+    """1b-8 (#350): Core puts the offered buttons on OpenClaw's sent answer, so the model offers them in channel mode
+    as in v2."""
+    assert OFFER_ANSWERS in instruction("en", channel=True)
+    assert set(CHANNEL_TOOLS) == set(TOOLS)

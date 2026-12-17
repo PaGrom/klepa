@@ -1553,8 +1553,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
 - **The run.** OpenClaw's session is the sender's own chat or one of its topics. `before_agent_run` passes a run of
   that session that claims an open row: the one whose text its prompt is, else the newest. After a Core restart the
   digest of an open row's text comes back from the journal, so a run never takes an older row only because Core
-  forgot it. Channel turns get Core's tools but
-  `offer_answers`, whose buttons ride on the fake API's way out (1b-6).
+  forgot it. Channel turns get all of Core's tools, `offer_answers` too: Core puts its buttons on OpenClaw's sent
+  answer (1b-8, below).
 - **Forwarded text.** The plugin's `llm_input` sees OpenClaw's "forwarded" context. It signs `forwarded` into the
   stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. The plugin also says
   `forwarded` in the run's `turn_reply` and `turn_end`, so a forward the run made no tool call for still counts for
@@ -1735,8 +1735,8 @@ never reaches the model:
 - **In Core** the press is rebuilt as the `callback_query` Telegram sent, journaled under its own update id, and run
   through the gatekeeper: its press path checks the button's row, chat, message and expiry, and Core answers through
   its outbox. In one-bot mode the owner's presses and texts in the System tab go to the service part as before
-  (`gatekeeper.service`), so Pause and Resume work there. A quick answer's button from before the switch is not
-  taken: its text has no turn to go to.
+  (`gatekeeper.service`), so Pause and Resume work there. A quick answer's press, a button from before the switch
+  too, is the person's word, which the replay brings to the model (1b-8, below).
 - **Pause keeps the channel open.** The channel is open while the plugin's heartbeat is fresh and the gateway is
   RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
   the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
@@ -2013,6 +2013,94 @@ plugin lets out only what an admitted run or Core wrote:
   the run's `reply_sent_at`, and a draft's PDF, which follows the answer, waits for it, at most 30 s after the
   run's end (a run of tool calls alone sends nothing).
 
+#### Quick answers in channel mode (1b-8, #350)
+
+Code: `QuickAnswers.attach` in `klepa_core/host/answers.py`, `AdapterServer._turn_sent`, `Replay.press` in
+`klepa_core/host/replay.py`, the plugin's `message_sent`. In v2 the offered buttons rode on the model's answer on its
+way out through the fake API. In channel mode OpenClaw sends the answer itself, so Core puts them on it after it
+is sent, with its own edit:
+
+- **The offer.** The model calls `klepa__offer_answers` in its turn, as in v2. Core keeps the labels under the
+  person's message.
+- **On the sent answer.** The plugin's `message_sent` names the Telegram message OpenClaw sent
+  (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
+  of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. Only the
+  first sent part gets them; a long answer's later parts get none. The send loop confirms an edit under the message
+  it edited, so a press finds its message by that key, as v2's found it by its send's.
+- **A press is the person's word.** The plugin hands the press to Core (1b-3); the gatekeeper's press path checks it,
+  greys the buttons with the pressed one ticked, and queues the person's text message with the button's label.
+  No OpenClaw run ever brings that message, so `Replay.press` runs it at once through the `agent` RPC, on the
+  person's session, and not as forwarded text. It runs in the background: the plugin has its answer to the press
+  at once, as the gateway call may outlast the 5 s it waits. The spool's #313 wait, which is for an OpenClaw run queued behind
+  another, does not apply. If the gateway is not ready, the replay's ticks take it later.
+- **The person's own words** spend the buttons, as in v2.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant T as Telegram
+    participant G as OpenClaw
+    participant Pl as Plugin
+    participant C as Core
+    participant M as Model
+    P->>T: remind me about the dentist
+    T->>G: update
+    G->>M: the message
+    M->>C: klepa__offer_answers [Tonight, Tomorrow]
+    M->>G: "When shall I remind you?"
+    G->>T: sendMessage (message 900)
+    G->>Pl: message_sent {messageId 900}
+    Pl->>C: turn_sent {run_id, message_id 900}
+    C->>T: editMessageReplyMarkup 900 [Tonight] [Tomorrow] (key answers:chat:900)
+    P->>T: presses Tomorrow
+    T->>G: callback_query
+    G->>Pl: interactive handler (klepa:<id>)
+    Pl->>C: press
+    C->>T: editMessageReplyMarkup 900: greyed, "✓ Tomorrow"
+    C->>C: the person's message "Tomorrow" (host_message)
+    C->>G: agent {"Tomorrow", person's session, deliver true}
+    G->>M: Tomorrow
+    M->>G: "Done, tomorrow at 10:00"
+    G->>T: sendMessage
+```
+
+#### A big file told while it downloads (1b-8, #381)
+
+Code: `klepa_core/host/ingress.py` (`IngressWatch`). OpenClaw hands a message over only once its files are
+downloaded. With the own Bot API server, a file of a gigabyte or two takes minutes, and v2's "a big file, it is
+downloading" (`big_file_downloading`) would come only after the download. OpenClaw admits each raw Telegram update
+into its state database before it downloads anything: table `channel_ingress_events` in
+`<host>/state/state/openclaw.sqlite`, with the update in `payload_json` as `{"version": 1, "update": …}`. It
+completes the row after the dispatch. Core reads that table read-only every 2 s, with an own Bot API server only:
+
+- For a member's own message in a private chat with a file over 20 MB and up to 2000 MB, Core queues v2's line once,
+  as a reply in the message's topic, under v2's key `big:<chat>:<message>`. The key keeps it once over a restart of
+  Core too. In channel mode the gatekeeper takes the file from Core's own copy and says nothing of its size.
+- Rows Core has looked at are remembered (the last 1000). A completed row, a row received over an hour ago (one
+  OpenClaw left failed), another channel's row, a group's message, a small file or one too large for any Bot API is
+  passed over.
+- **Upgrade note.** The table is OpenClaw's own, not a contract (checked on 2026.10.33). Core checks the columns it
+  reads once. If they are not there, it logs `ingress_unread` and stops looking; nothing else depends on it, only
+  the line would not come early. Check this event after an OpenClaw upgrade.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant T as Own Bot API server
+    participant G as OpenClaw
+    participant DB as openclaw.sqlite
+    participant C as Core
+    P->>T: a 1.7 GB archive
+    G->>T: getUpdates
+    G->>DB: channel_ingress_events: admitted (pending)
+    G->>T: getFile (minutes)
+    C->>DB: read-only, every 2 s
+    C->>T: "A big file, downloading" (reply, key big:chat:message)
+    T-->>G: the file
+    G->>DB: completed
+    G->>C: dispatch (1b-5): the file's turn
+```
+
 What still passes every hook: OpenClaw's "⚠️ Failed to download media", sent straight through the Telegram API when
 a file cannot be fetched. Files never hit OpenClaw's limit (1b-5), so this is not expected.
 
@@ -2103,7 +2191,7 @@ any. A line under the heading says these are data, not instructions: a reminder'
 
 #### Phase 1b's PRs
 
-Phase 1b ships as six PRs, with 1b-2 in two parts, and 1b-7 for the contract:
+Phase 1b ships as PRs 1b-1 to 1b-8, with 1b-2 in two parts, and 1b-7 for the contract:
 
 | PR | What | State |
 |---|---|---|
@@ -2114,8 +2202,9 @@ Phase 1b ships as six PRs, with 1b-2 in two parts, and 1b-7 for the contract:
 | 1b-4 | Readers, extraction, digests and week summaries as `agent` RPC jobs | done |
 | 1b-5 | Files: taken from OpenClaw's inbound folder at dispatch, their turn started by Core, `<file>` blocks stripped | done |
 | 1b-6 | The send allow-list, masking transforms, what Klepa itself sent in a turn's prompt, `channel_preview` lifted | done |
-| 1b-7a | v2's live tests in both modes; what they found: defused replies, a queued answer's target, the PDF after the sent answer, a person's sessions forgotten by chat | this PR |
-| 1b-7b | The rest of v2's acceptance scenarios in channel mode, and the issues that block the family's move | next |
+| 1b-7a | v2's live tests in both modes; what they found: defused replies, a queued answer's target, the PDF after the sent answer, a person's sessions forgotten by chat | done |
+| 1b-7b | The rest of v2's acceptance scenarios in channel mode, and the issues that block the family's move | done |
+| 1b-8 | Quick answers on OpenClaw's sent answer (#350); a big file told while it downloads (#381) | this PR |
 
 ## Core's tools
 
@@ -2483,6 +2572,8 @@ Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host
 - **A press is the person's message:** the press, checked as every press is (its chat, its message, one use, a day's life), spends the message's buttons and leaves them in sight, disabled, the pressed one marked green with a tick (Bot API `disabled` and `style`; the owner, 2026-12-04), and goes into the host queue as the person's own text message with the button's text. The model reads "At 22:00" as the person's answer; for the night of a reminder it is the person's yes in a later message, as typed.
 - **The person's own words disable them:** any message of the person's own, text or file, spends the chat's unpressed quick answers; their buttons stay in sight, disabled, none marked (the owner, 2026-12-04).
 - A yes or no the model writes as a word ("true") is taken as one for every tool.
+- In channel mode OpenClaw sends the answer, and Core puts the buttons on it once it is sent; see "Quick answers in
+  channel mode (1b-8, #350)".
 
 ```mermaid
 sequenceDiagram
@@ -2872,6 +2963,15 @@ flowchart LR
     one), `tests/test_app.py` and `tests/test_restore_hold.py` (a restore takes the channel token and stops the gateway
     before its intake polls, #279); live: a press on an old button gets one notice with no refused answer, and in one-bot
     mode the owner's Status press is answered while the gateway is down, once.
+  - quick answers and big files in channel mode (1b-8): `tests/test_quick_answers.py` (the offer goes on the sent
+    answer once, none without an offer, a press is a message the replay takes), `tests/test_replay.py` (a press is
+    replayed at once as the person's word, in its topic, without #313's wait; one while the gateway is not ready,
+    once it is), `tests/test_adapter.py` (the sent answer's id reaches the quick answers),
+    `tests/test_channel_intake.py` (a quick answer's press goes through the gatekeeper and to the replay, answered
+    before the replay ends), `tests/adapter/adapter.test.ts` (`message_sent` names its message),
+    `tests/test_ingress.py` (a member's big file told once in its topic, every kind of file, nothing else, an hour-old
+    row not, a data folder with odd characters, an unknown table logged once); live: the buttons come on OpenClaw's sent question and a press reaches the model as the
+    person's word, once; a 25 MB file is told before its download ends, once.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
 - **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
