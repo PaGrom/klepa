@@ -1495,6 +1495,21 @@ moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the fami
   its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
 - **The background reader.** It runs, but no fake chat serves its units: Core starts each one as a job of the
   `agent` RPC (1b-4, below).
+- **The agent RPC without a command line (#310, #337).** Core's replays and jobs call the gateway's `agent` method
+  with a person's words. `openclaw gateway call` takes its params only as `--params <json>`, which `ps` shows to
+  every local user of the Mac. So Core runs `host/openclaw/gateway-call.mjs` with the pinned Node instead: it reads
+  `{method, params, timeoutMs}` from stdin and calls `callGatewayFromCli` from OpenClaw's public plugin SDK
+  (`openclaw/plugin-sdk/gateway-runtime`), the function the CLI itself calls (`runtime.gateway_call`). Calls that
+  carry no person's words (channel start/stop/status, `sessions.list`, `models.authStatus`) stay on the CLI.
+
+```mermaid
+flowchart LR
+    C[Core: replay or job] -->|"argv: node gateway-call.mjs &lt;openclaw dir&gt;"| N[Node]
+    C -->|"stdin: {method: agent, params, timeoutMs}"| N
+    N -->|callGatewayFromCli| G[OpenClaw gateway]
+    G -->|answer JSON| N -->|stdout| C
+```
+
 - **The cloud fallback.** The watch of the own Bot API server never moves the bot to the cloud, because OpenClaw's
   `apiRoot` is fixed in its config. A dead server is told to the owner instead.
 - **Readiness.** It is `/startupz` and the hooks. OpenClaw's `/readyz` waits for the channel, which starts only
@@ -1766,6 +1781,8 @@ never reaches the model:
   So in channel mode Core answers no callback (#319). A press that is no good (expired, used, unknown) is told as a
   short reply to its message, once per message (`expired:<chat>:<message>`); an expired button's message also loses
   its buttons, while a used one keeps its greyed, ticked ones. The service part does the same in the System tab.
+  A press on a button used in the last 10 s (`buttons.used_lately`, `DOUBLE_TAP_SECONDS`) is told nothing: one tap
+  often lands twice, and the first did what the button does (#377).
 - **The System tab while the channel is closed (#322).** In one-bot mode the owner's Status and Resume would wait at
   Telegram whenever OpenClaw's channel is closed: the gateway down or stopped, STARTING, a repair. The gate is
   `quiet` once a stop is confirmed, or no gateway holds the token (none at Core's start, its process gone, or none
@@ -1894,6 +1911,36 @@ it:
   synthetic ids at `message_id + i·2³²`. The caption rides on the first. OpenClaw's envelope (`[Telegram …] Name:`)
   is no caption. Several files share one `media_group_id`. A message whose files were all refused is answered
   "unsupported".
+- **The name and the size the person sent (#353, #364).** OpenClaw's hook facts keep a file's path, type and kind,
+  not its own name nor why a file was not saved, and its saved name has `_` for each space. At dispatch Core reads
+  the raw update from OpenClaw's `channel_ingress_events` (`host/ingress.read_update`, read-only, by the update id
+  zero-padded to 16 digits): the row is completed, and its payload dropped, only after the dispatch. A single file
+  takes the document's (video's, audio's) `file_name` from there; an album's parts, or a message whose row is gone,
+  keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
+  with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record, as
+  v2 did. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
+  turned off.
+
+```mermaid
+sequenceDiagram
+    participant T as Telegram
+    participant G as OpenClaw gateway
+    participant DB as openclaw.sqlite
+    participant C as Core
+    T->>G: update (document "Passport scan.pdf", or a 3 GB video)
+    G->>DB: admit the raw update (channel_ingress_events)
+    G->>G: download ≤ 2000 MB, save Passport_scan---uuid.pdf
+    G->>C: before_dispatch {media, files}
+    C->>DB: read_update(update id), read-only
+    alt one saved file
+        C->>C: the part keeps file_name "Passport scan.pdf"
+    else no saved file, file_size > 2000 MB
+        C->>C: document oversize:<id> → gatekeeper: too_large_local
+    end
+    C-->>G: handled
+    G->>DB: complete the row (payload dropped)
+```
+
 - **The gatekeeper.** Core's file loop takes each journaled part through v2's gatekeeper, in the messages' order.
   Its `file_id` is
   `channel:<update id>`, so the gatekeeper reads Core's own copy and calls no `getFile`. The batcher makes one
@@ -2204,7 +2251,8 @@ Phase 1b ships as PRs 1b-1 to 1b-8, with 1b-2 in two parts, and 1b-7 for the con
 | 1b-6 | The send allow-list, masking transforms, what Klepa itself sent in a turn's prompt, `channel_preview` lifted | done |
 | 1b-7a | v2's live tests in both modes; what they found: defused replies, a queued answer's target, the PDF after the sent answer, a person's sessions forgotten by chat | done |
 | 1b-7b | The rest of v2's acceptance scenarios in channel mode, and the issues that block the family's move | done |
-| 1b-8 | Quick answers on OpenClaw's sent answer (#350); a big file told while it downloads (#381) | this PR |
+| 1b-8 | Quick answers on OpenClaw's sent answer (#350); a big file told while it downloads (#381) | done |
+| before the move | The agent RPC off the command line (#310, #337); a file's own name (#353) and "too large" over 2000 MB (#364); no notice on a double tap (#377) | this PR |
 
 ## Core's tools
 
@@ -2856,8 +2904,8 @@ flowchart LR
 - **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
   suite's feature tests of the fake_api era run in both host modes (`@BOTH`, `[fake_api]` and `[channel]` in a test's
   id; `-k "channel] or [channel"` picks the channel half). A test says where a mode differs by design: the tool list,
-  OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking, the name OpenClaw
-  saves a file under (#353), OpenClaw's own Telegram calls (#354). The first run in channel mode found four gaps;
+  OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking, OpenClaw's own
+  Telegram calls (#354). A file's name is the one the person sent in both modes since #353. The first run in channel mode found four gaps;
   each was fixed with a failing test first.
 
 ```mermaid
@@ -2972,6 +3020,13 @@ flowchart LR
     `tests/test_ingress.py` (a member's big file told once in its topic, every kind of file, nothing else, an hour-old
     row not, a data folder with odd characters, an unknown table logged once); live: the buttons come on OpenClaw's sent question and a press reaches the model as the
     person's word, once; a 25 MB file is told before its download ends, once.
+  - before the family's move: `tests/test_runtime.py` (the gateway call's params go through stdin, never argv; a
+    failure raises without them, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
+    sent; without the raw update the saved name stays; a file over 2000 MB is answered too large with its record,
+    one not over it stays unsupported, #353, #364), `tests/test_ingress.py` (`read_update` by id, none once completed
+    or without the table), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
+    on a button used seconds ago is told nothing, one after 10 s is, #377); live: the passport's name with its space
+    in both modes, and a 3 GB file answered too large once, with no turn.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.
 - **Test locale.** Tests run on the English locale. `tests/test_languages.py` checks the other languages. Code and tests hold no Cyrillic outside it and the locales (the transliteration table is written in escapes) (`tests/test_language_neutral.py`).
