@@ -545,6 +545,13 @@ Code: `klepa_core/topics.py`, `klepa_core/telegram/client.py`, `klepa_core/gatek
 Telegram gives a bot's private chats tabs (topics, Bot API 9.3). Every chat with the family bot then shows Telegram's
 own "All" tab and Core's "Klepa" tab. In one-bot mode the owner's chat also has a "System" tab (Service bot and
 health, below).
+- **Tabs only in the owner's chat, in one-bot mode** (the owner, 2026-12-17: the tabs are there for the System
+  messages; the others need none). Topic mode is on for the bot, but Core makes tabs ("Klepa", "System") only in the
+  owner's chat (`Topics(tabbed=…)`). Every other member's chat has no tab of Core's, and Telegram shows it as a plain
+  chat (checked live: no tab strip, no "All"); Klepa writes there without a thread, and what the member writes goes
+  to the model as a message outside the tabs. A tab made in a member's chat before this is left in Telegram
+  (deleting it would delete its messages), only no longer used. In two-bot mode every member's chat is tabbed, as
+  before.
 - **Names and icons.** The names come from the locale and carry no emoji. Telegram draws an icon before every tab's
   name, so Core picks it from Telegram's own set (`getForumTopicIconStickers`): 💬 for Klepa, 🤖 for System (the
   owner, 2026-12-13). If the set cannot be read, or has no such emoji, the tab gets Telegram's default icon; a
@@ -567,7 +574,7 @@ health, below).
   while the start waits for the network.
 - **One tab per chat, even at once.** The family outbox, the host's answers and its typing may ask for a new chat's
   tab at the same moment; a per-chat lock makes it once.
-- **One tab per member chat.** The tab is made (`createForumTopic`) the first time Core sends there. Its id is kept
+- **One tab per tabbed chat.** The tab is made (`createForumTopic`) the first time Core sends there. Its id is kept
   in the inbound journal's file, not in `core.db`. A restore brings back a `core.db` up to a day old, and the Bot API
   cannot list a private chat's topics, so ids kept there would be forgotten and every tab made again.
 - **Every send of the family bot goes into the tab.** `BotApi` adds `message_thread_id` to every method that puts
@@ -598,7 +605,9 @@ flowchart TD
     K -->|no: forgotten or not Core's| F[fixed answer in that tab]
     S[any send of the family bot] --> T{topics on?}
     T -->|no| P[sent as before]
-    T -->|yes| C[the chat's tab, made once] --> R{thread not found?}
+    T -->|yes| O{a tabbed chat? one-bot mode: the owner's only}
+    O -->|no| P2[sent without a thread: a plain chat]
+    O -->|yes| C[the chat's tab, made once] --> R{thread not found?}
     R -->|no| D[delivered in the tab]
     R -->|yes| A[forget, make it again, send once more]
 ```

@@ -441,3 +441,28 @@ async def test_a_failure_around_the_service_part_stops_core(fake_tg, make_config
         )
 
     assert any("disk I/O error" in str(leaf) for leaf in leaves(info.value))
+
+
+async def test_one_bot_mode_tabs_only_the_owner(fake_tg, make_config):
+    """The owner, 2026-12-17: tabs only in the owner's chat; every other member's chat stays plain."""
+    cfg = one_bot_cfg(make_config, fake_tg)
+    fake_tg.add_text(OWNER, "hello")
+    fake_tg.add_text(MEMBER, "hello")
+
+    def answered():
+        return {item["params"]["chat_id"] for item in fake_tg.sent if item["params"].get("text") == EN.text("stage1")}
+
+    await run_until(cfg, lambda: answered() == {OWNER, MEMBER})
+    assert {chat for chat, _ in fake_tg.created_topics} == {OWNER}
+    to_member = [item for item in fake_tg.sent if item["params"]["chat_id"] == MEMBER]
+    assert to_member
+    assert all(item["params"].get("message_thread_id") is None for item in to_member)
+
+
+async def test_a_members_plain_chat_goes_to_the_model(fake_tg, make_config):
+    cfg = one_bot_cfg(make_config, fake_tg)
+    fake_tg.add_text(MEMBER, "a question")
+    await run_until(cfg, lambda: any(item["params"]["chat_id"] == MEMBER for item in fake_tg.sent))
+    [reply] = [item for item in fake_tg.sent if item["params"]["chat_id"] == MEMBER]
+    assert reply["params"]["text"] == EN.text("stage1")
+    assert reply["params"].get("message_thread_id") is None

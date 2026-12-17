@@ -22,14 +22,14 @@ async def topics_for(tmp_path):
     async with aiohttp.ClientSession() as session:
         made: list[InboundJournal] = []
 
-        def build(fake_tg, *, journal_name="inbound.db"):
+        def build(fake_tg, *, journal_name="inbound.db", tabbed=None):
             journal = InboundJournal(tmp_path / journal_name)
             made.append(journal)
             conn = db.connect(tmp_path / "core.db")
             db.migrate(conn)
             events = EventLog(conn)
             api = BotApi(session, fake_tg.url, TEST_TOKEN)
-            return Topics(journal.conn, api, dict(NAMES), {OWNER, MEMBER}, events)
+            return Topics(journal.conn, api, dict(NAMES), {OWNER, MEMBER}, events, tabbed=tabbed)
 
         yield build
         for journal in made:
@@ -56,6 +56,20 @@ async def test_a_members_chat_gets_one_topic(fake_tg, topics_for):
     assert topics.purpose_of(OWNER, first) == CHAT
     assert topics.purpose_of(OWNER, first + 1) is None
     assert topics.purpose_of(MEMBER, first) is None
+
+
+async def test_only_tabbed_chats_get_a_tab(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg, tabbed={OWNER})
+    assert isinstance(await topics.thread(OWNER), int)
+    assert await topics.thread(MEMBER) is None
+    assert [chat for chat, _ in fake_tg.created_topics] == [OWNER]
+
+
+async def test_an_old_tab_in_an_untabbed_chat_is_no_longer_used(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    assert isinstance(await topics_for(fake_tg).thread(MEMBER), int)  # made under the rule before
+    assert await topics_for(fake_tg, tabbed={OWNER}).thread(MEMBER) is None
 
 
 async def test_no_topic_outside_members_or_with_topics_off(fake_tg, topics_for):
