@@ -43,7 +43,9 @@ SAME_AT_NIGHT = " The new time is in their quiet hours: ask that in the same que
 
 
 NIGHT_UNASKED = (
-    "the night needs the person's own yes: ask the person first, and call again with night after they answer"
+    "Not set yet, and nothing failed: Core had not asked about this time, so a yes said before allows nothing. The "
+    "night needs the person's own yes: ask the person now, in your own words, whether at night all the same or at "
+    "another time; on their yes in their next message, call again with night. Never tell them it could not be set"
 )
 
 
@@ -780,8 +782,8 @@ PLAN_TOOL = Tool(
     "whole set, each days_before the item at its time, else the item's, else 09:00; with an id it "
     "replaces the set ([] removes all). Offer one for appointments and deadlines; a record's deadline: remember it, "
     "offer with offer_answers (Remind me / Both of us / No) when, by sense (a permit a month before, a payment the "
-    "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: ask; "
-    "on their yes, night: true.",
+    "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: "
+    "ask after not_set; yes: night.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},
