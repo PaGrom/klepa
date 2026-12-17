@@ -8,7 +8,7 @@ import re
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers, job_of, record
-from klepa_core.buttons import button_id
+from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
@@ -968,6 +968,21 @@ async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setu
     assert (unbutton is not None) is (problem == "expired")
     await attachments.press(press)
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'expired:%'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("ago", "told"), [(3, False), (DOUBLE_TAP_SECONDS + 5, True)])
+async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
+    """#377: one tap often lands twice; the second is no press worth a reply."""
+    attachments, queue, conn, clock, _api, _ = setup
+    attachments.channel = True
+    message = batch(queue, conn)
+    clock.advance(2.5)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    press = press_of(conn, f"interim:{message}", 777)
+    conn.execute("UPDATE button_action SET used_at = ?", (str(clock() - ago),))
+    await attachments.press(press)
+    assert (outbound(conn, f"expired:{OWNER}:777") is not None) is told
 
 
 async def test_in_channel_mode_a_good_press_answers_no_callback(setup):

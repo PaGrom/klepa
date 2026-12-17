@@ -26,7 +26,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
-from ..buttons import callback_data
+from ..buttons import callback_data, used_lately
 from ..db import transaction
 from ..deadlines import ACTION as DEADLINE_ACTION
 from ..deadlines import FACT_ACTION, Deadlines
@@ -400,6 +400,8 @@ class Attachments:
         Core's."""
         if c.chat_id is None or c.message_id is None:
             return
+        if row is not None and used_lately(row["used_at"], self.clock()):
+            return  # #377: the second of two quick taps; the first did what the button does
         if (
             row is not None
             and row["used_at"] is None

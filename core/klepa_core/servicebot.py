@@ -12,7 +12,7 @@ from typing import Any
 
 from . import __version__, releases
 from .aio import sleep_or_stop, until_stopped
-from .buttons import button_id, callback_data
+from .buttons import button_id, callback_data, used_lately
 from .config import Config, ConfigError
 from .db import owner_service_chat, transaction
 from .events import EventLog, utc_now_iso
@@ -387,10 +387,11 @@ class ServiceBot:
         chat = msg.get("chat") or {}
         sender = callback.get("from") or {}
         action_id = button_id(callback.get("data"))
-        valid, expired = False, False
+        valid, expired, double_tap = False, False, False
         action, outbound_key = "status", ""
         if self._is_owner(chat, sender):
             row = self.conn.execute("SELECT * FROM button_action WHERE id=?", (action_id,)).fetchone()
+            double_tap = row is not None and used_lately(row["used_at"], self.clock())  # #377
             if (
                 row is not None
                 and row["used_at"] is None
@@ -428,7 +429,7 @@ class ServiceBot:
             except Exception as exc:  # the press is still answered (stage 1b's deferred minor)
                 self.events.log("status_failed", {"error": type(exc).__name__})
         if self.channel:
-            if not valid and self._is_owner(chat, sender) and isinstance(msg.get("message_id"), int):
+            if not valid and not double_tap and self._is_owner(chat, sender) and isinstance(msg.get("message_id"), int):
                 thread = msg.get("message_thread_id") if msg.get("is_topic_message") is True else None
                 self.outbox.enqueue_text(
                     f"expired:{chat['id']}:{msg['message_id']}",
