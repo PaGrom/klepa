@@ -8,7 +8,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.botapi import LOCAL_MAX_BYTES
-from klepa_core.host.ingress import IngressWatch
+from klepa_core.host.ingress import IngressWatch, read_update
 
 MB = 1024 * 1024
 # OpenClaw 2026.10.33's table, as its state database holds it
@@ -173,3 +173,25 @@ async def test_a_database_without_the_table_yet_is_looked_at_again_quietly(tmp_p
     assert await w.tick() == 0
     assert events.kinds == []
     assert not w.unread
+
+
+# ---- #353, #364: the raw update at dispatch ----
+def test_the_raw_update_is_read_by_its_id_while_openclaw_keeps_it(db):
+    path, conn = db
+    admit(conn, "0000000914022684", a_file(), status="claimed")
+    message = read_update(path, 914022684)
+    assert message["document"]["file_size"] == 25 * MB
+    assert read_update(path, 914022685) is None  # not admitted
+
+
+def test_a_completed_update_has_no_message_any_more(db):
+    path, conn = db
+    admit(conn, "0000000914022684", None, status="completed")
+    assert read_update(path, 914022684) is None
+
+
+def test_no_table_or_no_database_reads_nothing(tmp_path):
+    assert read_update(tmp_path / "missing.sqlite", 1) is None
+    path = tmp_path / "openclaw.sqlite"
+    sqlite3.connect(path).close()
+    assert read_update(path, 1) is None

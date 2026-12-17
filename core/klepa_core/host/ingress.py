@@ -100,9 +100,8 @@ class IngressWatch:
 
     def _read(self) -> list[tuple[str, object]] | None:
         """The telegram updates OpenClaw admitted and has not finished; None when its table is not what this reads."""
-        uri = f"file:{urllib.parse.quote(str(self.db_path))}?mode=ro"
         try:
-            conn = sqlite3.connect(uri, uri=True, timeout=0.2)
+            conn = _connect(self.db_path)
         except sqlite3.Error as exc:
             if not self._unopened:
                 self._unopened = True
@@ -126,14 +125,8 @@ class IngressWatch:
         return rows
 
     def _tell(self, payload: object) -> bool:
-        try:
-            update = json.loads(payload) if isinstance(payload, str) else None
-        except ValueError:
-            return False
-        if isinstance(update, dict) and isinstance(update.get("update"), dict):  # {"version": 1, "update": ...}
-            update = update["update"]
-        message = update.get("message") if isinstance(update, dict) else None
-        if not isinstance(message, dict):
+        message = _message(payload)
+        if message is None:
             return False
         chat = (message.get("chat") or {}).get("id")
         sender = (message.get("from") or {}).get("id")
@@ -156,3 +149,42 @@ class IngressWatch:
 def _size(item: object) -> int:
     size = item.get("file_size") if isinstance(item, dict) else None
     return size if isinstance(size, int) and not isinstance(size, bool) else 0
+
+
+def read_update(db_path: Path, update_id: int) -> dict[str, Any] | None:
+    """#353, #364: the message of a Telegram update OpenClaw admitted, while it keeps it: its row completes after the
+    dispatch, and its payload goes then. What OpenClaw's hooks leave out is there: a file's own name, its size. None
+    when it is not there, or the table is not what this reads."""
+    if not db_path.exists():
+        return None
+    try:
+        conn = _connect(db_path)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM channel_ingress_events WHERE channel_id = 'telegram' AND event_id = ?",
+            (f"{update_id:016d}",),  # OpenClaw's event id: the update id, zero-padded to 16 digits
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return None if row is None else _message(row[0])
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    """OpenClaw's state database, read-only (a path with ?, # or % is quoted, as a URI needs)."""
+    return sqlite3.connect(f"file:{urllib.parse.quote(str(db_path))}?mode=ro", uri=True, timeout=0.2)
+
+
+def _message(payload: object) -> dict[str, Any] | None:
+    """The update's message from OpenClaw's payload: `{"version": 1, "update": {...}}`, or a bare update."""
+    try:
+        update = json.loads(payload) if isinstance(payload, str) else None
+    except ValueError:
+        return None
+    if isinstance(update, dict) and isinstance(update.get("update"), dict):
+        update = update["update"]
+    message = update.get("message") if isinstance(update, dict) else None
+    return message if isinstance(message, dict) else None

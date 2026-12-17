@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import Any
 
 from ..aio import wake_or_stop
+from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
-from ..gatekeeper.service import CHANNEL_FILE, Gatekeeper, taken_at_dispatch
+from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
@@ -104,6 +105,8 @@ class ChannelIntake:
         # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
         self.pressed: Callable[[int], Coroutine[Any, Any, None]] | None = None
         self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
+        # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
+        self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
         """True: handled, no turn (Core answered, or nobody may be); False: the turn goes on to the gate, which admits
@@ -135,10 +138,16 @@ class ChannelIntake:
         if update_id is None or not self._same(update_id, chat, message_id) or self.journal.get(synthetic) is not None:
             update_id = synthetic  # also when the message came first without its real id: a peek (#322), a lost memory
         files = facts.get("files")
+        raw = await self._raw(facts, chat, message_id) if facts.get("media") is True else None
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
-            if await self._take_files(update_id, chat, sender, message_id, text, facts, files):
+            name = _sent_name(raw) if len(files) == 1 else None  # an album's parts keep their saved names
+            if await self._take_files(update_id, chat, sender, message_id, text, facts | {"file_name": name}, files):
                 return True  # the message is Core's: its turn comes once its files are read (host/files.py)
             facts = facts | {"media": True}  # none of its files could be taken: unsupported, as before 1b-5
+        if facts.get("media") is True:
+            oversize = _oversize(raw)
+            if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
+                facts = facts | {"oversize": oversize}
         async with self._lock:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([self._update(update_id, chat, sender, message_id, text, facts)], self._now())
@@ -214,6 +223,21 @@ class ChannelIntake:
                                    {"missing": missing, "chat": shape})  # fmt: skip
         if self.gatekeeper.alerts is not None:
             self.gatekeeper.alerts.raise_("host_update_unread", shape=f"{what} {shape}")
+
+    async def _raw(self, facts: dict[str, Any], chat: int, message_id: int) -> dict[str, Any] | None:
+        """The raw message of the dispatch's Telegram update, while OpenClaw still keeps it, and only when it is this
+        message alone: an album's update may be another part's (final review I1). None otherwise."""
+        update_id = as_id(facts.get("update_id"))
+        if self.updates is None or update_id is None:
+            return None
+        try:
+            raw = await self.updates(update_id)
+        except Exception:  # OpenClaw's table, not a contract: the message goes on as before
+            log.warning("OpenClaw's raw update could not be read")
+            return None
+        if raw is None or raw.get("message_id") != message_id or (raw.get("chat") or {}).get("id") != chat:
+            return None
+        return None if raw.get("media_group_id") is not None else raw
 
     async def press(self, facts: dict[str, Any]) -> bool:
         """Channel mode (1b-3): a press of Core's button, which the plugin took from OpenClaw, goes through the
@@ -374,7 +398,9 @@ class ChannelIntake:
         if kind == "audio" and mime == "audio/ogg":
             update["message"]["voice"] = file
             return update
-        name = _saved_name(fact.get("path")) if isinstance(fact, dict) else None
+        name = facts.get("file_name")
+        if not isinstance(name, str) or not name:
+            name = _saved_name(fact.get("path")) if isinstance(fact, dict) else None
         if name is not None:
             file["file_name"] = name
         field = {"audio": "audio", "video": "video"}.get(str(kind), "document")
@@ -445,6 +471,13 @@ class ChannelIntake:
         }
         if facts.get("media") is not True:  # a file, a voice note, a sticker: none Core can read yet (1b-5)
             message["text"] = text
+        oversize = facts.get("oversize")
+        if isinstance(oversize, dict):  # the gatekeeper answers it too large and keeps its record (v2's way)
+            kind, file, caption = oversize["kind"], oversize["file"], oversize.get("caption")
+            message[kind] = {"file_id": f"{OVERSIZE_FILE}{update_id}", "file_unique_id": f"oversize{update_id}",
+                             **file}  # fmt: skip
+            if isinstance(caption, str) and caption:
+                message["caption"] = caption
         thread = as_id(facts.get("thread_id"))
         if thread is not None:
             message |= {"message_thread_id": thread, "is_topic_message": True}
@@ -466,6 +499,44 @@ def _shape(raw: object) -> str:
         return re.sub(r"\d+|[^\W\d_]+", lambda run: "N" if run.group(0)[0].isdigit() else "x", match.group(0))
 
     return re.sub(r"\w+", word, str(raw))[:40]
+
+
+_FILE_KINDS = ("document", "video", "audio", "voice", "animation", "video_note")
+
+
+def _sent_file(raw: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
+    """The raw message's file and the key it came under."""
+    for kind in _FILE_KINDS:
+        item = raw.get(kind) if raw is not None else None
+        if isinstance(item, dict):
+            return kind, item
+    return None
+
+
+def _sent_name(raw: dict[str, Any] | None) -> str | None:
+    """#353: the file's name as the person sent it; OpenClaw's saved name has `_` for its spaces."""
+    sent = _sent_file(raw)
+    name = sent[1].get("file_name") if sent is not None else None
+    return name if isinstance(name, str) and name.strip() and "/" not in name else None
+
+
+def _oversize(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    """#364: a file OpenClaw could not take, over what Telegram gives even the own Bot API server: its kind, size,
+    name, type and caption, as v2 recorded it."""
+    sent = _sent_file(raw)
+    if raw is None or sent is None:
+        return None
+    kind, item = sent
+    size = item.get("file_size")
+    if not isinstance(size, int) or isinstance(size, bool) or size <= LOCAL_MAX_BYTES:
+        return None
+    file: dict[str, Any] = {"file_size": size}
+    name, mime = _sent_name(raw), item.get("mime_type")
+    if name is not None:
+        file["file_name"] = name
+    if isinstance(mime, str) and mime:
+        file["mime_type"] = mime
+    return {"kind": kind, "file": file, "caption": raw.get("caption")}
 
 
 def _saved_name(raw: object) -> str | None:

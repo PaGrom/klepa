@@ -629,6 +629,24 @@ async def test_in_channel_mode_an_expired_press_is_told_in_the_chat_and_answers_
     assert edit["reply_markup"] == {"inline_keyboard": [[grey(status["text"])]]}
 
 
+async def test_in_channel_mode_a_double_tap_is_told_nothing(running, service_tg, service_api):
+    """#377: the second of two quick taps finds its button used: no "no longer works" under it."""
+    bot, outbox, _, now = running
+    bot.channel = True
+    await bot.send_status("daily:2026-10-07")
+    await outbox.send_due()
+    line = service_tg.sent[-1]
+    data = line["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    service_tg.press(OWNER, line["message"], data)
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    bot.conn.execute("UPDATE button_action SET used_at = ? WHERE used_at IS NOT NULL", (str(now[0] - 1),))
+    service_tg.press(OWNER, line["message"], data)
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert all(sent["params"].get("text") != EXPIRED for sent in service_tg.sent)
+
+
 async def test_in_channel_mode_a_good_press_answers_no_callback(running, service_tg, service_api):
     bot, outbox, _, _ = running
     bot.channel = True

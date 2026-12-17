@@ -11,9 +11,10 @@ import logging
 import os
 import resource
 import sqlite3
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -42,7 +43,7 @@ from .host.channel import ChannelGate
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch
+from .host.ingress import IngressWatch, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -439,6 +440,21 @@ async def _restore_hold(
     return left.is_set()
 
 
+def _openclaw_db(cfg: Config) -> Path:
+    """OpenClaw's state database, where it admits each raw Telegram update (#381, #353, #364)."""
+    return reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
+
+
+def _raw_updates(cfg: Config) -> Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]]:
+    """The raw message of an update OpenClaw still keeps, read off the loop."""
+    db_path = _openclaw_db(cfg)
+
+    async def updates(update_id: int) -> dict[str, Any] | None:
+        return await asyncio.to_thread(read_update, db_path, update_id)
+
+    return updates
+
+
 def _ingress_watch(
     cfg: Config, host: HostParts | None, api: BotApi, outbox: Outbox, events: EventLog
 ) -> IngressWatch | None:
@@ -446,7 +462,7 @@ def _ingress_watch(
     it."""
     if host is None or host.adapter is None or not host.adapter.channel or api.local_dir is None:
         return None
-    db_path = reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
+    db_path = _openclaw_db(cfg)
     members = [member.telegram_id for member in cfg.members]
     return IngressWatch(db_path, members, outbox, lambda: cfg.locale.text("big_file_downloading"), events)
 
@@ -673,16 +689,14 @@ def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
 
 
 def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
-    """The gateway's agent RPC, off the event loop (a CLI call starts Node): Core's replays (1b-2b) and background jobs
-    (1b-4). The words go on the CLI's command line (it takes no other way), which `ps` shows to every local user of
-    the Mac: a call over the gateway's socket instead is an open issue. Its error names them, so callers log only the
-    error's kind."""
+    """The gateway's agent RPC, off the event loop (a call starts Node): Core's replays (1b-2b) and background jobs
+    (1b-4). The words go through the call's stdin, never a command line `ps` shows to every local user of the Mac
+    (#310, #337). Its error may name them, so callers log only the error's kind."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
     async def rpc(params: dict[str, object]) -> dict[str, object]:
-        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--timeout", "30000")
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=45)
+        return await asyncio.to_thread(rt.gateway_call, runtime, layout, "agent", params, timeout_ms=30000, timeout=45)
 
     return rpc
 
@@ -1194,6 +1208,7 @@ async def run_service(
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
+                    host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.masks = Masks(cfg.members, api, events)  # 1b-6: what the provider never sees
                 if cfg.service_in_family and service_bot is not None:

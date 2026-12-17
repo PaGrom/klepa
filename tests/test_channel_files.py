@@ -367,3 +367,95 @@ async def test_an_albums_parts_are_kept_together_before_the_chats_next_message(c
     await intake.dispatch(facts([three], message_id=6, update_id="5006"))
     await settled(intake)
     assert [row["message_id"] for row in evidence(conn)] == [5, 5 + PART_STRIDE, 6]
+
+
+# ---- #353, #364: the raw update OpenClaw keeps until the dispatch ends ----
+def raw_updates(message_fields):
+    """OpenClaw's raw update, as Core reads it at dispatch (host/ingress.read_update)."""
+    asked = []
+
+    async def updates(update_id):
+        asked.append(update_id)
+        return {"message_id": 10, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, **message_fields}
+
+    return updates, asked
+
+
+async def test_a_documents_name_is_the_one_the_person_sent(ch):
+    """#353: OpenClaw saves "Passport scan.pdf" as Passport_scan---<uuid>.pdf."""
+    intake, conn, _, inbound, _ = ch
+    intake.updates, asked = raw_updates({"document": {"file_id": "f", "file_name": "Passport scan.pdf"}})
+    pdf = saved(inbound, "Passport_scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([pdf]))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == ["Passport scan.pdf"]
+    assert asked == [5001]
+
+
+@pytest.mark.parametrize("raw", [None, {"photo": [{"file_id": "f"}]}, {"document": {"file_id": "f"}}])
+async def test_without_the_persons_name_the_saved_one_stays(ch, raw):
+    intake, conn, _, inbound, _ = ch
+    if raw is None:
+
+        async def gone(update_id):
+            return None  # completed and emptied already: Core was slow
+
+        intake.updates = gone
+    else:
+        intake.updates, _ = raw_updates(raw)
+    pdf = saved(inbound, "scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([pdf]))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == ["scan.pdf"]
+
+
+async def test_a_file_over_the_servers_limit_is_answered_too_large(ch):
+    """#364: OpenClaw could not take it (over 2000 MB): Core says so, as v2 did, not "unsupported"."""
+    intake, conn, _, _, _ = ch
+    size = 3 * 1024**3
+    intake.updates, _ = raw_updates({"video": {"file_id": "f", "file_size": size, "file_name": "film.mov"}})
+    assert await intake.dispatch(facts([])) is True
+    await settled(intake)
+    texts = [json.loads(row[0])["text"] for row in conn.execute("SELECT payload FROM outbound")]
+    assert texts == [intake.gatekeeper.cfg.locale.text("too_large_local")]
+    assert [(row["original_name"], row["state"]) for row in evidence(conn)] == [("film.mov", "too_large")]
+
+
+@pytest.mark.parametrize("size", [None, 5 * 1024**2])
+async def test_media_without_a_file_and_not_too_large_stays_unsupported(ch, size):
+    intake, conn, _, _, _ = ch
+    document = {"file_id": "f"} | ({} if size is None else {"file_size": size})
+    intake.updates, _ = raw_updates({"document": document})
+    await intake.dispatch(facts([]))
+    await settled(intake)
+    texts = [json.loads(row[0])["text"] for row in conn.execute("SELECT payload FROM outbound")]
+    assert texts == [intake.gatekeeper.cfg.locale.text("unsupported")]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"message_id": 11}, {"chat": {"id": MEMBER + 1}}, {"media_group_id": "album"}],
+)
+async def test_a_raw_update_of_another_message_names_nothing(ch, other):
+    """Review: the raw update must be the dispatched message's own, never an album's other part."""
+    intake, conn, _, inbound, _ = ch
+    intake.updates, _ = raw_updates({"document": {"file_id": "f", "file_name": "Other part.pdf"}} | other)
+    pdf = saved(inbound, "scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([pdf]))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == ["scan.pdf"]
+
+
+async def test_a_too_large_video_keeps_its_kind_type_and_caption(ch):
+    intake, conn, _, _, _ = ch
+    video = {"file_id": "f", "file_size": 3 * 1024**3, "mime_type": "video/quicktime", "file_name": "film.mov"}
+    intake.updates, _ = raw_updates({"video": video, "caption": "our holiday"})
+    await intake.dispatch(facts([]))
+    await settled(intake)
+    (row,) = evidence(conn)
+    assert (row["kind"], row["mime"], row["caption"], row["state"]) == (
+        "video",
+        "video/quicktime",
+        "our holiday",
+        "too_large",
+    )
