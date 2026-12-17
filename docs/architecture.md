@@ -1499,7 +1499,8 @@ moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the fami
   with a person's words. `openclaw gateway call` takes its params only as `--params <json>`, which `ps` shows to
   every local user of the Mac. So Core runs `host/openclaw/gateway-call.mjs` with the pinned Node instead: it reads
   `{method, params, timeoutMs}` from stdin and calls `callGatewayFromCli` from OpenClaw's public plugin SDK
-  (`openclaw/plugin-sdk/gateway-runtime`), the function the CLI itself calls (`runtime.gateway_call`). Calls that
+  (`openclaw/plugin-sdk/gateway-runtime`), the function the CLI itself calls (`runtime.gateway_call`). What the SDK
+  prints goes to stderr; the answer is stdout's last line, and the script exits once it is written. Calls that
   carry no person's words (channel start/stop/status, `sessions.list`, `models.authStatus`) stay on the CLI.
 
 ```mermaid
@@ -1781,8 +1782,10 @@ never reaches the model:
   So in channel mode Core answers no callback (#319). A press that is no good (expired, used, unknown) is told as a
   short reply to its message, once per message (`expired:<chat>:<message>`); an expired button's message also loses
   its buttons, while a used one keeps its greyed, ticked ones. The service part does the same in the System tab.
-  A press on a button used in the last 10 s (`buttons.used_lately`, `DOUBLE_TAP_SECONDS`) is told nothing: one tap
-  often lands twice, and the first did what the button does (#377).
+  A press on a button used in the last 3 s (`buttons.used_lately`, `DOUBLE_TAP_SECONDS`) is told nothing: one tap
+  often lands twice, and the first did what the button does (#377). The row does not say which press used it, so a
+  sibling button tapped within those 3 s, or another person's answer to a shared offer, is told nothing either; its
+  buttons are greyed already.
 - **The System tab while the channel is closed (#322).** In one-bot mode the owner's Status and Resume would wait at
   Telegram whenever OpenClaw's channel is closed: the gateway down or stopped, STARTING, a repair. The gate is
   `quiet` once a stop is confirmed, or no gateway holds the token (none at Core's start, its process gone, or none
@@ -1915,8 +1918,8 @@ it:
   not its own name nor why a file was not saved, and its saved name has `_` for each space. At dispatch Core reads
   the raw update from OpenClaw's `channel_ingress_events` (`host/ingress.read_update`, read-only, by the update id
   zero-padded to 16 digits): the row is completed, and its payload dropped, only after the dispatch. A single file
-  takes the document's (video's, audio's) `file_name` from there; an album's parts, or a message whose row is gone,
-  keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
+  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself
+  and no album's; an album's parts, or a message whose row is gone, keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
   with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record, as
   v2 did. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
   turned off.
@@ -2905,7 +2908,8 @@ flowchart LR
   suite's feature tests of the fake_api era run in both host modes (`@BOTH`, `[fake_api]` and `[channel]` in a test's
   id; `-k "channel] or [channel"` picks the channel half). A test says where a mode differs by design: the tool list,
   OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking, OpenClaw's own
-  Telegram calls (#354). A file's name is the one the person sent in both modes since #353. The first run in channel mode found four gaps;
+  Telegram calls (#354). A single file's name is the one the person sent in both modes since #353; an album's parts
+  keep OpenClaw's saved names. The first run in channel mode found four gaps;
   each was fixed with a failing test first.
 
 ```mermaid
@@ -3021,11 +3025,13 @@ flowchart LR
     row not, a data folder with odd characters, an unknown table logged once); live: the buttons come on OpenClaw's sent question and a press reaches the model as the
     person's word, once; a 25 MB file is told before its download ends, once.
   - before the family's move: `tests/test_runtime.py` (the gateway call's params go through stdin, never argv; a
-    failure raises without them, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
+    failure raises naming its method, and callers log only its kind; the script itself, with a stub SDK, answers
+    through whatever the SDK prints and ends with a handle left open, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
     sent; without the raw update the saved name stays; a file over 2000 MB is answered too large with its record,
-    one not over it stays unsupported, #353, #364), `tests/test_ingress.py` (`read_update` by id, none once completed
+    one not over it stays unsupported, a raw update of another message or an album names nothing, a too-large video
+    keeps its kind, type and caption, #353, #364), `tests/test_ingress.py` (`read_update` by id, none once completed
     or without the table), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
-    on a button used seconds ago is told nothing, one after 10 s is, #377); live: the passport's name with its space
+    on a button used a second ago is told nothing, one after 3 s is, #377); live: the passport's name with its space
     in both modes, and a 3 GB file answered too large once, with no turn.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
 - **Test data.** Tests use synthetic members only.

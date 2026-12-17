@@ -183,11 +183,12 @@ def gateway_call(
         result = run(argv, env=env, timeout=timeout, input=request)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HostRuntimeError(f"gateway call {method} did not run: {type(exc).__name__}") from None
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
     try:
-        answer = json.loads(result.stdout)
+        answer = json.loads(lines[-1]) if lines else None  # the answer is the last line (gateway-call.mjs)
     except ValueError:
         answer = None
-    if result.returncode != 0 or not isinstance(answer, dict) or ("error" in answer and len(answer) == 1):
+    if result.returncode != 0 or not isinstance(answer, dict):
         detail = (result.stdout.strip() or result.stderr.strip())[-300:]
         raise HostRuntimeError(f"gateway call {method} failed: {detail}")
     return answer

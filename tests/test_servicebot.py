@@ -640,7 +640,7 @@ async def test_in_channel_mode_a_double_tap_is_told_nothing(running, service_tg,
     service_tg.press(OWNER, line["message"], data)
     await deliver(service_api, bot)
     await outbox.send_due()
-    bot.conn.execute("UPDATE button_action SET used_at = ? WHERE used_at IS NOT NULL", (str(now[0] - 2),))
+    bot.conn.execute("UPDATE button_action SET used_at = ? WHERE used_at IS NOT NULL", (str(now[0] - 1),))
     service_tg.press(OWNER, line["message"], data)
     await deliver(service_api, bot)
     await outbox.send_due()

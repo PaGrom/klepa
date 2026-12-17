@@ -430,3 +430,32 @@ async def test_media_without_a_file_and_not_too_large_stays_unsupported(ch, size
     await settled(intake)
     texts = [json.loads(row[0])["text"] for row in conn.execute("SELECT payload FROM outbound")]
     assert texts == [intake.gatekeeper.cfg.locale.text("unsupported")]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"message_id": 11}, {"chat": {"id": MEMBER + 1}}, {"media_group_id": "album"}],
+)
+async def test_a_raw_update_of_another_message_names_nothing(ch, other):
+    """Review: the raw update must be the dispatched message's own, never an album's other part."""
+    intake, conn, _, inbound, _ = ch
+    intake.updates, _ = raw_updates({"document": {"file_id": "f", "file_name": "Other part.pdf"}} | other)
+    pdf = saved(inbound, "scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([pdf]))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == ["scan.pdf"]
+
+
+async def test_a_too_large_video_keeps_its_kind_type_and_caption(ch):
+    intake, conn, _, _, _ = ch
+    video = {"file_id": "f", "file_size": 3 * 1024**3, "mime_type": "video/quicktime", "file_name": "film.mov"}
+    intake.updates, _ = raw_updates({"video": video, "caption": "our holiday"})
+    await intake.dispatch(facts([]))
+    await settled(intake)
+    (row,) = evidence(conn)
+    assert (row["kind"], row["mime"], row["caption"], row["state"]) == (
+        "video",
+        "video/quicktime",
+        "our holiday",
+        "too_large",
+    )

@@ -43,10 +43,10 @@ def test_a_press_reads_the_row_id_in_either_form() -> None:
 @pytest.mark.parametrize(
     ("used_at", "lately"),
     [
-        (lambda now: str(now - 3), True),  # Core's clock, as reminders write it
-        (lambda now: datetime.fromtimestamp(now - 3, UTC).isoformat(timespec="milliseconds"), True),
+        (lambda now: str(now - 1), True),  # Core's clock, as reminders write it
+        (lambda now: datetime.fromtimestamp(now - 1, UTC).isoformat(timespec="milliseconds"), True),
         (
-            lambda now: datetime.fromtimestamp(now - 3, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            lambda now: datetime.fromtimestamp(now - 1, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             True,
         ),
         (lambda now: str(now - DOUBLE_TAP_SECONDS - 1), False),

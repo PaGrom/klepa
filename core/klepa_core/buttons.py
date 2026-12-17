@@ -10,7 +10,7 @@ from typing import Final
 
 PREFIX: Final = "klepa:"
 # #377: a second tap this soon after a button was used is the same press, told nothing (one tap often lands twice)
-DOUBLE_TAP_SECONDS: Final = 10.0
+DOUBLE_TAP_SECONDS: Final = 3.0
 
 
 def callback_data(action_id: str) -> str:

@@ -970,7 +970,7 @@ async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setu
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'expired:%'").fetchone()[0] == 1
 
 
-@pytest.mark.parametrize(("ago", "told"), [(3, False), (DOUBLE_TAP_SECONDS + 5, True)])
+@pytest.mark.parametrize(("ago", "told"), [(1, False), (DOUBLE_TAP_SECONDS + 5, True)])
 async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
     """#377: one tap often lands twice; the second is no press worth a reply."""
     attachments, queue, conn, clock, _api, _ = setup
