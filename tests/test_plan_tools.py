@@ -624,6 +624,26 @@ def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
         remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30", "night": True}, run_id="run-3")
 
 
+def test_a_night_asked_before_core_asks_is_asked_again_and_nothing_failed(box):
+    """The rehearsal (2026-12-17, the owner kept the rule strict): the model asked about the night before any call;
+    the person's yes allows nothing, and Core tells the model it only has to ask now, never that it failed."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    turn(box, OWNER, "run-2", "yes, at night", 11)
+    with pytest.raises(ToolRefused, match="nothing failed") as refused:
+        remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30", "night": True}, run_id="run-2")
+    assert "ask the person" in str(refused.value)
+    turn(box, OWNER, "run-3", "yes", 12)
+    assert (
+        remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30", "night": True}, run_id="run-3")["status"]
+        == "set"
+    )
+
+
+def test_the_plan_tool_says_to_call_before_asking_about_the_night():
+    plan = next(tool for tool in TOOLS if tool.name == "plan")
+    assert "Quiet hours: ask after not_set" in plan.description
+
+
 def test_a_yes_holds_while_the_model_recounts_in_a_minute(box):
     """The rehearsal (2026-12-17): "in a minute" late at night, the model counts the time again in each turn, so the
     moment it calls with after the person's yes is a minute or two after the one it asked about."""
