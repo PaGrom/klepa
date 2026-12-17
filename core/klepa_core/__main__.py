@@ -25,7 +25,7 @@ from .host.runtime import HostRuntimeError
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
 from .servicebot import bind_owner_chat, new_bind_code
-from .setup import STEP_NAMES
+from .setup import MOVE_STEP_NAMES, STEP_NAMES
 from .telegram.client import BotApi
 from .watchdog import note_planned_restart
 
@@ -109,7 +109,8 @@ def _parser() -> argparse.ArgumentParser:
     what.add_argument("--back", action="store_true", help="emergency: stop this install, start the old Klepa again")
     setup_run = commands.add_parser("setup")  # the installer's questions (docs/setup.md)
     setup_run.add_argument("--instance")
-    setup_run.add_argument("--from", dest="from_step", choices=STEP_NAMES)
+    setup_run.add_argument("--from", dest="from_step", choices=sorted({*STEP_NAMES, *MOVE_STEP_NAMES}))
+    setup_run.add_argument("--move-from", type=Path, help="prepare a move from the old Klepa there (~/.openclaw)")
     setup_run.add_argument("--yes", action="store_true", help="take every default; secrets come on stdin")
     setup_run.add_argument("--data-dir", type=Path)
     setup_run.add_argument("--documents-dir", type=Path)

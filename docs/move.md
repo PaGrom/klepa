@@ -1,0 +1,132 @@
+# Moving from the old Klepa
+
+A family that has the old Klepa (OpenClaw in `~/.openclaw`) moves to a clean new install in two phases. The old
+Klepa keeps working through the first; the second stops it and starts the new one with the same bot, in one command
+that can be run again until it is done.
+
+```mermaid
+flowchart LR
+    subgraph P1["Phase 1: prepare (days before)"]
+        S["setup --move-from ~/.openclaw"] --> F["the move file<br/>data_dir/move.json"]
+        F --> H["completed by hand"]
+        H --> C["move --check"]
+    end
+    subgraph P2["Phase 2: cut-over (minutes)"]
+        M["move"] --> R["report in the System tab"]
+    end
+    C --> M
+    M -. emergency .-> B["move --back"]
+```
+
+The old Klepa is only read (its database opened read-only, its folders never written) until the cut-over stops it.
+Nothing of the old Klepa is ever deleted: after a move it is stopped and disabled, and `move --back` starts it again.
+
+## Phase 1: `setup --move-from`
+
+```bash
+klepa-core setup --move-from ~/.openclaw
+```
+
+The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `botapi`, `paper`, `prepare`.
+`setup --move-from ~/.openclaw --from <step>` does one again.
+
+- **old-bot** reads the family bot's token from the old Klepa (inline, a token file, or its secret store) and asks
+  Telegram whose it is; the owner confirms the bot's @name. The token stays in memory: this install's token file is
+  written only at the cut-over, when the old Klepa has stopped. The config gets one bot (the System tab in the
+  owner's chat), channel mode, and the own Bot API server (`bot_api = "local"`).
+- **old-members** takes the people the old Klepa answers (its allow list): each one's name is asked, with Telegram's
+  first name as the default, and the owner is chosen. No pairing: the old Klepa still owns the bot's updates.
+- **model**: the provider defaults to the old Klepa's. With ChatGPT, the sign-in and the model wait for the cut-over.
+- **botapi**: the own Bot API server's keys (api_id and api_hash from my.telegram.org, not shown) and its build.
+- **prepare**: the data layout, the old Klepa's documents and notes imported (`import-vault`, a copy), and the move
+  file drafted. Core is never installed or started on this path.
+
+A documents folder inside the old Klepa's workspace is refused.
+
+## The move file
+
+`<data_dir>/move.json`, readable by its owner only, never replaced by a second draft. It says what the move makes of
+the old Klepa:
+
+```json
+{
+  "version": 1,
+  "old": "/Users/someone/.openclaw",
+  "old_agents": ["ai.openclaw.gateway"],
+  "jobs": [
+    {"job_id": "a1", "name": "Pills", "fingerprint": "…", "action": "reminder", "reason": "rules", "by": "rules",
+     "reminder": {"recipients": ["member2"], "text": "Remind about the pills", "rule": {"kind": "daily"},
+                  "start": "2026-12-20", "at": "10:30", "until_done": false,
+                  "old_next": "2026-12-20T10:30:00+01:00", "old_status": "ok"}},
+    {"job_id": "b2", "name": "Old test", "action": "skip", "reason": "disabled"},
+    {"job_id": "c3", "name": "Dose", "action": "unmapped", "reason": "command job"}
+  ],
+  "habits": [{"person": "owner", "kind": "length", "value": "short answers",
+              "quote": "Prefers short answers.", "source": "USER.md"}],
+  "facts": [{"person": "owner", "space": "shared", "statement": "the car is blue",
+             "quote": "Our car is blue.", "source": "USER.md"}],
+  "left_out": [],
+  "sources": {"USER.md": "…", "MEMORY.md": "…", "instructions:111111": "…"}
+}
+```
+
+- **Jobs** are mapped by fixed rules: a yearly, daily or every-N-days cron, an `every` of whole days, and a one-time
+  `at` in the future become reminders; a disabled job, a past one and OpenClaw's own heartbeat are skipped with
+  their reason. Anything else is `unmapped`, with what the rules could not read (a command job, a schedule they do
+  not name, a recipient outside the family, a time zone other than the install's), and needs a hand: make it a
+  `reminder` or a `skip` with a reason.
+- **Habits and facts** come from the old Klepa's notes and each person's instructions (`sources`). Each needs a quote
+  found word for word in its source, as Memory requires of anything it keeps; a fact's numbers must be in its quote.
+  Moved ones are marked `migrated` and a fact moved this way is `confirmed`.
+- **`move --check`** says what is still wrong, naming jobs and items by their name and index, never their text.
+
+## Phase 2: `klepa-core move`
+
+```bash
+klepa-core move --config <config>
+```
+
+```mermaid
+sequenceDiagram
+    participant O as owner at the Mac
+    participant M as klepa-core move
+    participant OK as old Klepa
+    participant TG as Telegram
+    participant N as new Klepa
+    O->>M: move
+    M->>M: preflight: move file checked, this install stopped,<br/>Bot API built, members = allow list, same bot
+    M->>OK: wait until nothing is being sent (2 min at most)
+    M->>OK: launchctl bootout + disable
+    Note over OK,N: silence starts
+    M->>N: import the vault again, apply the move file
+    M->>N: copy the token (0600)
+    M->>TG: topics on (setMySettings, or BotFather)
+    M->>N: sign in, pick the model
+    M->>TG: the bot onto the own Bot API server
+    M->>N: start Core, wait for RUNNING
+    Note over OK,N: silence ends
+    M->>N: report into the owner's System tab
+```
+
+Each step is marked done in `<data_dir>/move-journal.json` only after it returned. A failed step says what to do; the
+same command then goes on from it. A job that changed since the draft is mapped again by the rules (and named in the
+report); a new one the rules cannot map stops the move before anything is made, and so does any quote no longer found
+in its source. A reminder whose time fell in the silence comes once, a minute after the move. Moved reminders keep
+the family's own times: no quiet hours, no hourly nagging.
+
+The report lists the reminders moved (who, how often, the first time), what was not moved and why (with the old
+Klepa's last status), the jobs changed since the draft, habits and facts per person, what was left out, and how many
+minutes the family's Klepa was silent.
+
+## `move --back`
+
+The emergency way home, for the first days:
+
+```bash
+klepa-core move --config <config> --back
+```
+
+It stops this install (Core, watchdog, gateway), takes the bot off the own Bot API server (Telegram gives it back to
+the cloud ten minutes later), enables and starts the old Klepa's agents, and waits up to 15 minutes for the old
+Klepa to answer a message. Topics are turned off in BotFather by hand. What the new install made stays, unused; this
+install is not moved again. After seven days it warns that the old Klepa knows nothing of the time since.

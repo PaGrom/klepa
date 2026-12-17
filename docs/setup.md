@@ -83,6 +83,13 @@ stateDiagram-v2
   already running, setup first stops Core (one program per bot) and ends by starting it again with what changed.
 - Running `setup` again without `--instance` offers the Klepa this Mac already set up, never a second one.
 
+## Moving from the old Klepa
+
+`klepa-core setup --move-from ~/.openclaw` prepares an install that takes over the old Klepa's bot, people,
+reminders and notes, without touching the old Klepa: its token is read but not written, its people are not paired
+(their names are asked instead), and Core is not started. It ends with the move file to complete, then `klepa-core
+move`. The steps and the move file are in [move.md](move.md).
+
 ## The model
 
 The person picks the model account, Claude or ChatGPT, and signs in. Then setup asks which model, from the models
