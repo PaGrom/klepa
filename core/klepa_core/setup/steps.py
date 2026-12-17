@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import os
 import platform
@@ -17,13 +18,14 @@ import time
 import urllib.request
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 
-from .. import db, macos
+from .. import botapi, db, importer, macos
 from ..app import init_layout
 from ..config import (
     DEFAULT_EGRESS_PORT,
@@ -39,6 +41,7 @@ from ..durable import partial_name, sha256_of, write_exclusive
 from ..host import install as host
 from ..instance import program_root
 from ..keys import ensure_private_dir, load_key, paper_copy
+from ..move.old import OldKlepa, OldKlepaError
 from ..servicebot import bind_owner_chat, new_bind_code
 from ..telegram.client import Ambiguous, BadRequest, BotApi, Conflict, NotSent, TelegramError, Unauthorized
 from . import compose, discover, pairing
@@ -109,7 +112,7 @@ class Context:
     pairing_seconds: float = pairing.PAIRING_SECONDS
     poll_timeout: int = 30
     is_mac: Callable[[], bool] = lambda: platform.system() == "Darwin"
-    host_install: Callable[[Config], object] = host.install
+    host_install: Callable[..., object] = host.install
     host_login: Callable[[Config, str], str] = host.login
     host_login_device: Callable[[Config], str] = host.login_device
     list_models: Callable[[Config], list[tuple[str, str]]] = host.available_models
@@ -124,6 +127,9 @@ class Context:
     private_screen: Callable[[], bool] = lambda: sys.stdout.isatty()
     clear_screen: Callable[[], None] = lambda: print("\033[2J\033[3J\033[H", end="", flush=True)
     stop_core: Callable[[], None] | None = None
+    move_from: Path | None = None  # stage 6: the old Klepa's root (`~/.openclaw`), read only
+    botapi_install: Callable[[Config, Path], object] = lambda cfg, path: _botapi_install(cfg, path)
+    import_vault: Callable[[Config, Path], object] = lambda cfg, root: _import_vault(cfg, root)
 
     def stop_running_core(self) -> None:
         """Before a step polls a bot Core polls: one poller per bot (setup --from on a started Klepa)."""
@@ -246,6 +252,8 @@ def folders(ctx: Context) -> None:
         _check_data_dir(data)
     except ConfigError:
         raise ctx.fail("data_dir_synced", path=data) from None
+    if ctx.move_from is not None:
+        _not_in_old_workspace(ctx, documents)  # before it is made: the old Klepa's folder is never written to
     ensure_private_dir(data)
     documents.mkdir(parents=True, exist_ok=True)
     ctx.progress.set_answer("data_dir", str(data))
@@ -391,12 +399,22 @@ def service_bot(ctx: Context) -> None:
 
 
 def model(ctx: Context) -> None:
-    choice = ctx.ask.choose("model", ("claude", "chatgpt"), "claude")
+    default = "claude"
+    if ctx.move_from is not None:  # the provider the old Klepa used
+        default = "chatgpt" if (_old(ctx).primary_model() or "").startswith("openai/") else "claude"
+    choice = ctx.ask.choose("model", ("claude", "chatgpt"), default)
     ctx.progress.set_answer("provider", "openai" if choice == "chatgpt" else "anthropic")
     ctx.progress.set_answer("model", None)  # a model picked before may be another provider's
     cfg = ctx.config()
     ctx.say("host_installing")
-    ctx.host_install(cfg)
+    if ctx.move_from is not None:  # the token file is written only at the move: the bot's id from the old token
+        ctx.host_install(cfg, bot=bot_id(_old_token(ctx)))
+    else:
+        ctx.host_install(cfg)
+    if choice == "chatgpt" and ctx.move_from is not None:
+        ctx.write_config()  # the sign-in and the model come at the move itself (klepa-core move)
+        ctx.say("move_login_later")
+        return
     if choice == "chatgpt":
         ctx.say("chatgpt_warning")
         if ctx.ask.choose("chatgpt_when", ("now", "later"), "now") == "later":
@@ -479,6 +497,123 @@ def start(ctx: Context) -> None:
     ctx.say("ready", username=ctx.answers.get("bot_username", ""))
 
 
+def _old(ctx: Context) -> OldKlepa:
+    assert ctx.move_from is not None
+    try:
+        return OldKlepa.open(ctx.move_from)
+    except OldKlepaError:
+        raise ctx.fail("move_old_missing", path=ctx.move_from) from None
+
+
+def _old_token(ctx: Context) -> str:
+    token = _old(ctx).token()
+    if not token:
+        raise ctx.fail("move_no_token")
+    return token  # in memory only: the move writes it, when the old Klepa has stopped
+
+
+def _not_in_old_workspace(ctx: Context, documents: Path) -> None:
+    workspace = _old(ctx).workspace()
+    if workspace is not None and documents.resolve().is_relative_to(workspace.resolve()):
+        raise ctx.fail("move_documents_in_vault", path=documents)
+
+
+def _botapi_install(cfg: Config, config_path: Path) -> None:
+    missing = botapi.prerequisites()
+    if missing:
+        raise botapi.BotApiError("the build needs: " + "; ".join(missing))
+    botapi.build(botapi.server_root(cfg))
+    botapi.exclude_from_backups(cfg)
+    botapi.install_agent(cfg, config_path, Path(sys.executable))
+
+
+def _import_vault(cfg: Config, root: Path) -> object:
+    return importer.run(cfg, root)
+
+
+def old_bot(ctx: Context) -> None:
+    token = _old_token(ctx)
+    me = telegram(ctx, lambda http: BotApi(http, ctx.api_root, token).get_me())
+    username = str(me.get("username") or "")
+    ctx.say("bot_found", kind=ctx.texts.get("move_bot"), username=username, name=me.get("first_name", ""))
+    if not ctx.ask.confirm("bot_is_right", True):
+        raise ctx.fail("bot_not_right")
+    ctx.progress.set_answer("token_file", str(Path(ctx.answers["data_dir"]) / "keys" / "family-bot.token"))
+    ctx.progress.set_answer("bot_username", username)
+    ctx.progress.set_answer("move_from", str(ctx.move_from))
+    ctx.progress.set_answer("service_in_family", True)  # one bot: the System tab in the owner's chat
+    ctx.progress.set_answer("bot_api", "local")  # channel mode needs the own Bot API server
+    ctx.progress.set_answer("host_mode", "channel")
+
+
+def old_members(ctx: Context) -> None:
+    ids = _old(ctx).allowed_ids()
+    if not ids:
+        raise ctx.fail("move_no_members")
+    token = _old_token(ctx)
+
+    async def first_name(http: aiohttp.ClientSession, chat_id: int) -> str:
+        try:  # read only: the person's name as Telegram has it
+            chat = await BotApi(http, ctx.api_root, token).call("getChat", {"chat_id": chat_id}, timeout=30)
+        except TelegramError:
+            return ""
+        return str(chat.get("first_name") or "") if isinstance(chat, dict) else ""
+
+    names: dict[int, str] = {}
+    for number, telegram_id in enumerate(ids, 1):
+        default = telegram(ctx, functools.partial(first_name, chat_id=telegram_id)) or str(telegram_id)
+        ctx.say("move_member", number=number, count=len(ids), telegram_id=telegram_id)
+        names[telegram_id] = ctx.ask.text("move_member_name", default).strip() or default
+    labels = {str(telegram_id): names[telegram_id] for telegram_id in ids}
+    owner = int(ctx.ask.choose("move_owner", tuple(labels), None, names=labels))
+    members, number = [], 2
+    for telegram_id in ids:
+        if telegram_id == owner:
+            person, role = "owner", "owner"
+        else:
+            person, role, number = f"member{number}", "member", number + 1
+        members.append({"person_id": person, "telegram_id": telegram_id, "name": names[telegram_id], "role": role})
+    ctx.progress.set_answer("members", members)
+
+
+def move_botapi(ctx: Context) -> None:
+    cfg = ctx.config()
+    try:
+        botapi.read_keys(cfg)
+    except botapi.BotApiError:
+        ctx.say("move_botapi_keys")
+        api_id, api_hash = ctx.ask.secret("botapi_api_id"), ctx.ask.secret("botapi_api_hash")
+        try:
+            botapi.write_keys(cfg, api_id, api_hash)
+        except botapi.BotApiError as exc:
+            raise StepFailed(str(exc)) from None
+    ctx.say("move_botapi_build")
+    try:
+        ctx.botapi_install(cfg, Path(ctx.answers["config"]))
+    except botapi.BotApiError as exc:
+        raise StepFailed(str(exc)) from None
+
+
+def prepare(ctx: Context) -> None:
+    from ..move import movefile
+
+    old = _old(ctx)
+    cfg = ctx.config()
+    _not_in_old_workspace(ctx, cfg.documents_dir)
+    workspace = old.workspace()
+    if workspace is None or not workspace.is_dir():  # a drive not mounted is not an empty archive
+        raise ctx.fail("move_no_workspace")
+    init_layout(cfg)
+    ctx.say("move_importing")
+    report = ctx.import_vault(cfg, workspace)
+    if isinstance(report, importer.Report):
+        ctx.say("move_imported", originals=report.originals_new, notes=report.notes_new + report.notes_changed,
+                problems=len(report.problems))  # fmt: skip
+    if not movefile.path(cfg).exists():  # a file a hand has completed is never drafted over
+        movefile.write_draft(cfg, old, datetime.now(UTC))
+    ctx.say("move_prepared", path=movefile.path(cfg), config=ctx.answers["config"])
+
+
 STEPS: tuple[Step, ...] = (
     Step("checks", checks),
     Step("folders", folders),
@@ -490,4 +625,16 @@ STEPS: tuple[Step, ...] = (
     Step("botapi", own_botapi),
     Step("paper", paper),
     Step("start", start),
+)
+
+MOVE_STEPS: tuple[Step, ...] = (
+    Step("checks", checks),
+    Step("folders", folders),
+    Step("old-bot", old_bot),
+    Step("old-members", old_members),
+    Step("model", model),
+    Step("reading", reading),
+    Step("botapi", move_botapi),
+    Step("paper", paper),
+    Step("prepare", prepare),
 )

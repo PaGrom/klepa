@@ -64,7 +64,15 @@ class MessageSource:
     text: str  # the person's own message, which the caller looked up
 
 
-Source = RecordSource | MessageSource
+@dataclass(frozen=True)
+class MigratedSource:
+    """What the old Klepa knew, moved once (stage 6): a file of it (USER.md, MEMORY.md, a person's instructions)."""
+
+    name: str
+    text: str  # that file's whole text, which the move read
+
+
+Source = RecordSource | MessageSource | MigratedSource
 
 
 Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
@@ -156,7 +164,7 @@ class Knowledge:
             raise Refused("the value is not in the quote")
         if not _numbers(statement) <= _numbers(quote) | _numbers(field_value or "") | _date_numbers(field_value):
             raise Refused("the statement holds a number the quote does not")  # the final review's I3
-        status = "confirmed" if isinstance(source, MessageSource) else "extracted"
+        status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
         with transaction(self.conn):
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
             if isinstance(source, RecordSource):
@@ -306,11 +314,12 @@ class Knowledge:
     ) -> int:
         record = source if isinstance(source, RecordSource) else None
         message = source if isinstance(source, MessageSource) else None
+        moved = source.name if isinstance(source, MigratedSource) else None
         cursor = self.conn.execute(
             "INSERT INTO fact(key, version, space_id, entity_id, statement, field_kind, field_value, source_kind, "
             "source_evidence_id, source_page, source_chat_id, source_message_id, quote, status, conflict_with, "
-            "derived_under_external, created_by, run_id, call_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 version,
@@ -322,8 +331,8 @@ class Knowledge:
                 "record" if record is not None else "message",
                 None if record is None else record.evidence_id,
                 None if record is None else record.page,
-                None if message is None else message.chat_id,
-                None if message is None else message.message_id,
+                0 if moved is not None else None if message is None else message.chat_id,
+                0 if moved is not None else None if message is None else message.message_id,
                 quote,
                 status,
                 conflict,
@@ -332,6 +341,7 @@ class Knowledge:
                 run_id,
                 call_id,
                 self.clock(),
+                moved,
             ),
         )
         return int(cursor.lastrowid or 0)
@@ -414,7 +424,9 @@ class Knowledge:
     @staticmethod
     def _fact_item(row: sqlite3.Row) -> dict[str, Any]:
         source: dict[str, Any]
-        if row["source_kind"] == "record":
+        if row["migrated_from"] is not None:
+            source = {"migrated": row["migrated_from"]}
+        elif row["source_kind"] == "record":
             source = {"record": row["source_evidence_id"], "page": row["source_page"]}
         else:
             source = {"chat": row["source_chat_id"], "message": row["source_message_id"]}
@@ -438,7 +450,9 @@ class Knowledge:
             "id": f"habit:{row['id']}",
             "value": row["value"],
             "about": row["kind"],
-            "source": {"chat": row["source_chat_id"], "message": row["source_message_id"]},
+            "source": {"migrated": row["migrated_from"]}
+            if row["migrated_from"] is not None
+            else {"chat": row["source_chat_id"], "message": row["source_message_id"]},
             "quote": row["quote"],
             "status": row["status"],
             "since": row["created_at"],
@@ -528,7 +542,9 @@ class Knowledge:
         self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
 
     # ---- habits -----------------------------------------------------------------------------------------------------
-    def learn_habit(self, *, person: str, kind: str, value: str, quote: str, source: MessageSource) -> int:
+    def learn_habit(
+        self, *, person: str, kind: str, value: str, quote: str, source: MessageSource | MigratedSource
+    ) -> int:
         if kind not in HABIT_KINDS:
             raise Refused("a habit is about language, length, format, naming or tone")
         if len(value) > HABIT_MAX:
@@ -540,9 +556,19 @@ class Knowledge:
             raise Refused("the value is not in the quote")
         with transaction(self.conn):
             cursor = self.conn.execute(
-                "INSERT INTO habit(person_id, kind, value, quote, source_chat_id, source_message_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (person, kind, value.strip(), quote, source.chat_id, source.message_id, self.clock()),
+                "INSERT INTO habit(person_id, kind, value, quote, source_chat_id, source_message_id, created_at, "
+                "migrated_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    person,
+                    kind,
+                    value.strip(),
+                    quote,
+                    *(
+                        (0, 0, self.clock(), source.name)
+                        if isinstance(source, MigratedSource)
+                        else (source.chat_id, source.message_id, self.clock(), None)
+                    ),
+                ),
             )
             habit = int(cursor.lastrowid or 0)
             self.conn.execute(

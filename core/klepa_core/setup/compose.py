@@ -39,6 +39,8 @@ def render(answers: dict[str, Any]) -> str:
         f"api_root = {_value(answers.get('api_root', 'https://api.telegram.org'))}",
         f"bot_api_port = {ports['bot_api_port']}",
     ]
+    if answers.get("bot_api"):  # "local": the family bot on the own Bot API server (a move to channel mode)
+        lines.append(f"bot_api = {_value(answers['bot_api'])}")
     if answers.get("service_in_family"):  # one bot: the family bot's System tab
         lines += ["", "[service_bot]", "in_family = true"]
     elif answers.get("service_token_file"):
@@ -55,6 +57,7 @@ def render(answers: dict[str, Any]) -> str:
             f"proxy_port = {ports['proxy_port']}",
             f"gateway_port = {ports['gateway_port']}",
             'gateway = "launchd"',
+            *([f"mode = {_value(answers['host_mode'])}"] if answers.get("host_mode") else []),
             f"provider = {_value(provider)}",
             *([f"model = {_value(model)}"] if model else []),
             f"egress_allow = {_value([f'{host}:{port}' for host, port in hosts])}",

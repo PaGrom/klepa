@@ -80,6 +80,9 @@ the script, then run `bash install.sh --instance family --source klepa-<version>
 Another Klepa on the same Mac (a test one, say) is another `--instance` name. Every step by hand:
 [docs/manual-install.md](docs/manual-install.md).
 
+A family that has the old Klepa (OpenClaw) moves over in two phases, the old one working until the last minutes:
+[docs/move.md](docs/move.md).
+
 ## Upgrading
 
 When a new version is out, the service bot says so once, with «Upgrade» and «Not now». The press is all it takes.

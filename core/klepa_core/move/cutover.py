@@ -1,0 +1,538 @@
+"""`klepa-core move`: the family moves to this install in one run, in steps a rerun goes on from.
+
+The old Klepa is stopped only after everything that can fail before it has been checked; from then on each step is
+marked done in `<data_dir>/move-journal.json` (0600) only once it returned, so a failed step is fixed and the same
+command run again. The family bot's token is read from the old Klepa and written only to this install's 0600 token
+file: never printed, never journaled. `back` is the emergency way home: this install stops, the bot returns to the
+cloud and the old Klepa's agents are started again; what this install made stays, unused.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .. import botapi, db, importer, macos
+from ..config import Config, ConfigError, load_config, read_token
+from ..events import EventLog
+from ..gatekeeper.outbox import Outbox
+from ..host import install as host
+from ..instance import label, program_root
+from ..macos import Runner
+from ..watchdog import write_private_json
+from . import movefile
+from .apply import ApplyError, apply
+from .old import GATEWAY_LABEL, OldKlepa, OldKlepaError
+
+STEPS = ("preflight", "stop_old", "archive", "apply", "token", "topics", "login", "botapi", "start", "report")
+CLOUD = "https://api.telegram.org"
+START_SECONDS = 600.0
+BUSY_SECONDS, BUSY_EVERY = 120, 5  # the old Klepa finishing what it is sending
+TOPICS_SECONDS, TOPICS_EVERY = 600, 5  # the owner turning topics on in BotFather
+BACK_SECONDS, BACK_EVERY = 900, 10  # the old Klepa answering again after `back`
+BACK_WARN_DAYS = 7
+
+
+class MoveError(Exception):
+    """A step cannot be done as things are: what to do is in the message, and the same command goes on."""
+
+
+def _get_me(root: str, token: str) -> dict[str, Any]:
+    return _call(root, token, "getMe", None)
+
+
+def _set_my_settings(root: str, token: str, settings: dict[str, Any]) -> None:
+    _call(root, token, "setMySettings", settings)
+
+
+def _call(root: str, token: str, method: str, params: dict[str, Any] | None) -> dict[str, Any]:
+    data = None if params is None else json.dumps(params).encode()
+    request = urllib.request.Request(
+        f"{root}/bot{token}/{method}", data=data, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            body = json.loads(response.read())
+    except (urllib.error.URLError, OSError, ValueError) as exc:  # the URL holds the token: never in the message
+        raise MoveError(f"Telegram's {method} failed: {type(exc).__name__}") from None
+    result = body.get("result") if isinstance(body, dict) and body.get("ok") else None
+    if not isinstance(result, dict | bool):
+        raise MoveError(f"Telegram's {method} failed")
+    return result if isinstance(result, dict) else {}
+
+
+def _botapi_ready(cfg: Config) -> bool:
+    try:
+        botapi.read_keys(cfg)
+    except (botapi.BotApiError, OSError, ValueError):
+        return False
+    return botapi.binary(botapi.server_root(cfg)).exists()
+
+
+def _botapi_up(cfg: Config) -> bool:
+    import aiohttp
+
+    async def probe() -> str:
+        async with aiohttp.ClientSession() as session:
+            return await botapi.probe(session, cfg, read_token(cfg))
+
+    return asyncio.run(probe()) == "up"
+
+
+def _gateway_installed(cfg: Config) -> bool:
+    from ..host import reference
+    from ..host import runtime as rt
+
+    if cfg.host is None or cfg.host.gateway != "launchd":
+        return False
+    return rt.Runtime(cfg.host.runtime_dir).openclaw_entry.exists() and reference.layout_of(cfg).config_path.exists()
+
+
+def _uninstall(cfg: Config) -> None:
+    macos.uninstall(instance=cfg.instance)
+    macos.unload_gateway(instance=cfg.instance)  # without Core nobody gives the gateway messages
+
+
+def _wait_running(cfg: Config, seconds: float) -> bool:
+    from ..setup.steps import _wait_running as wait
+
+    return wait(cfg, seconds)
+
+
+@dataclass
+class Deps:
+    launchctl: Runner = macos._run
+    old_root: Path = field(default_factory=lambda: Path.home() / ".openclaw")
+    agents_dir: Path = field(default_factory=lambda: Path.home() / "Library" / "LaunchAgents")
+    progress_path: Path | None = None  # setup's own record (`bot_username`); by default the install's setup.json
+    uid: int | None = None
+    get_me: Callable[[str, str], dict[str, Any]] = _get_me
+    set_my_settings: Callable[[str, str, dict[str, Any]], None] = _set_my_settings
+    import_vault: Callable[[Config, Path], object] = importer.run
+    login: Callable[[Config], object] = host.login_device
+    has_model_access: Callable[[Config], bool | None] = host.has_model_access
+    models: Callable[[Config], list[tuple[str, str]]] = host.available_models
+    botapi_ready: Callable[[Config], bool] = _botapi_ready
+    gateway_installed: Callable[[Config], bool] = _gateway_installed
+    botapi_use: Callable[[Config], int] = lambda cfg: botapi.switch(cfg, "use", say=print)
+    botapi_leave: Callable[[Config], int] = lambda cfg: botapi.switch(cfg, "leave", say=print)
+    botapi_up: Callable[[Config], bool] = _botapi_up
+    service_install: Callable[[Config, Path], object] = lambda cfg, path: macos.install(cfg, path, Path(sys.executable))
+    service_uninstall: Callable[[Config], None] = _uninstall
+    wait_running: Callable[[Config, float], bool] = _wait_running
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    sleep: Callable[[float], None] = time.sleep
+    say: Callable[[str], None] = print
+
+
+def old_root(cfg: Config, progress_path: Path | None = None) -> Path:
+    """The old Klepa `setup --move-from` read (setup's record), else ~/.openclaw."""
+    path = progress_path or program_root(cfg.instance) / "setup.json"
+    try:
+        answers = json.loads(path.read_text(encoding="utf-8")).get("answers", {})
+    except (OSError, ValueError, AttributeError):
+        answers = {}
+    stored = answers.get("move_from") if isinstance(answers, dict) else None
+    return Path(stored).expanduser() if isinstance(stored, str) and stored else Path.home() / ".openclaw"
+
+
+def journal_path(cfg: Config) -> Path:
+    return cfg.data_dir / "move-journal.json"
+
+
+def _load_journal(cfg: Config) -> dict[str, Any]:
+    path = journal_path(cfg)
+    if not path.exists():
+        return {"done": []}
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    return journal if isinstance(journal, dict) and isinstance(journal.get("done"), list) else {"done": []}
+
+
+def _write_model(path: Path, model: str) -> None:
+    """The model in the config's [host] table, the rest of the file as it is (the owner may have edited it)."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    table, at, header = None, None, None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            table = stripped
+            if table == "[host]":
+                header = index
+            continue
+        if table == "[host]" and re.match(r"model\s*=", stripped):
+            at = index
+    entry = f"model = {json.dumps(model)}"
+    if at is not None:
+        lines[at] = entry
+    elif header is not None:
+        lines.insert(header + 1, entry)
+    else:
+        raise MoveError("the config has no [host] table: run setup's model step")
+    temp = path.with_name(f".{path.name}.partial")
+    temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _rule(rule: dict[str, Any]) -> str:
+    kind = str(rule.get("kind"))
+    if kind == "yearly":
+        return f"yearly {rule.get('day')}.{rule.get('month')}"
+    if kind == "monthly":
+        return f"monthly {rule.get('day')}"
+    if kind == "days":
+        return f"every {rule.get('every')} d"
+    return kind
+
+
+REPORT_PART = 4000  # Telegram takes 4096 characters a message
+
+
+def _plain(item: object) -> str:
+    """A left-out item as the owner reads it: `source: what (why)`, or the text it is."""
+    if isinstance(item, dict):
+        head = ": ".join(str(item[key]) for key in ("source", "what") if item.get(key))
+        return f"{head} ({item['why']})" if item.get("why") else head or "?"
+    return str(item)
+
+
+def _parts(text: str) -> list[str]:
+    """The text in messages Telegram takes, cut at line ends (a line longer than one is cut where it must be)."""
+    parts: list[str] = []
+    current = ""
+    for line in text.splitlines():
+        while len(line) > REPORT_PART:
+            parts, current = ([*parts, current] if current else parts), ""
+            parts.append(line[:REPORT_PART])
+            line = line[REPORT_PART:]
+        if current and len(current) + 1 + len(line) > REPORT_PART:
+            parts.append(current)
+            current = line
+        else:
+            current = f"{current}\n{line}" if current else line
+    return [*parts, current] if current else parts
+
+
+class _Move:
+    def __init__(self, cfg: Config, config_path: Path, deps: Deps) -> None:
+        self.cfg, self.config_path, self.deps = cfg, config_path, deps
+        self.journal = _load_journal(cfg)
+        self.old = OldKlepa.open(deps.old_root)
+        self.uid = os.getuid() if deps.uid is None else deps.uid
+
+    def save(self) -> None:
+        write_private_json(journal_path(self.cfg), self.journal)
+
+    def target(self, name: str) -> str:
+        return f"gui/{self.uid}/{name}"
+
+    def loaded(self, name: str) -> bool:
+        return self.deps.launchctl(["launchctl", "print", self.target(name)]).returncode == 0
+
+    def agents(self) -> list[str]:
+        return [str(name) for name in self.journal.get("old_agents") or [GATEWAY_LABEL]]
+
+    def token(self) -> str:
+        token = self.old.token()
+        if not token:
+            raise MoveError("the old Klepa's bot token cannot be read")
+        return token
+
+    def bot_username(self) -> str:
+        path = self.deps.progress_path or program_root(self.cfg.instance) / "setup.json"
+        try:
+            answers = json.loads(path.read_text(encoding="utf-8")).get("answers", {})
+        except (OSError, ValueError, AttributeError):
+            answers = {}
+        username = answers.get("bot_username") if isinstance(answers, dict) else None
+        if not isinstance(username, str) or not username:
+            raise MoveError(f"setup has not recorded the family bot ({path}): run setup --move-from first")
+        return username
+
+    def check_bot(self, token: str) -> None:
+        username, expected = str(self.deps.get_me(CLOUD, token).get("username") or ""), self.bot_username()
+        if username != expected:
+            raise MoveError(f"the old Klepa's bot is @{username}, setup prepared @{expected}")
+
+    # the steps, in STEPS order
+
+    def preflight(self) -> None:
+        move = movefile.load(self.cfg)
+        if move.get("old") and Path(str(move["old"])).resolve() != self.old.root.resolve():
+            raise MoveError(f"the move file is of the old Klepa at {move['old']}, not {self.old.root}")
+        problems = movefile.check(move, self.old, self.cfg, self.deps.clock())
+        if problems:
+            raise MoveError("the move file is not ready: " + "; ".join(problems) + "; then: move --check")
+        again = movefile.changed(move, self.old.jobs())
+        if again:  # their hand's entries give way to the rules' (the spec): said before anything stops
+            self.deps.say(f"move: changed since the draft, mapped again by the rules: {', '.join(again)}")
+        for part in ("core", "gateway"):
+            if self.loaded(label(self.cfg.instance, part)):
+                raise MoveError(f"{label(self.cfg.instance, part)} runs: this install must not run before the move")
+        if not self.deps.botapi_ready(self.cfg):
+            raise MoveError("the own Bot API server is not built or has no keys: botapi keys, then botapi install")
+        if not self.deps.gateway_installed(self.cfg):
+            raise MoveError("the gateway is not installed: run setup --from model (or klepa-core host install)")
+        if {member.telegram_id for member in self.cfg.members} != set(self.old.allowed_ids()):
+            raise MoveError("the members are not the people the old Klepa answers: run setup --from old-members")
+        workspace = self.old.workspace()
+        if workspace is not None and self.cfg.documents_dir.resolve().is_relative_to(workspace.resolve()):
+            raise MoveError("the documents folder is inside the old Klepa's workspace: choose another")
+        self.check_bot(self.token())
+        self.journal["old_agents"] = list(move["old_agents"])
+        for agent in self.agents():
+            if not self.loaded(agent):
+                raise MoveError(f"{agent} is not loaded: the old Klepa must be running to be moved")
+        tries = BUSY_SECONDS // BUSY_EVERY
+        for attempt in range(tries + 1):
+            busy = self.old.busy()
+            if not busy:
+                return
+            if attempt == tries:
+                raise MoveError(f"old_busy: the old Klepa is still busy ({', '.join(busy)}); try again later")
+            if attempt == 0:
+                self.deps.say(f"move: the old Klepa is busy ({', '.join(busy)}); waiting up to {BUSY_SECONDS} s")
+            self.deps.sleep(BUSY_EVERY)
+
+    def stop_old(self) -> None:
+        self.journal.setdefault("silent_from", self.deps.clock().isoformat())
+        self.save()
+        for agent in self.agents():
+            self.deps.launchctl(["launchctl", "bootout", self.target(agent)])
+            self.deps.launchctl(["launchctl", "disable", self.target(agent)])
+        still = [agent for agent in self.agents() if self.loaded(agent)]
+        if still:
+            raise MoveError(f"{', '.join(still)} still loaded: stop it with launchctl bootout")
+
+    def archive(self) -> None:
+        workspace = self.old.workspace()
+        if workspace is None or not workspace.is_dir():
+            raise MoveError(f"the old Klepa's workspace is not there ({workspace}): is its drive mounted?")
+        report = self.deps.import_vault(self.cfg, workspace)
+        if isinstance(report, importer.Report):
+            self.deps.say(
+                f"move: originals {report.originals_new} new, {report.originals_known + report.originals_same} known;"
+                f" notes {report.notes_new} new, {report.notes_changed} changed"
+            )
+            for problem in report.problems:
+                self.deps.say(f"move: not imported: {problem.path} ({problem.reason})")
+
+    def apply(self) -> None:
+        move = movefile.load(self.cfg)
+        now = self.deps.clock()
+        try:
+            entries = movefile.settle(move, self.old.jobs(), movefile.people(self.cfg), self.cfg.timezone, now)
+        except movefile.Unsettled as exc:
+            raise MoveError(f"jobs nobody settled: {', '.join(exc.names)}; settle them in the move file") from None
+        with closing(db.connect(self.cfg.core_db_path)) as conn:
+            db.migrate(conn)
+            silent_from = datetime.fromisoformat(self.journal["silent_from"])
+            applied = apply(self.cfg, conn, entries, move, self.old.sources(), now=now, silent_from=silent_from)
+        self.journal["applied"] = {
+            "reminders": [[name, who, rule, first.isoformat()] for name, who, rule, first in applied.reminders],
+            "skipped": [list(item) for item in applied.skipped],
+            "changed": applied.changed,
+            "habits": applied.habits,
+            "facts": applied.facts,
+            "left_out": [_plain(item) for item in move["left_out"]],
+        }
+
+    def token_step(self) -> None:
+        from ..setup.steps import _store_secret
+
+        token = self.token()
+        _store_secret(self.cfg.token_file, token)
+        self.check_bot(read_token(self.cfg))
+
+    def topics(self) -> None:
+        token = self.token()
+        if self.deps.get_me(CLOUD, token).get("has_topics_enabled") is True:
+            return
+        with contextlib.suppress(MoveError):  # refused is an answer too: the owner turns them on in BotFather
+            self.deps.set_my_settings(
+                CLOUD, token, {"has_topics_enabled": True, "allows_users_to_create_topics": False}
+            )
+        if self.deps.get_me(CLOUD, token).get("has_topics_enabled") is True:
+            return
+        self.deps.say("move: topics are off for the bot: in BotFather open the bot's settings and turn topics on")
+        for _ in range(TOPICS_SECONDS // TOPICS_EVERY):
+            self.deps.sleep(TOPICS_EVERY)
+            if self.deps.get_me(CLOUD, token).get("has_topics_enabled") is True:
+                return
+        raise MoveError("topics are still off for the bot: turn them on in BotFather")
+
+    def login(self) -> None:
+        if self.cfg.host is None:
+            raise MoveError("the config has no [host] table: run setup --from model")
+        if self.deps.has_model_access(self.cfg) is not True:
+            self.deps.login(self.cfg)
+        offered = dict(self.deps.models(self.cfg))
+        primary = self.old.primary_model()
+        mine = [key for key in offered if key.split("/", 1)[0] == self.cfg.host.provider]
+        choice = primary if primary in offered else (mine[0] if mine else None)
+        if choice is None:
+            raise MoveError(
+                f"OpenClaw lists no {self.cfg.host.provider} model for the account yet: check its sign-in, "
+                "then run move again"
+            )
+        _write_model(self.config_path, choice)
+        self.cfg = load_config(self.config_path)
+        self.deps.say(f"move: the model is {choice}")
+
+    def botapi(self) -> None:
+        self.journal["botapi_at"] = self.deps.clock().isoformat()  # Telegram's 10 minutes count from the logOut
+        if self.deps.botapi_use(self.cfg) != 0:
+            raise MoveError("the bot did not move to the own Bot API server; see above")
+
+    def start(self) -> None:
+        self.deps.service_install(self.cfg, self.config_path)
+        if not self.deps.wait_running(self.cfg, START_SECONDS):
+            raise MoveError("Core started but its gateway is not RUNNING: see the logs, then run move again")
+        if not self.deps.botapi_up(self.cfg):
+            raise MoveError("the own Bot API server does not answer: botapi status")
+        self.journal["running_at"] = self.deps.clock().isoformat()
+
+    def report(self) -> None:
+        applied = self.journal.get("applied", {})
+        none = self.cfg.locale.service_text("restore_none")
+        names = {member.person_id: member.name for member in self.cfg.members}
+
+        def lines(items: list[str]) -> str:
+            return "\n".join(f"• {item}" for item in items) if items else none
+
+        def per_person(counts: dict[str, int]) -> str:
+            return ", ".join(f"{names.get(p, p)} {n}" for p, n in counts.items()) if counts else none
+
+        reminders = [
+            f"{name} → {', '.join(who)} · {_rule(rule)} · {datetime.fromisoformat(first):%d.%m %H:%M}"
+            for name, who, rule, first in applied.get("reminders", [])
+        ]
+        skipped = [
+            f"{name}: {why}" + (f" ({status})" if status else "") for name, why, status in applied.get("skipped", [])
+        ]
+        silent = datetime.fromisoformat(self.journal["running_at"]) - datetime.fromisoformat(
+            self.journal["silent_from"]
+        )
+        text = self.cfg.locale.service_text(
+            "move_report",
+            minutes=max(0, round(silent.total_seconds() / 60)),
+            reminders=lines(reminders),
+            skipped=lines(skipped),
+            changed=", ".join(applied.get("changed", [])) or none,
+            habits=per_person(applied.get("habits", {})),
+            facts=per_person(applied.get("facts", {})),
+            left_out=lines(applied.get("left_out", [])),
+        )
+        for line in text.splitlines():
+            self.deps.say(line)
+        owner = next(member for member in self.cfg.members if member.role == "owner")
+        with closing(db.connect(self.cfg.core_db_path)) as conn:  # Core's service outbox sends it to the System tab
+            outbox = Outbox(conn, None, EventLog(conn), bot="service")
+            for number, part in enumerate(_parts(text), 1):
+                key = f"move_report:{self.journal['moved_at']}" + ("" if number == 1 else f":{number}")
+                outbox.enqueue_text(key, owner.telegram_id, part)
+
+
+_SAID = (MoveError, OldKlepaError, movefile.MoveFileError, ApplyError, ConfigError)  # their message says it all
+
+
+def run(cfg: Config, config_path: Path, deps: Deps) -> int:
+    """The cut-over: 0 once every step is done; 1 when one failed, its name and what to do said."""
+    move = _Move(cfg, config_path, deps)
+    if move.journal.get("back_at"):
+        deps.say(f"move: this install was moved back at {move.journal['back_at']}; it is not moved again")
+        return 1
+    if all(step in move.journal["done"] for step in STEPS):
+        deps.say(f"move: done already, at {move.journal.get('moved_at')}")
+        return 0
+    move.journal.setdefault("moved_at", deps.clock().isoformat())
+    for step in STEPS:
+        if step in move.journal["done"]:
+            continue
+        deps.say(f"move: {step}")
+        try:
+            getattr(move, "token_step" if step == "token" else step)()
+        except Exception as exc:  # any: the family may be silent, and the owner needs the way on
+            move.save()
+            deps.say(f"move: {step} failed: {exc if isinstance(exc, _SAID) else f'{type(exc).__name__}: {exc}'}")
+            deps.say("move: fix that, then run the same command again: it goes on from this step")
+            if "stop_old" in move.journal["done"]:
+                deps.say("move: or bring the old Klepa back: move --back")
+            return 1
+        move.journal["done"].append(step)
+        move.save()
+    deps.say("move: done; the family's Klepa now runs here")
+    return 0
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) else 0
+
+
+def back(cfg: Config, deps: Deps) -> int:
+    """The emergency way back to the old Klepa: 0 when it was started again, 1 when a part needs a hand. Each part
+    is tried on its own, and the old Klepa's agents are started whatever came before."""
+    move = _Move(cfg, Path(), deps)
+    now = deps.clock()
+    failed = False
+
+    def attempt(what: str, work: Callable[[], object]) -> object:
+        nonlocal failed
+        try:
+            return work()
+        except Exception as exc:
+            failed = True
+            deps.say(f"move: {what} failed: {type(exc).__name__}: {exc}")
+            return None
+
+    moved_at = move.journal.get("moved_at")
+    if moved_at and now - datetime.fromisoformat(moved_at) > timedelta(days=BACK_WARN_DAYS):
+        deps.say(f"move: the move was more than {BACK_WARN_DAYS} days ago: the old Klepa knows nothing since")
+    deps.say("move: stopping this install")
+    attempt("stopping this install", lambda: deps.service_uninstall(cfg))
+    if "botapi" in move.journal["done"] or "botapi_at" in move.journal:  # the bot is (or may be) on the own server
+        if attempt("botapi leave", lambda: deps.botapi_leave(cfg)) != 0:
+            failed = True
+            deps.say("move: the bot may still be on the own Bot API server: run botapi leave again")
+        since = now - datetime.fromisoformat(move.journal.get("botapi_at") or now.isoformat())
+        wait = timedelta(minutes=botapi.CLOUD_BACK_MINUTES) - since
+        if wait > timedelta(0):  # the cloud refuses the bot until then, and the old Klepa would give up on it
+            deps.say(f"move: Telegram gives the bot back to the cloud in {round(wait.total_seconds() / 60)} min")
+            deps.sleep(wait.total_seconds())
+    before = attempt("reading the old Klepa", move.old.delivered)
+    for agent in move.agents():
+        deps.launchctl(["launchctl", "enable", move.target(agent)])
+        plist = deps.agents_dir / f"{agent}.plist"
+        if deps.launchctl(["launchctl", "bootstrap", f"gui/{move.uid}", str(plist)]).returncode != 0:
+            failed = True
+            deps.say(f"move: {agent} did not start: launchctl bootstrap gui/{move.uid} {plist}")
+    deps.say("move: in BotFather turn topics off for the bot, then write the old Klepa a message")
+    answered = False
+    if isinstance(before, int):
+        for _ in range(BACK_SECONDS // BACK_EVERY):
+            deps.sleep(BACK_EVERY)
+            if _count(attempt("reading the old Klepa", move.old.delivered)) > before:
+                answered = True
+                deps.say("move: the old Klepa answered")
+                break
+    if not answered:
+        failed = True
+        deps.say(
+            "move: the old Klepa has not answered: its ChatGPT sign-in may have lapsed; sign it in again with "
+            "openclaw models auth login --provider openai --device-code"
+        )
+    move.journal["back_at"] = now.isoformat()
+    move.save()
+    return 1 if failed else 0

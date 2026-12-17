@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 STEP_NAMES = ("checks", "folders", "bot", "members", "service-bot", "model", "reading", "botapi", "paper", "start")
+# stage 6, `setup --move-from`: the old Klepa's bot and people, never its token on disk, and no start (move does it)
+MOVE_STEP_NAMES = ("checks", "folders", "old-bot", "old-members", "model", "reading", "botapi", "paper", "prepare")
 
 if TYPE_CHECKING:
     from .steps import Context, Step
@@ -119,8 +121,15 @@ def run(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return 130
     progress = Progress(program_root(instance) / "setup.json")
-    ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts)
-    return run_steps(ctx, steps.STEPS, args.from_step)
+    stored = progress.answers.get("move_from")  # a move install goes on with the move's steps
+    given = args.move_from if args.move_from is not None else (Path(stored) if stored else None)
+    move_from = None if given is None else given.expanduser()
+    ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts, move_from=move_from)
+    chosen = steps.STEPS if move_from is None else steps.MOVE_STEPS
+    if args.from_step is not None and args.from_step not in {step.name for step in chosen}:
+        print(f"klepa-core: {args.from_step} is not a step of this setup", file=sys.stderr)
+        return 2
+    return run_steps(ctx, chosen, args.from_step)
 
 
 def _paste() -> str:

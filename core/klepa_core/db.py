@@ -877,6 +877,20 @@ SCHEMA_V36 = ("ALTER TABLE host_run ADD COLUMN reached_model_at REAL",)
 # v3 1b-7a (F3): Telegram took a channel run's reply: what waits for the answer (a draft's PDF) may go
 SCHEMA_V37 = ("ALTER TABLE host_run ADD COLUMN reply_sent_at REAL",)
 
+# stage 6, the move from the old Klepa: a habit or fact it knew carries the name of the file it came from (USER.md,
+# MEMORY.md, a person's instructions; its chat and message are 0), and what a move made is recorded once per old item,
+# so a move run again makes nothing twice
+SCHEMA_V38 = (
+    "ALTER TABLE habit ADD COLUMN migrated_from TEXT",
+    "ALTER TABLE fact ADD COLUMN migrated_from TEXT",
+    """CREATE TABLE move_applied (
+        kind TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        made TEXT NOT NULL,
+        at REAL NOT NULL,
+        PRIMARY KEY (kind, ref))""",
+)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1127,6 +1141,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (37)")
         current = 37
+    if current < 38:
+        with transaction(conn):
+            for statement in SCHEMA_V38:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (38)")
+        current = 38
     return current
 
 

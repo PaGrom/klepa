@@ -1029,6 +1029,40 @@ flowchart LR
     STEPS --> PA["pairing<br/>getUpdates, /start code"]
     STEPS --> CO["compose<br/>config.toml"]
     STEPS --> EX["init_layout, bind_owner_chat,<br/>host.install / login, macos.install"]
+    RUN -->|"--move-from"| MSTEPS["steps.MOVE_STEPS<br/>old-bot, old-members, prepare"]
+    MSTEPS --> OLD["move.old<br/>the old Klepa, read only"]
+    MSTEPS --> MF["move.movefile<br/>draft"]
+```
+
+### Moving from the old Klepa
+
+Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-design.md`. Two phases: `setup
+--move-from` prepares a new install without taking the bot (above), and `klepa-core move` cuts over.
+
+- `old.py` reads the old Klepa: its config, its jobs (with a fingerprint of what a job says, its run state aside),
+  its allow list, each person's instructions, its notes, the bot's token wherever it keeps it, and whether it is still
+  sending. The database is opened read-only; nothing of it is written.
+- `mapping.py` turns a job into a reminder by fixed rules, or a skip with its reason, or `unmapped` for a hand.
+- `movefile.py` drafts, loads and checks `<data_dir>/move.json` (0600) and settles it against the jobs as they are
+  at the cut-over. Its messages name jobs and items, never their text.
+- `apply.py` makes the reminders, habits and facts once: a reminder carries `move:<job id>` as its run id, a habit is
+  found by its person, kind, value and file, a fact already known is "the same"; `move_applied` records what was made.
+- `cutover.py` runs the steps (preflight, stop_old, archive, apply, token, topics, login, botapi, start, report)
+  with a journal a rerun goes on from, and `--back`. The report is an outbound row of the service bot, which Core's
+  service outbox sends into the owner's System tab.
+
+```mermaid
+flowchart TB
+    OLDK[("~/.openclaw<br/>read only")] --> OLD["move.old"]
+    OLD --> MAP["move.mapping<br/>rules"]
+    MAP --> MF["move.movefile<br/>move.json 0600"]
+    HAND["a hand"] --> MF
+    MF --> CUT["move.cutover<br/>journal, steps"]
+    CUT -->|bootout, disable| OLDK
+    CUT --> AP["move.apply"]
+    AP --> DB[("core.db<br/>reminder, habit, fact,<br/>move_applied")]
+    CUT --> OUT["outbound, bot=service"]
+    OUT --> SYS["owner's System tab"]
 ```
 
 ## Watchdog
@@ -2345,6 +2379,7 @@ Everything Klepa remembers lives in core.db, behind one module (`knowledge.py`),
 - **A habit** (`habit`) is how one person likes answers: a kind (language, length, format, naming, tone), a value of at most 120 characters and the quote that backs it, only from that person's own words: a text they typed or their own voice message, never a forwarded message, a file or anyone else's message (`OwnMessages`). The tool has no record to name at all. A new habit of a kind replaces the old one. Core puts the writing person's habits after its instruction in their own turn, under "How <name> likes answers", whole lines within 400 characters; nobody else's, and none in a background reading's turn.
 - **Who sees what:** a fact from a record lives in that record's space; one from a person's message is shared, unless the person called it private or the session (since Core last forgot it, #93) was given the person's own personal records, when it is theirs alone (anti-laundering, spec 4.5). Every record and fact a person's turn is given (served attachments, `search`, `get`, `view_page`, `send_original`, `recall`) goes into `disclosure_log` with its space.
 - **Saying it:** when a turn remembered, updated or forgot something, its answer ends with one short line in the person's language ("remembered: …"). The line is the only place memory is spoken of: the answer does not say it again, and a fact the tool refused is not mentioned; `recall` lists what Klepa knows, with sources and dates, and the person's own habits with `mine`.
+- **Moved from the old Klepa** (stage 6): a habit or a fact the move brought over names the file it was quoted from (`migrated_from`), its quote checked against that file at the cut-over as any quote is; a moved fact is `confirmed`, and `recall` shows it as `migrated` with its file.
 - **Forgetting** hides a fact or a habit, and `undo` brings it back, unless another value of the same field has been remembered since (never two current values); every change is in the event log. A turn hides one, as it removes one from any list (Removing from lists, below). `recall` and `search` give each item's `since` as a date in the family's zone.
 
 ```mermaid
@@ -2983,6 +3018,7 @@ flowchart LR
   - stage 5: `tests/test_workflows.py` (steps checked by trigger, a personal workflow sending only to its person, fill-ins, approvers, versions and rollback, stale proposals, what each person sees; a run labelling, tagging and forwarding, a person's name kept, records and recipients checked as of now, a record run once, a remind step waiting for its date, a pack naming what it did not find, a merged record, the version active at the press; the yearly summary of last year's tagged records once, an empty one, the job at 09:05), `tests/test_workflow_tools.py` (a proposal in the person's own words, its card to the approver or under the answer, buttons once and only for the approver, rollback, an offer under the answer and its press, a changed version told, fill-ins shown, a request run by its name, list, the mark; an extraction's offer once for its own new record, alone to the sender), `tests/test_languages.py` (every workflow text in ru, uk and sr), `tests/test_db.py` (v26), and the live test: a procedure proposed through the real gateway, its card under the owner's answer;
   - stage 4b part 3: `tests/test_week.py` (the week's reminders by day, the others named, deadlines with their record, left-overs from last week, another's private items kept out; the template by day; modes; one summary per person and week, none on another day; the ids checked; the written text once, else the template after a failed turn, after 10 minutes or at once without turns; quiet hours wait; dropped after Monday; the turn's text cleaned; the week turn first, on the person's own reader, never retried, failed past its time or on a restart; write_week only in a week turn, which may do nothing else; week and week_summary for the caller alone), `tests/test_adapter.py` (the week instruction and its one tool), `tests/test_db.py` (v20), and the live test: a week turn writes the summary through the real gateway;
   - stage 4b part 2: `tests/test_deadlines.py` (candidates: current dates in the half year, the space's own, none bound or offered; offers refused outside the rules, once a digest, twenty at most; the digest turn may only offer and no person's turn may; once per space after the archive is read, none in quiet hours, a space with nothing marked without a turn, a restart without doubles, its end sending; the text cleaned; offers to the space's people after one header, two buttons for a personal space; Remind me, Both of us, No need, one answer for all, a late press told, a week's life; the question when a deadline moves, move keeping the offset, keep, a move into the past told, only the creator), `tests/test_plan_tools.py` (a reminder bound to its fact's version, a fact the person cannot see refused, the fact kept through the button), `tests/test_knowledge.py` (a changed date reported once committed), `tests/test_attachments.py` (presses dispatched), `tests/test_adapter.py` (the digest instruction and its one tool), `tests/test_db.py` (v17), and the live test: a digest turn offers through the real gateway and Core sends the offer;
+  - stage 6: `tests/test_move_old.py` (the old Klepa read only, its token from config, file or store, its jobs, allow list, notes and busy state), `tests/test_move_mapping.py` (each schedule the rules read, each skip and unmapped reason), `tests/test_move_file.py` (the draft private and never replaced, check naming problems without their text, settle keeping, remapping, adding and losing jobs), `tests/test_move_apply.py` (made once, a job due in the silence once soon, no hourly nagging, nothing made on a bad quote), `tests/test_move_cutover.py` (the steps in order, preflight refusals, a rerun going on, the token never printed or journaled and 0600, topics waited for, `--back`, the report once in the System tab), `tests/test_setup_move.py` (the token never written, members from the allow list without pairing, Core never started, documents inside the old workspace refused, the draft), `tests/test_knowledge.py` (migrated habits and facts);
   - stage 3c-1: `tests/test_vault.py` (an original with its sidecar, a transcript when the audio is gone, only the listed parts, no link followed, a broken sidecar reported, frontmatter), `tests/test_importer.py` (an original a stored record with its arrival and claimed sender, a note a read text record never copied, a second run adding only what changed, the same original twice one record, a dry run writing nothing, refused while Core runs, the vault never written, the command's output), `tests/test_evidence.py` (a migrated original sent again is an arrival), `tests/test_extraction.py` (imported records are extracted);
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
