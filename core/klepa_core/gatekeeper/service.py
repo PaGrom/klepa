@@ -47,6 +47,7 @@ WORK_TICK_SECONDS = 1.0  # the update loop's nap with nothing new: a file waitin
 SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may finish
 # Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
 CHANNEL_FILE = "channel:"
+OVERSIZE_FILE = "oversize:"  # channel mode (#364): a file OpenClaw could not take, over the own server's 2000 MB
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
@@ -436,6 +437,9 @@ class Gatekeeper:
         space_id = self._space_for(c)  # before the download: a failed download must not reopen the album
         if att.file_id.startswith(CHANNEL_FILE):
             await self._ingest_taken(update_id, c, space_id)
+            return
+        if att.file_id.startswith(OVERSIZE_FILE):
+            self._too_large(update_id, c, space_id)
             return
         local = self.api.local_dir is not None  # an own Bot API server (#137): files up to 2 GB, from its disk
         limit = LOCAL_MAX_BYTES if local else self.cfg.max_file_bytes

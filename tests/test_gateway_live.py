@@ -574,8 +574,8 @@ async def test_the_model_sends_a_person_their_original_through_core(stand_args, 
         (live.cfg.incoming_dir / stored).unlink()
         live.telegram.fail("sendDocument", status=400, description="Bad Request: wrong file identifier")
         live.telegram.add_text(MEMBER, "send it again please")
-        # in a code span since #113; channel mode has the name OpenClaw saved the file under (#353)
-        name = "Διαβατήριο scan.pdf" if mode == "fake_api" else "Διαβατήριο_scan.pdf"
+        # in a code span since #113; channel mode reads the name the person sent, not OpenClaw's saved one (#353)
+        name = "Διαβατήριο scan.pdf"
         notice = f"I couldn't send the file <code>{name}</code>"
         await wait_until(lambda: any(notice in text for text in live.sent()), timeout=60)
         assert live.telegram.documents == []
@@ -2143,6 +2143,23 @@ def file_turns_script(turns):
         return fakemodel.Say("OK")
 
     return script
+
+
+async def test_channel_a_file_over_the_servers_limit_is_answered(stand_args, fake_model, tmp_path):
+    """#364: OpenClaw cannot take a file over the own server's 2000 MB. Its own English notice goes past every hook and
+    stays; Core's answer is v2's "too large", not "unsupported", and the model never hears of it."""
+    fake_model.script = file_turns_script([])
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        asked = len(fake_model.requests)
+        live.telegram.add_document(MEMBER, "film.mov", b"tiny", mime="video/quicktime", file_size=3 * 1024**3)
+        too_large = live.cfg.locale.text("too_large_local")
+        await wait_until(lambda: too_large in live.sent(), timeout=60)
+        await asyncio.sleep(5)
+        assert live.cfg.locale.text("unsupported") not in live.sent()
+        assert [text for text in live.sent() if text == too_large] == [too_large]
+        assert len(fake_model.requests) == asked
+        assert [row["original_name"] for row in query(live.cfg, "SELECT original_name FROM evidence")] == ["film.mov"]
 
 
 def media_left(live):
