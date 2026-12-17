@@ -159,3 +159,59 @@ def test_load_reads_back_what_was_written(tmp_path, make_config):
     (cfg.data_dir / "move.json").write_text(json.dumps({"version": 9}))
     with pytest.raises(movefile.MoveFileError):
         movefile.load(cfg)
+
+
+def ms(moment):
+    return int(moment.timestamp() * 1000)
+
+
+def test_settle_takes_the_old_next_time_fresh_for_an_unchanged_job(tmp_path, make_config):
+    """Final review C1: the draft's next time is days old at the cut-over; the old Klepa's own is what counts."""
+    cfg = make_config()
+    old = old_klepa(tmp_path, jobs=[
+        cron_job("every3", "30 10 */3 * *", to=OWNER, tz=ZONE, next_ms=ms(datetime(2026, 12, 18, 9, 30, tzinfo=UTC))),
+    ])  # fmt: skip
+    move = movefile.draft(old, cfg, NOW)
+    move["jobs"][0]["reminder"]["text"] = "a gist by hand"
+    later = datetime(2026, 12, 24, 9, 28, tzinfo=UTC)
+    change_job(old.root, cron_job("every3", "30 10 */3 * *", to=OWNER, tz=ZONE, next_ms=ms(later)))
+    [entry] = movefile.settle(move, old.jobs(), movefile.people(cfg), ZONE, later)
+    assert not entry.get("changed")
+    assert entry["reminder"]["text"] == "a gist by hand"
+    assert datetime.fromisoformat(entry["reminder"]["old_next"]) == later
+    assert entry["reminder"]["start"] == "2026-12-24"
+
+
+def test_check_flags_a_naive_old_next(tmp_path, make_config):
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    [dose] = [e for e in move["jobs"] if e["job_id"] == "dose"]
+    dose["reminder"]["old_next"] = "2026-12-11T09:00:00"
+    assert [p for p in movefile.check(move, old, cfg, NOW) if "old_next" in p]
+
+
+def test_check_refuses_two_habits_of_one_kind_for_one_person(tmp_path, make_config):
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    move["habits"].append(dict(move["habits"][0]))
+    assert [p for p in movefile.check(move, old, cfg, NOW) if p.startswith("habit 1")]
+
+
+def test_check_reads_the_quotes_against_the_notes_as_they_are_now(tmp_path, make_config):
+    """Final review I5: the old Klepa rewrites its notes; a quote gone since the draft is found before the day."""
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    (old.workspace() / "USER.md").write_text("Prefers short answers.", encoding="utf-8")
+    assert [p for p in movefile.check(move, old, cfg, NOW) if p.startswith("fact 0")]
+
+
+def test_changed_names_the_jobs_the_rules_will_map_again(tmp_path, make_config):
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    change_job(old.root, cron_job("pills", "45 11 * * *", to=MEMBER, tz=ZONE, message="SECRET-pills-text"))
+    change_job(old.root, cron_job("new", "0 7 * * *", to=OWNER, tz=ZONE))
+    assert sorted(movefile.changed(move, old.jobs())) == ["job new", "job pills"]

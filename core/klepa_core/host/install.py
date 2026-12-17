@@ -52,12 +52,14 @@ def install(
     run: rt.Runner = rt._run,
     fetch: rt.Fetch = rt._fetch,
     exclude: Callable[[Path], str | None] = macos.exclude_from_time_machine,
+    bot: str | None = None,
 ) -> rt.Runtime:
-    """Everything the gateway needs before Core can start it; safe to run again, it redoes only what is missing."""
+    """Everything the gateway needs before Core can start it; safe to run again, it redoes only what is missing.
+    `bot`: the family bot's id, when its token file is not written yet (a move from the old Klepa)."""
     runtime, layout = _parts(cfg)
     assert cfg.host is not None
     ensure_private_dir(cfg.data_dir)
-    ensure_host_token(cfg.host_token_path, bot_id(read_token(cfg)))
+    ensure_host_token(cfg.host_token_path, bot if bot is not None else bot_id(read_token(cfg)))
     key = load_or_create_key(cfg.adapter_key_path)
     runtime.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     new = rt.state_is_new(layout)  # before the claim below, which writes OpenClaw's first state

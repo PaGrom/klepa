@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 
-from .. import botapi, db, macos
+from .. import botapi, db, importer, macos
 from ..app import init_layout
 from ..config import (
     DEFAULT_EGRESS_PORT,
@@ -112,7 +112,7 @@ class Context:
     pairing_seconds: float = pairing.PAIRING_SECONDS
     poll_timeout: int = 30
     is_mac: Callable[[], bool] = lambda: platform.system() == "Darwin"
-    host_install: Callable[[Config], object] = host.install
+    host_install: Callable[..., object] = host.install
     host_login: Callable[[Config, str], str] = host.login
     host_login_device: Callable[[Config], str] = host.login_device
     list_models: Callable[[Config], list[tuple[str, str]]] = host.available_models
@@ -407,7 +407,10 @@ def model(ctx: Context) -> None:
     ctx.progress.set_answer("model", None)  # a model picked before may be another provider's
     cfg = ctx.config()
     ctx.say("host_installing")
-    ctx.host_install(cfg)
+    if ctx.move_from is not None:  # the token file is written only at the move: the bot's id from the old token
+        ctx.host_install(cfg, bot=bot_id(_old_token(ctx)))
+    else:
+        ctx.host_install(cfg)
     if choice == "chatgpt" and ctx.move_from is not None:
         ctx.write_config()  # the sign-in and the model come at the move itself (klepa-core move)
         ctx.say("move_login_later")
@@ -525,8 +528,6 @@ def _botapi_install(cfg: Config, config_path: Path) -> None:
 
 
 def _import_vault(cfg: Config, root: Path) -> object:
-    from .. import importer
-
     return importer.run(cfg, root)
 
 
@@ -600,11 +601,14 @@ def prepare(ctx: Context) -> None:
     cfg = ctx.config()
     _not_in_old_workspace(ctx, cfg.documents_dir)
     workspace = old.workspace()
-    if workspace is None:
+    if workspace is None or not workspace.is_dir():  # a drive not mounted is not an empty archive
         raise ctx.fail("move_no_workspace")
     init_layout(cfg)
     ctx.say("move_importing")
-    ctx.import_vault(cfg, workspace)
+    report = ctx.import_vault(cfg, workspace)
+    if isinstance(report, importer.Report):
+        ctx.say("move_imported", originals=report.originals_new, notes=report.notes_new + report.notes_changed,
+                problems=len(report.problems))  # fmt: skip
     if not movefile.path(cfg).exists():  # a file a hand has completed is never drafted over
         movefile.write_draft(cfg, old, datetime.now(UTC))
     ctx.say("move_prepared", path=movefile.path(cfg), config=ctx.answers["config"])

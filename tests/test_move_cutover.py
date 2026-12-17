@@ -76,13 +76,14 @@ class World:
             import_vault=lambda cfg, root: self.log.append("import_vault"),
             login=lambda cfg: self.log.append("login"), has_model_access=lambda cfg: True,
             models=lambda cfg: [("openai/gpt-test", "GPT test"), ("openai/gpt-other", "Other")],
-            botapi_ready=lambda cfg: True, botapi_use=self.botapi_use,
+            botapi_ready=lambda cfg: True, gateway_installed=lambda cfg: True, botapi_use=self.botapi_use,
             botapi_leave=lambda cfg: self.log.append("botapi_leave") or 0, botapi_up=lambda cfg: True,
             service_install=lambda cfg, path: self.log.append("service_install"),
             service_uninstall=lambda cfg: self.log.append("service_uninstall"),
             wait_running=lambda cfg, seconds: True, clock=lambda: NOW, sleep=self.sleep, say=print,
         )  # fmt: skip
         self.sleeps = 0
+        self.slept = []
         self.on_sleep = None
 
     def get_me(self, root, token):
@@ -102,8 +103,9 @@ class World:
 
     def sleep(self, seconds):
         self.sleeps += 1
+        self.slept.append(seconds)
         if self.on_sleep is not None:
-            self.on_sleep()
+            self.on_sleep(seconds)
 
     def run(self):
         return cutover.run(load_config(self.config_path), self.config_path, self.deps)
@@ -198,7 +200,9 @@ def test_back_restores_the_old_agents_and_leaves_botapi(world, capsys):
     assert world.run() == 0
     old = OldKlepa.open(world.old_root)
 
-    def the_old_klepa_answers():
+    def the_old_klepa_answers(seconds):
+        if seconds != cutover.BACK_EVERY:
+            return  # the wait for the cloud to take the bot back
         with closing(sqlite3.connect(old.root / "state" / "openclaw.sqlite")) as conn:
             conn.execute("INSERT OR IGNORE INTO delivery_queue_entries(queue_name, id, status, entry_json, "
                          "enqueued_at, updated_at) VALUES ('outbound', 'answer', 'completed', '{}', 2, 2)")  # fmt: skip
@@ -223,3 +227,133 @@ def test_the_report_reaches_the_system_tab_once(world):
     text = json.loads(rows[0][2])["text"]
     assert "job pills" in text
     assert "SECRET" not in text
+
+
+def answers_after_the_wait(world):
+    old = OldKlepa.open(world.old_root)
+
+    def answer(seconds):
+        if seconds == cutover.BACK_EVERY:
+            with closing(sqlite3.connect(old.root / "state" / "openclaw.sqlite")) as conn:
+                conn.execute(ANSWER)
+                conn.commit()
+
+    world.on_sleep = answer
+
+
+ANSWER = (
+    "INSERT OR IGNORE INTO delivery_queue_entries(queue_name, id, status, entry_json, enqueued_at, updated_at) "
+    "VALUES ('outbound', 'answer', 'completed', '{}', 2, 2)"
+)
+
+
+def test_back_after_an_early_failure_restores_the_old_klepa_first(world):
+    """Final review C3: --back right after a failure before the token step: leaving the Bot API cannot work yet."""
+    world.deps.import_vault = lambda cfg, root: (_ for _ in ()).throw(OSError("disk"))
+
+    def leave(cfg):
+        raise AssertionError("the bot never moved: nothing to leave")
+
+    world.deps.botapi_leave = leave
+    world.deps.service_uninstall = lambda cfg: (_ for _ in ()).throw(RuntimeError("launchd"))
+    assert world.run() == 1
+    answers_after_the_wait(world)
+    cutover.back(load_config(world.config_path), world.deps)
+    assert world.launchd.verbs(GATEWAY_LABEL)[-2:] == ["enable", "bootstrap"]
+    assert GATEWAY_LABEL in world.launchd.loaded
+
+
+def test_back_waits_for_the_cloud_before_starting_the_old_klepa(world):
+    """Final review I9: Telegram gives the bot back to the cloud 10 minutes after the move onto the own server."""
+    assert world.run() == 0
+    answers_after_the_wait(world)
+    world.launchd.calls.clear()
+    cutover.back(load_config(world.config_path), world.deps)
+    assert world.slept[0] == botapi_minutes() * 60  # the botapi step finished at NOW, and back runs at NOW
+    assert world.launchd.verbs(GATEWAY_LABEL) == ["enable", "bootstrap"]
+
+
+def botapi_minutes():
+    from klepa_core import botapi
+
+    return botapi.CLOUD_BACK_MINUTES
+
+
+def test_preflight_refuses_a_move_file_of_another_old_klepa(world):
+    """Final review I1: a rehearsal's move file never drives a move of the real old Klepa."""
+    path = world.cfg.data_dir / "move.json"
+    move = json.loads(path.read_text())
+    move["old"] = "/elsewhere/.openclaw"
+    path.write_text(json.dumps(move))
+    assert world.run() == 1
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+
+
+def test_topics_waits_for_botfather_when_set_my_settings_is_refused(world, capsys):
+    """Final review I2: setMySettings refused is a known answer; the owner can still turn topics on by hand."""
+    world.topics_after = 2
+
+    def refused(root, token, settings):
+        raise cutover.MoveError("Telegram's setMySettings failed: HTTPError")
+
+    world.deps.set_my_settings = refused
+    assert world.run() == 0
+    assert "BotFather" in capsys.readouterr().out
+
+
+def test_an_unexpected_failure_still_says_how_to_go_on(world, capsys):
+    """Final review I3: any exception of a step after the stop says to run again, or --back."""
+    world.deps.botapi_use = lambda cfg: (_ for _ in ()).throw(RuntimeError("half done"))
+    assert world.run() == 1
+    out = capsys.readouterr().out
+    assert "RuntimeError" in out
+    assert "--back" in out
+
+
+def test_a_missing_workspace_stops_the_archive(world):
+    """Final review I6: an absent folder (a drive not mounted) is not an empty archive."""
+    import shutil
+
+    world.deps.import_vault = lambda cfg, root: None
+    shutil.rmtree(OldKlepa.open(world.old_root).workspace())
+    assert world.run() == 1
+    assert "archive" not in world.journal()["done"]
+
+
+def test_a_long_report_is_sent_in_parts_of_plain_text(world):
+    """Final review I7: Telegram takes 4096 characters; left-out items are plain text, not escaped JSON."""
+    from klepa_core.watchdog import write_private_json
+
+    path = world.cfg.data_dir / "move.json"
+    move = json.loads(path.read_text())
+    move["left_out"] = [
+        {"source": "MEMORY.md", "what": f"a long note {i} " + "é" * 40, "why": "kept"} for i in range(200)
+    ]
+    write_private_json(path, move)
+    assert world.run() == 0
+    texts = [json.loads(p)["text"] for (p,) in world.rows("SELECT payload FROM outbound WHERE bot = 'service'")]
+    assert len(texts) > 1
+    assert all(len(text) <= 4096 for text in texts)
+    assert "\\u" not in "".join(texts)
+    assert "MEMORY.md: a long note 0" in texts[0]
+
+
+def test_preflight_names_the_jobs_the_rules_will_map_again(world, capsys):
+    """Final review I10: a hand's work on a changed job is replaced; the owner sees which before the stop."""
+    change_job(world.old_root, cron_job("pills", "45 11 * * *", to=OWNER, tz=ZONE, message="SECRET-pills"))
+    assert world.run() == 0
+    assert "job pills" in capsys.readouterr().out.split("move: stop_old")[0]
+
+
+def test_the_old_klepa_is_the_one_setup_prepared(world, tmp_path):
+    """Final review I1: the CLI moves from where setup --move-from read, not always ~/.openclaw."""
+    assert cutover.old_root(world.cfg, world.progress) != world.old_root  # setup's record names none here
+    world.progress.write_text(json.dumps({"done": [], "answers": {"move_from": str(world.old_root)}}))
+    assert cutover.old_root(world.cfg, world.progress) == world.old_root
+
+
+def test_preflight_refuses_when_the_gateway_is_not_installed(world):
+    """Final review C2: found before the old Klepa stops, not at the login step after it."""
+    world.deps.gateway_installed = lambda cfg: False
+    assert world.run() == 1
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)

@@ -28,7 +28,7 @@ klepa-core setup --move-from ~/.openclaw
 ```
 
 The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `botapi`, `paper`, `prepare`.
-`setup --move-from ~/.openclaw --from <step>` does one again.
+`setup --from <step>` does one again: an install prepared this way keeps to these steps.
 
 - **old-bot** reads the family bot's token from the old Klepa (inline, a token file, or its secret store) and asks
   Telegram whose it is; the owner confirms the bot's @name. The token stays in memory: this install's token file is
@@ -36,10 +36,11 @@ The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `b
   owner's chat), channel mode, and the own Bot API server (`bot_api = "local"`).
 - **old-members** takes the people the old Klepa answers (its allow list): each one's name is asked, with Telegram's
   first name as the default, and the owner is chosen. No pairing: the old Klepa still owns the bot's updates.
-- **model**: the provider defaults to the old Klepa's. With ChatGPT, the sign-in and the model wait for the cut-over.
+- **model**: the provider defaults to the old Klepa's, and the gateway is installed (its own token takes the bot's id
+  from the old token). With ChatGPT, the sign-in and the model wait for the cut-over.
 - **botapi**: the own Bot API server's keys (api_id and api_hash from my.telegram.org, not shown) and its build.
-- **prepare**: the data layout, the old Klepa's documents and notes imported (`import-vault`, a copy), and the move
-  file drafted. Core is never installed or started on this path.
+- **prepare**: the data layout, the old Klepa's documents and notes imported (`import-vault`, a copy; refused when
+  its workspace is not there, a drive not mounted), and the move file drafted. Core is never installed or started on this path.
 
 A documents folder inside the old Klepa's workspace is refused.
 
@@ -78,7 +79,14 @@ the old Klepa:
 - **Habits and facts** come from the old Klepa's notes and each person's instructions (`sources`). Each needs a quote
   found word for word in its source, as Memory requires of anything it keeps; a fact's numbers must be in its quote.
   Moved ones are marked `migrated` and a fact moved this way is `confirmed`.
-- **`move --check`** says what is still wrong, naming jobs and items by their name and index, never their text.
+- **`old`** names the old Klepa the file was drafted from; `move` refuses a file of another one, and the commands
+  read the old Klepa `setup --move-from` named, so a rehearsal on a copy never touches the real one.
+- **`old_next`** is the old Klepa's next run as it is at the cut-over: for a job unchanged since the draft it is taken
+  fresh from the old Klepa then (and an every-N-days run starts from it). On a hand-made entry it is the hand's: null,
+  or a time with its offset.
+- **`move --check`** says what is still wrong, naming jobs and items by their name and index, never their text, and
+  which jobs changed since the draft (the rules will map those again). Quotes are checked against the old Klepa's
+  notes as they are now: it rewrites them itself. One habit of a kind per person.
 
 ## Phase 2: `klepa-core move`
 
@@ -110,8 +118,9 @@ sequenceDiagram
 
 Each step is marked done in `<data_dir>/move-journal.json` only after it returned. A failed step says what to do; the
 same command then goes on from it. A job that changed since the draft is mapped again by the rules (and named in the
-report); a new one the rules cannot map stops the move before anything is made, and so does any quote no longer found
-in its source. A reminder whose time fell in the silence comes once, a minute after the move. Moved reminders keep
+report, and named before the old Klepa stops); a new one the rules cannot map, or a quote no longer found in its
+source, stops the move at the `apply` step, with the old Klepa already stopped: fix the file and run `move` again, or
+go back. Any failure after the stop says both ways. A reminder whose time fell in the silence comes once, a minute after the move. Moved reminders keep
 the family's own times: no quiet hours, no hourly nagging.
 
 The report lists the reminders moved (who, how often, the first time), what was not moved and why (with the old
@@ -126,7 +135,8 @@ The emergency way home, for the first days:
 klepa-core move --config <config> --back
 ```
 
-It stops this install (Core, watchdog, gateway), takes the bot off the own Bot API server (Telegram gives it back to
-the cloud ten minutes later), enables and starts the old Klepa's agents, and waits up to 15 minutes for the old
-Klepa to answer a message. Topics are turned off in BotFather by hand. What the new install made stays, unused; this
+It stops this install (Core, watchdog, gateway); if the bot had moved onto the own Bot API server, takes it off and
+waits until Telegram gives it back to the cloud (ten minutes after the move onto the server); then enables and starts
+the old Klepa's agents, and waits up to 15 minutes for the old Klepa to answer a message. Each part is tried on its
+own: the old Klepa is started whatever failed before it. Topics are turned off in BotFather by hand. What the new install made stays, unused; this
 install is not moved again. After seven days it warns that the old Klepa knows nothing of the time since.

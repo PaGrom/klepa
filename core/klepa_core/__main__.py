@@ -218,7 +218,7 @@ def _move(cfg: Config, args: argparse.Namespace) -> int:
     from .move import cutover, movefile
     from .move.old import OldKlepa, OldKlepaError
 
-    deps = cutover.Deps()
+    deps = cutover.Deps(old_root=cutover.old_root(cfg))  # a rehearsal's copy never moves the real one
     try:
         if args.draft:
             path = movefile.write_draft(cfg, OldKlepa.open(deps.old_root), datetime.now(UTC))
@@ -228,6 +228,9 @@ def _move(cfg: Config, args: argparse.Namespace) -> int:
             problems = movefile.check(movefile.load(cfg), OldKlepa.open(deps.old_root), cfg, datetime.now(UTC))
             for problem in problems:
                 print(f"klepa-core: {problem}")
+            again = movefile.changed(movefile.load(cfg), OldKlepa.open(deps.old_root).jobs())
+            if again:
+                print(f"klepa-core: changed since the draft, the rules will map them again: {', '.join(again)}")
             print("klepa-core: the move file is ready" if not problems else "klepa-core: the move file is not ready")
             return 1 if problems else 0
     except (movefile.MoveFileError, OldKlepaError) as exc:

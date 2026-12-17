@@ -1,6 +1,7 @@
 """Stage 6: the move file applied once (move/apply.py): reminders, habits and facts, nothing twice."""
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -101,3 +102,22 @@ def test_a_reminder_for_two_is_shared_and_moved_as_imported(core_db):
     rows = conn.execute("SELECT r.recipients, r.space_id, i.source FROM reminder r JOIN item i ON i.id = r.item_id "
                         "WHERE r.run_id = 'move:dose'").fetchall()  # fmt: skip
     assert [tuple(row) for row in rows] == [('["owner", "member"]', "shared", "import")]
+
+
+def test_a_job_due_in_the_silence_fires_soon_through_settle(tmp_path, core_db):
+    """Final review C1: drafted days before, the old next time comes fresh from the old Klepa at the cut-over."""
+    from fakeold import change_job, cron_job, make_old
+    from helpers import OWNER
+    from klepa_core.move import movefile
+    from klepa_core.move.old import OldKlepa
+
+    cfg, conn, _ = core_db
+    due = NOW - timedelta(minutes=2)
+    job = cron_job("daily", f"{due.astimezone(ZoneInfo(cfg.timezone)):%M %H} * * *", to=OWNER, tz=cfg.timezone)
+    old = OldKlepa.open(make_old(tmp_path / "old", jobs=[job], allow=[OWNER]))
+    move = movefile.draft(old, cfg, NOW - timedelta(days=3))
+    job["state"]["nextRunAtMs"] = int(due.timestamp() * 1000)
+    change_job(old.root, job)
+    entries = movefile.settle(move, old.jobs(), movefile.people(cfg), cfg.timezone, NOW)
+    [(_, _, _, first)] = run(cfg, conn, entries=entries).reminders
+    assert timedelta(seconds=60) <= first - NOW <= timedelta(seconds=120)

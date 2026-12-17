@@ -108,6 +108,12 @@ def settle(
         proposal = propose(job, who, zone, now)
         if entry is not None and entry.get("fingerprint") == job.fingerprint:
             entry = dict(entry, old_status=proposal.old_status)
+            mine, fresh = entry.get("reminder"), proposal.reminder
+            if isinstance(mine, dict) and fresh is not None:  # the old Klepa's next time as it is now, not the draft's
+                mine = dict(mine, old_next=fresh["old_next"])
+                if mine.get("rule") == fresh["rule"]:  # an every-N-days run counts from that time
+                    mine["start"] = fresh["start"]
+                entry["reminder"] = mine
         else:
             entry = {
                 "job_id": job.job_id,
@@ -130,9 +136,24 @@ def settle(
     return entries
 
 
+def changed(move: dict[str, Any], jobs: list[OldJob]) -> list[str]:
+    """The jobs the rules will map again at the cut-over: changed since the draft, or new."""
+    known = {str(e.get("job_id")): e.get("fingerprint") for e in move["jobs"] if isinstance(e, dict)}
+    return [job.name for job in jobs if known.get(job.job_id) != job.fingerprint]
+
+
+def _aware(text: object) -> bool:
+    try:
+        return datetime.fromisoformat(str(text)).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def _reminder_problem(reminder: object, members: set[str], zone: ZoneInfo, now: datetime) -> str | None:
     if not isinstance(reminder, dict):
         return "no reminder"
+    if reminder.get("old_next") is not None and not _aware(reminder["old_next"]):
+        return "old_next must be null or a time with its offset (2026-12-20T10:30:00+01:00)"
     recipients = reminder.get("recipients")
     if not isinstance(recipients, list) or not recipients or not set(recipients) <= members:
         return "recipients are not members"
@@ -211,11 +232,16 @@ def check(move: dict[str, Any], old: OldKlepa, cfg: Config, now: datetime) -> li
                 problems.append(f"job {entry['name']!r}: {problem}")
         elif entry["action"] == "skip" and not str(entry.get("reason") or "").strip():
             problems.append(f"job {entry['name']!r}: a skip needs its reason")
-    sources = move["sources"]
+    sources = old.sources()  # as the old Klepa has its notes now: it rewrites them itself
+    kinds: set[tuple[object, object]] = set()
     for index, habit in enumerate(move["habits"]):
         problem = _habit_problem(habit, members, sources)
+        if problem is None and (habit["person"], habit["kind"]) in kinds:
+            problem = "a habit of this kind for this person is there already: keep one"
         if problem is not None:
             problems.append(f"habit {index}: {problem}")
+        elif isinstance(habit, dict):
+            kinds.add((habit["person"], habit["kind"]))
     for index, fact in enumerate(move["facts"]):
         problem = _fact_problem(fact, members, sources)
         if problem is not None:

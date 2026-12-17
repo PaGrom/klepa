@@ -121,7 +121,9 @@ def run(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return 130
     progress = Progress(program_root(instance) / "setup.json")
-    move_from = None if args.move_from is None else args.move_from.expanduser()
+    stored = progress.answers.get("move_from")  # a move install goes on with the move's steps
+    given = args.move_from if args.move_from is not None else (Path(stored) if stored else None)
+    move_from = None if given is None else given.expanduser()
     ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts, move_from=move_from)
     chosen = steps.STEPS if move_from is None else steps.MOVE_STEPS
     if args.from_step is not None and args.from_step not in {step.name for step in chosen}:
