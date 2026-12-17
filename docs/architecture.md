@@ -764,8 +764,11 @@ sequenceDiagram
 **The daily line.** Once a day (09:00 by default; skipped when all is well and a status line went out less than 12
 hours before, such as the first start's one: `alert_state` `status_line`; one that needs attention always goes) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
-and sends left unconfirmed in the last 48 hours; inbound updates still unhandled an hour after they arrived;
-readings running for over six hours or queued for over a day; free disk space where Core keeps its data (under 5 GB
+and sends left unconfirmed in the last 48 hours; family messages Core failed to send in the last 48 hours (a send,
+not an edit or an unbutton, which lose nothing; not the host's answers, whose refusal has its own alert; not a member
+who blocked the bot, said below, or a message taken back); inbound updates still unhandled an hour after they
+arrived; readings running for over six hours or queued for over a day; originals whose reading failed, kept but with
+nothing searchable from them (sending the file again reads it again); all by count, never by name or text; free disk space where Core keeps its data (under 5 GB
 needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
 unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); the privacy journal's head, `seq` and the first 8 hex of its hash, which the owner types at a restore; and when the watchdog last ran ("Needs attention" after 15 minutes
 without a round: then the watchdog itself is not running); the daily full path's last result (below); and the members
@@ -773,6 +776,26 @@ who blocked the family bot (Delivery). It says "Needs attention" when any of the
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
 the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
+
+**Needs attention (#398).** Besides the counts in the line, the service bot sends the owner a list, checked every ten
+minutes: each family message Core failed to send in the last 48 hours (to whom and when, never its text; the same
+sends as the line counts), then each original whose reading failed (by its name, cut at 80 characters, or as "a
+private file" of a member for another member's personal space); newest first, so a new item shows above a long list.
+It goes when the list changes (an item leaving it too), and the same list again only a day later (`alert_state` class
+`attention:<digest of the list>`); at most 20 items, the rest counted; nothing while the owner's service chat is not
+bound. Sending a file again
+reads it again, which takes it off the list.
+
+```mermaid
+flowchart LR
+    T[every 10 min] --> L{list empty?}
+    L -- yes --> C[forget the last list]
+    L -- no --> D{same list told<br>in the last day?}
+    D -- yes --> W[wait]
+    D -- no --> B{owner's service<br>chat bound?}
+    B -- no --> W
+    B -- yes --> S[System tab: Needs attention<br>whom and when, names]
+```
 
 **What a button carries** (#273): `klepa:<id>`, where `<id>` is the button's `button_action` row: 128 random bits,
 with the chat, the message, the lifetime and whether it was used. The `klepa:` namespace is for the move to OpenClaw's

@@ -179,13 +179,22 @@ button_expired = "expired"
 all_good = "good"
 attention = "attention"
 line = "{headline} {host} {last_intake} {snapshot} {documents}{pending_copies}{failed_copies}{unknown_sends}\
-{inbox}{stuck}{disk}{sleep}{privacy}{watchdog}{full_path}{blocked}"
+{undelivered}{inbox}{stuck}{unread}{disk}{sleep}{privacy}{watchdog}{full_path}{blocked}"
 full_path_ok = "ok {at}"
 full_path_waited = "waited"
 full_path_waited_runs = "waited {runs}"
 full_path_stale = "stale {at}"
 full_path_off = "off"
 blocked_none = "nobody"
+attention_head = "head"
+attention_unread = "{name} {when}"
+attention_unread_private = "{person} {when}"
+attention_unnamed = "unnamed"
+attention_undelivered = "{person} {when} {error}"
+attention_somebody = "somebody"
+attention_more = "{count}"
+attention_unread_hint = "hint"
+attention_repeat = "repeat"
 full_path_failed = "failed {step}"
 full_path_step_save = "save"
 full_path_step_read = "read"
@@ -354,6 +363,8 @@ def test_english_service_texts():
         unknown_sends=0,
         inbox=0,
         stuck=0,
+        unread=0,
+        undelivered=0,
         disk=en.service_text("disk_free", gb=50),
         sleep=en.service_text("sleep_off"),
         privacy=en.service_text("privacy_head", seq=2, hash="0f0f0f0f"),

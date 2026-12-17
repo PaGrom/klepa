@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import secrets
 import sqlite3
 import time
@@ -90,6 +91,10 @@ async def bind_owner_chat(
 BUTTON_TTL_SECONDS = 7 * 24 * 3600
 STATUS_SENT = "status_line"  # alert_state class: when a status line was last queued
 DAILY_LINE_QUIET_SECONDS = 12 * 3600  # a status line this fresh makes the morning one needless
+ATTENTION = "attention"  # alert_state class prefix: the list last told, by its digest (#398)
+ATTENTION_EVERY = 24 * 3600  # the same list again only a day later, like the old Klepa's
+ATTENTION_CHECK_SECONDS = 600
+ATTENTION_ITEMS = 20  # a long list is cut: the rest are counted
 REJECTED_LOG_SECONDS = 3600.0
 _REJECTED_SENDERS_KEPT = 1000
 
@@ -343,6 +348,38 @@ class ServiceBot:
         if chat_id is None:
             return False
         return self._send_with_buttons(key, chat_id, text)
+
+    def send_attention(self) -> bool:
+        """The owner's "needs attention" list (#398), when it changed, or a day after it was last told."""
+        items = self.health.attention()
+        if not items:
+            self.conn.execute("DELETE FROM alert_state WHERE class LIKE ?", (f"{ATTENTION}:%",))
+            return False
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None:
+            return False
+        name = f"{ATTENTION}:{hashlib.sha256(chr(10).join(items).encode()).hexdigest()[:16]}"
+        row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (name,)).fetchone()
+        if row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < ATTENTION_EVERY:
+            return False
+        loc = self.cfg.locale
+        lines = [loc.service_text("attention_head"), *(f"• {item}" for item in items[:ATTENTION_ITEMS])]
+        if len(items) > ATTENTION_ITEMS:
+            lines.append(loc.service_text("attention_more", count=len(items) - ATTENTION_ITEMS))
+        if self.health.unread():
+            lines.append(loc.service_text("attention_unread_hint"))
+        lines.append(loc.service_text("attention_repeat"))
+        with transaction(self.conn):
+            self.conn.execute("DELETE FROM alert_state WHERE class LIKE ?", (f"{ATTENTION}:%",))
+            if not self.outbox.enqueue_text(f"{name}:{int(self.clock())}", chat_id, "\n".join(lines)):
+                return False
+            self._mark_alert(name)
+        return True
+
+    async def attention_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            self.send_attention()
+            await sleep_or_stop(stop, ATTENTION_CHECK_SECONDS)
 
     async def send_daily_line(self, day: str) -> None:
         """The morning line, unless all is well and a status line went out lately: the owner has just seen one (owner,

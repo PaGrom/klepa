@@ -1,6 +1,8 @@
 import asyncio
+import json
 import re
 import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -659,3 +661,142 @@ async def test_in_channel_mode_a_good_press_answers_no_callback(running, service
     await outbox.send_due()
     assert service_tg.answered == []
     assert all(sent["params"].get("text") != EXPIRED for sent in service_tg.sent)
+
+
+def _failed_reading(conn, evidence_id, name, space="shared", who="owner", at="2026-10-05T06:00:00.000+00:00"):
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, received_at, channel, chat_id, message_id, update_id, "
+        "authenticated_subject, ingest_key, state) VALUES (?, ?, 'file', ?, ?, 'telegram', 1, ?, 1, ?, ?, 'failed')",
+        (evidence_id, space, name, at, abs(hash(evidence_id)) % 100000, who, evidence_id),
+    )
+
+
+def _failed_send(conn, key, chat_id, error, updated_at, bot="family", origin="core", method="sendMessage"):
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, last_error, bot, created_at, "
+        "updated_at) VALUES (?, ?, ?, ?, '{\"text\": \"SECRET-text\"}', 'FAILED', ?, ?, ?, ?)",
+        (key, origin, method, chat_id, error, bot, updated_at, updated_at),
+    )
+
+
+def _attention_texts(conn):
+    return [
+        json.loads(row["payload"])["text"]
+        for row in conn.execute(
+            "SELECT payload FROM outbound WHERE bot = 'service' AND idempotency_key LIKE 'attention:%'"
+        )
+    ]
+
+
+async def test_needs_attention_lists_unread_originals_and_undelivered_messages(running, setup):
+    """#398, owner 2026-12-17: the list the old Klepa sent; another member's private file is not named, and a message
+    that did not arrive is told by whom and when, never by its text."""
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    conn.execute("INSERT OR IGNORE INTO space(space_id, kind, owner_person_id, folder) "
+                 "VALUES ('personal:member', 'personal', 'member', 'Member')")  # fmt: skip
+    _failed_reading(conn, "e1", "bill.pdf")
+    _failed_reading(conn, "e2", "diary.pdf", space="personal:member", who="member")
+    _failed_reading(conn, "e3", "mine.pdf", space="personal:owner")
+    _failed_send(conn, "r1", 222222, "NotSent", "2026-10-05T07:00:00.000+00:00")
+    _failed_send(conn, "r2", 222222, "blocked", "2026-10-05T07:00:00.000+00:00")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert "bill.pdf" in text
+    assert "mine.pdf" in text
+    assert "diary.pdf" not in text
+    assert "Member" in text
+    assert "SECRET" not in text
+    assert text.count("•") == 4, text
+
+
+async def test_needs_attention_repeats_a_day_later_or_when_the_list_changes(running, setup):
+    bot, _, _, now = running
+    _, conn = setup
+    assert not bot.send_attention()  # nothing to say
+    _failed_reading(conn, "e1", "bill.pdf")
+    assert bot.send_attention()
+    now[0] += 3600
+    assert not bot.send_attention()  # the same list, an hour later
+    _failed_reading(conn, "e2", "card.pdf")
+    assert bot.send_attention()  # the list changed
+    now[0] += 23 * 3600
+    assert not bot.send_attention()
+    now[0] += 2 * 3600
+    assert bot.send_attention()  # a day after the last
+    assert len(_attention_texts(conn)) == 3
+    conn.execute("UPDATE evidence SET state = 'processed'")
+    now[0] += 25 * 3600
+    assert not bot.send_attention()  # read again: nothing left
+
+
+async def test_needs_attention_keeps_a_long_list_short(running, setup):
+    bot, _, _, _ = running
+    _, conn = setup
+    for i in range(30):
+        _failed_reading(conn, f"e{i}", f"scan-{i}.pdf")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert text.count("•") == 20
+    assert "and 10 more" in text
+
+
+async def test_the_attention_list_is_checked_while_core_runs(running, setup):
+    """#398: the loop Core runs for it sends the list without anyone pressing anything."""
+    from klepa_core.app import _service_loops
+
+    bot, outbox, _, _ = running
+    cfg, conn = setup
+    names = [name for name, _ in _service_loops(cfg, bot, outbox)]
+    assert "attention" in names
+    _failed_reading(conn, "e1", "bill.pdf")
+    stop = asyncio.Event()
+    task = asyncio.create_task(dict(_service_loops(cfg, bot, outbox))["attention"](stop))
+    await wait_until(lambda: _attention_texts(conn))
+    stop.set()
+    await task
+
+
+async def test_only_messages_core_failed_to_send_are_told(running, setup):
+    """#398 review I1, I2: a failed edit or unbutton lost nothing; a host's refusal has its own alert and a held answer
+    was asked again of the person; a snapshot's mark is not a failure."""
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    at = "2026-10-05T07:00:00.000+00:00"
+    _failed_send(conn, "edit", 222222, "400", at, method="editMessageText")
+    _failed_send(conn, "unbutton", 222222, "400", at, method="editMessageReplyMarkup")
+    _failed_send(conn, "host", 222222, "held_expired", at, origin="host")
+    _failed_send(conn, "copy", 222222, "snapshot", at)
+    assert not bot.send_attention()
+    assert "not delivered in 48 h: 0" in bot.health.line(Probe(True))[0]
+    _failed_send(conn, "card", 222222, "400", at, method="sendDocument")
+    assert bot.send_attention()
+
+
+async def test_a_new_item_shows_above_a_long_list(running, setup):
+    """#398 review I3: with more items than fit, the newest are the ones shown."""
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    for i in range(25):
+        _failed_reading(conn, f"e{i}", f"scan-{i}.pdf", at=f"2026-10-0{1 + i % 4}T06:{i:02d}:00.000+00:00")
+    _failed_send(conn, "r1", 222222, "NotSent", "2026-10-05T07:00:00.000+00:00")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert text.splitlines()[1].startswith("• Not delivered")
+
+
+async def test_a_long_file_name_is_cut(running, setup):
+    """#398 review M2: twenty long names must still fit one Telegram message."""
+    bot, _, _, _ = running
+    _, conn = setup
+    for i in range(30):
+        _failed_reading(conn, f"e{i}", f"{i}-" + "x" * 300 + ".pdf")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert len(text) < 4096

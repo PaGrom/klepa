@@ -412,3 +412,38 @@ def test_the_line_names_who_blocked_the_bot(health_check):
     assert "bot blocked by: Member" in text
     clear(conn, 222222)
     assert checker.line(Probe(True))[1]
+
+
+def test_the_line_counts_unread_originals_and_undelivered_sends(health_check):
+    """#398: an original whose reading failed, and a message Telegram refused, need attention, by count only."""
+    checker, conn, _, _ = health_check
+    add_snapshot(conn, 1, utc(5, 1))
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, received_at, channel, chat_id, message_id, update_id, "
+        "authenticated_subject, ingest_key, state) VALUES ('ev1', 'shared', 'file', 'Secret.pdf', 't', 'telegram', 1, "
+        "1, 1, 'owner', 'k', 'failed')"
+    )
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "not read: 1" in text
+    assert "Secret" not in text
+    conn.execute("UPDATE evidence SET state = 'processed'")
+
+    def failed(key, error, updated_at, bot="family"):
+        conn.execute(
+            "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, last_error, bot, "
+            "created_at, updated_at) VALUES (?, 'core', 'sendMessage', 1, '{}', 'FAILED', ?, ?, ?, ?)",
+            (key, error, bot, updated_at, updated_at),
+        )
+
+    failed("blocked", "blocked", utc(5, 6))  # its own alert, and the line names who blocked the bot
+    failed("withdrawn", "withdrawn", utc(5, 6))  # taken back on purpose
+    failed("old", "400", utc(2, 7))  # three days ago: already in earlier lines
+    failed("service", "400", utc(5, 6), bot="service")  # the owner's own System tab, not a family message
+    text, ok = checker.line(Probe(True))
+    assert ok, text
+    assert "not delivered in 48 h: 0" in text
+    failed("new", "NotSent", utc(5, 6))
+    text, ok = checker.line(Probe(True))
+    assert not ok
+    assert "not delivered in 48 h: 1" in text
