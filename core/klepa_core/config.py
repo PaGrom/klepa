@@ -96,6 +96,8 @@ class ProcessingConfig:
     tessdata: Path  # the languages tesseract reads, with its own configs linked in
     ocr_languages: str
     textutil: Path = Path("/usr/bin/textutil")  # macOS's: Word, RTF, OpenDocument and HTML documents as text
+    pdfseparate: Path = HOMEBREW_BIN / "pdfseparate"  # #126: poppler's, a PDF's pages copied out one by one
+    pdfunite: Path = HOMEBREW_BIN / "pdfunite"  # and joined again, without drawing them
 
 
 @dataclass(frozen=True)
@@ -376,18 +378,21 @@ def _processing(raw: object, locale_code: str, name: str | None = None) -> Proce
     if not isinstance(languages, str) or not _OCR_LANGUAGES.fullmatch(languages):
         raise ConfigError("processing.ocr_languages must be tesseract languages joined by '+', for example 'rus+eng'")
     model = raw.get("whisper_model")
+    poppler = program("pdftotext", HOMEBREW_BIN / "pdftotext").parent  # its other tools sit beside it
     return ProcessingConfig(
         whisper=program("whisper", HOMEBREW_BIN / "whisper-cli"),
         whisper_model=None if model is None else _abs_path(model, "processing.whisper_model"),
         ffmpeg=program("ffmpeg", HOMEBREW_BIN / "ffmpeg"),
         ffprobe=program("ffprobe", HOMEBREW_BIN / "ffprobe"),
         pdftotext=program("pdftotext", HOMEBREW_BIN / "pdftotext"),
-        pdftoppm=program("pdftoppm", program("pdftotext", HOMEBREW_BIN / "pdftotext").parent / "pdftoppm"),
+        pdftoppm=program("pdftoppm", poppler / "pdftoppm"),
         tesseract=program("tesseract", HOMEBREW_BIN / "tesseract"),
         ocrmypdf=program("ocrmypdf", Path(sys.executable).parent / "ocrmypdf"),
         tessdata=program("tessdata", program_root(name) / "tessdata"),
         ocr_languages=languages,
         textutil=program("textutil", Path("/usr/bin/textutil")),
+        pdfseparate=program("pdfseparate", poppler / "pdfseparate"),
+        pdfunite=program("pdfunite", poppler / "pdfunite"),
     )
 
 

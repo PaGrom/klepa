@@ -224,6 +224,7 @@ def test_an_installations_sandbox_hides_its_private_folders_and_reads_what_reade
     assert {processing.whisper, processing.whisper_model, processing.pdftoppm, Path(sys.prefix)} <= set(
         sandbox.readable
     )
+    assert {processing.pdfseparate, processing.pdfunite} <= set(sandbox.readable)  # #126: cutting pages out
     assert processing.tessdata not in sandbox.readable  # no OCR since stage 2c-2
     assert processing.whisper.parent not in sandbox.readable  # the program, not its folder
     assert Path(klepa_core.__file__).resolve().parents[1] in sandbox.readable  # Core's reader of spreadsheets

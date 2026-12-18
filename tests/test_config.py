@@ -301,6 +301,15 @@ def test_processing_takes_its_programs_and_languages(make_config, tmp_path):
     assert processing.ocr_languages == "eng"  # the installation's language is English
 
 
+def test_poppler_cut_tools_sit_beside_pdftotext(make_config, tmp_path):
+    """#126: pages are cut out of a PDF by poppler's pdfseparate and pdfunite, wherever its pdftotext is."""
+    section = f'\n[processing]\npdftotext = "{tmp_path / "poppler" / "pdftotext"}"\n'
+    processing = make_config(text=BASE_CONFIG + section).processing
+    assert processing is not None
+    assert processing.pdfseparate == tmp_path / "poppler" / "pdfseparate"
+    assert processing.pdfunite == tmp_path / "poppler" / "pdfunite"
+
+
 @pytest.mark.parametrize(("code", "languages"), [("ru", "rus+eng"), ("uk", "ukr+rus+eng"), ("sr", "srp+srp_latn+eng")])
 def test_the_languages_of_scans_follow_the_installation(make_config, code, languages):
     text = BASE_CONFIG.replace('locale = "en"', f'locale = "{code}"') + "\n[processing]\n"
