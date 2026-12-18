@@ -873,6 +873,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             field_value=params.get("value"),
             external=external,
             run_id=caller.run_id,
+            repeat=params.get("repeat"),
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1537,9 +1538,10 @@ TOOLS: tuple[Tool, ...] = (
         "Remember a fact that matters (a date or deadline, a document's number, an address, who is who, a decision) "
         "with its quote: the person's own words in this chat (message: which message; this one when not given), or a "
         "record's page (record, page). Core keeps it only if the quote is word for word in that source and holds the "
-        "value. Name what it is about and, for a date, number, id or address, the field and its value (a date as "
-        "YYYY-MM-DD). A fact the person calls private, pass private. status updated: it replaced the older one; same: "
-        "known already; conflict: ask the person which is right; say: what to tell the person.",
+        "value. Name what it is about and, for a date, number, id or address, the field and its value (a date as YYYY-"
+        "MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private, pass private. status "
+        "updated: it replaced the older one; same: known already; conflict: ask the person which is right; say: what to"
+        " tell the person.",
         {
             "statement": {"type": "string", "description": "The fact, one short sentence."},
             "quote": {"type": "string", "description": "Words of the source, at most 300 characters."},
@@ -1551,6 +1553,11 @@ TOOLS: tuple[Tool, ...] = (
             "field": {"type": "string", "enum": ["date", "number", "id", "address", "name", "relation", "other"]},
             "what": {"type": "string", "description": "Which one, when a thing has several: issue, expiry, birth…"},
             "value": {"type": "string"},
+            "repeat": {
+                "type": "string",
+                "enum": ["yearly", "monthly"],
+                "description": "A date that comes back: a birthday or anniversary yearly, a bill's day monthly",
+            },
             "private": {"type": "boolean"},
         },
         ("statement", "quote"),
