@@ -52,6 +52,7 @@ week_weekdays = "Понеділок, Вівторок, Середа, Четве�
 week_deadline = "📄 Термін: {record}"
 week_event = "📄 {record}"
 week_with = "разом із {names}"
+week_ahead = "нагадування за {days} дн."
 deadline_me_button = "Нагадай мені"
 deadline_both_button = "Нам обом"
 deadline_no_button = "Не треба"

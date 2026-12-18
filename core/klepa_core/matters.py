@@ -23,11 +23,6 @@ SOURCES = ("person", "document", "import", "workflow")
 FIRING_OPEN = "NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence)"
 
 
-def occurrence_of(moment: datetime, days_before: int) -> str:
-    """The item occurrence a reminder moment stands for: its local day plus the reminder's lead time."""
-    return (moment.date() + timedelta(days=days_before)).isoformat()
-
-
 def new_item(
     conn: sqlite3.Connection,
     *,
@@ -110,25 +105,31 @@ def _iso(value: object) -> date | None:
 
 def bind_fact(conn: sqlite3.Connection, reminder: int, key: str, version: int) -> None:
     """The reminder's item is about that fact: when the fact holds an ISO date on or after the reminder's day, the item
-    is on that date and the reminder comes as many days before it; anything else, a repeat above all, is on the
-    reminder's own day with no lead time (§5.9 call 6)."""
-    row = conn.execute("SELECT item_id, start_date, rule FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    is on that date and the reminder comes as many days before it; a repeat keeps its lead time (#265's final review
+    I1); any other one-off is on the reminder's own day with no lead time (§5.9 call 6)."""
+    row = conn.execute(
+        "SELECT item_id, start_date, rule, days_before FROM reminder WHERE id = ?", (reminder,)
+    ).fetchone()
     if row is None or row["item_id"] is None:
         return
     conn.execute("UPDATE item SET fact_key = ?, fact_version = ? WHERE id = ?", (key, version, row["item_id"]))
     value = conn.execute("SELECT field_value FROM fact WHERE key = ? AND version = ?", (key, version)).fetchone()
     start = date.fromisoformat(str(row["start_date"]))
-    on_date, days = _dated(None if value is None else value[0], start, Rule.from_json(str(row["rule"])))
+    on_date, days = _dated(
+        None if value is None else value[0], start, Rule.from_json(str(row["rule"])), int(row["days_before"])
+    )
     conn.execute("UPDATE item SET on_date = ? WHERE id = ?", (on_date.isoformat(), row["item_id"]))
     conn.execute("UPDATE reminder SET days_before = ? WHERE id = ?", (days, reminder))
 
 
-def _dated(value: object, start: date, rule: Rule) -> tuple[date, int]:
+def _dated(value: object, start: date, rule: Rule, lead: int) -> tuple[date, int]:
     """Where a reminder's item stands and how many days before it the reminder comes: a one-off about a dated fact on
-    or after it is on that date; anything else, a repeat above all, is on the reminder's own day (§5.9 call 6)."""
+    or after it is on that date; a repeat keeps its lead (#265); another one-off is on its own day (§5.9 call 6)."""
     deadline = None if value is None else _iso(value)
     if rule.kind == "once" and deadline is not None and deadline >= start:
         return deadline, (deadline - start).days
+    if rule.kind != "once":
+        return start + timedelta(days=lead), lead
     return start, 0
 
 
@@ -193,7 +194,7 @@ def migrate_reminders(conn: sqlite3.Connection) -> None:
             fact = conn.execute(
                 "SELECT * FROM fact WHERE key = ? AND version = ?", (r["fact_key"], r["fact_version"])
             ).fetchone()
-        on_date, days = _dated(None if fact is None else fact["field_value"], start, rule)
+        on_date, days = _dated(None if fact is None else fact["field_value"], start, rule, 0)  # before any lead
         latest = conn.execute(
             "SELECT done_at FROM reminder_firing WHERE reminder_id = ? ORDER BY due_at DESC, id DESC LIMIT 1",
             (r["id"],),

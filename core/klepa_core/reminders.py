@@ -38,7 +38,7 @@ from .gatekeeper.outbox import Outbox
 from .host.outbox import Addendum
 from .locale import Locale
 from .matters import FIRING_OPEN
-from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, place, quiet_end
+from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrence_for, occurrences, place, quiet_end
 
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
 BUTTON_TTL_SECONDS = 24 * 3600.0
@@ -154,7 +154,7 @@ class Reminders:
         the reminder hangs on that item, `days_before` its occurrences (matters PR 2/4); else it gets a loose one."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
-        first = self.prepare(creator, people, text, rule, start, at, exact, night_ok)
+        first = self.prepare(creator, people, text, rule, start, at, exact, night_ok, lead=days_before)
         now = self._now()
         if first_at is not None and now < first_at < first:
             first = first_at
@@ -225,16 +225,19 @@ class Reminders:
         at: time_of_day,
         exact: bool,
         night_ok: bool,
+        *,
+        lead: int = 0,
     ) -> datetime:
         """Every check `create` makes, and the first moment: also before a reminder waits for a button (the final
-        review's I5), so what the press would refuse is refused at once."""
+        review's I5), so what the press would refuse is refused at once. `lead`: days before each of a repeat's days
+        (#265)."""
         if not recipients or any(person not in self.members for person in recipients):
             raise ReminderRefused("no such member")
         if not self.for_others and any(person != creator for person in recipients):
             raise ReminderRefused("reminders for other members are switched off")
         if not text.strip():
             raise ReminderRefused("a reminder needs its text")
-        first = next_occurrence(rule, start, at, self.zone, self._now())
+        first = next_occurrence(rule, start, at, self.zone, self._now(), lead)
         if first is None:
             raise ReminderRefused("that time has passed")
         if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
@@ -385,7 +388,7 @@ class Reminders:
         """A cancelled reminder's next moment from now; refused when its time has passed."""
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
-        first = next_occurrence(rule, start, at, self.zone, now)
+        first = next_occurrence(rule, start, at, self.zone, now, int(row["days_before"]))
         if row["first_at"] is not None and now.timestamp() < float(row["first_at"]):  # its first today, to come
             first = self._local(float(row["first_at"]))
         if first is None:
@@ -585,7 +588,8 @@ class Reminders:
         row = self._own(person, reminder)
         rule, when, precise = self.planned(person, reminder, start, at, exact)
         now = self._now()
-        first = next_occurrence(rule, start, when, self.zone, now)
+        lead = int(row["days_before"])
+        first = next_occurrence(rule, start, when, self.zone, now, lead)
         if first is None:
             raise ReminderRefused("that time has passed")
         if precise and not (night_ok or row["night_ok"]) and in_quiet_hours(first, self.quiet, self.zone):
@@ -616,7 +620,8 @@ class Reminders:
             matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
             lead = self.conn.execute("SELECT days_before FROM reminder WHERE id = ?", (row["id"],)).fetchone()[0]
             # the moved time is a new thing to do, even on a day already marked done (the final review's I1)
-            matters.reopen(self.conn, int(row["item_id"]), matters.occurrence_of(first, int(lead)))
+            occurrence = occurrence_for(rule, start, int(lead), first.astimezone(self.zone).date())
+            matters.reopen(self.conn, int(row["item_id"]), occurrence.isoformat())
             self._withdraw(int(row["id"]))
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
         self.wake.set()
@@ -629,14 +634,15 @@ class Reminders:
         that is exact (kept when none is given)."""
         row = self._own(person, reminder)
         rule = Rule.from_json(row["rule"])
+        day = start + timedelta(days=int(row["days_before"]))  # a repeat's day, its lead ahead (#265)
         if rule.kind == "weekly":
             if len(rule.weekdays) > 1:
                 raise ReminderRefused("a weekly reminder on several days: cancel it and set a new one")
-            rule = Rule("weekly", rule.every, (start.weekday(),))
+            rule = Rule("weekly", rule.every, (day.weekday(),))
         elif rule.kind == "monthly":
-            rule = Rule("monthly", day=start.day)
+            rule = Rule("monthly", day=day.day)
         elif rule.kind == "yearly":
-            rule = Rule("yearly", day=start.day, month=start.month)
+            rule = Rule("yearly", day=day.day, month=day.month)
         when = time_of_day.fromisoformat(row["at_time"]) if at is None else at
         return rule, when, bool(row["exact"]) if exact is None else exact
 
@@ -846,8 +852,9 @@ class Reminders:
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
         after = self._local(float(row["fired_until"]))  # what fired at that moment is not due again (the review's M1)
-        due = [moment for moment in occurrences(rule, start, at, self.zone, after, now) if moment <= now]
-        following = next_occurrence(rule, start, at, self.zone, now)
+        lead = int(row["days_before"])
+        due = [moment for moment in occurrences(rule, start, at, self.zone, after, now, lead) if moment <= now]
+        following = next_occurrence(rule, start, at, self.zone, now, lead)
         if row["first_at"] is not None:  # a repeat's first moment today, before its rule's own (2026-12-11)
             first_at = self._local(float(row["first_at"]))
             if after < first_at <= now:
@@ -858,7 +865,11 @@ class Reminders:
             self._advance(int(row["id"]), now, following)
             return 0
         latest = due[-1]
-        occurrence = matters.occurrence_of(latest, int(row["days_before"]))
+        # a soon firing stands for the day that was current when it was set, even when the night pushed it past that
+        # day (#265's final review M1); until it comes, fired_until is the moment it was set
+        soon = row["first_at"] is not None and latest == self._local(float(row["first_at"]))
+        firing_day = (after if soon else latest).astimezone(self.zone).date()
+        occurrence = occurrence_for(rule, start, lead, firing_day).isoformat()
         item = self.conn.execute("SELECT state FROM item WHERE id = ?", (row["item_id"],)).fetchone()
         if (item is not None and item["state"] != "open") or self._done(int(row["item_id"]), occurrence) is not None:
             with transaction(self.conn):  # done early or dropped: nothing of it is left to say (matters PR 2/4)
@@ -1312,7 +1323,7 @@ def skip_through(conn: sqlite3.Connection, zone: ZoneInfo, now: float, events: E
     for row in rows:
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
-        following = next_occurrence(rule, start, at, zone, moment)
+        following = next_occurrence(rule, start, at, zone, moment, int(row["days_before"]))
         stamp = None if following is None else following.timestamp()
         conn.execute(
             "UPDATE reminder SET fired_until = ?, next_due = ?, state = CASE WHEN ? IS NULL THEN 'done' ELSE state END "

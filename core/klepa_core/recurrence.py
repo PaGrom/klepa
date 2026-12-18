@@ -4,11 +4,16 @@ A rule gives local dates; each is joined with the reminder's local time and plac
 the clock skips (spring) comes that much later, and a time it repeats (autumn) is its first occurrence, so it fires
 once. Months without the day are skipped for a monthly rule; a yearly 29 February is the 28th in other years; a rule
 every N months keeps its day, or the month's last day when the month is shorter.
+
+A reminder comes `lead` days before each date of its rule (#265): its dates are the rule's, from `start + lead`, each
+less the lead. For a one-off `start` is already the day it comes. The lead is below the rule's smallest gap, so the
+occurrence a firing stands for is the rule's first date on or after the firing's day.
 """
 
 from __future__ import annotations
 
 import calendar
+import itertools
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -78,11 +83,13 @@ def place(day: date, at: time, zone: ZoneInfo) -> datetime:
     return datetime.combine(day, at).replace(tzinfo=zone, fold=0).astimezone(UTC).astimezone(zone)
 
 
-def occurrences(rule: Rule, start: date, at: time, zone: ZoneInfo, after: datetime, until: datetime) -> list[datetime]:
+def occurrences(
+    rule: Rule, start: date, at: time, zone: ZoneInfo, after: datetime, until: datetime, lead: int = 0
+) -> list[datetime]:
     """The moments in (after, until]."""
     found = []
     last = until.astimezone(zone).date() + timedelta(days=1)
-    for day in _dates(rule, start):
+    for day in _firing_dates(rule, start, lead):
         if day > last:
             break
         moment = place(day, at, zone)
@@ -91,16 +98,37 @@ def occurrences(rule: Rule, start: date, at: time, zone: ZoneInfo, after: dateti
     return found
 
 
-def next_occurrence(rule: Rule, start: date, at: time, zone: ZoneInfo, after: datetime) -> datetime | None:
+def next_occurrence(
+    rule: Rule, start: date, at: time, zone: ZoneInfo, after: datetime, lead: int = 0
+) -> datetime | None:
     first = after.astimezone(zone).date() - timedelta(days=1)
     horizon = after.astimezone(zone).date() + timedelta(days=366 * _HORIZON_YEARS)
-    for day in _dates(rule, max(start, first) if rule.kind == "daily" else start):
+    for day in _firing_dates(rule, max(start, first) if rule.kind == "daily" else start, lead):
         if day > horizon:
             return None
         moment = place(day, at, zone)
         if moment > after:
             return moment
     return None
+
+
+def occurrence_for(rule: Rule, start: date, lead: int, day: date) -> date:
+    """The occurrence a firing on `day` stands for: the rule's first date on or after it."""
+    horizon = day + timedelta(days=366 * _HORIZON_YEARS)
+    for found in _dates(rule, start + timedelta(days=lead)):
+        if found > horizon:
+            break
+        if found >= day:
+            return found
+    return day + timedelta(days=lead)
+
+
+def smallest_gap(rule: Rule, start: date) -> int | None:
+    """The fewest days between two of the rule's dates (over its first 120); None for a one-off."""
+    if rule.kind == "once":
+        return None
+    found = list(itertools.islice(_dates(rule, start), 120))
+    return min((later - earlier).days for earlier, later in itertools.pairwise(found))
 
 
 def in_quiet_hours(moment: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> bool:
@@ -114,6 +142,12 @@ def quiet_end(moment: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> dat
     local = moment.astimezone(zone)
     day = local.date() if local.time() < quiet[1] else local.date() + timedelta(days=1)
     return place(day, quiet[1], zone)
+
+
+def _firing_dates(rule: Rule, start: date, lead: int) -> Iterator[date]:
+    shift = timedelta(days=lead)
+    for day in _dates(rule, start + shift):
+        yield day - shift
 
 
 def _dates(rule: Rule, start: date) -> Iterator[date]:

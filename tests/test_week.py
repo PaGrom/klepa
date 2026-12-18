@@ -45,14 +45,15 @@ def wk(core_db):
 
 
 def reminder(conn, text="water the flowers", *, recipients=("owner",), rule=None, start="2027-01-11", at="08:00",
-             state="active", until_done=1, space="shared"):  # fmt: skip
+             state="active", until_done=1, space="shared", lead=0):  # fmt: skip
     from helpers import item_for
 
     rule = Rule.parse(rule or {"kind": "once"})
     made = conn.execute(
         "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
-        "state, created_at, fired_until, next_due, until_done) VALUES (?, 'owner', ?, ?, ?, ?, ?, 0, 0, ?, 1, 1, 1, ?)",
-        (space, json.dumps(list(recipients)), text, rule.to_json(), start, at, state, until_done),
+        "state, created_at, fired_until, next_due, until_done, days_before) "
+        "VALUES (?, 'owner', ?, ?, ?, ?, ?, 0, 0, ?, 1, 1, 1, ?, ?)",
+        (space, json.dumps(list(recipients)), text, rule.to_json(), start, at, state, until_done, lead),
     ).lastrowid
     item_for(conn, made)
     return made
@@ -322,6 +323,24 @@ def test_template_groups_by_day(wk):
     assert days[2] not in text  # an empty day has no block
 
 
+def test_a_repeat_with_a_lead_is_listed_under_its_occurrence(wk):
+    """#265: the week tells what happens and when (the owner, 2026-12-14), and how far ahead its reminder comes."""
+    made = reminder(wk.conn, "pay rent", rule={"kind": "monthly", "day": 14}, start="2027-01-12", lead=2)
+    (item,) = wk.items("owner", MONDAY, SUNDAY, left=False)
+    assert (item.id, item.day, item.time, item.ahead) == (f"r{made}@2027-01-14", date(2027, 1, 14), None, 2)
+    assert item.as_data()["ahead"] == 2
+
+
+def test_a_lead_firing_this_week_for_next_weeks_occurrence_is_not_listed(wk):
+    reminder(wk.conn, "pay rent", rule={"kind": "monthly", "day": 18}, start="2027-01-16", lead=2)
+    assert wk.items("owner", MONDAY, SUNDAY, left=False) == []
+
+
+def test_template_says_how_far_ahead_the_reminder_comes(wk):
+    item = WeekItem("r1@2027-01-14", "reminder", date(2027, 1, 14), None, "pay rent", (), None, ahead=2)
+    assert wk.locale.text("week_ahead").format(days=2) in wk.template("owner", [item], MONDAY)
+
+
 def test_template_of_an_empty_week(wk):
     assert wk.template("owner", [], MONDAY) == wk.locale.text("week_empty")
 
@@ -507,6 +526,11 @@ def test_turn_text_lists_items_as_data(wk):
     assert RUNTIME_CARRIER[0] not in text
     assert "2027-01-11" in text.splitlines()[0]
     assert "klepa__write_week" in text
+
+
+def test_turn_text_says_how_far_ahead_a_repeats_reminder_comes(wk):
+    reminder(wk.conn, "pay rent", rule={"kind": "monthly", "day": 14}, start="2027-01-12", lead=2)
+    assert "reminder 2 days before" in wk.turn_text(queued(wk))
 
 
 def test_turn_text_asks_to_say_each_thing_once(wk):
