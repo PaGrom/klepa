@@ -173,9 +173,12 @@ class Replay:
         self.events.log("spool_held", {"error": error})
         chat, message_id = _spool_order(path)
         named = message_id != sys.maxsize
-        thread = self._topic(facts, chat) if named and facts is not None else None
         if self.held is not None:
             try:
+                try:
+                    thread = self._topic(facts, chat) if named and facts is not None else None
+                except sqlite3.Error:
+                    thread = None  # the root conversation: the note still goes
                 self.held(chat if named else None, message_id if named else None, thread)
             except Exception:  # the telling must not stop the drain either
                 log.exception("telling a held spool entry failed")

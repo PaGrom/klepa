@@ -563,3 +563,23 @@ def test_a_held_entry_asks_its_person_again_in_its_topic_once_and_tells_the_owne
     assert payload["text"] == cfg.locale.text("message_lost")
     assert (payload.get("reply_to"), payload.get("thread")) == (11, 7)
     assert sum(1 for row in rows if row["bot"] == "service") == 1
+
+
+async def test_a_topic_that_cannot_be_read_still_tells_the_person(stand, monkeypatch):
+    """Re-review of #446: the topic's lookup failing must not leave a held entry untold."""
+    import sqlite3
+
+    from klepa_core.host import replay
+
+    def broken(conn, chat, thread):
+        raise sqlite3.OperationalError("database is locked")
+
+    held = _telling(stand)
+    _poison(stand, monkeypatch, [])
+    monkeypatch.setattr(replay, "topic_purpose", broken)
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11, thread_id=7)))
+    for _ in range(2):
+        await stand.replay.drain()
+        stand.later(HOLD_AFTER_SECONDS)
+    await stand.replay.drain()
+    assert held == [(MEMBER, 11, None)]
