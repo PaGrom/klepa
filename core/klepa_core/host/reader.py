@@ -339,7 +339,10 @@ class Reader:
 
     def _settle_extraction(self, current: _Current, row: sqlite3.Row) -> None:
         """An extraction ends with its turn's reply: done whatever it remembered (a record may hold nothing worth
-        keeping); a busy provider backs it off without an attempt; past its time, it counts apart."""
+        keeping); a busy provider backs it off without an attempt; past its time, it counts apart. In channel mode
+        the job's end is always reported, so only that ends it: tools quiet for minutes is a model thinking, and a
+        turn with no end by its time is tried again, never done (#427), since done retires what it did not re-find."""
+        guessed = self.launch is None  # v2: no end is reported, so a turn whose tools fell quiet is taken as over
         if current.reply is not None:
             ok, kind = current.reply
             if ok:
@@ -349,10 +352,11 @@ class Reader:
             else:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think between calls (#424)
+        elif guessed and self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think (#424)
             self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
         elif (
-            current.running_seconds >= EXTRACT_SECONDS
+            guessed
+            and current.running_seconds >= EXTRACT_SECONDS
             and self._called(current)
             and (self._idle(current) >= SAVE_IDLE_SECONDS)
         ):

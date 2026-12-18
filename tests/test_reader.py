@@ -1265,3 +1265,46 @@ def test_a_persons_documents_leave_the_archive_its_room(worker):
     reader.queue_reading("v1", 1)
     asyncio.run(reader.step())
     assert states(conn) == {"v1#1": "running"}
+
+
+# ---- #427: in channel mode a background turn ends on the job's reported end ---------------------------------------
+def _channel(reader):
+    async def launch(message):
+        return True
+
+    reader.launch = launch
+
+
+def test_a_channel_extraction_that_thinks_long_between_calls_is_not_cut_off(worker):
+    """#427: the job's end is reported; tools quiet for minutes is a model thinking, not a turn that is over."""
+    from klepa_core.host.reader import THINK_IDLE_SECONDS
+
+    reader, conn, clock, _, _, _, _ = worker
+    _channel(reader)
+    document(conn)
+    asyncio.run(reader.step())
+    _extraction_run(conn, clock)
+    _call(conn, clock, "c1")
+    clock.advance(THINK_IDLE_SECONDS + 60)
+    reader.tick_running(THINK_IDLE_SECONDS + 60)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+
+
+def test_a_channel_extraction_with_no_end_by_its_time_is_queued_again_not_done(worker):
+    """#427: a hung turn must not run retire_extracted as if it were done: it is tried again."""
+    from klepa_core.host.reader import EXTRACT_SECONDS
+
+    reader, conn, clock, _, _, _, _ = worker
+    _channel(reader)
+    document(conn)
+    asyncio.run(reader.step())
+    first = extraction_message(conn)
+    _extraction_run(conn, clock)
+    _call(conn, clock, "c1")
+    clock.advance(60)
+    reader.tick_running(EXTRACT_SECONDS)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]  # not done: a new attempt, with a message of its own
+    assert extraction_message(conn) != first
+    assert conn.execute("SELECT uncounted FROM extraction").fetchone()[0] == 1
