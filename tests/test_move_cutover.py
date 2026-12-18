@@ -591,7 +591,9 @@ def test_back_with_no_stop_in_the_journal_still_starts_an_old_klepa_that_is_down
     assert "still runs" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("stopped", "warned"), [(timedelta(days=8), True), ("not a time", False)])
+@pytest.mark.parametrize(
+    ("stopped", "warned"), [(timedelta(days=8), True), ("not a time", False), ("2026-10-01T09:00:00", False)]
+)
 def test_back_warns_a_week_after_the_stop_and_bears_a_spoiled_time(world, capsys, stopped, warned):
     """M11, M12: the week's warning is said; a spoiled time in the journal must not stop the way back."""
     assert world.run() == 0

@@ -358,15 +358,16 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run, reached: bool = F
 
 
 def _reached(listing: object, provider: str) -> bool:
-    """Whether OpenClaw's refresh reached the provider's account now (its outcome `ready`, as OpenClaw 2026.10.33
-    prints it)."""
+    """Whether OpenClaw's refresh reached the provider's account now: its outcome `ready`, as OpenClaw 2026.10.33
+    prints it. A provider it gives no outcome for (a setup-token profile may have none) cannot be told apart, and is
+    not refused: the move's preflight would never pass (re-review of #445)."""
     outcomes = listing.get("providerOutcomes") if isinstance(listing, dict) else None
-    return isinstance(outcomes, list) and any(
-        isinstance(outcome, dict)
-        and str(outcome.get("provider", "")).lower() == provider.lower()
-        and outcome.get("status") == "ready"
-        for outcome in outcomes
-    )
+    mine = [
+        outcome
+        for outcome in (outcomes if isinstance(outcomes, list) else [])
+        if isinstance(outcome, dict) and str(outcome.get("provider", "")).lower() == provider.lower()
+    ]
+    return not mine or any(outcome.get("status") == "ready" for outcome in mine)
 
 
 def model_offered(cfg: Config) -> bool | None:

@@ -134,7 +134,8 @@ written through the config's own check and kept in setup's answers, so a rerun o
 --from model` asks it again; the preflight then picks it again). The model is the old Klepa's own if the account
 offers it, matched by its id (`openai-codex/<id>` is `openai/<id>`). The preflight then asks the account itself for
 its models, and counts only a list the account gave now: OpenClaw prints the list it stored at the sign-in when its
-refresh fails short of a refused sign-in, so the provider's outcome must be `ready`. It asks twice, ten seconds
+refresh fails short of a refused sign-in, so the provider's outcome must be `ready` (a provider OpenClaw gives no
+outcome for is not refused). It asks twice, ten seconds
 apart. A stored sign-in whose refresh token was retired since is signed in again there, before anything stops; if
 the account still does not answer, the move stops with the old Klepa running (#436). A model the account no longer
 offers is chosen again from its list. A failed step says what to do; the

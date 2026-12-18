@@ -540,9 +540,10 @@ def _when(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value)
+        when = datetime.fromisoformat(value)
     except ValueError:
         return None
+    return when if when.tzinfo is not None else None  # a hand edit with no offset cannot be compared
 
 
 def _count(value: object) -> int:

@@ -690,13 +690,15 @@ def test_the_models_the_account_offers_are_read_from_openclaw(openai_cfg):
         ([{"provider": "openai", "profileId": "p", "status": "ready"}], True),
         ([{"provider": "OpenAI", "profileId": "p", "status": "ready"}], True),
         ([{"provider": "openai", "profileId": "p", "status": "refreshFailed"}], False),
-        ([{"provider": "anthropic", "profileId": "p", "status": "ready"}], False),
-        (None, False),
+        ([{"provider": "openai", "profileId": "p", "status": "auth-rejected"}], False),
+        ([{"provider": "anthropic", "profileId": "p", "status": "ready"}], True),  # none for openai: cannot tell
+        (None, True),  # re-review of #445: a provider OpenClaw gives no outcome for (a setup-token profile)
     ],
 )
 def test_a_list_the_account_gave_now_needs_its_provider_ready(openai_cfg, outcomes, listed):
     """Review of #445, I2: when its refresh fails short of a refused sign-in, OpenClaw prints the list it stored,
-    `available: true`, and exits 0; only its provider outcome tells whether the account answered."""
+    `available: true`, and exits 0; only its provider outcome tells whether the account answered. A provider with no
+    outcome at all is not refused: a move could never pass its preflight."""
     listing = {"models": [{"key": "openai/gpt-5.6-sol", "name": "Sol", "available": True}]}
     if outcomes is not None:
         listing["providerOutcomes"] = outcomes
