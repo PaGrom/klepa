@@ -2398,6 +2398,7 @@ sequenceDiagram
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__offer_deadline` (stage 4b part 2) is a deadline digest's alone: it offers a reminder for one of the archive's deadlines Core listed, below under Deadlines from documents.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
+- `klepa__cut_pdf` sends the person some pages of a long PDF as a PDF of their own (below, under Delivery).
 - `klepa__make_pdf` makes and changes a person's draft of a document from photos (below, under Delivery): `add` lists the records of more images, numbered after the draft's pages, and `order` the pages to keep by number in their new order; without a draft, `add` starts a new one. For a batch's draft the model sets the order its pages' content shows, each page once, leaving out a photo of the same page as another, and says in its answer which it left out and which page seems missing; or it closes a draft that is no document with `not_a_document` (before its first PDF, with its revision, once every page was read; an order opens it again). Later changes come from the person's words, or a missing page they send. Each change's PDF follows the model's answer. `search` and `get` name the version of a document Core made.
 
 A tool acts for the person whose message the turn answers, over the shared space and that person's own: another member's personal records are never found, read or sent.
@@ -2892,6 +2893,22 @@ flowchart LR
     id -- no --> upload[upload the stored bytes<br/>sha256 checked]
     upload --> keep[(sent_file_id kept)]
     keep --> done
+```
+
+**Pages cut out of a long PDF** (#126, `klepa_core/host/cut.py`). "Send me the ticket" about a 40-page travel package: the model calls `klepa__cut_pdf` with the package's record, the pages in the order wanted (`"2-3"`, `"5, 1"`; each once, at most 50) and a title. Core copies the pages as they are, by poppler's `pdfseparate` and `pdfunite` in the readers' sandbox, so nothing is redrawn and the text stays text. The cut is a record of its own that Core made from the package (`derived_from`, as a PDF from photos): it takes the package's space, is withheld where the package is, and moves with it. Its pages' texts are copied from the package's; a page not read yet is queued for reading on the cut too. Like every record Core makes, it is never queued for extraction: the facts stay on the package. Its key names the package and the pages (`cut:<id>:<pages>`), so the same cut asked again is the record already made, sent again. A cut over the bot's upload limit (50 MiB), a PDF not counted yet, and a locked or broken PDF are refused with a line the model passes on.
+
+```mermaid
+flowchart LR
+    ask["person: send me the ticket"] --> model["model: search, then cut_pdf(record, pages, title)"]
+    model --> checks{"may see it? a PDF? pages counted and valid?"}
+    checks -- no --> refused["refusal: the model says why"]
+    checks -- yes --> again{"same cut made before?"}
+    again -- yes --> send
+    again -- no --> copy["pdfseparate + pdfunite in the sandbox"]
+    copy --> limit{"within 50 MiB?"}
+    limit -- no --> refused
+    limit -- yes --> record["record derived from the package: its space, texts copied, unread pages queued"]
+    record --> send["outbox: sent to the person as an original"]
 ```
 
 **A member who blocked the bot** (fenced delivery closed, 2026-12-06; `klepa_core/blocked.py`). Telegram refuses

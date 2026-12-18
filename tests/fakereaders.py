@@ -100,6 +100,27 @@ else:
 open(target, "w").write("\f".join(pages) + "\f")
 """
 
+# Like poppler's (#126): pdfseparate -f N -l N copies page N of a stand-in PDF (pages split by PAGEBREAK), exiting 99
+# for a page it does not have; pdfunite joins its parts in the order given.
+PDFSEPARATE = r"""
+args = sys.argv[1:]
+first, source, target = int(args[args.index("-f") + 1]), args[-2], args[-1]
+inside(source)
+inside(target)
+pages = open(source, "rb").read().decode("utf-8", "replace").split("PAGEBREAK")
+if not 1 <= first <= len(pages):
+    sys.exit(99)
+open(target, "w").write(pages[first - 1].strip())
+"""
+
+PDFUNITE = r"""
+*parts, target = sys.argv[1:]
+for part in parts:
+    inside(part)
+inside(target)
+open(target, "w").write(" PAGEBREAK ".join(open(part).read() for part in parts))
+"""
+
 # Like the real one: draws page -f of the PDF as <base>.jpg, its longer side -scale-to pixels; a page the document
 # does not have exits with 99 ("Wrong page range given"). The page shows its number and what the test wrote.
 PDFTOPPM = r"""
@@ -189,6 +210,8 @@ def install(folder: Path) -> dict[str, Path]:
         "whisper-cli": WHISPER,
         "pdftotext": PDFTOTEXT,
         "pdftoppm": PDFTOPPM,
+        "pdfseparate": PDFSEPARATE,
+        "pdfunite": PDFUNITE,
         "ocrmypdf": OCRMYPDF,
         "tesseract": TESSERACT,
         "textutil": TEXTUTIL,
@@ -217,6 +240,8 @@ def processing_config(tmp_path: Path, languages: str = "eng") -> ProcessingConfi
         ffprobe=programs["ffprobe"],
         pdftotext=programs["pdftotext"],
         pdftoppm=programs["pdftoppm"],
+        pdfseparate=programs["pdfseparate"],
+        pdfunite=programs["pdfunite"],
         tesseract=programs["tesseract"],
         ocrmypdf=programs["ocrmypdf"],
         tessdata=tessdata,
