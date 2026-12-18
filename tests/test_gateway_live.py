@@ -536,11 +536,11 @@ async def test_channel_a_senders_avatar_never_reaches_the_model(stand_args, fake
         (path,) = saved()
         state = reference.layout_of(live.cfg).state_dir
         name = path.name.encode()
-        kept = [f for f in state.rglob("*") if f.is_file() and f != path and name in f.read_bytes()]
+        kept = [f for f in state.rglob("openclaw-agent.sqlite*") if f.is_file() and name in f.read_bytes()]
         assert kept, "OpenClaw's conversation never named the avatar: the canary proves nothing"
         for request in fake_model.requests:
-            assert (173, 131) not in [(width, height) for _, width, height in request.images]
-            assert path.stem.split("---")[-1] not in json.dumps(request.messages)
+            assert request.images == []
+            assert path.stem.split("---")[-1] not in json.dumps(request.messages) + json.dumps(request.tools)
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 0
 
 
