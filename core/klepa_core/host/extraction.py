@@ -92,11 +92,12 @@ def next_ready(
     conn: sqlite3.Connection, now: float, *, album_quiet: float = 60.0, people_only: bool = False
 ) -> sqlite3.Row | None:
     """The newest queued extraction whose record is ready and whose version is still the record's text. One whose
-    text changed is cancelled as stale. `people_only`: not the old Klepa's records (review of #430)."""
+    text changed is cancelled as stale. `people_only`: what people sent, not the old Klepa's files or notes
+    (review of #430)."""
     rows = conn.execute(
         "SELECT x.*, e.space_id AS now_space, e.chat_id, e.media_group_id FROM extraction x "
         f"JOIN evidence e ON e.id = x.evidence_id WHERE x.state = 'queued' AND x.not_before <= ? AND {_READY} "
-        + ("AND e.channel != 'vault' " if people_only else "")
+        + ("AND e.channel = 'telegram' " if people_only else "")  # not the old Klepa's files or notes
         + "ORDER BY e.received_at DESC, x.id",
         (now,),
     ).fetchall()

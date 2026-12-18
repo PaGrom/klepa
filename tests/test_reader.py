@@ -1239,3 +1239,29 @@ def test_a_persons_document_is_not_kept_behind_the_archive(worker):
     asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "running")]
     assert states(conn) == {"v1#1": "queued"}
+
+
+def test_the_old_klepas_notes_are_read_at_the_archives_pace(worker):
+    """Re-review of #430, N1: a migrated note is the archive's, not a person's document."""
+    reader, conn, _clock = paced(worker, 1)
+    for number in (1, 2):
+        document(conn, f"n{number}", message_id=40 + number)
+    conn.execute("UPDATE evidence SET channel = 'core', tags = '[\"migrated\"]'")
+    asyncio.run(reader.step())
+    finish(reader, conn)
+    asyncio.run(reader.step())
+    assert [state for _, state in extractions(conn)] == ["done", "queued"]
+
+
+def test_a_persons_documents_leave_the_archive_its_room(worker):
+    """Re-review of #430, N2: only the archive's own turns count toward its pace."""
+    reader, conn, _clock = paced(worker, 1)
+    document(conn, "d1", message_id=41)
+    asyncio.run(reader.step())
+    finish(reader, conn)
+    asyncio.run(reader.step())
+    photo(conn, "v1", "owner")
+    conn.execute("UPDATE evidence SET channel = 'vault' WHERE id = 'v1'")
+    reader.queue_reading("v1", 1)
+    asyncio.run(reader.step())
+    assert states(conn) == {"v1#1": "running"}

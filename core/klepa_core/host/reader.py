@@ -381,13 +381,15 @@ class Reader:
         self._busy_until = 0.0
 
     def _archive_room(self) -> bool:
-        """#419: whether the archive may take another turn this hour. The old Klepa's records (their readings and the
-        groups of their photos) and every extraction count; a person's own file is read whatever the pace."""
+        """#419: whether the archive may take another turn this hour. The old Klepa's records count: their readings,
+        the groups of their photos, and the extractions of its files and notes. What people sent is read, and its facts
+        found, whatever the pace."""
         if not self.archive_per_hour:
             return True
         since = self.clock() - ARCHIVE_WINDOW_SECONDS
         row = self.conn.execute(
-            "SELECT (SELECT COUNT(*) FROM extraction WHERE started_at > ?) "
+            "SELECT (SELECT COUNT(*) FROM extraction x JOIN evidence e ON e.id = x.evidence_id "
+            "WHERE e.channel != 'telegram' AND x.started_at > ?) "
             "+ (SELECT COUNT(*) FROM import_group WHERE started_at > ?) "
             "+ (SELECT COUNT(*) FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE e.channel = 'vault' AND r.started_at > ?)",
