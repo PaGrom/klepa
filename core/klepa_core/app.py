@@ -537,7 +537,7 @@ def _host(
     if cfg.host.mode == "channel" and botapi.mode(conn) != "local":  # review of 1b-1, I3
         raise ConfigError(
             "host.mode = 'channel': the family bot is on the cloud after a fallback; "
-            "move it back with klepa-core botapi use, or set host.mode = 'fake_api'"
+            "move it back with klepa botapi use, or set host.mode = 'fake_api'"
         )
     if cfg.host.mode != "channel":
         cfg.channel_token_path.unlink(missing_ok=True)  # left by an earlier channel mode: nobody else removes it
@@ -840,7 +840,7 @@ def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayContr
     if cfg.host.gateway != "launchd":
         return None, None
     if cfg.host.model is None:
-        raise ConfigError("host.model is not chosen: pick one the account offers with klepa-core setup --from model")
+        raise ConfigError("host.model is not chosen: pick one the account offers with klepa setup --from model")
     layout = reference.layout_of(cfg)
     table = reference.table(reference.settings_of(cfg, key), layout)
     channel_token = cfg.channel_token_path if cfg.host.mode == "channel" else None

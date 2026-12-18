@@ -14,6 +14,7 @@ from klepa_core.host import gateway as gw
 from klepa_core.host import runtime as rt
 from klepa_core.host.reference import HostLayout
 from klepa_core.host.supervisor import GatewayUnknown
+from klepa_core.instance import GENERIC_COMMAND
 
 PRINT_RUNNING = """gui/501/klepa.gateway = {
 \tactive count = 1
@@ -389,7 +390,7 @@ async def test_ready_names_a_missing_model_token(setup):
         problem = await control(setup, FakeLaunchd(), port=port, token=False).ready()
     finally:
         await runner.cleanup()
-    assert problem == "no model token: run klepa-core host login"
+    assert problem == f"no model token: run {GENERIC_COMMAND} host login --config <config>"
 
 
 def test_preparing_keeps_the_folder_out_of_time_machine_every_time(setup):
@@ -421,7 +422,7 @@ async def test_the_model_token_is_checked_before_the_gateway_starts(setup):
     """While the gateway is down its state is free to read: a missing token is named before launchd loads it."""
     launchd = FakeLaunchd()
     problem = await control(setup, launchd, token=False).start()
-    assert problem == "no model token: run klepa-core host login"
+    assert problem == f"no model token: run {GENERIC_COMMAND} host login --config <config>"
     assert not any(call[1] == "bootstrap" for call in launchd.calls)
 
 

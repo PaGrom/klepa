@@ -6,18 +6,19 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import time as time_of_day
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .instance import program_root
+from .instance import command, program_root
 from .instance import validate as valid_instance
 from .locale import Locale, LocaleError, available_locales, load_locale, private_keywords_of_all
 
@@ -525,7 +526,7 @@ def load_config(path: Path) -> Config:
         service_api_root=service_api_root,
         service_in_family=service_in_family,
         timezone=timezone,
-        locale=locale,
+        locale=replace(locale, command=command(name), config_path=shlex.quote(str(path.resolve()))),
         default_space=default_space,
         shared_folder=shared_folder,
         members=_members(raw.get("members")),

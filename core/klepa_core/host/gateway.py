@@ -34,6 +34,7 @@ from typing import Any
 import aiohttp
 
 from .. import macos
+from ..instance import GENERIC_COMMAND
 from ..keys import KeyFileError, ensure_private_dir
 from . import runtime as rt
 from .reference import PLUGIN_ID, HostLayout, provider_of, render
@@ -319,11 +320,11 @@ class LaunchdGateway:
     async def start(self) -> str | None:
         """Write the gateway's files and load the agent unless it already runs exactly them. None, or why not."""
         if not self.runtime.openclaw_entry.exists():
-            return "OpenClaw is not installed: run klepa-core host install"
+            return f"OpenClaw is not installed: run {GENERIC_COMMAND} host install --config <config>"
         if not rt.state_ready(self.layout):
             return (
                 f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run "
-                "klepa-core service uninstall --config <config>, host install, service install"
+                f"{GENERIC_COMMAND} service uninstall --config <config>, host install, service install"
             )
         try:
             await asyncio.to_thread(prepare_host, self.runtime, self.layout, self.reference)
@@ -346,7 +347,7 @@ class LaunchdGateway:
             await self.stop()
         # While the gateway is down its state is free to read (OpenClaw 2026.10 refuses it to others while one runs).
         if await asyncio.to_thread(self.model_access) is False:
-            return "no model token: run klepa-core host login"
+            return f"no model token: run {GENERIC_COMMAND} host login --config <config>"
         error = ""
         for _ in range(BOOTSTRAP_ATTEMPTS):
             result = await self._launchctl("bootstrap", self.target, str(self.plist_path))
@@ -391,7 +392,8 @@ class LaunchdGateway:
         if problem is not None:
             return problem
         if await asyncio.to_thread(self.model_access) is False:  # None: a running gateway owns the state
-            return "no model token: run klepa-core host login"  # OpenClaw refuses every turn before the hooks
+            # OpenClaw refuses every turn before the hooks
+            return f"no model token: run {GENERIC_COMMAND} host login --config <config>"
         return None
 
     async def _probe(self, session: aiohttp.ClientSession) -> str | None:

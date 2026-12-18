@@ -16,6 +16,8 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
+from .instance import GENERIC_COMMAND
+
 TEXT_KEYS = (
     "stage1",
     "start",
@@ -201,21 +203,21 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "resume_button": (),
     "not_yet": (),
     "model_gone": ("model",),  # the owner picks the next model from the account's (2026-12-08)
-    "model_gone_unlisted": ("model",),
+    "model_gone_unlisted": ("model", "klepa", "config"),
     "model_switching": ("model",),
-    "model_switch_failed": ("model",),
+    "model_switch_failed": ("model", "klepa", "config"),
     "release_offer": ("version", "notes", "url"),
     "upgrade_button": (),
     "upgrade_later_button": (),
     "upgrade_starting": ("version",),
     "upgrade_later": (),
-    "upgrade_not_started": ("version",),
+    "upgrade_not_started": ("version", "klepa", "config"),
     "upgrade_current": ("version",),
     "upgrade_running": (),
     "upgrade_done": ("version",),
     "upgrade_not_done": ("version", "log"),
     "upgrade_rolled_back": ("version", "previous", "since", "log"),
-    "upgrade_stuck": ("version", "log"),
+    "upgrade_stuck": ("version", "log", "klepa", "config"),
     "button_expired": (),
     "alert_topics_unavailable": (),
     "service_mark": (),
@@ -300,11 +302,11 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "sleep_unknown": (),
     "alert_album_private_after_copy": ("count",),
     "alert_host_failed": ("reason",),
-    "alert_host_turn_failed": ("reason",),
+    "alert_host_turn_failed": ("reason", "klepa", "config"),
     "alert_host_turn_refused": ("reason",),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
-    "alert_host_model_auth": (),
+    "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
     "alert_host_silent": (),
     "alert_host_exited": (),
@@ -315,8 +317,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_egress_failed": ("error",),
     "alert_processing_unavailable": ("missing",),
     "alert_reading_stuck": (),
-    "alert_reader_reset_failed": (),
-    "alert_jobs_not_starting": (),
+    "alert_reader_reset_failed": ("klepa", "config"),
+    "alert_jobs_not_starting": ("klepa", "config"),
     "alert_botapi_down": (),
     "alert_botapi_fallback": (),
     "alert_botapi_back": (),
@@ -380,12 +382,14 @@ class Locale:
     cancel_words: tuple[str, ...] = ()  # a message of only one of these cancels the reading of a file (spec 6.1)
     progress_texts: Mapping[str, str] = dataclasses.field(default_factory=dict)
     progress_units: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)
+    command: str = GENERIC_COMMAND  # this install's `klepa` command, quoted (#242); load_config fills it in
+    config_path: str = "<config>"  # its config, quoted
 
     def text(self, key: str) -> str:
         return self.texts[key]
 
     def service_text(self, key: str, **fields: object) -> str:
-        return self.service[key].format(**fields)
+        return self.service[key].format(**({"klepa": self.command, "config": self.config_path} | fields))
 
     def progress(self, key: str, *, total: int, done: int = 0, failed: int = 0, photos: bool = False) -> str:
         """A background reading's mark: its pages or photos counted, in the form `total` takes."""

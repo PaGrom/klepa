@@ -8,6 +8,7 @@ built here and nowhere else (a test keeps it so).
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 from typing import Literal
 
@@ -29,6 +30,15 @@ def validate(name: object) -> str:
 def label(name: str | None, part: Part) -> str:
     """A launchd label: `klepa.core` for the unnamed install, `klepa.<name>.core` for a named one."""
     return f"klepa.{part}" if name is None else f"klepa.{name}.{part}"
+
+
+# The command for a text with no install at hand: the person fills in the name (#242).
+GENERIC_COMMAND = '"$HOME/Library/Application Support/Klepa/<name>/klepa"'
+
+
+def command(name: str | None) -> str:
+    """The install's own command (install.sh writes it into its program folder), quoted for a shell line (#242)."""
+    return shlex.quote(str(program_root(name) / "klepa"))
 
 
 def program_root(name: str | None) -> Path:

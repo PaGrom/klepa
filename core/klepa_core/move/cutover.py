@@ -1,4 +1,4 @@
-"""`klepa-core move`: the family moves to this install in one run, in steps a rerun goes on from.
+"""`klepa move`: the family moves to this install in one run, in steps a rerun goes on from.
 
 The owner signs in first, while the old Klepa still answers (#406); the old Klepa is stopped only after everything
 that can fail before it has been checked, the sign-in and the model again among them. Each step is marked done in
@@ -263,7 +263,10 @@ class _Move:
             if self.loaded(label(self.cfg.instance, part)):
                 raise MoveError(f"{label(self.cfg.instance, part)} runs: this install must not run before the move")
         if not self.deps.gateway_installed(self.cfg):
-            raise MoveError("the gateway is not installed: run setup --from model (or klepa-core host install)")
+            raise MoveError(
+                f"the gateway is not installed: run {self.cfg.locale.command} host install --config "
+                f"{self.cfg.locale.config_path}"
+            )
         return move
 
     def preflight(self) -> None:
