@@ -374,3 +374,23 @@ def test_a_page_with_no_text_and_no_reading_is_refused_as_before(mem):
     turn(mem, OWNER, "run-1", "what is this?", 10)
     with pytest.raises(ToolRefused, match=r"^page 1 of the record has no text$"):
         call(mem, "remember", PERMIT | {"record": "ev-photo", "page": 1})
+
+
+def test_remember_keeps_a_birthday_as_a_yearly_date(mem):
+    """#429: a date without a year, said by the person, comes back every year."""
+    turn(mem, OWNER, "run-1", "my sister's birthday is on 15 March, remember", 10)
+    birthday = {
+        "statement": "the sister's birthday is on 15 March",
+        "quote": "birthday is on 15 March",
+        "about": "the sister",
+        "about_type": "person",
+        "field": "date",
+        "what": "birth",
+        "value": "--03-15",
+        "repeat": "yearly",
+    }
+    assert call(mem, "remember", birthday)["status"] == "remembered"
+    row = mem[0].conn.execute("SELECT field_value, repeat FROM fact").fetchone()
+    assert tuple(row) == ("--03-15", "yearly")
+    with pytest.raises(ToolRefused, match="repeat: yearly or monthly"):
+        call(mem, "remember", birthday | {"repeat": "monthly"}, call_id="c2")

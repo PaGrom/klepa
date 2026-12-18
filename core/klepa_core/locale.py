@@ -7,6 +7,7 @@ and chooses the plural form; it holds no words of its own.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -385,6 +386,7 @@ class Locale:
     progress_units: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)
     command: str = GENERIC_COMMAND  # this install's `klepa` command, quoted (#242); load_config fills it in
     config_path: str = "<config>"  # its config, quoted
+    months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
 
     def text(self, key: str) -> str:
         return self.texts[key]
@@ -429,6 +431,20 @@ def private_keywords_of_all(own: Locale) -> tuple[str, ...]:
         if code != own.code:
             words += [word for word in load_locale(code).private_keywords if word not in words]
     return tuple(words)
+
+
+@functools.cache
+def month_words() -> dict[str, int]:
+    """#429: every locale's month words, each to its month's number: a family writes dates in more than one language
+    (as `private_keywords_of_all`). A word two locales give two months would back neither, so none does."""
+    words: dict[str, int] = {}
+    clashes: set[str] = set()
+    for code in available_locales():
+        for number, names in load_locale(code).months.items():
+            for name in names:
+                if words.setdefault(name, number) != number:
+                    clashes.add(name)
+    return {word: number for word, number in words.items() if word not in clashes}
 
 
 def load_locale(code: str, directory: Path | None = None) -> Locale:
@@ -486,6 +502,14 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     words = cancel.get("words")
     if not isinstance(words, list) or not words or not all(is_text(w) for w in words):
         raise fail("cancel.words must be a non-empty list of words")
+    months = raw.get("months") or {}  # a locale without them backs yearless dates by numbers only
+    if months and sorted(months) != sorted(str(n) for n in range(1, 13)):
+        raise fail('months must name each of the twelve months, as "1" to "12"')
+    for number, names in months.items():
+        if not isinstance(names, list) or not names or not all(is_text(n) and n == n.lower() for n in names):
+            raise fail(f"months.{number} must be a non-empty list of lower-case words")
+        if any("." in name or not name.isalpha() for name in names):
+            raise fail(f"months.{number}: a month word is letters only, without its dot")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -531,4 +555,5 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         cancel_words=tuple(word.casefold() for word in words),
         progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
+        months={int(number): tuple(names) for number, names in months.items()},
     )

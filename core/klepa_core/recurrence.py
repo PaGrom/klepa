@@ -15,6 +15,7 @@ from __future__ import annotations
 import calendar
 import itertools
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -121,6 +122,54 @@ def occurrence_for(rule: Rule, start: date, lead: int, day: date) -> date:
         if found >= day:
             return found
     return day + timedelta(days=lead)
+
+
+REPEATS = ("yearly", "monthly")  # #429: what a date fact may repeat by
+_FULL = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+_YEARLESS = re.compile(r"--(\d{2})-(\d{2})")
+_MONTHLY = re.compile(r"---(\d{2})")
+
+
+def date_parts(value: str) -> tuple[int | None, int | None, int] | None:
+    """A date fact's (year, month, day): "2027-03-15", a day of the year "--03-15", a day of the month "---05"."""
+    if (full := _FULL.fullmatch(value)) is not None:
+        try:
+            found = date(*(int(part) for part in full.groups()))
+        except ValueError:
+            return None
+        return found.year, found.month, found.day
+    if (yearless := _YEARLESS.fullmatch(value)) is not None:
+        month, day = (int(part) for part in yearless.groups())
+        try:
+            date(2000, month, day)  # a leap year: the 29th of February is a day of the year
+        except ValueError:
+            return None
+        return None, month, day
+    if (monthly := _MONTHLY.fullmatch(value)) is not None and 1 <= int(monthly.group(1)) <= 31:
+        return None, None, int(monthly.group(1))
+    return None
+
+
+def next_date(value: str, repeat: str | None, after: date) -> date | None:
+    """A date fact's next date after `after`: a one-off's own date (whenever it is); a repeat's next day of the year
+    or of the month, from its own date on when it has a year. None for a value that is no such date."""
+    parts = date_parts(value)
+    if parts is None:
+        return None
+    year, month, day = parts
+    if repeat is None:
+        return None if year is None or month is None else date(year, month, day)
+    if repeat == "yearly" and month is not None:
+        rule, start = Rule("yearly", day=day, month=month), date(year or after.year, 1, 1)
+    elif repeat == "monthly" and (month is None) == (year is None):  # "---05" or a full date, not "--03-15"
+        rule, start = Rule("monthly", day=day), date(year or after.year, month or after.month, 1)
+    else:
+        return None
+    if year is not None and month is not None:
+        start = date(year, month, day)
+        if start > after:  # its first day still ahead (the final review's M1)
+            return start
+    return occurrence_for(rule, start, 0, after + timedelta(days=1))
 
 
 def smallest_gap(rule: Rule, start: date) -> int | None:

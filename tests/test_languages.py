@@ -380,3 +380,30 @@ def test_private_keywords_of_every_language(make_config, code, caption, private)
 
     cfg = make_config(text=BASE_CONFIG.replace('locale = "en"', f'locale = "{code}"'))
     assert is_private_caption(caption, cfg.private_keywords) is private
+
+
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Родился 15 марта", "--03-15"),
+        ("Продление: 15 мар.", "--03-15"),
+        ("Март, 15", "--03-15"),
+        ("Народився 15 березня", "--03-15"),
+        ("Березень, 15", "--03-15"),
+        ("Rođen 15. marta", "--03-15"),
+        ("15. mart", "--03-15"),
+        ("Рођен 15. марта", "--03-15"),
+        ("до 1 декабря", "--12-01"),
+    ],
+)
+def test_a_yearless_date_is_backed_by_a_month_word_in_each_language(quote, value):
+    """#429: the months of every locale back a yearless date, in the nominative, the genitive and abbreviated."""
+    from klepa_core.knowledge import _backs
+
+    assert _backs(quote, "date", value)
+
+
+def test_a_yearless_date_in_another_month_word_is_refused():
+    from klepa_core.knowledge import _backs
+
+    assert not _backs("Родился 15 апреля", "date", "--03-15")

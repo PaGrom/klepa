@@ -252,3 +252,15 @@ def test_each_background_turn_stays_within_the_token_budget_too():
     for text, names in turns:
         described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in names])
         assert tokens(text) + tokens(described) <= TOKEN_BUDGET
+
+
+def test_digest_instruction_says_if_not_paid_yet_and_the_household_rule():
+    """#429: a payment's line says it may be paid already; a birthday is offered for relatives who live apart."""
+    from klepa_core.host.instruction import digest_instruction
+
+    text = digest_instruction("Russian")
+    assert "if not paid yet" in text
+    assert "spouse or a child" in text
+    assert "parents, grandparents" in text
+    assert "birth, issue" not in text
+    assert "every year or every month: the text names no weekday, month or year" in text  # the final review's I3

@@ -22,7 +22,9 @@ from typing import Any, Literal
 
 from .db import transaction
 from .events import EventLog
+from .locale import month_words
 from .privacy import PrivacyJournal
+from .recurrence import REPEATS, date_parts, next_date
 from .search import fold, plain
 
 QUOTE_MAX = 300
@@ -31,6 +33,9 @@ HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding")
 ENTITY_TYPES = ("person", "pet", "vehicle", "place", "document", "organization", "other")
 _DIGITS = re.compile(r"\d+")
 _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+_YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
+_MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
+_WORDS = re.compile(r"\w+")
 _WORD = re.compile(r"\w+")
 
 
@@ -117,10 +122,55 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
         # a month in numbers must be the value's (the final review's M1); one written in words is not checked
         months = {number for number in held - {year, day} if 1 <= int(number) <= 12}
         return not months or month in months or (month == day and day in held)
+    if base == "date" and (monthly := _MONTHLY.fullmatch(value.strip())) is not None:
+        return monthly.group(1).lstrip("0") in _numbers(quote)
+    if base == "date" and (yearless := _YEARLESS.fullmatch(value.strip())) is not None:
+        month, day = (int(part) for part in yearless.groups())
+        held = _numbers(quote)
+        if str(day) not in held:
+            return False
+        written = {int(number) for number in held - {str(day)} if 1 <= int(number) <= 12}
+        if month == day and quote.count(str(day)) > 1:  # "11.11."
+            written.add(day)
+        words = month_words()
+        named = {words[word] for word in _WORDS.findall(quote.lower()) if word in words}
+        return month in written | named
     numbers = _numbers(value)
     if numbers:
         return numbers <= _numbers(quote)
     return normalize(value) in normalize(quote)
+
+
+def _repeat_of(kind: str | None, value: str | None, repeat: str | None) -> str | None:
+    """#429: a date that comes back. A day of the year ("--03-15") is yearly and a day of the month ("---05") monthly,
+    said or not; a full date repeats only when asked."""
+    parts = None if value is None or (kind or "").partition(":")[0] != "date" else date_parts(value.strip())
+    implied = None if parts is None or parts[0] is not None else ("yearly" if parts[1] is not None else "monthly")
+    if repeat is None:
+        return implied
+    if repeat not in REPEATS or parts is None or implied not in (None, repeat):
+        raise Refused("repeat: yearly or monthly, on a date")
+    return repeat
+
+
+def _same_day(one: str, other: str, repeat: str | None) -> bool:
+    """Two values of a repeating date that name the same day: a yearless one and a full one, by month and day for a
+    yearly repeat, by the day for a monthly one."""
+    first, second = date_parts(one.strip()), date_parts(other.strip())
+    if repeat is None or first is None or second is None or (first[0] is None) == (second[0] is None):
+        return False
+    if repeat == "yearly":
+        return first[1:] == second[1:]
+    return first[2] == second[2]
+
+
+def _day_kept(one: str, other: str, repeat: str | None) -> bool:
+    """A repeating date whose day did not move: the same month and day (yearly) or day (monthly), whatever the years
+    say (the re-review's N1: this month's invoice of a bill due on the 5th)."""
+    first, second = date_parts(one.strip()), date_parts(other.strip())
+    if repeat is None or first is None or second is None:
+        return False
+    return first[1:] == second[1:] if repeat == "yearly" else first[2] == second[2]
 
 
 class Knowledge:
@@ -156,8 +206,10 @@ class Knowledge:
         external: bool,
         run_id: str | None = None,
         call_id: str | None = None,
+        repeat: str | None = None,
     ) -> Remembered:
         self._check_quote(quote, source)
+        repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
             raise Refused("a field needs its value")  # the final review's I5
         if field_value is not None and not _backs(quote, field_kind, field_value):
@@ -183,9 +235,30 @@ class Knowledge:
                     "ORDER BY id DESC LIMIT 1",
                     (entity_id, field_kind, space),
                 ).fetchone()
-            equal = current is not None and normalize(current["field_value"] or "") == normalize(field_value or "")
-            if current is not None and equal and not (status == "confirmed" and current["status"] == "extracted"):
-                return Remembered("same", str(current["key"]), int(current["version"]))
+            equal = current is not None and (
+                normalize(current["field_value"] or "") == normalize(field_value or "")
+                or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
+            )
+            if current is not None and repeat is None:
+                repeat = current["repeat"]  # a repeat stays with its fact
+            if current is not None and equal:
+                kept, said = (
+                    date_parts(str(current["field_value"] or "").strip()),
+                    date_parts((field_value or "").strip()),
+                )
+                if kept is not None and said is not None and kept[0] is not None and said[0] is None:
+                    field_value = current["field_value"]  # a yearless value never replaces a full one (#429)
+                gains_year = (  # the final review's I1: the year comes as a new version, but never a record's over a
+                    kept is not None  # person's word
+                    and said is not None
+                    and kept[0] is None
+                    and said[0] is not None
+                    and not (status == "extracted" and current["status"] == "confirmed")
+                )
+                if not gains_year and not (status == "confirmed" and current["status"] == "extracted"):
+                    if repeat is not None and current["repeat"] is None:
+                        self.conn.execute("UPDATE fact SET repeat = ? WHERE id = ?", (repeat, current["id"]))
+                    return Remembered("same", str(current["key"]), int(current["version"]))
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -196,7 +269,12 @@ class Knowledge:
                     if normalize(row["field_value"] or "") == normalize(field_value or ""):
                         return Remembered("same", str(row["key"]), int(row["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
-            if current is not None and status == "extracted" == current["status"] and self._older(source, current):
+            if (
+                current is not None
+                and status == "extracted" == current["status"]
+                and not equal  # the same day with its year: never older
+                and self._older(source, current)
+            ):
                 return Remembered("older", str(current["key"]), int(current["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
@@ -221,6 +299,7 @@ class Knowledge:
                 person,
                 run_id,
                 call_id,
+                repeat,
             )
             if result == "updated":
                 assert current is not None
@@ -236,11 +315,21 @@ class Knowledge:
             and current is not None
             and result in ("updated", "conflict")
             and (field_kind or "").startswith("date")
-            and _iso_date(field_value)
             and normalize(current["field_value"] or "") != normalize(field_value or "")
+            and not equal  # the same day, now with its year: nothing moved (the final review's M3)
+            and not _day_kept(str(current["field_value"] or ""), str(field_value or ""), repeat)
+            and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
         ):
-            self.date_changed(str(current["key"]), int(current["version"]), key, version, str(field_value))
+            self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return Remembered(result, key, version)
+
+    def _shown_date(self, value: str, repeat: str | None) -> str | None:
+        """The date a moved deadline asks about: a one-off's own; a repeat's next one after today (#429)."""
+        if repeat is None:
+            return value if _iso_date(value) else None
+        today = datetime.fromtimestamp(self.clock(), self.zone).date()
+        found = next_date(value, repeat, today)
+        return None if found is None else found.isoformat()
 
     def _older(self, source: Source, current: sqlite3.Row) -> bool:
         """The incoming record was received before the record the current value came from."""
@@ -311,6 +400,7 @@ class Knowledge:
         person: str,
         run_id: str | None,
         call_id: str | None,
+        repeat: str | None = None,
     ) -> int:
         record = source if isinstance(source, RecordSource) else None
         message = source if isinstance(source, MessageSource) else None
@@ -318,8 +408,8 @@ class Knowledge:
         cursor = self.conn.execute(
             "INSERT INTO fact(key, version, space_id, entity_id, statement, field_kind, field_value, source_kind, "
             "source_evidence_id, source_page, source_chat_id, source_message_id, quote, status, conflict_with, "
-            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from, repeat) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 version,
@@ -342,6 +432,7 @@ class Knowledge:
                 call_id,
                 self.clock(),
                 moved,
+                repeat,
             ),
         )
         return int(cursor.lastrowid or 0)
