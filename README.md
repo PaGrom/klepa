@@ -160,12 +160,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 | 1b | Service bot, signed daily snapshots, Core as a launchd service | done |
 | 1c | OpenClaw behind the gatekeeper: its own install, reference config, adapter plugin, egress proxy, supervision | done |
 | 2 | Processing: the model answers through Core's signed tools; transcription in a sandbox, searchable texts, progress and cancel; photo drafts to PDF; the model's background reading of photos and scans | done |
-| 3 | Knowledge: facts with verified quotes, `make_private`, disclosure journal; import of the old Klepa's archive | done |
+| 3 | Knowledge: facts with verified quotes, disclosure journal; import of the old Klepa's archive (`make_private` deferred: #16) | done |
 | 4 | Reminders (until done, deadlines from documents, this week), self-checks, watchdog, repair, restore, fenced outbound delivery | done |
 | 5 | Workflows the family teaches by example | done |
 | v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, Core as its gatekeeper (channel mode) | done |
-| 6 | Move from the old Klepa: `setup --move-from`, `klepa-core move`, `move --back` | in progress: built, rehearsal under way |
-| 7–11 | Maintenance agent, setup dialog (a first version: `klepa-core setup`), metrics, Hermes, code generation | planned |
+| 6 | Move from the old Klepa: `setup --move-from`, `move`, `move --back` | in progress: built, rehearsal under way |
+| 7–11 | Maintenance agent, setup dialog (install.sh already runs a guided setup), metrics, Hermes, code generation | planned |
 
 Stages 1–5 must pass their acceptance scenarios before any real family data is migrated.
 
