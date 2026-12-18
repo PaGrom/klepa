@@ -424,7 +424,7 @@ def model(ctx: Context) -> None:
     else:
         ctx.host_install(cfg)
     if choice == "chatgpt" and ctx.move_from is not None:
-        ctx.write_config()  # the sign-in and the model come at the move itself (klepa-core move)
+        ctx.write_config()  # the sign-in and the model come at the move itself (klepa move)
         ctx.say("move_login_later")
         return
     if choice == "chatgpt":

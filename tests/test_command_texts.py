@@ -52,14 +52,12 @@ def test_the_command_stands_on_its_own_line():
     assert f"\n{instance.GENERIC_COMMAND} upgrade --config <config>" in text
 
 
-def later(path):  # setup's texts and the command line's own come with the next change
-    return "setup" in path.parts or path.name == "__main__.py"
-
-
 def test_no_text_names_klepa_core_as_a_command():
     files = [
         *sorted((ROOT / "core" / "klepa_core" / "locales").glob("*.toml")),
-        *(path for path in sorted((ROOT / "core" / "klepa_core").rglob("*.py")) if not later(path)),
+        *sorted((ROOT / "core" / "klepa_core" / "setup" / "texts").glob("*.toml")),
+        *sorted((ROOT / "core" / "klepa_core").rglob("*.py")),
+        ROOT / "install.sh",
     ]
     found = [
         f"{path.relative_to(ROOT)}:{number}: {line.strip()}"
@@ -68,3 +66,27 @@ def test_no_text_names_klepa_core_as_a_command():
         if COMMANDS.search(line) and not any(word in line for word in ALLOWED)
     ]
     assert found == []
+
+
+# ---- setup and the command line (#242, part 3) -----------------------------------------------------------------------
+def test_setup_texts_name_the_instances_command_once_it_is_chosen():
+    from klepa_core.setup.texts import Texts
+
+    texts = Texts("en")
+    assert instance.GENERIC_COMMAND in texts.get("models_unknown")
+    texts.use_instance("rehearsal")
+    text = texts.get("models_unknown")
+    assert f"{instance.command('rehearsal')} setup --instance rehearsal --from model" in text
+    assert f"--config {shlex.quote('/a b/config.toml')}" in texts.get("not_running", config="/a b/config.toml")
+
+
+def test_the_command_line_calls_itself_klepa(capsys):
+    import pytest
+
+    from klepa_core.__main__ import main
+
+    with pytest.raises(SystemExit):
+        main(["setup", "--from", "nonsense"])
+    err = capsys.readouterr().err
+    assert "klepa setup: error:" in err
+    assert "klepa-core" not in err

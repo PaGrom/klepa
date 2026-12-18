@@ -249,14 +249,14 @@ def test_service_status_with_config_names_instance(make_config, install, monkeyp
     seen: list[list[str]] = []
     monkeypatch.setattr(macos, "_run", lambda argv: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 1))
     assert cli.main(["service", "status", "--config", str(path)]) == 0
-    assert capsys.readouterr().out.startswith("klepa-core (family): not installed")
+    assert capsys.readouterr().out.startswith("klepa (family): not installed")
     assert seen[-1][-1].endswith("/klepa.family.core")
 
 
 def test_service_status_without_config_is_unchanged(monkeypatch, capsys):
     monkeypatch.setattr(macos, "_run", lambda argv: subprocess.CompletedProcess(argv, 1))
     assert cli.main(["service", "status"]) == 0
-    assert capsys.readouterr().out == "klepa-core: not installed\n"
+    assert capsys.readouterr().out == "klepa: not installed\n"
 
 
 def test_restore_checks_its_own_instance_core(make_config, install, monkeypatch):
