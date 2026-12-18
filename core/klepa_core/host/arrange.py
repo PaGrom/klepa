@@ -19,6 +19,7 @@ from ..gatekeeper.drafts import MAX_PAGES, MIN_PAGES, USABLE, _image
 
 GROUP_SECONDS = 60  # photos one person sent this close to the one before are one group
 PAGE_CHARS = 1500  # of each photo's text the turn is given: enough to tell what it is and how it runs on
+MESSAGE_CHARS = 40_000  # of all the photos' texts together: a hundred photos get less each
 
 
 def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
@@ -30,7 +31,9 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
             "SELECT e.*, e.authenticated_subject AS person FROM evidence e "
             f"WHERE e.channel = 'vault' AND e.state IN ({', '.join('?' * len(USABLE))}) "
             "AND NOT EXISTS (SELECT 1 FROM import_group_page p WHERE p.evidence_id = e.id) "
-            "ORDER BY e.space_id, e.authenticated_subject, e.message_date, e.original_name, e.id",
+            # within a second, the order of the old Klepa's messages: names sort "page 10" before "page 2"
+            "ORDER BY e.space_id, e.authenticated_subject, e.message_date, "
+            "(SELECT MIN(a.message_id) FROM arrival a WHERE a.evidence_id = e.id), e.original_name, e.id",
             USABLE,
         ).fetchall()
         if _image(row)
@@ -53,15 +56,19 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
                 continue
             if _touches_a_group(conn, run):  # a photo next to one grouped earlier: that group was made without it
                 continue
-            cursor = conn.execute(
-                "INSERT INTO import_group(space_id, person_id, state, queued_at) VALUES (?, ?, 'queued', ?)",
-                (run[0]["space_id"], run[0]["person"], clock()),
-            )
-            conn.executemany(
-                "INSERT INTO import_group_page(group_id, position, evidence_id) VALUES (?, ?, ?)",
-                [(cursor.lastrowid, n, row["id"]) for n, row in enumerate(run[:MAX_PAGES], 1)],
-            )
-            made += 1
+            for start in range(0, len(run), MAX_PAGES):  # a run longer than a document takes: several groups
+                chunk = run[start : start + MAX_PAGES]
+                if len(chunk) < MIN_PAGES:
+                    continue
+                cursor = conn.execute(
+                    "INSERT INTO import_group(space_id, person_id, state, queued_at) VALUES (?, ?, 'queued', ?)",
+                    (chunk[0]["space_id"], chunk[0]["person"], clock()),
+                )
+                conn.executemany(
+                    "INSERT INTO import_group_page(group_id, position, evidence_id) VALUES (?, ?, ?)",
+                    [(cursor.lastrowid, n, row["id"]) for n, row in enumerate(chunk, 1)],
+                )
+                made += 1
     return made
 
 
@@ -86,12 +93,16 @@ def records(conn: sqlite3.Connection, group_id: int) -> list[str]:
 
 
 def next_ready(conn: sqlite3.Connection, now: float) -> sqlite3.Row | None:
-    """The oldest queued group whose photos nothing reads any more (no job, no reading queued or running)."""
+    """The oldest queued group each of whose photos is read: it has a text, or its reading is over (failed too), or its
+    picture could not be drawn for a reading. A photo whose reading is not queued yet is waited for (the reader's
+    backfill queues it a few seconds after its job)."""
     return conn.execute(  # type: ignore[no-any-return]
         "SELECT g.* FROM import_group g WHERE g.state = 'queued' AND g.not_before <= ? AND NOT EXISTS ("
-        "SELECT 1 FROM import_group_page p WHERE p.group_id = g.id AND ("
-        "EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = p.evidence_id AND j.state IN ('queued', 'running')) OR "
-        "EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = p.evidence_id AND r.state IN ('queued', 'running')))) "
+        "SELECT 1 FROM import_group_page p WHERE p.group_id = g.id "
+        "AND NOT EXISTS (SELECT 1 FROM evidence_text t WHERE t.evidence_id = p.evidence_id) "
+        "AND NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = p.evidence_id "
+        "AND r.state IN ('done', 'failed', 'cancelled')) "
+        "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = p.evidence_id AND j.state = 'failed')) "
         "ORDER BY g.id LIMIT 1",
         (now,),
     ).fetchone()
@@ -100,16 +111,19 @@ def next_ready(conn: sqlite3.Connection, now: float) -> sqlite3.Row | None:
 def arrange_text(conn: sqlite3.Connection, group_id: int) -> str:
     """The turn's task: the group's photos in the order they were sent, each with its record, name and text."""
     lines = []
-    for number, record in enumerate(records(conn, group_id), 1):
+    photos = records(conn, group_id)
+    each = max(200, min(PAGE_CHARS, MESSAGE_CHARS // max(len(photos), 1) - 60))  # less its record and name
+    for number, record in enumerate(photos, 1):
         row = conn.execute("SELECT original_name FROM evidence WHERE id = ?", (record,)).fetchone()
         text = " ".join(
             str(page[0]) for page in conn.execute(
                 "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,)
             )
-        ).strip()  # fmt: skip
-        if len(text) > PAGE_CHARS:
-            text = text[:PAGE_CHARS] + " […]"
-        name = "" if row is None or not row[0] else f", file {row[0]}"
+        )  # fmt: skip
+        text = " ".join(text.split())  # one line: a page's own lines never pass for another photo's
+        if len(text) > each:
+            text = text[:each] + " […]"
+        name = "" if row is None or not row[0] else f", file {' '.join(str(row[0]).split())}"
         lines.append(f"{number}. record {record}{name}: {text or '(no text read)'}")
     return (
         "These photos were sent to the family's old assistant one after another, within a minute each. Find each "

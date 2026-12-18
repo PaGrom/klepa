@@ -182,9 +182,11 @@ class Reader:
         for row in self.conn.execute("SELECT host_message_id FROM import_group WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
                 self.queue.retire(int(row["host_message_id"]))
-        self.conn.execute(  # #412: an imported group a stop cut off is looked at again
+        self.conn.execute(  # #412: an imported group a stop cut off, or no reader served, is looked at again
             "UPDATE import_group SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
-            "not_before = 0 WHERE state = 'running'"
+            "not_before = 0, error = NULL, ended_at = NULL "
+            "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",
+            (NO_READER,),
         )
         for row in self.conn.execute("SELECT host_message_id FROM deadline_digest WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
@@ -337,7 +339,9 @@ class Reader:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
         elif self._called(current) and self._idle(current) >= (
-            DIGEST_IDLE_SECONDS if current.kind == "digest" else SAVE_IDLE_SECONDS
+            DIGEST_IDLE_SECONDS
+            if current.kind in ("digest", "arrange")
+            else SAVE_IDLE_SECONDS  # they think between calls
         ):
             self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
         elif current.running_seconds >= EXTRACT_SECONDS:

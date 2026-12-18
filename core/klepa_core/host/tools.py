@@ -507,7 +507,7 @@ class ToolBox:
             return
         if any(key in checked for key in ("draft", "order", "revision", "not_a_document")):
             raise ToolRefused("an arranged document is new: give add, its photos in page order, and title only")
-        add = list(checked.get("add") or ())
+        add = [resolve(self.conn, str(record)) for record in checked.get("add") or ()]
         if not set(add) <= set(records):
             raise ToolRefused("add only photos of this group, by the records the message lists")
         if len(set(add)) < 2:
@@ -515,7 +515,8 @@ class ToolBox:
         marks = ",".join("?" * len(add))
         taken = self.conn.execute(
             "SELECT p.evidence_id FROM draft_page p JOIN draft d ON d.id = p.draft_id "
-            f"WHERE d.imported = 1 AND p.evidence_id IN ({marks}) LIMIT 1",
+            f"WHERE d.imported = 1 AND d.state NOT IN ('failed', 'declined') AND p.evidence_id IN ({marks}) "
+            "AND p.revision = d.revision LIMIT 1",
             add,
         ).fetchone()
         if taken is not None:

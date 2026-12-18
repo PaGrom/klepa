@@ -239,12 +239,22 @@ class Drafts:
         ordered: bool = False,
         by: int | None = None,
         imported: bool = False,
+        created_at: float | None = None,
     ) -> int:
         now = self.clock()
         cursor = self.conn.execute(
             "INSERT INTO draft(chat_id, person_id, state, revision, reply_to, created_at, updated_at, ordered, "
             "ordered_by, imported) VALUES (?, ?, 'open', 1, ?, ?, ?, ?, ?, ?)",
-            (chat_id, person_id, reply_to, now, now, 1 if ordered else None, by, int(imported)),
+            (
+                chat_id,
+                person_id,
+                reply_to,
+                now if created_at is None else created_at,
+                now,
+                1 if ordered else None,
+                by,
+                int(imported),
+            ),
         )
         assert cursor.lastrowid is not None
         self._set_pages(cursor.lastrowid, 1, records)
@@ -325,7 +335,10 @@ class Drafts:
                 if not pages:
                     raise DraftRefused("give the photos of the new document in add")
                 records = [str(page["id"]) for page in pages]
-                draft_id = self._create(chat_id, person_id, reply_to, records, ordered=True, by=by, imported=imported)
+                sent = min(int(page["message_date"] or 0) for page in pages) if imported else None
+                draft_id = self._create(  # #412: an imported document is dated when its photos were sent
+                    chat_id, person_id, reply_to, records, ordered=True, by=by, imported=imported, created_at=sent
+                )
                 revision, lost, repeated = 1, 0, len(added) - len(pages)
             else:
                 draft = self.conn.execute(
@@ -531,6 +544,7 @@ class Drafts:
                 data=data,
                 sources=[str(page["id"]) for page in pages],
                 album_quiet=self.album_quiet,  # its space from its pages as they are, inside the insert (stage 2c-2)
+                sent_at=float(draft["created_at"]) if draft["imported"] else None,  # #412: when its photos were sent
             )
         reply_to = draft["reply_to"]
         document = {

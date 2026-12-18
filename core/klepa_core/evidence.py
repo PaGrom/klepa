@@ -18,7 +18,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -282,6 +282,7 @@ class EvidenceStore:
         sources: Sequence[str],
         texts: Sequence[str] | None = None,
         album_quiet: float | None = None,
+        sent_at: float | None = None,
     ) -> sqlite3.Row:
         """A record Core made from others (a document from photos): stored and copied like an original, under the
         person whose originals it was made from, with its sources in order on its card and its texts searchable page
@@ -296,7 +297,7 @@ class EvidenceStore:
             return existing
         evidence_id = self.evidence_id_for(key)
         disk = disk_name(evidence_id, name)
-        now = int(time.time())
+        now = int(time.time()) if sent_at is None else int(sent_at)  # #412: an imported document's own date
         month = self.month(now)
         directory = make_dirs_durably(self.incoming_dir, month)
         digest = hashlib.sha256(data).hexdigest()
@@ -324,7 +325,9 @@ class EvidenceStore:
                     mime,
                     len(data),
                     digest,
-                    utc_now_iso(),
+                    utc_now_iso()
+                    if sent_at is None
+                    else datetime.fromtimestamp(now, UTC).isoformat(timespec="milliseconds"),
                     now,
                     chat_id,
                     message_id,
