@@ -355,6 +355,16 @@ def test_a_rolled_back_upgrade_removes_the_venv_that_failed(world):
     assert w.old_py.parent.parent.is_dir()
 
 
+def test_a_rollback_never_removes_a_venv_outside_the_program_folder(world):
+    """The re-review of #242's I1: --venv may name a source checkout's own venv; only Klepa's venv-X goes."""
+    w = world(fail={".venv/bin/python -m klepa_core service install"})
+    outside = w.root.parent / "src" / ".venv"
+    w.new_py = outside / "bin" / "python"
+    w.new_py.parent.mkdir(parents=True)
+    assert w.go(venv=outside) is upgrade.Outcome.ROLLED_BACK
+    assert outside.is_dir()
+
+
 def test_a_changed_openclaw_pin_runs_host_install_with_each_side_and_keeps_the_host_state(world):
     w = world(own_gateway=True, gate=False, pins=("2026.10.33", "2026.12.1"))
     state = w.cfg.host_dir / "state"

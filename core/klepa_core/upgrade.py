@@ -455,13 +455,18 @@ class _Switch:
         except BaseException as exc:
             steps(f"the rollback stopped: {type(exc).__name__}: {exc}")
             return self._stuck()
-        failed = self.new_py.parent.parent
-        if failed.resolve() != self.old_py.parent.parent.resolve() and failed.is_dir() and not failed.is_symlink():
-            # the klepa command's fallback takes the newest venv that imports Core: never the one that failed (#242)
-            shutil.rmtree(failed, ignore_errors=True)
-            steps(f"removed {failed}")
         local = datetime.fromtimestamp(stopped_at, ZoneInfo(self.cfg.timezone)).strftime("%H:%M")
         self.owner.tell("upgrade_rolled_back", version=self.to, previous=self.current, since=local, log=steps.path)
+        failed = self.new_py.parent.parent
+        if (  # the klepa command's fallback takes the newest venv that imports Core: never the one that failed (#242)
+            failed.parent.resolve() == self.root.resolve()  # Klepa's own venv-X only, never one --venv named
+            and VENV.fullmatch(failed.name)
+            and failed.resolve() != self.old_py.parent.parent.resolve()
+            and failed.is_dir()
+            and not failed.is_symlink()
+        ):
+            shutil.rmtree(failed, ignore_errors=True)  # after the owner was told: it may be this process's own venv
+            steps(f"removed {failed}")
         return Outcome.ROLLED_BACK
 
     def _stuck(self) -> Outcome:
