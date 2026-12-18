@@ -167,6 +167,8 @@ def next_date(value: str, repeat: str | None, after: date) -> date | None:
         return None
     if year is not None and month is not None:
         start = date(year, month, day)
+        if start > after:  # its first day still ahead (the final review's M1)
+            return start
     return occurrence_for(rule, start, 0, after + timedelta(days=1))
 
 

@@ -239,7 +239,14 @@ class Knowledge:
                 )
                 if kept is not None and said is not None and kept[0] is not None and said[0] is None:
                     field_value = current["field_value"]  # a yearless value never replaces a full one (#429)
-                if not (status == "confirmed" and current["status"] == "extracted"):
+                gains_year = (  # the final review's I1: the year comes as a new version, but never a record's over a
+                    kept is not None  # person's word
+                    and said is not None
+                    and kept[0] is None
+                    and said[0] is not None
+                    and not (status == "extracted" and current["status"] == "confirmed")
+                )
+                if not gains_year and not (status == "confirmed" and current["status"] == "extracted"):
                     if repeat is not None and current["repeat"] is None:
                         self.conn.execute("UPDATE fact SET repeat = ? WHERE id = ?", (repeat, current["id"]))
                     return Remembered("same", str(current["key"]), int(current["version"]))
@@ -253,7 +260,12 @@ class Knowledge:
                     if normalize(row["field_value"] or "") == normalize(field_value or ""):
                         return Remembered("same", str(row["key"]), int(row["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
-            if current is not None and status == "extracted" == current["status"] and self._older(source, current):
+            if (
+                current is not None
+                and status == "extracted" == current["status"]
+                and not equal  # the same day with its year: never older
+                and self._older(source, current)
+            ):
                 return Remembered("older", str(current["key"]), int(current["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
@@ -295,6 +307,7 @@ class Knowledge:
             and result in ("updated", "conflict")
             and (field_kind or "").startswith("date")
             and normalize(current["field_value"] or "") != normalize(field_value or "")
+            and not equal  # the same day, now with its year: nothing moved (the final review's M3)
             and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
         ):
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)

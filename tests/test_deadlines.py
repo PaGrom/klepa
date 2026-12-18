@@ -1008,12 +1008,13 @@ def test_a_friends_birthday_is_offered_as_a_yearly_reminder(dl, value):
     assert (rule.kind, rule.month, rule.day, start, lead, on_date) == ("yearly", 3, 15, "2027-03-14", 1, "2027-03-15")
 
 
-def test_a_members_birthday_is_not_a_candidate(dl):
-    """A member's own dates are theirs to ask for, not a document deadline to offer the family."""
+def test_a_members_birthday_is_not_a_candidate_but_their_permit_is(dl):
+    """A member's own birthday is theirs to ask for; their passport's expiry is a deadline as any (the final review's
+    I2: the extractor may name the member as what an ID is about)."""
     member = dl.conn.execute("SELECT id FROM entity WHERE person_id = 'member'").fetchone()[0]
     fact(dl.conn, "theirs", "--03-15", kind="date:birth", repeat="yearly", entity_id=member)
     fact(dl.conn, "their-permit", "2027-02-01", entity_id=member)
-    assert dl.candidates("shared") == []
+    assert dl.candidates("shared") == ["their-permit"]
 
 
 def test_a_considered_fact_is_not_listed_again(dl):
@@ -1108,3 +1109,42 @@ def test_no_turn_with_nothing_new(dworker):
     run_digest(reader, conn)
     assert digests(conn) == [("shared", "done"), ("shared", "done")]
     assert conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0] == turns
+
+
+def test_a_repeat_with_a_year_still_ahead_starts_on_its_own_day():
+    """The final review's M1: a yearly date five years on is next on its own day, not tomorrow."""
+    from datetime import date
+
+    from klepa_core.recurrence import next_date
+
+    assert next_date("2034-05-01", "yearly", date(2027, 1, 15)) == date(2034, 5, 1)
+    assert next_date("2034-05-01", "monthly", date(2027, 1, 15)) == date(2034, 5, 1)
+
+
+def test_a_press_after_a_new_version_of_the_same_birthday_asks_nothing(dl):
+    """The final review's M2: the offer's deadline is the next occurrence, the fact's value the birth date."""
+    from helpers import OWNER
+
+    fact(dl.conn, "friend", "1990-03-15", kind="date:birth", repeat="yearly")
+    found = digest(dl.conn, candidates=["friend"])
+    offer(dl, found, "friend", date="2027-03-14", text="a present for the friend", todo=False)
+    dl.conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
+    dl.send(found)
+    newer = fact(dl.conn, "friend", "1990-03-15", kind="date:birth", repeat="yearly", version=2, status="confirmed")
+    dl.conn.execute("UPDATE fact SET superseded_by = ? WHERE key = 'friend' AND version = 1", (newer,))
+    assert press(dl, "owner", "me", OWNER)
+    assert sends(dl.conn, "reminder_fact:") == []
+
+
+def test_candidates_past_the_offer_cap_stay_open(dl):
+    """The final review's M5: a digest that hit its 20 offers never had room for the rest: they come next month."""
+    keys = [f"k{n:02}" for n in range(21)]
+    for key in keys:
+        fact(dl.conn, key, "2027-02-01")
+    found = digest(dl.conn, candidates=keys)
+    for key in keys[:20]:
+        offer(dl, found, key, line=f"{key} ends on 01.02.")
+    dl.conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
+    dl.considered(found)
+    considered = {row[0] for row in dl.conn.execute("SELECT fact_key FROM deadline_considered")}
+    assert considered == set(keys[:20])

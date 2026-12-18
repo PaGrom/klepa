@@ -682,6 +682,21 @@ def test_a_yearless_value_does_not_replace_a_full_date_with_the_same_day(memory)
     assert stored(conn, first.key) == ("1990-03-15", "yearly")
 
 
+def test_a_full_date_after_a_yearless_one_brings_its_year(memory):
+    """The final review's I1: the card first, then the passport. The year comes as a new version, from the record
+    that shows it; the day did not move, so no reminder's creator is asked."""
+    knowledge, conn, _ = memory
+    asked = []
+    knowledge.date_changed = lambda *args: asked.append(args)
+    card = RecordSource("ev11", 1, "Happy birthday on 15 March!")
+    first = day_of(memory, card, "Happy birthday on 15 March", "--03-15", repeat="yearly")
+    passport = RecordSource("ev10", 1, "Date of birth: 15.03.1990")
+    again = day_of(memory, passport, "Date of birth: 15.03.1990", "1990-03-15", repeat=None)
+    assert (again.status, again.key, again.version) == ("updated", first.key, 2)
+    assert stored(conn, first.key) == ("1990-03-15", "yearly")
+    assert asked == []
+
+
 def test_a_fact_that_counts_as_the_same_gains_a_missing_repeat(memory):
     _, conn, _ = memory
     passport = RecordSource("ev10", 1, "Date of birth: 15.03.1990")

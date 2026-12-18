@@ -81,7 +81,7 @@ class Deadlines:
     def candidates(self, space: str) -> list[str]:
         """The space's deadlines worth offering, nearest first: current date facts after today within the half year (a
         repeat by its next day), none bound to a reminder or named by an offer, none a digest showed before, none a
-        member's own (#429: a member's birthday is theirs to ask for)."""
+        member's yearly date (#429: a member's birthday is theirs to ask for; their passport's expiry is a deadline)."""
         today = self._today()
         until = today + timedelta(days=DIGEST_DAYS)
         unclaimed = (
@@ -92,7 +92,8 @@ class Deadlines:
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o WHERE o.fact_key = f.key) "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o, json_each(o.also) j WHERE j.value = f.key) "
             "AND NOT EXISTS (SELECT 1 FROM deadline_considered c WHERE c.fact_key = f.key) "
-            "AND NOT EXISTS (SELECT 1 FROM entity e WHERE e.id = f.entity_id AND e.person_id IS NOT NULL)"
+            "AND NOT (f.repeat IS 'yearly' AND EXISTS (SELECT 1 FROM entity e WHERE e.id = f.entity_id "
+            "AND e.person_id IS NOT NULL))"
         )
         found: list[tuple[str, int, str]] = [
             (str(row["field_value"]), int(row["id"]), str(row["key"]))
@@ -112,11 +113,17 @@ class Deadlines:
         return [key for _, _, key in sorted(found)[:MAX_CANDIDATES]]
 
     def considered(self, digest: int) -> None:
-        """#429: what a done digest listed is not listed again, offered or not: it showed it to the model once."""
-        self.conn.execute(
-            "INSERT OR IGNORE INTO deadline_considered(fact_key, digest_id, at) SELECT j.value, d.id, ? "
-            "FROM deadline_digest d, json_each(d.candidates) j WHERE d.id = ? AND d.state = 'done'",
-            (self.clock(), digest),
+        """#429: what a done digest listed is not listed again, offered or not: it showed it to the model once. A
+        digest that used all its offers had no room for the rest: only what it offered counts (review M5)."""
+        row = self.conn.execute("SELECT state, candidates FROM deadline_digest WHERE id = ?", (digest,)).fetchone()
+        if row is None or row["state"] != "done":
+            return
+        offered = self._offered(digest)
+        listed = json.loads(row["candidates"])
+        full = len({str(item["fact_key"]) for item in self._offers(digest)}) >= MAX_OFFERS
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO deadline_considered(fact_key, digest_id, at) VALUES (?, ?, ?)",
+            [(key, digest, self.clock()) for key in listed if not full or key in offered],
         )
 
     def quiet_now(self) -> bool:
@@ -380,18 +387,21 @@ class Deadlines:
             "SELECT version, field_value FROM fact WHERE key = ? AND superseded_by IS NULL AND status != 'hidden'",
             (item["fact_key"],),
         ).fetchone()
+        due = (  # a repeat's next day, as its offer's deadline (the final review's M2)
+            None if current is None else next_date(str(current["field_value"]), item["repeat"], self._today())
+        )
         if (
             current is not None
+            and due is not None
             and int(current["version"]) != int(item["fact_version"])
-            and str(current["field_value"]) != str(item["deadline"])
-            and _date(str(current["field_value"])) is not None
+            and due.isoformat() != str(item["deadline"])
         ):
             self.fact_changed(
                 str(item["fact_key"]),
                 int(item["fact_version"]),
                 str(item["fact_key"]),
                 int(current["version"]),
-                str(current["field_value"]),
+                due.isoformat(),
             )
 
     def _mark(self, item: sqlite3.Row, person: str, kind: str, presser: str) -> None:

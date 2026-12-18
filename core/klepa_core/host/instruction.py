@@ -88,7 +88,8 @@ The message lists facts by id, each with its date, what memory says, a quote and
 (an expiry, a payment or discount that ends, a renewal, an appointment, a next check or treatment) call \
 {offer_deadline} once: fact its id; line one short sentence in {language} saying what ends when, plainly, no \
 markup; text what to remind of in {language} for whoever gets it, never naming who gets it, a day by its weekday \
-or date, never today or tomorrow, with an emoji if it fits; date and time when to remind, by its \
+or date, never today or tomorrow (for a date marked every year or every month: the text names no weekday, month or \
+year, as it comes back), with an emoji if it fits; date and time when to remind, by its \
 sense: an ID, permit or passport a month before, a payment or discount the morning of the day before, an appointment \
 the day before; todo false for an appointment or visit (it comes once, nothing to mark done). The same deadline in \
 several facts is offered once, the others in also. For a payment's deadline, end the line with "if not paid yet" in \

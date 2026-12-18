@@ -263,3 +263,4 @@ def test_digest_instruction_says_if_not_paid_yet_and_the_household_rule():
     assert "spouse or a child" in text
     assert "parents, grandparents" in text
     assert "birth, issue" not in text
+    assert "every year or every month: the text names no weekday, month or year" in text  # the final review's I3
