@@ -198,6 +198,28 @@ flowchart LR
     clean -- no --> wait[keep them; try on the next pass]
 ```
 
+**Voice notes after 30 days** (#392; `retention.py`, a daily job at 04:45). A voice note's audio goes after `[retention] voice_days` (30); its record, its transcript and its card stay, so search still finds it and `get` still reads it.
+- **Which:** `kind='voice'` with its copy in the documents folder (`copy_state='copied'`), not being read (`processing`). A record imported from the old Klepa counts from its import (`imported_at`; the upgrade's moment for one imported before), never from when it was recorded, and only Telegram's own voice formats (`.ogg`, `.oga`, `.opus`) are voice notes there: other imported audio became `audio` in schema 43 and is kept for good. Telegram's `audio` is never removed.
+- **A transcript first:** a voice note with no transcript (`processed` with a text row) is kept; the owner is told once (`voice_alerted_at`, the alert `voice_no_transcript`), and it goes at three times the limit anyway.
+- **The order** a stop may cut anywhere, so a later pass finishes it: the card is rewritten with its transcript (`expired`, `texts`, `imported_at`; version 2, replaced atomically), the documents copy is removed while it is still the bytes Core wrote (one the person changed is skipped and logged), the incoming copy goes, and the row becomes `expired` with `removed_at`.
+- **What stays:** `expired` is in `originals.READABLE` (get and search) but not in `SENDABLE`, nor in the background reader's states. `send_original` answers that the audio was removed after N days and gives the transcript instead.
+- **Restore:** an expired card with no file beside it brings the record back expired, with its transcript and search index. A row the snapshot still has with its audio becomes expired, gaining only the text pages it lacks. An old vault card without `imported_at` counts from the restore.
+
+```mermaid
+flowchart LR
+    voice[voice note, copied, not being read] --> age{"voice_days since import / arrival?"}
+    age -- no --> keep[keep]
+    age -- yes --> text{transcript?}
+    text -- no --> old{"3 x voice_days?"}
+    old -- no --> alert[keep; tell the owner once]
+    old -- yes --> card
+    text -- yes --> card[rewrite the card<br/>with the transcript]
+    card --> copy{documents copy<br/>still Core's bytes?}
+    copy -- no --> skip[skip and log]
+    copy -- yes --> remove[remove the documents copy,<br/>then the incoming one]
+    remove --> expired[row: expired, removed_at]
+```
+
 **How an original is written.**
 1. It goes to `incoming/YYYY/MM/` through a temporary file flushed with `F_FULLFSYNC`, followed by a rename that never replaces. A complete file left by an interrupted attempt is adopted. Other bytes under the same name are refused.
 2. Its row is inserted into `core.db` (WAL, `synchronous=FULL`, `fullfsync=ON`).
@@ -310,7 +332,8 @@ stopped (`service uninstall`).
      back and is read, but its facts are not taken again. A reading of it that the snapshot had queued is cancelled.
 4. **Originals after the snapshot** come back from their signed cards and are read again. A card without a valid
    signature, without its original, or whose original changed moves with the original to
-   `_klepa/quarantine/<stamp>/cards/`.
+   `_klepa/quarantine/<stamp>/cards/`. An expired voice record's card needs no original: it comes back with its
+   transcript (#392, under Storage).
 5. **No repeats (D22).**
    - Whatever was waiting to be sent, or whose sending is unknown, is marked failed and never sent.
    - Reminders due by now move on to their next time unsent, and the repeats of "until done" stop.
