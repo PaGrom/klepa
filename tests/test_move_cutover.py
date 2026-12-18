@@ -137,7 +137,7 @@ def test_preflight_refuses_a_busy_old_klepa(tmp_path, make_config, short_dir):
     assert busy.run() == 1
     assert busy.sleeps == cutover.BUSY_SECONDS // cutover.BUSY_EVERY
     assert busy.launchd.verbs(GATEWAY_LABEL) == ["print"]  # never stopped
-    assert busy.journal()["done"] == []
+    assert busy.journal()["done"] == ["login"]  # #406: signed in already, while the old Klepa answers
 
 
 def test_preflight_refuses_when_core_runs(world):
@@ -357,3 +357,65 @@ def test_preflight_refuses_when_the_gateway_is_not_installed(world):
     world.deps.gateway_installed = lambda cfg: False
     assert world.run() == 1
     assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+
+
+def test_the_owner_signs_in_before_the_old_klepa_stops(world):
+    """#406: the family's silent time does not include the sign-in. Two logins of one account coexist (the rehearsal:
+    the old Klepa answered a day after the new install signed in)."""
+    world.deps.has_model_access = lambda cfg: False
+    world.deps.login = lambda cfg: world.log.append(("login", world.launchd.verbs(GATEWAY_LABEL).count("bootout")))
+    assert world.run() == 0
+    assert ("login", 0) in world.log
+    assert cutover.STEPS.index("login") < cutover.STEPS.index("stop_old")
+
+
+def test_a_failed_sign_in_leaves_the_old_klepa_running(world):
+    def refused(cfg):
+        raise cutover.MoveError("the device code expired")
+
+    world.deps.has_model_access = lambda cfg: False
+    world.deps.login = refused
+    assert world.run() == 1
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+
+
+def test_a_sign_in_lost_since_is_done_again_before_the_old_klepa_stops(world):
+    """Review of #435, I1/I2: a setup rerun rewrote the config without the model, or the sign-in lapsed, between the
+    sign-in and the cut-over; the move signs in again while the old Klepa still answers."""
+    signed = [False]
+
+    def login(cfg):
+        signed[0] = True
+        world.log.append(("login", world.launchd.verbs(GATEWAY_LABEL).count("bootout")))
+
+    world.deps.has_model_access = lambda cfg: signed[0]
+    world.deps.login = login
+    world.deps.botapi_ready = lambda cfg: False  # preflight refuses after the sign-in
+    assert world.run() == 1
+    signed[0] = False  # days later: the sign-in lapsed, or setup rewrote the config
+    world.deps.botapi_ready = lambda cfg: True
+    assert world.run() == 0
+    assert world.log.count(("login", 0)) == 2
+
+
+def test_the_sign_in_waits_for_the_install_to_be_stopped(world):
+    """Review of #435, M1: a running install is refused before anything is signed in or written."""
+    world.launchd.loaded.add(label(world.cfg.instance, "core"))
+    world.deps.has_model_access = lambda cfg: False
+    world.deps.login = lambda cfg: world.log.append("login")
+    assert world.run() == 1
+    assert "login" not in world.log
+
+
+def test_a_model_lost_to_a_setup_rerun_is_picked_again_without_a_new_sign_in(world):
+    """Review of #435, N2: setup recomposes the config without the model; the sign-in itself is still stored."""
+    world.deps.login = lambda cfg: world.log.append("login")
+    world.deps.botapi_ready = lambda cfg: False
+    assert world.run() == 1
+    text = world.config_path.read_text()
+    world.config_path.write_text(text.replace('model = "openai/gpt-test"', 'provider = "openai"'))  # as setup writes it
+    assert load_config(world.config_path).host.model is None
+    world.deps.botapi_ready = lambda cfg: True
+    assert world.run() == 0
+    assert "login" not in world.log
+    assert load_config(world.config_path).host.model == "openai/gpt-test"

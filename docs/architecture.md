@@ -1070,7 +1070,8 @@ Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-des
   at the cut-over. Its messages name jobs and items, never their text.
 - `apply.py` makes the reminders, habits and facts once: a reminder carries `move:<job id>` as its run id, a habit is
   found by its person, kind, value and file, a fact already known is "the same"; `move_applied` records what was made.
-- `cutover.py` runs the steps (preflight, stop_old, archive, apply, token, topics, login, botapi, start, report)
+- `cutover.py` runs the steps (login, preflight, stop_old, archive, apply, token, topics, botapi, start, report;
+  the sign-in first, while the old Klepa still answers, #406)
   with a journal a rerun goes on from, and `--back`. The report is an outbound row of the service bot, which Core's
   service outbox sends into the owner's System tab.
 
@@ -1380,7 +1381,10 @@ flowchart TD
   `chatgpt.com:443`. Core never sees the tokens. The same lock and mark as for a setup-token apply. A refresh that
   fails surfaces as the `auth` turn error and the `host_model_auth` alert, whose text names both ways back. Each
   sign-in starts a new refresh token; OpenAI may retire an older one of the same account, so two programs signed in
-  to one account can sign each other out. OpenClaw sends the sign-in through the egress proxy too. When Core is
+  to one account could sign each other out. On the stage 6 rehearsal two OpenClaw installs on one account kept
+  working side by side for days (#406), so a move signs in before it stops the old Klepa; right before the
+  stop it checks again that the sign-in is still stored and the model set (a refresh token OpenAI retired shows only
+  at the start). OpenClaw sends the sign-in through the egress proxy too. When Core is
   stopped, as on a first install, which signs in before Core ever starts, nothing listens on `host.proxy_port`, so
   `host login` runs its own proxy there, with the same allow list, for as long as the sign-in lasts. A running
   Core's proxy serves the sign-in itself.
