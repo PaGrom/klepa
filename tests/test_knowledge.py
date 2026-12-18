@@ -697,6 +697,21 @@ def test_a_full_date_after_a_yearless_one_brings_its_year(memory):
     assert asked == []
 
 
+def test_dated_invoices_of_a_monthly_bill_on_its_day_ask_nothing(memory):
+    """The re-review's N1: each month's invoice is a new version, but the bill's day did not move."""
+    knowledge, conn, _ = memory
+    asked = []
+    knowledge.date_changed = lambda *args: asked.append(args)
+    contract = RecordSource("ev20", 1, "Rent is due on the 5th of each month")
+    first = day_of(memory, contract, "due on the 5th", "---05", repeat="monthly", entity="the rent", kind="date:due")
+    for n, month in enumerate(("03", "04", "05"), 21):
+        quote = f"Pay by 05.{month}.2027"
+        day_of(memory, RecordSource(f"ev{n}", 1, quote), quote, f"2027-{month}-05", repeat=None, entity="the rent",
+               kind="date:due")  # fmt: skip
+    assert stored(conn, first.key) == ("2027-05-05", "monthly")
+    assert asked == []
+
+
 def test_a_fact_that_counts_as_the_same_gains_a_missing_repeat(memory):
     _, conn, _ = memory
     passport = RecordSource("ev10", 1, "Date of birth: 15.03.1990")

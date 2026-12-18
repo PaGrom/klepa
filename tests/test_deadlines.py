@@ -1008,13 +1008,13 @@ def test_a_friends_birthday_is_offered_as_a_yearly_reminder(dl, value):
     assert (rule.kind, rule.month, rule.day, start, lead, on_date) == ("yearly", 3, 15, "2027-03-14", 1, "2027-03-15")
 
 
-def test_a_members_birthday_is_not_a_candidate_but_their_permit_is(dl):
-    """A member's own birthday is theirs to ask for; their passport's expiry is a deadline as any (the final review's
-    I2: the extractor may name the member as what an ID is about)."""
+def test_a_members_dates_are_candidates_too(dl):
+    """The owner's ruling of 2026-12-18: a member's dates are listed too, just in case; the digest instruction leaves
+    out the household's own birthdays."""
     member = dl.conn.execute("SELECT id FROM entity WHERE person_id = 'member'").fetchone()[0]
     fact(dl.conn, "theirs", "--03-15", kind="date:birth", repeat="yearly", entity_id=member)
     fact(dl.conn, "their-permit", "2027-02-01", entity_id=member)
-    assert dl.candidates("shared") == ["their-permit"]
+    assert dl.candidates("shared") == ["their-permit", "theirs"]
 
 
 def test_a_considered_fact_is_not_listed_again(dl):

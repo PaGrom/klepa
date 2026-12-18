@@ -80,8 +80,8 @@ class Deadlines:
     # ---- what the digest looks at ------------------------------------------------------------------------------------
     def candidates(self, space: str) -> list[str]:
         """The space's deadlines worth offering, nearest first: current date facts after today within the half year (a
-        repeat by its next day), none bound to a reminder or named by an offer, none a digest showed before, none a
-        member's yearly date (#429: a member's birthday is theirs to ask for; their passport's expiry is a deadline)."""
+        repeat by its next day), none bound to a reminder or named by an offer, none a digest showed before (#429). A
+        member's dates are listed too (the owner, 2026-12-18): the instruction leaves out the household's birthdays."""
         today = self._today()
         until = today + timedelta(days=DIGEST_DAYS)
         unclaimed = (
@@ -91,9 +91,7 @@ class Deadlines:
             "WHERE i.fact_key = f.key AND r.state = 'active') "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o WHERE o.fact_key = f.key) "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o, json_each(o.also) j WHERE j.value = f.key) "
-            "AND NOT EXISTS (SELECT 1 FROM deadline_considered c WHERE c.fact_key = f.key) "
-            "AND NOT (f.repeat IS 'yearly' AND EXISTS (SELECT 1 FROM entity e WHERE e.id = f.entity_id "
-            "AND e.person_id IS NOT NULL))"
+            "AND NOT EXISTS (SELECT 1 FROM deadline_considered c WHERE c.fact_key = f.key)"
         )
         found: list[tuple[str, int, str]] = [
             (str(row["field_value"]), int(row["id"]), str(row["key"]))

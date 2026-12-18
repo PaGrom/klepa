@@ -164,6 +164,15 @@ def _same_day(one: str, other: str, repeat: str | None) -> bool:
     return first[2] == second[2]
 
 
+def _day_kept(one: str, other: str, repeat: str | None) -> bool:
+    """A repeating date whose day did not move: the same month and day (yearly) or day (monthly), whatever the years
+    say (the re-review's N1: this month's invoice of a bill due on the 5th)."""
+    first, second = date_parts(one.strip()), date_parts(other.strip())
+    if repeat is None or first is None or second is None:
+        return False
+    return first[1:] == second[1:] if repeat == "yearly" else first[2] == second[2]
+
+
 class Knowledge:
     def __init__(
         self,
@@ -308,6 +317,7 @@ class Knowledge:
             and (field_kind or "").startswith("date")
             and normalize(current["field_value"] or "") != normalize(field_value or "")
             and not equal  # the same day, now with its year: nothing moved (the final review's M3)
+            and not _day_kept(str(current["field_value"] or ""), str(field_value or ""), repeat)
             and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
         ):
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
