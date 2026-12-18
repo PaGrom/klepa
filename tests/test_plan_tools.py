@@ -1376,3 +1376,34 @@ def test_moving_an_item_with_a_lead_moves_its_firing(box):
     conn = box[0].conn
     rule, start, lead = conn.execute("SELECT rule, start_date, days_before FROM reminder").fetchone()
     assert (Rule.from_json(rule), start, lead) == (Rule("monthly", day=5), "2027-02-03", 2)
+
+
+def test_binding_a_lead_repeat_to_a_document_keeps_its_lead(box):
+    """The final review's I1: bind_new, bind_found and a moved deadline all bind; none takes the lead away."""
+    reminder = with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    conn = box[0].conn
+    matters.bind_fact(conn, reminder, "not-a-date", 1)
+    assert rows(conn, "SELECT days_before FROM reminder") == [(2,)]
+    assert rows(conn, "SELECT on_date FROM item") == [("2027-02-01",)]
+    at(box, 2027, 1, 30, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert due_at(conn, reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+
+
+def test_a_soon_firing_pushed_past_its_day_by_the_night_stands_for_that_day(box):
+    """The final review's M1: set at 23:30 on the day itself, it comes at 08:00 the next morning, still for that day,
+    so a ✅ on it never skips next month's."""
+    at(box, 2027, 1, 15, 23, 30)
+    lead_plan(box, "2027-01-15", {"kind": "monthly", "day": 15}, 3)
+    at(box, 2027, 1, 16, 8, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    conn = box[0].conn
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-15",)]
+    assert due_at(conn, 1) == datetime(2027, 2, 12, 9, tzinfo=ZONE)
+
+
+def test_moving_an_item_checks_its_lead_against_the_new_gap(box):
+    """The final review's M2: a lead of 29 fits the 30th, not the 15th (February has 28 days between)."""
+    lead_plan(box, "2027-01-30", {"kind": "monthly", "day": 30}, 29)
+    with pytest.raises(ToolRefused, match="0 to 27"):
+        call(box, "plan", {"id": "i1", "date": "2027-03-15"})

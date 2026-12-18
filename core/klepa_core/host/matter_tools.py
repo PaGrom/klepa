@@ -663,6 +663,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )  # fmt: skip
         except ReminderRefused as exc:
             raise ToolRefused(str(exc)) from None
+        refused = _lead_refused(anchored, day, int(reminder["days_before"]))  # the final review's M2: a new gap
+        if refused is not None:
+            raise ToolRefused(refused)
         start, at, exact, first_at = _first(reminders, anchored, start, int(reminder["days_before"]), at, exact)
         entry = _Entry(int(reminder["days_before"]), json.loads(reminder["recipients"]), start, at, exact,
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],

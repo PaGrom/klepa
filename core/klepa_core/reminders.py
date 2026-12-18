@@ -865,7 +865,11 @@ class Reminders:
             self._advance(int(row["id"]), now, following)
             return 0
         latest = due[-1]
-        occurrence = occurrence_for(rule, start, lead, latest.astimezone(self.zone).date()).isoformat()
+        # a soon firing stands for the day that was current when it was set, even when the night pushed it past that
+        # day (#265's final review M1); until it comes, fired_until is the moment it was set
+        soon = row["first_at"] is not None and latest == self._local(float(row["first_at"]))
+        firing_day = (after if soon else latest).astimezone(self.zone).date()
+        occurrence = occurrence_for(rule, start, lead, firing_day).isoformat()
         item = self.conn.execute("SELECT state FROM item WHERE id = ?", (row["item_id"],)).fetchone()
         if (item is not None and item["state"] != "open") or self._done(int(row["item_id"]), occurrence) is not None:
             with transaction(self.conn):  # done early or dropped: nothing of it is left to say (matters PR 2/4)
