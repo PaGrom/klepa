@@ -418,6 +418,7 @@ async def test_an_entry_the_intake_refuses_is_put_aside_and_the_rest_go_on(stand
     Now the rest go on; the entry is tried again, and put aside only after three tries over a minute."""
     held = _telling(stand)
     _poison(stand, monkeypatch, [])
+    topic_table(stand.journal.conn, (MEMBER, "chat", 7))
     (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11, thread_id=7)))
     (stand.spool / f"{MEMBER}-12.json").write_text(json.dumps(facts("good", message_id=12)))
     assert await stand.replay.drain() == 1
@@ -434,6 +435,19 @@ async def test_an_entry_the_intake_refuses_is_put_aside_and_the_rest_go_on(stand
     assert await stand.replay.drain() == 0
     assert held == [(MEMBER, 11, 7)]  # told once
     assert _spool_events(stand) == ["spool_held"]
+
+
+async def test_a_thread_klepa_did_not_make_is_no_topic_for_the_note(stand, monkeypatch):
+    """Re-review of #446 (N1): a plain reply's thread id is no topic (#330); a note sent into it would fail, and the
+    person would never be asked to send the message again."""
+    held = _telling(stand)
+    _poison(stand, monkeypatch, [])
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11, thread_id=9)))
+    for _ in range(2):
+        await stand.replay.drain()
+        stand.later(HOLD_AFTER_SECONDS)
+    await stand.replay.drain()
+    assert held == [(MEMBER, 11, None)]
 
 
 async def test_a_failure_that_passes_takes_the_entry_with_no_note(stand, monkeypatch):

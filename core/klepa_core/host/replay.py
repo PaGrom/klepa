@@ -33,9 +33,10 @@ from typing import Any
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal
+from ..topics import topic_purpose
 from .adapter import as_id
 from .answers import answer_text
-from .intake import ChannelIntake
+from .intake import ChannelIntake, thread_of_session
 from .ledger import MISS_SECONDS
 from .turns import REPLAY_PREFIX, TurnRegistry
 
@@ -141,7 +142,7 @@ class Replay:
                 took = await self.take(facts)
             except Exception as exc:  # one entry holds no other (#307); tried again, a blip loses nothing
                 if self._failed(path.name):
-                    self._hold(path, type(exc).__name__, as_id(facts.get("thread_id")))
+                    self._hold(path, type(exc).__name__, facts)
                 continue
             self._failing.pop(path.name, None)
             if took:
@@ -157,7 +158,7 @@ class Replay:
         self._failing[name] = (tries + 1, first)
         return tries + 1 >= HOLD_AFTER_TRIES and self.mono() - first >= HOLD_AFTER_SECONDS
 
-    def _hold(self, path: Path, error: str, thread: int | None) -> None:
+    def _hold(self, path: Path, error: str, facts: dict[str, Any] | None) -> None:
         """Put an entry aside as <name>.held, kept for a look and never read again, and tell its person and the
         owner (#371); one the plugin took meanwhile is Core's, and nobody is told."""
         self._failing.pop(path.name, None)
@@ -172,11 +173,22 @@ class Replay:
         self.events.log("spool_held", {"error": error})
         chat, message_id = _spool_order(path)
         named = message_id != sys.maxsize
+        thread = self._topic(facts, chat) if named and facts is not None else None
         if self.held is not None:
             try:
                 self.held(chat if named else None, message_id if named else None, thread)
             except Exception:  # the telling must not stop the drain either
                 log.exception("telling a held spool entry failed")
+
+    def _topic(self, facts: dict[str, Any], chat: int) -> int | None:
+        """The entry's topic, only if Klepa made it, as the intake reads it: another thread id (a plain reply's)
+        is no topic (#330), and a note sent into it would fail, leaving the person unasked."""
+        thread = as_id(facts.get("thread_id"))
+        if thread is None:
+            thread = thread_of_session(facts.get("session_key"), chat)
+        if thread is None or topic_purpose(self.journal.conn, chat, thread) is None:
+            return None
+        return thread
 
     def due(self, only: int | None = None) -> list[sqlite3.Row]:
         """The rows to replay now (or the one row, if it still is): none while the gateway is not ready."""
