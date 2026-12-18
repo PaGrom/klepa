@@ -909,6 +909,30 @@ config's `instance` names one; every launchd label and the program folder are bu
 nowhere else (`tests/test_instance_guard.py` keeps it so). A config without a name is the unnamed install and keeps
 the names it always had.
 
+**The `klepa` command** (#242; written by `install.sh`'s `write_command`). Each install's program folder holds a small
+`sh` script, `klepa`. install.sh writes it on a first install, on an upgrade's `--build-venv` (which gets no
+`--instance`: the script finds its install itself) and on a rerun of the same version. At run time it takes its
+install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one), reads the Python
+Core's agent runs from the agent's plist (awk, as install.sh does), else takes the newest `venv-*` (then the legacy
+`venv`) whose Python imports `klepa_core`, and `exec`s `python -m klepa_core "$@"`. So it always runs the version
+the agent runs, across upgrades and rollbacks. Core's alerts name it in full: `Locale.command` and
+`Locale.config_path`, filled by `load_config` (`instance.command`, `shlex.quote`), go into every text that tells a
+person to run something, on its own line; setup's texts get it once the install is chosen. `klepa` is a reserved
+instance name.
+
+```mermaid
+flowchart LR
+    K["…/Klepa/&lt;name&gt;/klepa"] --> F{"its folder"}
+    F -->|"…/Klepa"| L0["label klepa.core"]
+    F -->|"…/Klepa/name"| L1["label klepa.name.core"]
+    L0 --> P{"agent plist's Python runs?"}
+    L1 --> P
+    P -->|yes| X["exec python -m klepa_core …"]
+    P -->|no| V["newest venv-* (then venv) that imports klepa_core"]
+    V -->|found| X
+    V -->|none| E["one line on stderr, exit 1"]
+```
+
 ```mermaid
 flowchart LR
     subgraph unnamed["config without instance (test Klepa)"]
@@ -982,7 +1006,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
   Upgrading) is the way then, or the next release.
 
-At the Mac, `klepa-core upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
+At the Mac, `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
@@ -1042,7 +1066,7 @@ sequenceDiagram
 
 ### The setup run
 
-Code: `klepa_core/setup/`. `klepa-core setup` (docs/setup.md) is a list of steps (`steps.STEPS`), each an async
+Code: `klepa_core/setup/`. `klepa setup` (docs/setup.md) is a list of steps (`steps.STEPS`), each an async
 function of a `Context` that asks through an `Asker` (`ui.py`: questionary at a terminal, `Scripted` for `--yes` and
 tests, `WithFlags` for answers given on the command line). `state.Progress` keeps what is done and the answers in
 `<program folder>/setup.json` and refuses a key named like a secret. `discover.py` only reads: launchd plists, other
@@ -1068,7 +1092,7 @@ flowchart LR
 ### Moving from the old Klepa
 
 Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-design.md`. Two phases: `setup
---move-from` prepares a new install without taking the bot (above), and `klepa-core move` cuts over.
+--move-from` prepares a new install without taking the bot (above), and `klepa move` cuts over.
 
 - `old.py` reads the old Klepa: its config, its jobs (with a fingerprint of what a job says, its run state aside),
   its allow list, each person's instructions, its notes, the bot's token wherever it keeps it, and whether it is still
@@ -1181,7 +1205,7 @@ sequenceDiagram
 
 Code: `klepa_core/host/`.
 
-Stage 1c puts the agent host behind the gatekeeper. It runs when the config has a `[host]` section ([configuration](configuration.md)). With `gateway = "launchd"`, the default, Core runs its own OpenClaw gateway as well: `klepa-core host install` puts its runtime in place, and Core starts, checks and watches it.
+Stage 1c puts the agent host behind the gatekeeper. It runs when the config has a `[host]` section ([configuration](configuration.md)). With `gateway = "launchd"`, the default, Core runs its own OpenClaw gateway as well: `klepa host install` puts its runtime in place, and Core starts, checks and watches it.
 
 A member's message, from Telegram to the answer:
 
@@ -1381,7 +1405,7 @@ flowchart TD
 - **launchd.** The agent `klepa.gateway` runs under external supervision and never respawns itself; launchd brings it back after a crash but not after a clean exit. Its plist lives in the gateway's folder, not in `~/Library/LaunchAgents`, so only Core starts it. Stopping is always `launchctl bootout`.
 - **Start.** Core writes the gateway's files and keeps a digest of what it loaded: config, adapter, plist and Core's tools. The tools are in it since 2026-12-11 (#212): the gateway asks the adapter's MCP server for them once, at its own start, and validates every call against that list, so an upgrade that changed a tool's fields but no gateway file had left the old gateway refusing calls by the old fields. A gateway whose files and Core's tools still match the digest keeps running across a restart of Core; files that changed since, whoever wrote them, are validated by OpenClaw and loaded. The gateway is ready when `/startupz` says started, `/readyz` says ready, its log since this start shows no refusal of the adapter's hooks, and a model token is stored. Since OpenClaw 2026.10 nothing may read its state while a gateway owns it, so Core looks for the token before it loads the gateway, and while one runs "cannot tell" is not "missing".
 - **Watch.** A gateway that exits by itself, or is unloaded behind Core's back, is started again with an alert; the third time in ten minutes Core stops it instead. A new gateway process, after a crash too, passes the start gate before it gets messages. An answer from launchd that Core cannot read changes nothing. After a failed check Core stops the gateway, and it stays down until Resume or until Core itself starts again.
-- **Model access.** `klepa-core host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin; the gateway keeps it in its own state. OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
+- **Model access.** `klepa host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin; the gateway keeps it in its own state. OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
 - **ChatGPT instead of Claude.** With `host.model = "openai/<id>"` the gateway uses OpenClaw's `openai` provider on its
   own runtime, signed in to a ChatGPT account (OpenClaw's Codex login) as the profile `openai:klepa`. `host login`
   then runs OpenClaw's `models auth login --provider openai --device-code` in the gateway's state, with the person's
@@ -1403,7 +1427,7 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     participant P as Person at the Mac
-    participant C as klepa-core host login
+    participant C as klepa host login
     participant O as OpenClaw (gateway's state)
     participant A as auth.openai.com
     participant G as Gateway
@@ -2467,7 +2491,7 @@ flowchart LR
     facts --> retire[an earlier version's facts<br/>not found again: hidden]
 ```
 
-**Importing the old Klepa** (stage 3c-1; `vault.py`, `importer.py`; `klepa-core import-vault --config C --vault P [--dry-run]`). One re-runnable command brings the old Klepa's originals and notes over, read only on the vault; it holds Core's lock, so Core is stopped while it runs, and Core's next start queues the readings of the new originals.
+**Importing the old Klepa** (stage 3c-1; `vault.py`, `importer.py`; `klepa import-vault --config C --vault P [--dry-run]`). One re-runnable command brings the old Klepa's originals and notes over, read only on the vault; it holds Core's lock, so Core is stopped while it runs, and Core's next start queues the readings of the new originals.
 - **What comes over:** each `raw/<who>/YYYY/MM/<file>` with its `<file>.source.md` (who sent it, when, which message, the space), a voice note's transcript when its audio is gone, the `wiki/` notes, `CRITICAL_FACTS.md` and the session summaries at the top of `memory/`. Nothing else: the staging copies in `media/`, whole chat transcripts, the model's diary, the old Klepa's system files (its preferences in `USER.md` and `MEMORY.md` wait for 3c-2), views, templates and logs; a link is reported, never followed.
 - **An original** becomes a record of channel `vault`, tagged `migrated`: its sender the member with its Telegram id (the owner when none is), the old Klepa's name for them claimed ("… (moved over)"); the same bytes in the space already make an arrival of that record (#62), and a later Telegram sending of them is one too. Its chat and message are 0, so an old bot's message ids never name a message in a reply chain; it is ready to copy at once.
 - **A note** becomes a text record of channel `core`, tagged `migrated`, read already, never copied to the documents folder (it stays in the vault); a note that changed since the last run is a new text version of the same record, its new bytes in a file of their own.

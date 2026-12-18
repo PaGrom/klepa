@@ -58,6 +58,7 @@ def test_no_text_names_klepa_core_as_a_command():
         *sorted((ROOT / "core" / "klepa_core" / "setup" / "texts").glob("*.toml")),
         *sorted((ROOT / "core" / "klepa_core").rglob("*.py")),
         ROOT / "install.sh",
+        *sorted((ROOT / "docs").glob("*.md")),
     ]
     found = [
         f"{path.relative_to(ROOT)}:{number}: {line.strip()}"
