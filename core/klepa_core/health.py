@@ -180,7 +180,10 @@ class Health:
         self.tz = ZoneInfo(cfg.timezone)
 
     def _local(self, iso: str) -> str:
-        return datetime.fromisoformat(iso).astimezone(self.tz).strftime("%Y-%m-%d %H:%M")
+        try:
+            return datetime.fromisoformat(iso).astimezone(self.tz).strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError):  # a time not as Core writes it must not stop the list (#401)
+            return "?"
 
     def _count(self, sql: str, *args: object) -> int:
         return int(self.conn.execute(sql, args).fetchone()[0])
@@ -291,7 +294,7 @@ class Health:
         """Originals whose reading failed: stored, but nothing they say is searchable (#398)."""
         return self._count(
             "SELECT COUNT(*) FROM evidence e JOIN space s ON s.space_id = e.space_id "
-            "WHERE e.state = 'failed' AND s.kind != 'test'"
+            "WHERE e.state = 'failed' AND e.unread_set_aside_at IS NULL AND s.kind != 'test'"
         )
 
     def attention(self) -> list[str]:
@@ -317,7 +320,8 @@ class Health:
         for row in self.conn.execute(
             "SELECT e.original_name, e.received_at, e.authenticated_subject, s.kind, s.owner_person_id "
             "FROM evidence e JOIN space s ON s.space_id = e.space_id "
-            "WHERE e.state = 'failed' AND s.kind != 'test' ORDER BY e.received_at DESC, e.id DESC"
+            "WHERE e.state = 'failed' AND e.unread_set_aside_at IS NULL AND s.kind != 'test' "
+            "ORDER BY e.received_at DESC, e.id DESC"
         ):
             when = self._local(row[1])
             if row[3] == "personal" and row[4] != owner:

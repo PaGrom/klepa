@@ -937,6 +937,9 @@ SCHEMA_V40 = (
         UNIQUE (firing_id, repeat_n, person_id))""",
 )
 
+# #401: an original whose reading failed, set aside by the owner from the "needs attention" list: off it and its count
+SCHEMA_V41 = ("ALTER TABLE evidence ADD COLUMN unread_set_aside_at TEXT",)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1205,6 +1208,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (40)")
         current = 40
+    if current < 41:
+        with transaction(conn):
+            for statement in SCHEMA_V41:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (41)")
+        current = 41
     return current
 
 
