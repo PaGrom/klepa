@@ -235,10 +235,10 @@ def checks(ctx: Context) -> None:
         ctx.progress.set_answer("ports", ports)
     locale = discover.mac_locale()
     if ctx.move_from is not None:  # the Mac's first language need not be the family's (the rehearsal, #414)
-        names = {code: ctx.texts.get(f"locale_{code}") for code in discover.LOCALES}
+        shown = {code: ctx.texts.get(f"locale_{code}") for code in discover.LOCALES}
         chosen = ctx.answers.get("locale")  # a rerun keeps the family's language (review of #415)
         default = chosen if chosen in discover.LOCALES else locale
-        locale = ctx.ask.choose("locale", discover.LOCALES, default, names=names)
+        locale = ctx.ask.choose("locale", discover.LOCALES, default, names=shown)
     ctx.progress.set_answer("locale", locale)
     zone = ctx.ask.text("timezone", discover.mac_timezone())
     try:
