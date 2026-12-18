@@ -165,8 +165,10 @@ class Jobs:
                 (evidence_id,),
             ).rowcount
             if again:
-                self.conn.execute(
-                    "UPDATE evidence SET state = 'stored' WHERE id = ? AND state = 'failed'", (evidence_id,)
+                self.conn.execute(  # a set-aside file sent again is asked for again: listed if it fails again (#401)
+                    "UPDATE evidence SET state = 'stored', unread_set_aside_at = NULL "
+                    "WHERE id = ? AND state = 'failed'",
+                    (evidence_id,),
                 )
                 # what an earlier reader left is read anew; pages the model read stay
                 self.conn.execute(

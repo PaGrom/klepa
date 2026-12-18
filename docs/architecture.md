@@ -786,9 +786,11 @@ leaving it (a send aging out of its 48 hours, one file read again) tells nothing
 was last told (`attention`) and each item told (`attention_item:<digest of the item>`). At most 20 items, the rest
 counted; nothing sent or marked while the owner's service chat is not bound. A time not as Core writes it shows as "?",
 never stopping the list. Sending a file again reads it again, which takes it off the list. A file that can never be
-read (damaged, password-protected) is taken off by the list's button "Stop listing these files": the unread originals
-received up to the list's time get `evidence.unread_set_aside_at` and leave the list and the line's count; they stay
-kept, and one that fails later is listed again (#401).
+read (damaged, password-protected) is taken off by the list's button "Stop listing these files", shown when the list
+shows an unread original. The button carries the records the list showed, and only those get
+`evidence.unread_set_aside_at`, so they leave the list and the line's count; a file whose reading failed after the list
+went is not touched. They stay kept. Another file that fails later is listed, and so is a set-aside file sent again
+whose reading fails again: the new reading clears the mark (#401).
 
 ```mermaid
 flowchart LR
@@ -800,7 +802,7 @@ flowchart LR
     B -- no --> W
     B -- yes --> S[System tab: Needs attention<br>whom and when, names]
     S --> X[button: Stop listing these files]
-    X --> Y[unread originals up to the list's time<br>set aside: off the list and the count]
+    X --> Y[the unread originals it showed<br>set aside: off the list and the count]
 ```
 
 **What a button carries** (#273): `klepa:<id>`, where `<id>` is the button's `button_action` row: 128 random bits,

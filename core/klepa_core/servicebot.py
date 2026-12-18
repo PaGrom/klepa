@@ -9,7 +9,6 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import Any
 
 from . import __version__, releases
@@ -95,7 +94,7 @@ DAILY_LINE_QUIET_SECONDS = 12 * 3600  # a status line this fresh makes the morni
 ATTENTION = "attention"  # alert_state class: when the list was last told (#398)
 ATTENTION_ITEM = "attention_item"  # alert_state class prefix: each item last told, by its digest (#401)
 ATTENTION_EVERY = 24 * 3600  # the list again a day later, like the old Klepa's; at once only for a new item
-SET_ASIDE_ACTION = "attention_set_aside:"  # the button under the list: unread originals up to its time leave it
+SET_ASIDE_ACTION = "attention_set_aside:"  # the button under the list: the unread originals it showed leave it
 ATTENTION_CHECK_SECONDS = 600
 ATTENTION_ITEMS = 20  # a long list is cut: the rest are counted
 REJECTED_LOG_SECONDS = 3600.0
@@ -376,14 +375,15 @@ class ServiceBot:
         lines = [loc.service_text("attention_head"), *(f"• {item}" for item in items[:ATTENTION_ITEMS])]
         if len(items) > ATTENTION_ITEMS:
             lines.append(loc.service_text("attention_more", count=len(items) - ATTENTION_ITEMS))
-        unread = self.health.unread()
+        unread = self.health.unread_ids()
+        shown = unread[: max(0, ATTENTION_ITEMS - (len(items) - len(unread)))]  # sends come first in the list
         if unread:
             lines.append(loc.service_text("attention_unread_hint"))
         lines.append(loc.service_text("attention_repeat"))
         digest = hashlib.sha256(chr(10).join(items).encode()).hexdigest()[:16]
         key = f"{ATTENTION}:{digest}:{int(self.clock())}"
-        if unread:
-            rows = [[(loc.service_text("attention_set_aside_button"), f"{SET_ASIDE_ACTION}{int(self.clock())}")]]
+        if shown:
+            rows = [[(loc.service_text("attention_set_aside_button"), SET_ASIDE_ACTION + ",".join(shown))]]
             sent = self._send_with_buttons(key, chat_id, "\n".join(lines), rows=rows, alert=ATTENTION)
         else:
             with transaction(self.conn):
@@ -399,16 +399,15 @@ class ServiceBot:
         return True
 
     def _set_aside(self, action: str, action_id: str, chat_id: int) -> None:
-        """The owner's "these can never be read": the unread originals received up to the list's time leave the list
-        and the count (#401); one received later is listed when it fails."""
-        try:
-            until = datetime.fromtimestamp(int(action.removeprefix(SET_ASIDE_ACTION)), UTC)
-        except (ValueError, OverflowError, OSError):
+        """The owner's "these can never be read": the unread originals the list showed leave it and the count (#401).
+        One that fails later, or is sent again and fails again, is listed again."""
+        ids = [part for part in action.removeprefix(SET_ASIDE_ACTION).split(",") if part]
+        if not ids:
             return
         cursor = self.conn.execute(
             "UPDATE evidence SET unread_set_aside_at = ? WHERE state = 'failed' AND unread_set_aside_at IS NULL "
-            "AND received_at <= ?",
-            (utc_now_iso(), until.isoformat(timespec="milliseconds")),
+            f"AND id IN ({','.join('?' * len(ids))})",
+            (utc_now_iso(), *ids),
         )
         self.events.log("unread_set_aside", {"count": cursor.rowcount})
         text = self.cfg.locale.service_text("attention_set_aside_done", count=cursor.rowcount)

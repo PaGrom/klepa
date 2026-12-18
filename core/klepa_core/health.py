@@ -297,6 +297,17 @@ class Health:
             "WHERE e.state = 'failed' AND e.unread_set_aside_at IS NULL AND s.kind != 'test'"
         )
 
+    def unread_ids(self) -> list[str]:
+        """The records of attention()'s unread files, in its order (#401: the list's button sets aside those shown)."""
+        return [
+            str(row[0])
+            for row in self.conn.execute(
+                "SELECT e.id FROM evidence e JOIN space s ON s.space_id = e.space_id "
+                "WHERE e.state = 'failed' AND e.unread_set_aside_at IS NULL AND s.kind != 'test' "
+                "ORDER BY e.received_at DESC, e.id DESC"
+            )
+        ]
+
     def attention(self) -> list[str]:
         """The items of the owner's "needs attention" message (#398), newest first and messages before files, so a
         new item shows above a long list: family messages Core failed to send in the last 48 hours, told by whom and

@@ -831,6 +831,41 @@ async def test_an_unreadable_original_can_be_set_aside_from_the_list(running, se
     assert bot.send_attention()
 
 
+async def test_the_button_sets_aside_only_the_files_its_list_showed(running, setup, service_tg, service_api):
+    """Review of #401: a file received before the list but failing after it was never shown, so the press leaves it
+    alone."""
+    bot, outbox, _, _ = running
+    cfg, conn = setup
+    _failed_reading(conn, "e1", "locked.pdf")
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, received_at, channel, chat_id, message_id, update_id, "
+        "authenticated_subject, ingest_key, state) VALUES ('e2', 'shared', 'file', 'scan.pdf', "
+        "'2026-10-05T05:00:00.000+00:00', 'telegram', 1, 777, 1, 'owner', 'e2', 'stored')"
+    )
+    assert bot.send_attention()
+    await outbox.send_due()
+    conn.execute("UPDATE evidence SET state = 'failed' WHERE id = 'e2'")  # its reading fails after the list went
+    message, buttons = _attention_buttons(service_tg)
+    [button] = [b for b in buttons if b["text"] == cfg.locale.service_text("attention_set_aside_button")]
+    service_tg.press(OWNER, message["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    aside = conn.execute("SELECT id FROM evidence WHERE unread_set_aside_at IS NOT NULL").fetchall()
+    assert [row[0] for row in aside] == ["e1"]
+    assert bot.health.unread() == 1
+
+
+async def test_no_set_aside_button_when_the_list_shows_no_unread_file(running, setup, service_tg):
+    bot, outbox, _, now = running
+    _, conn = setup
+    lately = datetime.fromtimestamp(now[0] - 3600, UTC).isoformat(timespec="milliseconds")
+    _failed_send(conn, "r1", 222222, "NotSent", lately)
+    assert bot.send_attention()
+    await outbox.send_due()
+    _, buttons = _attention_buttons(service_tg)
+    assert buttons == []
+
+
 async def test_an_item_leaving_the_list_sends_it_no_sooner(running, setup):
     """#401: a send aging out of its window, or one file read again, changes the list but tells nothing new."""
     bot, _, _, now = running
