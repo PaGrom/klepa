@@ -1065,9 +1065,10 @@ Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-des
 - `old.py` reads the old Klepa: its config, its jobs (with a fingerprint of what a job says, its run state aside),
   its allow list, each person's instructions, its notes, the bot's token wherever it keeps it, and whether it is still
   sending. The database is opened read-only; nothing of it is written.
-- `mapping.py` turns a job into a reminder by fixed rules, or a skip with its reason, or `unmapped` for a hand. Its recipient is whom the old Klepa delivers it to (`delivery.to`), else the chat it was made in (`sessionKey`): one person may have asked it for another (#405).
+- `mapping.py` turns a job into a reminder by fixed rules, or a skip with its reason, or `unmapped` for a hand. Its recipient is whom the old Klepa delivers it to (`delivery.to`), else the chat it was made in (`sessionKey`, or `owner.sessionKey`, #397): one person may have asked it for another (#405).
 - `movefile.py` drafts, loads and checks `<data_dir>/move.json` (0600) and settles it against the jobs as they are
-  at the cut-over. Its messages name jobs and items, never their text.
+  at the cut-over. Its messages name jobs and items, never their text; a hand edit of the wrong shape is a listed
+  problem, not a crash (#397).
 - `apply.py` makes the reminders, habits and facts once: a reminder carries `move:<job id>` as its run id, a habit is
   found by its person, kind, value and file, a fact already known is "the same"; `move_applied` records what was made.
 - `cutover.py` runs the steps (login, preflight, stop_old, archive, apply, token, topics, botapi, start, report;
@@ -1383,8 +1384,10 @@ flowchart TD
   sign-in starts a new refresh token; OpenAI may retire an older one of the same account, so two programs signed in
   to one account could sign each other out. On the stage 6 rehearsal two OpenClaw installs on one account kept
   working side by side for days (#406), so a move signs in before it stops the old Klepa; right before the
-  stop it checks again that the sign-in is still stored and the model set (a refresh token OpenAI retired shows only
-  at the start). OpenClaw sends the sign-in through the egress proxy too. When Core is
+  stop its preflight checks that the sign-in is still stored and the model set, and then asks the account itself
+  (`models list --refresh`, counted only with the provider's outcome `ready`, since OpenClaw prints its stored list
+  when a refresh fails short of a refused sign-in): a refresh token OpenAI retired since is signed in again there,
+  while the old Klepa still answers, and a model the account no longer offers is chosen again (#436). OpenClaw sends the sign-in through the egress proxy too. When Core is
   stopped, as on a first install, which signs in before Core ever starts, nothing listens on `host.proxy_port`, so
   `host login` runs its own proxy there, with the same allow list, for as long as the sign-in lasts. A running
   Core's proxy serves the sign-in itself.

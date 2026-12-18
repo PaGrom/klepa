@@ -275,3 +275,15 @@ async def test_a_rerun_of_checks_keeps_the_installs_ports(move_ctx, monkeypatch)
         "gateway_port": 18103,
         "bot_api_port": 18104,
     }
+
+
+async def test_an_old_chatgpt_model_of_any_openai_provider_makes_chatgpt_the_default(move_ctx) -> None:
+    """#397: OpenClaw may name the ChatGPT sign-in's provider openai-codex, not only openai."""
+    make, old, _, _ = move_ctx
+    path = Path(old) / "openclaw.json"
+    config = json.loads(path.read_text())
+    config["agents"]["defaults"]["model"]["primary"] = "openai-codex/gpt-test"
+    path.write_text(json.dumps(config))
+    ctx, _ = make()
+    await asyncio.to_thread(run_all, ctx)
+    assert ctx.progress.answers["provider"] == "openai"

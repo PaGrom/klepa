@@ -411,7 +411,9 @@ def service_bot(ctx: Context) -> None:
 def model(ctx: Context) -> None:
     default = "claude"
     if ctx.move_from is not None:  # the provider the old Klepa used
-        default = "chatgpt" if (_old(ctx).primary_model() or "").startswith("openai/") else "claude"
+        default = (
+            "chatgpt" if (_old(ctx).primary_model() or "").startswith("openai") else "claude"
+        )  # #397: openai-codex too
     choice = ctx.ask.choose("model", ("claude", "chatgpt"), default)
     ctx.progress.set_answer("provider", "openai" if choice == "chatgpt" else "anthropic")
     ctx.progress.set_answer("model", None)  # a model picked before may be another provider's

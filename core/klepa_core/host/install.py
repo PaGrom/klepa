@@ -331,9 +331,11 @@ def _until_free(attempt: Callable[[], subprocess.CompletedProcess[str]]) -> subp
     return result
 
 
-def available_models(cfg: Config, *, run: rt.Runner = rt._run) -> list[tuple[str, str]]:
+def available_models(cfg: Config, *, run: rt.Runner = rt._run, reached: bool = False) -> list[tuple[str, str]]:
     """The models the signed-in account offers for the config's provider, as OpenClaw's catalog lists them: (the
-    config's `provider/id`, OpenClaw's name for it). Empty when OpenClaw cannot tell (its state busy, no sign-in)."""
+    config's `provider/id`, OpenClaw's name for it). Empty when OpenClaw cannot tell (its state busy, no sign-in).
+    With `reached`, only a list the account gave now: when its refresh fails short of a refused sign-in, OpenClaw
+    prints the list it stored, `available: true`, and only the provider's outcome says the account answered (#436)."""
     assert cfg.host is not None
     runtime, layout = _parts(cfg)
     argv = rt.openclaw_argv(runtime, "models", "list", "--provider", cfg.host.provider, "--json", "--refresh")
@@ -341,6 +343,8 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run) -> list[tuple[str
         result = run(argv, env=rt.gateway_env(runtime, layout), timeout=120)
         listing = json.loads(result.stdout) if result.returncode == 0 else {}
     except (subprocess.TimeoutExpired, ValueError):
+        return []
+    if reached and not _reached(listing, cfg.host.provider):
         return []
     rows = listing.get("models", []) if isinstance(listing, dict) else listing
     found = []
@@ -351,6 +355,19 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run) -> list[tuple[str
         if isinstance(key, str) and MODEL_ID.fullmatch(key):
             found.append((key, name if isinstance(name, str) and name.strip() else key))
     return found
+
+
+def _reached(listing: object, provider: str) -> bool:
+    """Whether OpenClaw's refresh reached the provider's account now: its outcome `ready`, as OpenClaw 2026.10.33
+    prints it. A provider it gives no outcome for (a setup-token profile may have none) cannot be told apart, and is
+    not refused: the move's preflight would never pass (re-review of #445)."""
+    outcomes = listing.get("providerOutcomes") if isinstance(listing, dict) else None
+    mine = [
+        outcome
+        for outcome in (outcomes if isinstance(outcomes, list) else [])
+        if isinstance(outcome, dict) and str(outcome.get("provider", "")).lower() == provider.lower()
+    ]
+    return not mine or any(outcome.get("status") == "ready" for outcome in mine)
 
 
 def model_offered(cfg: Config) -> bool | None:

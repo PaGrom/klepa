@@ -123,3 +123,18 @@ def test_every_reminder_proposal_parses_as_a_rule():
         p = propose(job(row), PEOPLE, ZONE, NOW)
         assert p.action == "reminder"
         Rule.parse(p.reminder["rule"])
+
+
+def test_the_person_may_be_named_only_in_the_jobs_owner():
+    """#397: some old jobs keep the chat only under owner.sessionKey."""
+    row = cron_job("a", "0 9 * * *", to=22)
+    row["job"]["owner"] = {"sessionKey": row["job"].pop("sessionKey")}
+    assert propose(job(row), PEOPLE, ZONE, NOW).reminder["recipients"] == ["member2"]
+
+
+def test_a_session_key_that_names_no_chat_does_not_hide_the_owners():
+    """Review of #445, M9: each key is tried in turn."""
+    row = cron_job("a", "0 9 * * *", to=22)
+    row["job"]["owner"] = {"sessionKey": row["job"].pop("sessionKey")}
+    row["job"]["sessionKey"] = "agent:main:main"
+    assert propose(job(row), PEOPLE, ZONE, NOW).reminder["recipients"] == ["member2"]
