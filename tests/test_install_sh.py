@@ -306,7 +306,8 @@ def test_without_a_terminal_setup_is_not_started_and_its_command_is_shown(home):
     out = bash(home, f'run_setup "{python}" family')
     assert out.returncode == 0
     assert not (home / "ran").exists()
-    assert "-m klepa_core setup --instance family" in out.stdout + out.stderr
+    command = home / "Library" / "Application Support" / "Klepa" / "family" / "klepa"
+    assert f"'{command}' setup --instance family" in out.stdout + out.stderr
 
 
 def test_help_works_when_the_script_comes_through_a_pipe(home):
@@ -359,3 +360,33 @@ def test_under_curl_pipe_bash_setup_gets_the_terminal_itself(home):
     )  # fmt: skip
     assert out.returncode == 0, out.stdout + out.stderr
     assert re.fullmatch(r"/dev/tty[sp]?\w+\n", (home / "ran").read_text())
+
+
+# ---- the install's own command (#242) --------------------------------------------------------------------------------
+def test_install_writes_the_command(home):
+    assert bash(home, MAIN_STUBS + "main --instance test", stubs=MAC).returncode == 0
+    command = home / "Library" / "Application Support" / "Klepa" / "test" / "klepa"
+    assert command.read_text().startswith("#!/bin/sh\n")
+    assert os.access(command, os.X_OK)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_build_venv_without_an_instance_writes_the_command_and_prints_one_line(home, named):
+    klepa = home / "Library" / "Application Support" / "Klepa"
+    root = klepa / "rehearsal" if named else klepa
+    out = bash(home, MAIN_STUBS + f'main --root "{root}" --build-venv', stubs=MAC)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == [f"{root}/venv-{__version__}/bin/python"]
+    assert os.access(root / "klepa", os.X_OK)
+
+
+def test_the_same_version_writes_the_command_too(home):
+    installed_at(home, "family", __version__)
+    assert bash(home, MAIN_STUBS + "main --instance family", stubs=MAC).returncode == 0
+    assert (home / "Library" / "Application Support" / "Klepa" / "family" / "klepa").exists()
+
+
+def test_klepa_is_reserved(home):
+    out = bash(home, MAIN_STUBS + "main --instance klepa", stubs=MAC)
+    assert out.returncode == 1
+    assert "cannot name a Klepa" in out.stderr
