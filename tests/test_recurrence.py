@@ -5,7 +5,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from klepa_core.recurrence import Rule, in_quiet_hours, next_occurrence, occurrences, quiet_end
+from klepa_core.recurrence import (
+    Rule,
+    in_quiet_hours,
+    next_occurrence,
+    occurrence_for,
+    occurrences,
+    place,
+    quiet_end,
+    smallest_gap,
+)
 
 ZONE = ZoneInfo("Europe/Belgrade")
 QUIET = (time(23), time(8))
@@ -89,3 +98,57 @@ def test_a_rule_out_of_range_is_refused(spec):
 def test_a_rule_survives_its_json():
     rule = Rule.parse({"kind": "weekly", "weekdays": [4, 0, 2], "every": 1})
     assert Rule.from_json(rule.to_json()) == rule == Rule("weekly", weekdays=(0, 2, 4))
+
+
+# ---- a lead before each occurrence (#265) ----------------------------------------------------------------------------
+def fired(rule, start, lead, first, last, at=time(9)):
+    after = place(first, time(0), ZONE)
+    until = place(last, time(23, 59), ZONE)
+    return [moment.date() for moment in occurrences(rule, start, at, ZONE, after, until, lead=lead)]
+
+
+def test_a_lead_fires_that_many_days_before_each_occurrence_across_month_ends():
+    got = fired(Rule("monthly", day=1), date(2028, 1, 30), 2, date(2028, 1, 1), date(2028, 4, 30))
+    assert got == [date(2028, 1, 30), date(2028, 2, 28), date(2028, 3, 30), date(2028, 4, 29)]
+
+
+def test_a_monthly_31st_with_a_lead_follows_only_the_months_that_have_it():
+    got = fired(Rule("monthly", day=31), date(2027, 1, 29), 2, date(2027, 1, 1), date(2027, 5, 31))
+    assert got == [date(2027, 1, 29), date(2027, 3, 29), date(2027, 5, 29)]
+
+
+def test_a_lead_firing_on_a_clock_change_day_keeps_its_local_time():
+    after, until = place(date(2027, 3, 1), time(0), ZONE), place(date(2027, 3, 31), time(0), ZONE)
+    (moment,) = occurrences(Rule("monthly", day=30), date(2027, 3, 28), time(9), ZONE, after, until, lead=2)
+    assert (moment.date(), moment.time(), moment.utcoffset().total_seconds()) == (date(2027, 3, 28), time(9), 7200)
+
+
+def test_next_occurrence_with_a_lead_is_the_next_occurrences_firing():
+    rule = Rule("weekly", weekdays=(3,))
+    found = next_occurrence(rule, date(2027, 1, 12), time(9), ZONE, local(2027, 1, 13, 10), lead=2)
+    assert found == local(2027, 1, 19, 9)
+
+
+def test_occurrence_for_is_the_first_rule_date_on_or_after_the_day():
+    rule = Rule("monthly", day=1)
+    assert occurrence_for(rule, date(2027, 1, 30), 2, date(2027, 1, 30)) == date(2027, 2, 1)
+    assert occurrence_for(rule, date(2027, 1, 30), 2, date(2027, 2, 1)) == date(2027, 2, 1)
+    assert occurrence_for(Rule("once"), date(2027, 3, 4), 1, date(2027, 3, 4)) == date(2027, 3, 5)
+
+
+@pytest.mark.parametrize(
+    ("rule", "start", "gap"),
+    [
+        (Rule("daily"), date(2027, 1, 1), 1),
+        (Rule("weekly", weekdays=(0, 1)), date(2027, 1, 4), 1),
+        (Rule("weekly", weekdays=(3,)), date(2027, 1, 7), 7),
+        (Rule("weeks", every=2), date(2027, 1, 7), 14),
+        (Rule("days", every=3), date(2027, 1, 7), 3),
+        (Rule("monthly", day=1), date(2027, 1, 1), 28),
+        (Rule("months", every=1), date(2027, 1, 31), 28),
+        (Rule("yearly", day=1, month=3), date(2027, 3, 1), 365),
+        (Rule("once"), date(2027, 1, 1), None),
+    ],
+)
+def test_smallest_gap(rule, start, gap):
+    assert smallest_gap(rule, start) == gap

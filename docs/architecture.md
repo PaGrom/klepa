@@ -909,6 +909,30 @@ config's `instance` names one; every launchd label and the program folder are bu
 nowhere else (`tests/test_instance_guard.py` keeps it so). A config without a name is the unnamed install and keeps
 the names it always had.
 
+**The `klepa` command** (#242; written by `install.sh`'s `write_command`). Each install's program folder holds a small
+`sh` script, `klepa`. install.sh writes it on a first install, on an upgrade's `--build-venv` (which gets no
+`--instance`: the script finds its install itself) and on a rerun of the same version. At run time it takes its
+install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one), reads the Python
+Core's agent runs from the agent's plist (awk, as install.sh does), else takes the newest `venv-*` (then the legacy
+`venv`) whose Python imports `klepa_core`, and `exec`s `python -m klepa_core "$@"`. So it always runs the version
+the agent runs, across upgrades and rollbacks (a rolled-back upgrade removes the venv that failed). Core's alerts name it in full: `Locale.command` and
+`Locale.config_path`, filled by `load_config` (`instance.command`, `shlex.quote`), go into every text that tells a
+person to run something, on its own line; setup's texts get it once the install is chosen. `klepa` is a reserved
+instance name.
+
+```mermaid
+flowchart LR
+    K["…/Klepa/&lt;name&gt;/klepa"] --> F{"its folder"}
+    F -->|"…/Klepa"| L0["label klepa.core"]
+    F -->|"…/Klepa/name"| L1["label klepa.name.core"]
+    L0 --> P{"agent plist's Python runs?"}
+    L1 --> P
+    P -->|yes| X["exec python -m klepa_core …"]
+    P -->|no| V["newest venv-* (then venv) that imports klepa_core"]
+    V -->|found| X
+    V -->|none| E["one line on stderr, exit 1"]
+```
+
 ```mermaid
 flowchart LR
     subgraph unnamed["config without instance (test Klepa)"]
@@ -982,7 +1006,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
   Upgrading) is the way then, or the next release.
 
-At the Mac, `klepa-core upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
+At the Mac, `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
@@ -1042,7 +1066,7 @@ sequenceDiagram
 
 ### The setup run
 
-Code: `klepa_core/setup/`. `klepa-core setup` (docs/setup.md) is a list of steps (`steps.STEPS`), each an async
+Code: `klepa_core/setup/`. `klepa setup` (docs/setup.md) is a list of steps (`steps.STEPS`), each an async
 function of a `Context` that asks through an `Asker` (`ui.py`: questionary at a terminal, `Scripted` for `--yes` and
 tests, `WithFlags` for answers given on the command line). `state.Progress` keeps what is done and the answers in
 `<program folder>/setup.json` and refuses a key named like a secret. `discover.py` only reads: launchd plists, other
@@ -1068,7 +1092,7 @@ flowchart LR
 ### Moving from the old Klepa
 
 Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-design.md`. Two phases: `setup
---move-from` prepares a new install without taking the bot (above), and `klepa-core move` cuts over.
+--move-from` prepares a new install without taking the bot (above), and `klepa move` cuts over.
 
 - `old.py` reads the old Klepa: its config, its jobs (with a fingerprint of what a job says, its run state aside),
   its allow list, each person's instructions, its notes, the bot's token wherever it keeps it, and whether it is still
@@ -1181,7 +1205,7 @@ sequenceDiagram
 
 Code: `klepa_core/host/`.
 
-Stage 1c puts the agent host behind the gatekeeper. It runs when the config has a `[host]` section ([configuration](configuration.md)). With `gateway = "launchd"`, the default, Core runs its own OpenClaw gateway as well: `klepa-core host install` puts its runtime in place, and Core starts, checks and watches it.
+Stage 1c puts the agent host behind the gatekeeper. It runs when the config has a `[host]` section ([configuration](configuration.md)). With `gateway = "launchd"`, the default, Core runs its own OpenClaw gateway as well: `klepa host install` puts its runtime in place, and Core starts, checks and watches it.
 
 A member's message, from Telegram to the answer:
 
@@ -1381,7 +1405,7 @@ flowchart TD
 - **launchd.** The agent `klepa.gateway` runs under external supervision and never respawns itself; launchd brings it back after a crash but not after a clean exit. Its plist lives in the gateway's folder, not in `~/Library/LaunchAgents`, so only Core starts it. Stopping is always `launchctl bootout`.
 - **Start.** Core writes the gateway's files and keeps a digest of what it loaded: config, adapter, plist and Core's tools. The tools are in it since 2026-12-11 (#212): the gateway asks the adapter's MCP server for them once, at its own start, and validates every call against that list, so an upgrade that changed a tool's fields but no gateway file had left the old gateway refusing calls by the old fields. A gateway whose files and Core's tools still match the digest keeps running across a restart of Core; files that changed since, whoever wrote them, are validated by OpenClaw and loaded. The gateway is ready when `/startupz` says started, `/readyz` says ready, its log since this start shows no refusal of the adapter's hooks, and a model token is stored. Since OpenClaw 2026.10 nothing may read its state while a gateway owns it, so Core looks for the token before it loads the gateway, and while one runs "cannot tell" is not "missing".
 - **Watch.** A gateway that exits by itself, or is unloaded behind Core's back, is started again with an alert; the third time in ten minutes Core stops it instead. A new gateway process, after a crash too, passes the start gate before it gets messages. An answer from launchd that Core cannot read changes nothing. After a failed check Core stops the gateway, and it stays down until Resume or until Core itself starts again.
-- **Model access.** `klepa-core host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin; the gateway keeps it in its own state. OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
+- **Model access.** `klepa host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin; the gateway keeps it in its own state. OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
 - **ChatGPT instead of Claude.** With `host.model = "openai/<id>"` the gateway uses OpenClaw's `openai` provider on its
   own runtime, signed in to a ChatGPT account (OpenClaw's Codex login) as the profile `openai:klepa`. `host login`
   then runs OpenClaw's `models auth login --provider openai --device-code` in the gateway's state, with the person's
@@ -1403,7 +1427,7 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     participant P as Person at the Mac
-    participant C as klepa-core host login
+    participant C as klepa host login
     participant O as OpenClaw (gateway's state)
     participant A as auth.openai.com
     participant G as Gateway
@@ -2476,7 +2500,7 @@ flowchart LR
     facts --> retire[an earlier version's facts<br/>not found again: hidden]
 ```
 
-**Importing the old Klepa** (stage 3c-1; `vault.py`, `importer.py`; `klepa-core import-vault --config C --vault P [--dry-run]`). One re-runnable command brings the old Klepa's originals and notes over, read only on the vault; it holds Core's lock, so Core is stopped while it runs, and Core's next start queues the readings of the new originals.
+**Importing the old Klepa** (stage 3c-1; `vault.py`, `importer.py`; `klepa import-vault --config C --vault P [--dry-run]`). One re-runnable command brings the old Klepa's originals and notes over, read only on the vault; it holds Core's lock, so Core is stopped while it runs, and Core's next start queues the readings of the new originals.
 - **What comes over:** each `raw/<who>/YYYY/MM/<file>` with its `<file>.source.md` (who sent it, when, which message, the space), a voice note's transcript when its audio is gone, the `wiki/` notes, `CRITICAL_FACTS.md` and the session summaries at the top of `memory/`. Nothing else: the staging copies in `media/`, whole chat transcripts, the model's diary, the old Klepa's system files (its preferences in `USER.md` and `MEMORY.md` wait for 3c-2), views, templates and logs; a link is reported, never followed.
 - **An original** becomes a record of channel `vault`, tagged `migrated`: its sender the member with its Telegram id (the owner when none is), the old Klepa's name for them claimed ("… (moved over)"); the same bytes in the space already make an arrival of that record (#62), and a later Telegram sending of them is one too. Its chat and message are 0, so an old bot's message ids never name a message in a reply chain; it is ready to copy at once.
 - **A note** becomes a text record of channel `core`, tagged `migrated`, read already, never copied to the documents folder (it stays in the vault); a note that changed since the last run is a new text version of the same record, its new bytes in a file of their own.
@@ -2577,7 +2601,18 @@ sequenceDiagram
 ```
 
 - **What it is:** `todo` true (the default) for what someone must do (pay, renew): ✅, and it comes again until done; false for an appointment, a visit, a class or a flight: each reminder comes once, without buttons (the owner's check of 2026-12-14). The reminder's text is written for whoever gets it: never their name; a day by its weekday or date, never today or tomorrow, since Core sends the text as it is.
-- **One reminder or several:** each `remind` entry comes `days_before` the item at its own time, else the item's, else 09:00; a repeating item reminds on its own days only (`days_before` 0), and an undated to-do takes no reminder. Two reminders on one bill share its ✅: done is the occurrence's, so the later reminder of the same occurrence takes over from the earlier one's comes-again, and an occurrence done early (paid before its reminder) fires nothing.
+- **One reminder or several:** each `remind` entry comes `days_before` the item at its own time, else the item's, else 09:00; a repeating item's reminder may come ahead of each of its days too (#265, below), and an undated to-do takes no reminder. Two reminders on one bill share its ✅: done is the occurrence's, so the later reminder of the same occurrence takes over from the earlier one's comes-again, and an occurrence done early (paid before its reminder) fires nothing.
+- **A repeat's reminder ahead of its day** (#265; `klepa_core/recurrence.py`): a repeating item's reminder keeps the item's rule and comes `days_before` each of its days, at its own time, in the family's zone. One rule serves every reminder: its days are the rule's, counted from `start_date + days_before`, each less the lead (a one-off's `start_date` is already its day). The lead must be below the fewest days between two of the item's days (`smallest_gap`): a daily item or one on Monday and Tuesday takes 0, a monthly one up to 27. So the occurrence a firing stands for is the rule's first day on or after the firing (`occurrence_for`); ✅, Klepa's `done` and skip-if-done use it. A day already inside the lead when the reminder is set comes once soon (`first_at`), keyed on that day. A move of the reminder itself anchors its rule on the day, not on the firing. The move from the old Klepa carries no lead.
+
+```mermaid
+flowchart LR
+    R["item's rule<br/>monthly on the 1st"] --> O["occurrence<br/>1 March"]
+    O -->|"minus days_before 2"| F["firing<br/>27 Feb 09:00"]
+    F -->|"item_occurrence = 1 March"| D{"done for 1 March?"}
+    D -->|yes| S["skipped"]
+    D -->|no| T["sent; ✅ marks 1 March"]
+```
+
 - **Changing:** `plan` with an id moves the item and every reminder keeps its lead; the reminders at the item's time follow a new time; a repeat takes a new date as its day. Every new moment is checked first: one in quiet hours with no yes changes nothing. `remind` with an id is the whole set wanted: the same day, time and people keep their reminder (its cadence changed in place, and the answer says when that applies), the rest goes, the new comes; `[]` removes all and leaves the item. `todo: false` stops a to-do coming again; a reminder whose way of coming again cannot change (missed, done) is named `unchanged` with why, and the rest of the change stands. The author is told when another member's change takes their reminder off. The same thing asked again for the same people is *already there*: the model asks whether to change it.
 - **Done:** for a repeat, the latest open day up to today, else the next within 31 days, never one before the item existed; `date` names another of its days. When it closes a past day, the answer names the next open one (`next_open`), so a receipt for that one is marked with its date. A newer time that comes when its day is already done ends the older times' coming again all the same. An event (not a to-do) is done once its last reminder has come and its day has come: a flight reminded two evenings before keeps both and stays listed until its day.
 - **Drop:** a removal, one a turn; the author is told once when someone else drops or brings it back; an undo leaves out a reminder whose time has passed and names it, and puts one that had come and waited for ✅ back to waiting, coming again as it would.
@@ -2699,7 +2734,7 @@ sequenceDiagram
 
 Code: `klepa_core/week.py`, the week turn in `klepa_core/host/reader.py`, `write_week`, `week` and `week_summary` in `klepa_core/host/tools.py`; design `2026-12-06-klepa-stage4b-this-week-design.md` (the owner's choices of 2026-12-06); spec 6.3. Stage 4b, part 3.
 
-- **What a week holds** for a person, Monday to Sunday: each occurrence of a reminder (active, or a once-only that fired) with the person among its recipients, naming the others it goes to; each current date fact (not superseded, hidden or in conflict) in the shared space or the person's own, with its record's label or file name, said once when one record gives the same day twice; a date someone asked to be reminded at (`date:reminder…`, kept in an imported note) is no deadline, here, in the digest's candidates, in a later binding or in a workflow's record date; and, in the Monday summary, firings of the week before from reminders "until done" (not cancelled) that nobody marked done. Another person's private items never appear. A once-only reminder set from a date the week tells (a current, visible date fact, not in conflict, a real ISO date, not a date someone asked to be reminded at) is not told on or before that date: the date is, on its own day and in its own week, so the week says what happens and when, never when a reminder about it goes off (the owner, 2026-12-07 and 2026-12-14). Any other reminder stays: a repeating one, one after its date, one bound to a fact no week tells. An appointment (a date fact whose kind says appointment, visit, meeting or consultation) whose record line names exactly one time of day (`14:00`, in its quote, else its statement) carries that time, told as `14:00 · 📄 <record>` in the template; a due date never takes a time. A left-over firing of a reminder about an appointment is not listed: the visit is over, or told on its day.
+- **What a week holds** for a person, Monday to Sunday: each occurrence of a reminder (active, or a once-only that fired) with the person among its recipients, naming the others it goes to (a repeat with a lead is told under its occurrence's day, with how far ahead its reminder comes, #265); each current date fact (not superseded, hidden or in conflict) in the shared space or the person's own, with its record's label or file name, said once when one record gives the same day twice; a date someone asked to be reminded at (`date:reminder…`, kept in an imported note) is no deadline, here, in the digest's candidates, in a later binding or in a workflow's record date; and, in the Monday summary, firings of the week before from reminders "until done" (not cancelled) that nobody marked done. Another person's private items never appear. A once-only reminder set from a date the week tells (a current, visible date fact, not in conflict, a real ISO date, not a date someone asked to be reminded at) is not told on or before that date: the date is, on its own day and in its own week, so the week says what happens and when, never when a reminder about it goes off (the owner, 2026-12-07 and 2026-12-14). Any other reminder stays: a repeating one, one after its date, one bound to a fact no week tells. An appointment (a date fact whose kind says appointment, visit, meeting or consultation) whose record line names exactly one time of day (`14:00`, in its quote, else its statement) carries that time, told as `14:00 · 📄 <record>` in the template; a due date never takes a time. A left-over firing of a reminder about an appointment is not listed: the visit is over, or told on its day.
 - **Monday at 09:00** a daily job (`week_summary`, after a downtime caught up the same day, never on a later day) queues one `week_summary` row per person and week (`UNIQUE(person_id, week_start)`) with the items and Core's template, unless the person's mode is `off`, or `skip_empty` with nothing in the week. The mode is the person's choice (`week_pref`), else `[reminders] week_summary_when_empty` (default false: `skip_empty`, an empty week sends nothing).
 - **The turn:** the reader issues a queued summary before anything else, on the reader peer of the person's own space, with the week instruction ("# Klepa week", the family's language) and one tool, `write_week`; Core refuses any other, and `write_week` to anyone else. Its message lists the items by id, cleaned of Core's and the gateway's marks, and asks to say a thing once even when several items are it (one bill photographed twice, a reminder and the due date it is about) and to leave out an item that only says a reminder is set; every id is still listed to `write_week`. `write_week` keeps the text only when its ids are exactly the listed ones, each once, and the text has 1 to 3500 characters; a refusal says why, and the model may call again.
 - **One chance, then the template:** a reply without a kept text, a busy provider, 10 minutes of running, a restart, or no reader peer: the row fails and Core's template goes. A summary no turn took within 10 minutes of being queued goes as the template too. Without a background reader (no host, or no processing sandbox) the template goes at once.

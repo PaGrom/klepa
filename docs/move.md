@@ -24,7 +24,7 @@ Nothing of the old Klepa is ever deleted: after a move it is stopped and disable
 ## Phase 1: `setup --move-from`
 
 ```bash
-klepa-core setup --move-from ~/.openclaw
+"$HOME/Library/Application Support/Klepa/<name>/klepa" setup --move-from ~/.openclaw
 ```
 
 The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `botapi`, `paper`, `prepare`.
@@ -98,16 +98,16 @@ the old Klepa:
   which jobs changed since the draft (the rules will map those again). Quotes are checked against the old Klepa's
   notes as they are now: it rewrites them itself. One habit of a kind per person.
 
-## Phase 2: `klepa-core move`
+## Phase 2: `klepa move`
 
 ```bash
-klepa-core move --config <config>
+"$HOME/Library/Application Support/Klepa/<name>/klepa" move --config <config>
 ```
 
 ```mermaid
 sequenceDiagram
     participant O as owner at the Mac
-    participant M as klepa-core move
+    participant M as klepa move
     participant OK as old Klepa
     participant TG as Telegram
     participant N as new Klepa
@@ -156,7 +156,7 @@ minutes the family's Klepa was silent.
 The emergency way home, for the first days:
 
 ```bash
-klepa-core move --config <config> --back
+"$HOME/Library/Application Support/Klepa/<name>/klepa" move --config <config> --back
 ```
 
 It stops this install (Core, watchdog, gateway); if the bot had moved onto the own Bot API server, takes it off and

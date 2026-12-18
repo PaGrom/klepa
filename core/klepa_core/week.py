@@ -29,7 +29,7 @@ from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
 from .matters import FIRING_OPEN
-from .recurrence import Rule, in_quiet_hours, occurrences, place
+from .recurrence import Rule, in_quiet_hours, occurrence_for, occurrences, place
 
 MODES = ("on", "off", "skip_empty")
 WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
@@ -55,6 +55,7 @@ class WeekItem:
     text: str
     others: tuple[str, ...]  # the other people a reminder goes to
     record: str | None  # a deadline's record: the person's name for it, else its file name
+    ahead: int = 0  # a repeat's reminder that many days before its day (#265)
 
     def as_data(self) -> dict[str, object]:
         return {
@@ -65,6 +66,7 @@ class WeekItem:
             "text": self.text,
             "with": list(self.others),
             "record": self.record,
+            "ahead": self.ahead,
         }
 
     @staticmethod
@@ -77,6 +79,7 @@ class WeekItem:
             str(data["text"]),
             tuple(str(name) for name in _names(data.get("with"))),
             None if data.get("record") is None else str(data["record"]),
+            int(str(data.get("ahead", 0))),
         )
 
 
@@ -185,28 +188,38 @@ class Week:
                 continue
             rule = Rule.from_json(row["rule"])
             at = time_of_day.fromisoformat(row["at_time"])
+            begin = date.fromisoformat(row["start_date"])
+            # a repeat with a lead is told under its day, not under its reminder's (#265; the owner, 2026-12-14)
+            lead = int(row["days_before"]) if rule.kind != "once" else 0
+            shift = timedelta(days=lead)
+
+            def day_of(moment: datetime, rule: Rule = rule, begin: date = begin, lead: int = lead) -> date:
+                local = moment.astimezone(self.zone).date()
+                return occurrence_for(rule, begin, lead, local) if lead else local
+
             moments = [
                 moment
-                for moment in occurrences(rule, date.fromisoformat(row["start_date"]), at, self.zone, after, until)
+                for moment in occurrences(rule, begin, at, self.zone, after - shift, until - shift, lead)
                 if moment.timestamp() > float(row["created_at"])  # a time passed when it was set never comes
             ]
             if row["first_at"] is not None:  # a repeat's first time today ("today" means today, 2026-12-11)
                 first = datetime.fromtimestamp(float(row["first_at"]), UTC).astimezone(self.zone)
                 # its day is its own: the rule's passed time there never comes, even when a move kept created_at
-                moments = [moment for moment in moments if moment.astimezone(self.zone).date() != first.date()]
-                if after < first <= until:
+                moments = [moment for moment in moments if day_of(moment) != day_of(first)]
+                if start <= day_of(first) <= end:
                     moments = sorted([first, *moments])
             for moment in moments:
-                local = moment.astimezone(self.zone)
+                day = day_of(moment)
                 found.append(
                     WeekItem(
-                        f"r{row['id']}@{local.date().isoformat()}",
+                        f"r{row['id']}@{day.isoformat()}",
                         "reminder",
-                        local.date(),
-                        local.strftime("%H:%M"),
+                        day,
+                        None if lead else moment.astimezone(self.zone).strftime("%H:%M"),
                         clean(str(row["text"])),
                         self._others(person, recipients),
                         None,
+                        lead,
                     )
                 )
         return found
@@ -308,6 +321,8 @@ class Week:
         line = f"{item.time} · {item.text}" if item.time else item.text
         if item.others:
             line += " (" + self.locale.text("week_with").format(names=", ".join(item.others)) + ")"
+        if item.ahead:
+            line += " (" + self.locale.text("week_ahead").format(days=item.ahead) + ")"
         return line
 
     # ---- the person's choice -----------------------------------------------------------------------------------------
@@ -386,6 +401,8 @@ class Week:
                 parts.append("with: " + ", ".join(item.others))
             if item.record:
                 parts.append("record: " + item.record)
+            if item.ahead:
+                parts.append(f"reminder {item.ahead} days before")
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (
             f"The week of {name}, {start.isoformat()} to {(start + timedelta(days=6)).isoformat()}. Items of kind left "

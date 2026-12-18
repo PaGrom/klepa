@@ -87,12 +87,6 @@ def test_close_of_a_repeat_keeps_it_open(conn):
     assert conn.execute("SELECT count(*) FROM item_done WHERE item_id = ?", (thing,)).fetchone()[0] == 1
 
 
-def test_occurrence_adds_the_lead_time():
-    moment = datetime(2026, 2, 3, 9, 0, tzinfo=ZoneInfo("Europe/Belgrade"))
-    assert matters.occurrence_of(moment, 28) == "2026-03-03"
-    assert matters.occurrence_of(moment, 0) == "2026-02-03"
-
-
 def test_bind_fact_puts_the_item_on_the_deadline(conn, reminders):
     created = reminders.create(
         creator="owner", recipients=["owner"], text="renew the insurance", rule=Rule("once"), start=date(2027, 2, 3),

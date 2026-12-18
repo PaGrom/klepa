@@ -1,8 +1,18 @@
 # Setting up a Klepa
 
-`klepa-core setup` asks, one question at a time, everything a Klepa needs and leaves it running under launchd. It
+`klepa setup` asks, one question at a time, everything a Klepa needs and leaves it running under launchd. It
 speaks the Mac's language (English, Russian, Ukrainian or Serbian; English for any other) and asks no language
 question: Klepa answers each person in the language they write in.
+
+**The `klepa` command** (#242). install.sh writes each install's own command into its program folder:
+`"$HOME/Library/Application Support/Klepa/<name>/klepa"` (the unnamed install: `…/Klepa/klepa`). Every command in
+these docs and in Klepa's own messages is that one; its messages give the full path and the real config, ready to
+paste. For short typing, an alias (never a link: the command finds its install by its own folder):
+
+```bash
+alias klepa='"$HOME/Library/Application Support/Klepa/family/klepa"'
+```
+
 
 ```bash
 curl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance family
@@ -86,9 +96,9 @@ stateDiagram-v2
 
 ## Moving from the old Klepa
 
-`klepa-core setup --move-from ~/.openclaw` prepares an install that takes over the old Klepa's bot, people,
+`klepa setup --move-from ~/.openclaw` prepares an install that takes over the old Klepa's bot, people,
 reminders and notes, without touching the old Klepa: its token is read but not written, its people are not paired
-(their names are asked instead), and Core is not started. It ends with the move file to complete, then `klepa-core
+(their names are asked instead), and Core is not started. It ends with the move file to complete, then `klepa
 move`. The steps and the move file are in [move.md](move.md).
 
 ## The model

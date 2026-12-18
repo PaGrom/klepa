@@ -2,7 +2,7 @@
 remind, move_reminder, cancel_reminder, comes_again and mark_done made (their tests are ported here)."""
 
 import json
-from datetime import datetime, time
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -13,7 +13,7 @@ from klepa_core.buttons import callback_data
 from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.recurrence import Rule
-from klepa_core.reminders import Reminders
+from klepa_core.reminders import Reminders, skip_through
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_tools import NOW, read_as, store
 
@@ -147,11 +147,19 @@ def test_comes_again_on_something_that_just_happens_is_refused(box):
     assert box[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 0
 
 
-def test_a_repeat_reminds_on_its_own_days_only(box):
+@pytest.mark.parametrize(
+    ("repeat", "lead", "says"),
+    [
+        ({"kind": "monthly", "day": 1}, 28, "0 to 27"),
+        ({"kind": "daily"}, 1, "0 only"),
+        ({"kind": "weekly", "weekdays": [0, 1]}, 1, "0 only"),
+    ],
+)
+def test_a_lead_not_below_the_smallest_gap_is_refused(box, repeat, lead, says):
     owner(box)
-    with pytest.raises(ToolRefused, match="days_before"):
-        call(box, "plan", {"text": "pay rent", "date": "2027-02-01", "repeat": {"kind": "monthly", "day": 1},
-                           "remind": [{"days_before": 1}]})  # fmt: skip
+    with pytest.raises(ToolRefused, match=says):
+        call(box, "plan", {"text": "pay rent", "date": "2027-02-01", "repeat": repeat,
+                           "remind": [{"days_before": lead}]})  # fmt: skip
 
 
 def test_an_undated_todo_takes_no_reminder(box):
@@ -1250,3 +1258,152 @@ def test_the_model_writes_a_reminder_for_its_reader():
 def test_the_model_is_told_an_appointment_is_no_to_do():
     [plan] = [tool for tool in TOOLS if tool.name == "plan"]
     assert "false for an appointment, a visit, a class or a flight" in plan.spec()["description"]
+
+
+# ---- a repeat's reminder ahead of its day (#265) ---------------------------------------------------------------------
+def with_lead(box, rule, on, lead, start=None):
+    """A repeating item on `on` and its reminder `lead` days before each of its days, at 09:00."""
+    conn = box[0].conn
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay the bill", on_date=on, rule=rule,
+                            todo=True, now=NOW)  # fmt: skip
+    created = box[0].reminders.create(
+        creator="owner", recipients=["owner"], text="pay the bill", rule=rule, start=start or on.fromordinal(
+            on.toordinal() - lead), at=time(9), exact=False, night_ok=False, private=False, run_id=None, item=item,
+        days_before=lead,
+    )  # fmt: skip
+    return created.id
+
+
+def due_at(conn, reminder):
+    stamp = conn.execute("SELECT next_due FROM reminder WHERE id = ?", (reminder,)).fetchone()[0]
+    return datetime.fromtimestamp(stamp, ZONE)
+
+
+def test_a_monthly_bill_reminded_two_days_before_fires_on_the_30th_then_the_27th(box):
+    reminder = with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    conn = box[0].conn
+    assert due_at(conn, reminder) == datetime(2027, 1, 30, 9, tzinfo=ZONE)
+    at(box, 2027, 1, 30, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-02-01",)]
+    assert due_at(conn, reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+
+
+def test_done_early_skips_that_occurrence_and_leaves_the_next(box):
+    owner(box)
+    with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    assert call(box, "done", {"id": "i1", "date": "2027-02-01"})["occurrence"] == "2027-02-01"
+    at(box, 2027, 1, 30, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM event_log WHERE kind = 'reminder_skipped_done'") == [(1,)]
+    at(box, 2027, 2, 27, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-03-01",)]
+
+
+def test_moving_a_reminder_with_a_lead_anchors_its_rule_on_the_occurrence(box):
+    reminder = with_lead(box, Rule("weekly", weekdays=(3,)), date(2027, 1, 21), 1)
+    box[0].reminders.move("owner", reminder, date(2027, 1, 19), None)
+    conn = box[0].conn
+    rule, lead = conn.execute("SELECT rule, days_before FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    assert (Rule.from_json(rule).weekdays, lead) == ((2,), 1)
+    assert rows(conn, "SELECT on_date FROM item") == [("2027-01-20",)]
+    assert due_at(conn, reminder) == datetime(2027, 1, 19, 9, tzinfo=ZONE)
+
+
+def test_skip_through_and_restore_honour_the_lead(box):
+    reminder = with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    conn = box[0].conn
+    moment = datetime(2027, 1, 30, 10, tzinfo=ZONE).timestamp()
+    skip_through(conn, ZONE, moment, EventLog(conn))
+    assert due_at(conn, reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+    box[0].reminders.cancel("owner", reminder)
+    box[0].reminders.clock = lambda: moment
+    assert box[0].reminders.restore("owner", reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+
+
+def lead_plan(box, date_, repeat, lead):
+    owner(box)
+    return call(box, "plan", {"text": "pay rent", "date": date_, "repeat": repeat,
+                              "remind": [{"days_before": lead}]})  # fmt: skip
+
+
+def test_plan_takes_a_lead_on_a_monthly_item(box):
+    answer = lead_plan(box, "2027-02-01", {"kind": "monthly", "day": 1}, 2)
+    assert answer["reminders"][0]["when"]["date"] == "2027-01-30"
+    conn = box[0].conn
+    assert rows(conn, "SELECT start_date, days_before FROM reminder") == [("2027-01-30", 2)]
+    (rule,) = conn.execute("SELECT rule FROM reminder").fetchone()
+    assert Rule.from_json(rule) == Rule("monthly", day=1)
+
+
+def test_a_weekly_item_with_a_lead_of_one(box):
+    answer = lead_plan(box, "2027-01-21", {"kind": "weekly", "weekdays": [3]}, 1)
+    assert answer["reminders"][0]["when"]["date"] == "2027-01-20"
+
+
+def test_an_every_two_weeks_item_with_a_lead(box):
+    answer = lead_plan(box, "2027-01-22", {"kind": "weeks", "every": 2}, 3)
+    assert answer["reminders"][0]["when"]["date"] == "2027-01-19"
+    at(box, 2027, 1, 19, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert due_at(box[0].conn, 1) == datetime(2027, 2, 2, 9, tzinfo=ZONE)
+
+
+def test_an_occurrence_already_inside_the_lead_fires_at_once(box):
+    answer = lead_plan(box, "2027-01-16", {"kind": "monthly", "day": 16}, 3)
+    assert (answer["reminders"][0]["when"]["date"], answer["reminders"][0]["when"]["time"]) == ("2027-01-15", "13:00")
+    conn = box[0].conn
+    assert rows(conn, "SELECT first_at IS NOT NULL FROM reminder") == [(1,)]
+    at(box, 2027, 1, 15, 13, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-16",)]
+    assert due_at(conn, 1) == datetime(2027, 2, 13, 9, tzinfo=ZONE)
+
+
+def test_an_occurrence_today_inside_the_lead_fires_at_once_keyed_today(box):
+    lead_plan(box, "2027-01-15", {"kind": "monthly", "day": 15}, 3)
+    at(box, 2027, 1, 15, 13, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(box[0].conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-15",)]
+
+
+def test_moving_an_item_with_a_lead_moves_its_firing(box):
+    lead_plan(box, "2027-02-01", {"kind": "monthly", "day": 1}, 2)
+    answer = call(box, "plan", {"id": "i1", "date": "2027-02-05"})
+    assert answer["reminders"][0]["when"]["date"] == "2027-02-03"
+    conn = box[0].conn
+    rule, start, lead = conn.execute("SELECT rule, start_date, days_before FROM reminder").fetchone()
+    assert (Rule.from_json(rule), start, lead) == (Rule("monthly", day=5), "2027-02-03", 2)
+
+
+def test_binding_a_lead_repeat_to_a_document_keeps_its_lead(box):
+    """The final review's I1: bind_new, bind_found and a moved deadline all bind; none takes the lead away."""
+    reminder = with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    conn = box[0].conn
+    matters.bind_fact(conn, reminder, "not-a-date", 1)
+    assert rows(conn, "SELECT days_before FROM reminder") == [(2,)]
+    assert rows(conn, "SELECT on_date FROM item") == [("2027-02-01",)]
+    at(box, 2027, 1, 30, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert due_at(conn, reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+
+
+def test_a_soon_firing_pushed_past_its_day_by_the_night_stands_for_that_day(box):
+    """The final review's M1: set at 23:30 on the day itself, it comes at 08:00 the next morning, still for that day,
+    so a ✅ on it never skips next month's."""
+    at(box, 2027, 1, 15, 23, 30)
+    lead_plan(box, "2027-01-15", {"kind": "monthly", "day": 15}, 3)
+    at(box, 2027, 1, 16, 8, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    conn = box[0].conn
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-15",)]
+    assert due_at(conn, 1) == datetime(2027, 2, 12, 9, tzinfo=ZONE)
+
+
+def test_moving_an_item_checks_its_lead_against_the_new_gap(box):
+    """The final review's M2: a lead of 29 fits the 30th, not the 15th (February has 28 days between)."""
+    lead_plan(box, "2027-01-30", {"kind": "monthly", "day": 30}, 29)
+    with pytest.raises(ToolRefused, match="0 to 27"):
+        call(box, "plan", {"id": "i1", "date": "2027-03-15"})

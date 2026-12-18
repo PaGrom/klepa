@@ -15,7 +15,17 @@ from zoneinfo import ZoneInfo
 
 from .. import matters
 from ..db import transaction
-from ..recurrence import DEFAULT_TIME, FLEXIBLE, Rule, in_quiet_hours, next_occurrence, place
+from ..recurrence import (
+    DEFAULT_TIME,
+    FLEXIBLE,
+    Rule,
+    in_quiet_hours,
+    next_occurrence,
+    occurrence_for,
+    place,
+    quiet_end,
+    smallest_gap,
+)
 from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
@@ -100,6 +110,31 @@ def _today(
         if not in_quiet_hours(now, reminders.quiet, reminders.zone):
             return day, at, exact, now + timedelta(seconds=FIRST_AT_ONCE_SECONDS)  # the quiet hours' last minute
     return day, at, exact, None
+
+
+def _lead_refused(rule: Rule, day: date, lead: int) -> str | None:
+    """A repeat's lead stays below the fewest days between two of its days, so two days' reminders never cross."""
+    gap = smallest_gap(rule, day)
+    if gap is None or lead < gap:
+        return None
+    if gap == 1:
+        return "days_before: a repeat that comes every day takes 0 only"
+    return f"days_before: this repeat comes every {gap} days at the least, so 0 to {gap - 1}"
+
+
+def _first(
+    reminders: Reminders, rule: Rule, start: date, lead: int, at: time, exact: bool
+) -> tuple[date, time, bool, datetime | None]:
+    """`_today`, or for a repeat with a lead (#265): a day of it already inside the lead when the reminder is set
+    comes once soon, not skipped."""
+    if lead == 0 or rule.kind == "once":
+        return _today(reminders, rule, start, at, exact)
+    now = reminders.zone_now()
+    day = occurrence_for(rule, start, lead, now.date())
+    if place(day - timedelta(days=lead), at, reminders.zone) > now:
+        return start, at, exact, None
+    soon, night = _soon(now, reminders.quiet, reminders.zone)
+    return start, at, exact, quiet_end(now, reminders.quiet, reminders.zone) if night else soon
 
 
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
@@ -340,9 +375,6 @@ SAME_ITEM = (
     "again: true."
 )
 NOT_TODO = "comes_again is for something to do (todo): something that just happens is told once"
-REPEAT_LEAD = (
-    "a repeating item reminds on its own days: days_before 0, and give the item the days the reminder should come"
-)
 
 
 @dataclass
@@ -408,14 +440,15 @@ def _entries(
         lead = raw.get("days_before", 0)
         if not isinstance(lead, int) or isinstance(lead, bool) or lead < 0:
             raise ToolRefused("days_before: a whole number of days, 0 or more")
-        if lead and rule.kind != "once":
-            raise ToolRefused(REPEAT_LEAD)
+        refused = _lead_refused(rule, day, lead)
+        if refused is not None:
+            raise ToolRefused(refused)
         if not todo and raw.get("comes_again") is not None:
             raise ToolRefused(NOT_TODO)
         every, times = _comes_again(raw.get("comes_again"))
         clock = _clock(raw) or item_clock or (DEFAULT_TIME, False)
         start = day - timedelta(days=lead)
-        start, at, exact, first_at = _today(reminders, rule, start, clock[0], clock[1])
+        start, at, exact, first_at = _first(reminders, rule, start, lead, clock[0], clock[1])
         entries.append(
             _Entry(
                 lead,
@@ -437,7 +470,15 @@ def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry:
     """Every check the reminder's making would make, now: None, or the answer that stops the whole call."""
     try:
         entry.first = reminders.prepare(
-            caller.person_id, entry.recipients, text, rule, entry.start, entry.at, entry.exact, False
+            caller.person_id,
+            entry.recipients,
+            text,
+            rule,
+            entry.start,
+            entry.at,
+            entry.exact,
+            False,
+            lead=entry.days_before,
         )
     except QuietHours as exc:
         entry.first = exc.moment
@@ -622,7 +663,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )  # fmt: skip
         except ReminderRefused as exc:
             raise ToolRefused(str(exc)) from None
-        start, at, exact, first_at = _today(reminders, anchored, start, at, exact)
+        refused = _lead_refused(anchored, day, int(reminder["days_before"]))  # the final review's M2: a new gap
+        if refused is not None:
+            raise ToolRefused(refused)
+        start, at, exact, first_at = _first(reminders, anchored, start, int(reminder["days_before"]), at, exact)
         entry = _Entry(int(reminder["days_before"]), json.loads(reminder["recipients"]), start, at, exact,
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
@@ -661,7 +705,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                                       night_ok=entry.night_ok, first_at=entry.first_at)  # fmt: skip
             moved = {"status": "moved", "reminder": int(reminder["id"]), "when": reminders.moment(first)}
             following = None if entry.rule is None else next_occurrence(
-                entry.rule, entry.start, entry.at, reminders.zone, reminders.zone_now()
+                entry.rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before
             )  # fmt: skip
             if entry.first_at is not None and first == entry.first_at and following is not None:
                 moved["then"] = reminders.moment(following)  # its first time today, then the rule's: say both
@@ -766,7 +810,10 @@ PART_FIELD: dict[str, Any] = {"type": "string", "enum": ["morning", "day", "even
 REMIND_ENTRY: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "days_before": {"type": "integer", "description": "A repeat takes 0 only"},
+        "days_before": {
+            "type": "integer",
+            "description": "Days before the item; a repeat: below the gap between two of its days (a daily one 0)",
+        },
         "time": {"type": "string"},
         "part": PART_FIELD,
         "for": {"type": "string", "description": "me (default), a member or both"},

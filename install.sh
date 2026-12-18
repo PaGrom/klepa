@@ -22,7 +22,7 @@ UV_VERSION="0.10.2"
 UV_SHA256_AARCH64="3828b2de196687f60e9d199aea8b504299629300831eea0935ff3fe339903d0a"
 UV_SHA256_X86_64="3cdbd038333cfe861ce04f3d91678547bf2e726224acf5f42d3f0affa6740e19"
 # Folders of Klepa's own programs: an instance named like one of them would share it (instance.RESERVED).
-RESERVED="openclaw botapi tessdata python venv models uv"
+RESERVED="openclaw botapi tessdata python venv models uv klepa"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
@@ -31,6 +31,53 @@ die() {
 }
 
 programs_home() { printf '%s' "$HOME/Library/Application Support/Klepa"; }
+
+quote() { # a word for a shell line to paste: single quotes, an inner one closed and reopened
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+write_command() { # root: <root>/klepa, the install's own command (#242); it finds its install by its folder
+    local root=$1
+    mkdir -p "$root"
+    cat >"$root/klepa.new" <<'KLEPA_COMMAND'
+#!/bin/sh
+# Klepa's command for the install in this folder (written by install.sh): the Python its agent runs, else the
+# newest venv here that imports klepa_core. Link it nowhere: an alias keeps the folder it is found by.
+dir=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+home=$(cd "$HOME/Library/Application Support/Klepa" 2>/dev/null && pwd -P)
+if [ "$dir" = "$home" ]; then label=klepa.core; else label="klepa.$(basename "$dir").core"; fi
+plist="$HOME/Library/LaunchAgents/$label.plist"
+python=""
+if [ -f "$plist" ]; then # the XML plistlib writes: the first <string> after <key>ProgramArguments</key>
+    python=$(awk '/<key>ProgramArguments<\/key>/ { found = 1; next }
+        found && /<string>/ { sub(/.*<string>/, ""); sub(/<\/string>.*/, ""); print; exit }' "$plist" |
+        sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&amp;/\&/g')
+    [ -x "$python" ] || python=""
+fi
+if [ -z "$python" ]; then
+    candidates=$(
+        ls -d "$dir"/venv-* 2>/dev/null | sort -V -r
+        [ -d "$dir/venv" ] && printf '%s\n' "$dir/venv"
+    )
+    while IFS= read -r venv; do
+        [ -n "$venv" ] || continue
+        if "$venv/bin/python" -I -c 'import klepa_core' >/dev/null 2>&1; then
+            python="$venv/bin/python"
+            break
+        fi
+    done <<CANDIDATES
+$candidates
+CANDIDATES
+fi
+if [ -z "$python" ]; then
+    echo "klepa: no working Klepa program in $dir" >&2
+    exit 1
+fi
+exec "$python" -m klepa_core "$@"
+KLEPA_COMMAND
+    chmod 755 "$root/klepa.new"
+    mv -f "$root/klepa.new" "$root/klepa"
+}
 
 check_mac() {
     [ "$(uname -s)" = Darwin ] || die "Klepa runs on macOS only"
@@ -169,7 +216,7 @@ run_setup() { # python instance: the questions need a terminal; under `curl | ba
         "$python" -m klepa_core setup --instance "$instance" <"$device"
     else
         say "Klepa is installed. Its questions need a terminal: run"
-        say "  \"$python\" -m klepa_core setup --instance $instance"
+        say "  $(quote "$(programs_home)/$instance/klepa") setup --instance $instance"
     fi
 }
 
@@ -183,6 +230,7 @@ prepare() { # source root: uv, the release and a venv for this version, in a fol
     get_source "$source" "$WORK"
     VENV="$root/venv-$KLEPA_VERSION"
     make_venv "$UV" "$root" "$SRC" "$WORK" "$VENV"
+    write_command "$root"
 }
 
 main() {
@@ -204,7 +252,7 @@ main() {
             root=$2
             shift 2
             ;;
-        --build-venv) # for klepa-core upgrade: only this version's venv, nothing else
+        --build-venv) # for Core's upgrade: only this version's venv (and the command), nothing else
             build=1
             shift
             ;;
@@ -233,8 +281,9 @@ letters, digits or '-' (not $RESERVED)"
         have=$(installed_version "$instance")
         python=$(core_python "$instance")
         [ -n "$have" ] || die "a Klepa named '$instance' is installed, but this script cannot tell its version; \
-choose another name with --instance, or see klepa-core service status"
+choose another name with --instance, or see $(quote "$root/klepa") service status"
         if [ "$have" = "$KLEPA_VERSION" ]; then
+            write_command "$root"
             run_setup "$python" "$instance"
             return
         fi
