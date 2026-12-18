@@ -2722,7 +2722,7 @@ sequenceDiagram
     R->>R: nothing to read, extraction done, not quiet hours
     R->>R: the space's newest digest 30 days old or more (or none)
     R->>D: candidates(space)
-    D-->>R: date facts in the next 183 days (a repeat by its next date): unbound, not considered, no member's
+    D-->>R: date facts in the next 183 days (a repeat by its next date): unbound, not considered
     R->>M: digest turn: "# Klepa deadlines" + candidates
     loop each real deadline
         M->>D: offer_deadline(fact, line, text, date, time)
