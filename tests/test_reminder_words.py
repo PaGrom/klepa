@@ -269,3 +269,24 @@ def test_the_reminders_loop_sends_the_template_when_the_voice_is_stuck(lively):
     clock.now += WORDS_SECONDS
     reminders.step()
     assert [text for _, text, _ in sent(conn)] == ["Reminder: pay the bill"]
+
+
+def test_a_repeat_of_an_older_firing_asked_for_again_still_goes(lively):
+    """Re-review of #439, N1: yesterday's occurrence comes again after today's fired (its done undone); only a firing
+    made after a message supersedes it."""
+    reminders, conn, clock, _ = lively
+    make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.say(words(conn)[0]["id"], "yesterday's")
+    at(clock, 2027, 1, 16, 10, 0, 1)
+    reminders.fire_due()
+    reminders.say(words(conn)[1]["id"], "today's")
+    first = conn.execute("SELECT id FROM reminder_firing ORDER BY id").fetchone()[0]
+    conn.execute("UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (clock() + 60, first))
+    clock.now += 61
+    assert reminders.repeat_due() == 1
+    again = words(conn)[-1]
+    assert (again["firing_id"], again["repeat_n"]) == (first, 1)
+    reminders.say(again["id"], "yesterday's, again")
+    assert [text for _, text, _ in sent(conn)] == ["yesterday's", "today's", "yesterday's, again"]

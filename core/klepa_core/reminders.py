@@ -1020,7 +1020,9 @@ class Reminders:
     def _words_row(self, words: int) -> sqlite3.Row:
         row: sqlite3.Row | None = self.conn.execute(
             f"SELECT w.*, f.version AS fired, f.repeats, r.version, r.state AS reminder_state, {FIRING_OPEN} AS waits, "
-            "EXISTS (SELECT 1 FROM reminder_firing g WHERE g.reminder_id = f.reminder_id AND g.id > f.id) AS newer "
+            # a firing made after the message supersedes it; an older occurrence asked for again does not (N1)
+            "EXISTS (SELECT 1 FROM reminder_firing g WHERE g.reminder_id = f.reminder_id AND g.id > f.id "
+            "AND g.created_at >= w.created_at) AS newer "
             "FROM reminder_words w JOIN reminder_firing f ON f.id = w.firing_id "
             "JOIN reminder r ON r.id = f.reminder_id WHERE w.id = ?",
             (words,),

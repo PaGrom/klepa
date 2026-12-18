@@ -27,6 +27,7 @@ TICK_SECONDS = 1.0
 SESSION_GRACE_SECONDS = 600.0  # a turn whose end never came is surely over by then, and its session goes
 DELETE_WAIT_SECONDS = 60.0  # a failed session delete waits this long, doubled each time up to an hour
 DELETE_WAIT_MAX_SECONDS = 3600.0
+LAUNCHES_AT_ONCE = 4
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ class ReminderVoice:
         self.events = events
         self.clock = clock
         self.wake = asyncio.Event()
+        self._launching = asyncio.Semaphore(LAUNCHES_AT_ONCE)
         self._retry: dict[int, tuple[float, float]] = {}  # a message's next session delete, and its last wait
 
     def is_turn(self, host_message_id: int) -> bool:
@@ -96,7 +98,9 @@ class ReminderVoice:
                 self.reminders.fall_back(words)
                 return
             message = self.queue.add_reminder(words, peer)
-            if not await self.launch(message):
+            async with self._launching:  # a few at a time: quiet hours' end may bring many at once
+                launched = await self.launch(message)
+            if not launched:
                 self.reminders.fall_back(words)
         except Exception as exc:
             log.warning("a reminder message failed: %s", type(exc).__name__)
