@@ -11,7 +11,8 @@ from typing import Any
 from .names import sanitize_original_name
 
 MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
-READABLE = ("stored", "processing", "processed", "failed", "too_large")  # what get reads and search lists
+# what get reads and search lists; expired: a voice note whose audio went after 30 days, its transcript kept (#392)
+READABLE = ("stored", "processing", "processed", "failed", "too_large", "expired")
 SENDABLE = ("stored", "processing", "processed", "failed")  # failed: its text, never its file
 # how a file Telegram holds goes back by its id, by what it came as (the owner, 2026-12-05)
 BY_ID = {

@@ -112,6 +112,18 @@ def write_new_atomically(directory: Path, name: str, data: bytes, mode: int = 0o
     return target
 
 
+def replace_atomically(path: Path, data: bytes, mode: int = 0o600) -> None:
+    """Write `path` anew through a temporary file and a rename, so it is only ever the old file or the new one whole
+    (#392: an expired record's card). Unlike `write_new_atomically`, it replaces what is there."""
+    directory, name = Path(path).parent, Path(path).name
+    temp = directory / partial_name(name)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temp)
+    write_exclusive(directory, temp.name, data, mode)  # synced before the rename
+    os.rename(temp, directory / name)
+    fsync_dir(directory)
+
+
 CLONE_NOFOLLOW = 0x0001  # clonefile(2): never through a link
 CHUNK = 1024 * 1024  # files up to 2 GB (an own Bot API server, 2026-12-05) are read and written in chunks of this
 

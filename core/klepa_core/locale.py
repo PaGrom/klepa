@@ -291,6 +291,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_silence": ("count",),
     "alert_repair_done": ("reason",),
     "alert_repair_gave_up": ("reason", "attempts"),
+    "alert_voice_no_transcript": ("days", "until"),  # #392
     "watchdog_down": (),
     "watchdog_hung_restarted": (),
     "watchdog_looping": (),

@@ -571,3 +571,12 @@ def test_the_archive_pace_defaults_to_a_dozen_turns_an_hour(make_config):
     assert make_config(text=text).archive_per_hour == 30
     with pytest.raises(ConfigError, match="archive_per_hour"):
         make_config(text=BASE_CONFIG + "\n[reader]\narchive_per_hour = 0\n")
+
+
+def test_retention_voice_days_defaults_to_30_and_refuses_0(make_config):
+    """#392: a voice note's audio is removed after this many days; its record and transcript stay."""
+    assert make_config().retention.voice_days == 30
+    assert make_config(text=BASE_CONFIG + "\n[retention]\nvoice_days = 7\n").retention.voice_days == 7
+    for bad in ("0", "true", "1.5"):
+        with pytest.raises(ConfigError, match="voice_days"):
+            make_config(text=BASE_CONFIG + f"\n[retention]\nvoice_days = {bad}\n")

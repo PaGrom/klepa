@@ -219,6 +219,7 @@ alert_restarted = "⚠️ Jezgro se ponovo pokrenulo posle neočekivanog zaustav
 alert_silence = "⚠️ Klepa duže od 10 minuta ne odgovara na poruke: {count}. Proveri šta je sa hostom."
 alert_repair_done = "🔧 Popravka: gateway se zaustavio ({reason}), ponovo sam ga pokrenula — opet radi."
 alert_repair_gave_up = "⚠️ Popravka nije pomogla: gateway se stalno zaustavlja ({reason}), pokušaja: {attempts}. Treba tvoja pomoć; posle nje pritisni „Nastavi”."
+alert_voice_no_transcript = "⚠️ Glasovna poruka starija od {days} dana nema transkript, pa je njen zvuk za sada sačuvan. Ako ne bude pročitana, zvuk se ipak briše kada poruka bude stara {until} dana; zapis ostaje."
 watchdog_down = "⚠️ Stražar: Klepa ne radi duže od 10 minuta."
 watchdog_hung_restarted = "⚠️ Stražar: Klepa se zaglavila duže od 10 minuta, ponovo sam je pokrenuo."
 watchdog_looping = "⚠️ Stražar: Klepa se stalno ponovo pokreće."

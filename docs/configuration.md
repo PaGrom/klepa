@@ -96,6 +96,12 @@ While the bot is on the own server:
 |---|---|---|
 | `archive_per_hour` | `12` | Background turns an hour for the archive: readings of the old Klepa's records, groups of its photos, and the extractions of facts from its files and migrated notes (#419). It keeps a share of the model account for people, since they talk through the same account. A person's own file is read, and its facts found, whatever the pace. After a move the old archive is read at this pace: count turns, not records: a photo takes a reading and an extraction, so 500 photos take some 1,000 turns, three to four days at 12 an hour. |
 
+## `[retention]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `voice_days` | `30` | After how many days a voice note's audio is removed (#392). Its record, transcript and card stay: search finds it and Klepa reads its words. A record imported from the old Klepa counts from its import. One with no transcript is kept, the owner told once, and removed at three times this anyway. Only Telegram's own voice formats are voice notes; other audio is kept. A whole number, at least 1. |
+
 ## `[schedule]`
 
 | Key | Default | Meaning |

@@ -11,15 +11,17 @@ import logging
 import os
 import resource
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, restore, upgrade_job
+from . import botapi, db, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -1090,6 +1092,22 @@ def _restore_forget(
     return forget
 
 
+RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessions' pruning (04:15)
+
+
+async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, day: str) -> None:
+    """#392: the day's removal of voice notes' audio past `[retention] voice_days`."""
+    events = store.events
+    removed = await retention.remove_expired(
+        store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
+        voice_days=cfg.retention.voice_days, events=events, now=time.time(),
+        alert=lambda **fields: alerts.raise_("voice_no_transcript", **fields),
+    )  # fmt: skip
+    if removed.count or removed.skipped or removed.alerted:
+        events.log("voice_retention", {"day": day, "removed": removed.count, "skipped": removed.skipped,
+                                       "alerted": removed.alerted})  # fmt: skip
+
+
 def _gate_of(host: HostParts | None) -> Callable[[], str | None]:
     """The gateway's gate for the watchdog's brief: what an upgrade waits for. None without a host."""
     if host is None:
@@ -1272,6 +1290,11 @@ async def run_service(
                 scheduler = Scheduler(
                     conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn, full_path=full_path), events
                 )
+                scheduler.jobs.append(  # #392: a voice note's audio goes after its days; its transcript stays
+                    DailyJob("voice_retention", RETENTION_AT, functools.partial(_voice_retention, cfg, store, alerts))
+                )
+                if host is not None:
+                    host.tools.voice_days = cfg.retention.voice_days
                 reminders = Reminders(  # stage 4a: sent by Core itself, also while the host is held
                     conn,
                     outbox,
