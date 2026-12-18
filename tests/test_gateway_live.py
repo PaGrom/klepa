@@ -510,6 +510,40 @@ async def test_a_reply_cannot_carry_files_links_or_lookups(stand_args, mode, fak
         assert digest not in [entry["host_sha256"] for entry in denied]
 
 
+async def test_channel_a_senders_avatar_never_reaches_the_model(stand_args, fake_model):
+    """#354: in a direct chat OpenClaw fetches the sender's profile photo, as metadata of the conversation, kept in its
+    inbound folder until its own hourly cleanup (`attachments.ttlHours`, 24). The model never gets it, as a picture or
+    by its path, and Core does not take it as a member's file."""
+    import io
+
+    from PIL import Image
+
+    picture = io.BytesIO()
+    Image.new("RGB", (173, 131), (1, 2, 3)).save(picture, "PNG")  # a size no other picture here has
+    avatar = picture.getvalue()
+    fake_model.script = lambda request: fakemodel.Say(f"REPLY {len(fake_model.requests)}")
+    async with stand(stand_args, fake_model, "channel") as live:
+        live.telegram.avatars[MEMBER] = avatar
+        await ready(live, "channel")
+        live.telegram.add_text(MEMBER, "hello")
+        await wait_until(lambda: any(text.startswith("REPLY") for text in live.sent()), timeout=60)
+        inbound = reference.layout_of(live.cfg).inbound_media
+        saved = lambda: [p for p in inbound.iterdir() if p.is_file() and p.read_bytes() == avatar]  # noqa: E731
+        await wait_until(lambda: inbound.exists() and saved(), timeout=20)  # the canary was taken
+        live.telegram.add_text(MEMBER, "and again")  # its turn carries the avatar OpenClaw has by now
+        await wait_until(lambda: sum(text.startswith("REPLY") for text in live.sent()) >= 2, timeout=60)
+        assert "getUserProfilePhotos" in live.telegram.calls
+        (path,) = saved()
+        state = reference.layout_of(live.cfg).state_dir
+        name = path.name.encode()
+        kept = [f for f in state.rglob("*") if f.is_file() and f != path and name in f.read_bytes()]
+        assert kept, "OpenClaw's conversation never named the avatar: the canary proves nothing"
+        for request in fake_model.requests:
+            assert (173, 131) not in [(width, height) for _, width, height in request.images]
+            assert path.stem.split("---")[-1] not in json.dumps(request.messages)
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 0
+
+
 async def test_a_model_that_refuses_the_token_stops_the_host_with_an_alert(stand_args, fake_model):
     """The gate's model probe: a token that stopped working is found at the start, not by a person's question."""
     fake_model.script = lambda request: fakemodel.Fail(401)

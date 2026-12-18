@@ -20,6 +20,8 @@ class FakeTelegram:
         self.token = token
         self.username = username
         self.chats: dict[int, dict[str, Any]] = {}  # what getChat says of a private chat, by its id (1b-6)
+        self.avatars: dict[int, bytes] = {}  # a person's profile photo, as getUserProfilePhotos gives it (#354)
+        self._avatar_files: dict[int, dict[str, Any]] = {}
         self.bot_id = 1  # what getMe says; the canary test sets one no other number in a request contains
         self.answered: list[dict[str, Any]] = []
         self._next_callback_id = 0
@@ -240,6 +242,7 @@ class FakeTelegram:
             "editMessageText": self._edit_message,
             "getMe": self._get_me,
             "getChat": self._get_chat,
+            "getUserProfilePhotos": self._profile_photos,
             "setMySettings": self._set_my_settings,
             "sendChatAction": self._chat_action,
             "createForumTopic": self._create_topic,
@@ -325,6 +328,18 @@ class FakeTelegram:
         """A private chat as the Bot API gives it: its person's names (1b-6: Core masks the last name, username)."""
         chat = int(params.get("chat_id", 0))
         return copy.deepcopy(self.chats.get(chat, {"id": chat, "type": "private", "first_name": "Test"}))
+
+    async def _profile_photos(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A person's profile photos as the Bot API gives them: none, unless the test gave one (#354)."""
+        user = int(params.get("user_id", 0))
+        data = self.avatars.get(user)
+        if data is None:
+            return {"total_count": 0, "photos": []}
+        if user not in self._avatar_files:
+            meta = self._register_file(data, None, None)
+            self.files[meta["file_id"]]["path"] = f"profile_photos/file_{len(self.files)}.jpg"
+            self._avatar_files[user] = meta | {"width": 160, "height": 160}
+        return {"total_count": 1, "photos": [[copy.deepcopy(self._avatar_files[user])]]}
 
     async def _get_me(self, params: dict[str, Any]) -> dict[str, Any]:
         return {

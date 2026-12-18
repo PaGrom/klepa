@@ -1982,6 +1982,13 @@ it:
   to 2000 MB pass (`mediaMaxMb`). It saves its copy in `state/media/inbound/<name>---<uuid>.<ext>`.
   `message_received` names those paths, with each file's type and kind. An album comes as one dispatch under its
   last photo's id.
+- **The sender's avatar (#354).** In a direct chat OpenClaw also asks for the sender's profile photo
+  (`getUserProfilePhotos`, then `getFile`; at most 256 KB, cached 5 minutes) and saves it in the same inbound folder.
+  It is metadata of the conversation, the session's `origin.avatar` for OpenClaw's own screens. OpenClaw's prompt
+  templates never fill it in. The model never gets it, as a picture or by its path, and Core never takes it, since no
+  message names it. OpenClaw 2026.10.33 has no setting that turns this off. The file goes with OpenClaw's own hourly
+  media cleanup, after 24 hours (`attachments.ttlHours`, which Core sets). A live canary pins this
+  (`test_channel_a_senders_avatar_never_reaches_the_model`).
 - **The take.** In `before_dispatch`, which OpenClaw awaits, Core moves each file into `<data>/channel-files/` under
   its part's update id, mode 0600. It takes only a regular file directly in OpenClaw's inbound folder, never a
   link. With the file gone, OpenClaw has nothing to show the model. Core journals each part and answers `handled`,
