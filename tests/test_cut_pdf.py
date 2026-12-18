@@ -18,7 +18,8 @@ from klepa_core.host import cut as cut_module
 from klepa_core.host.cut import Cutter, parse_pages
 from klepa_core.host.pictures import Pictures
 from klepa_core.host.tools import ToolBox, ToolRefused
-from klepa_core.processing.readers import ReaderFailed, Readers
+from klepa_core.processing.readers import ReaderFailed, ReaderMissing, Readers
+from klepa_core.processing.sandbox import ProcessingStopped, ProcessingTimeout
 from test_tools import KEY, NOW, issue, signed, store
 
 POPPLER = shutil.which("pdfseparate") and shutil.which("pdfunite") and shutil.which("cupsfilter")
@@ -262,3 +263,121 @@ def test_a_cut_follows_its_source_into_the_shared_space(box):
     box.conn.execute("UPDATE evidence SET received_at = '2026-10-05T10:00:00Z' WHERE id = 'd1'")
     assert box.evidence_store.derived_ready(row, 60.0, now=4_102_444_800.0)
     assert made(box)[0]["space_id"] == "shared"
+
+
+# ---- the final review (#467) -----------------------------------------------------------------------------------------
+@pytest.mark.skipif(not POPPLER, reason="poppler and cupsfilter are not installed")
+def test_the_sandbox_lets_pdfseparate_and_pdfunite_run(tmp_path):
+    """Task 1's check, as Core runs them: the real programs in the real sandbox."""
+    from klepa_core.processing.sandbox import sandbox_available, sandbox_for
+
+    if not sandbox_available():
+        pytest.skip("sandbox-exec exists on macOS only")
+    processing = poppler(tmp_path / "readers")
+    original = pdf_of(["alpha page", "beta page", "gamma page"], tmp_path / "pack.pdf")
+    folder = tmp_path / "jobs" / "cut"
+    folder.mkdir(parents=True)
+    data = asyncio.run(Readers(processing, sandbox_for(processing, ())).cut(original, [3, 1], folder))
+    out = tmp_path / "out.pdf"
+    out.write_bytes(data)
+    text = text_of(out)
+    assert text.index("gamma") < text.index("alpha")
+    assert "beta" not in text
+
+
+def leftovers(box):
+    jobs = box.incoming_dir.parent / "jobs"
+    return sorted(path.name for path in jobs.iterdir()) if jobs.exists() else []
+
+
+@pytest.mark.parametrize(
+    ("fail", "says"),
+    [
+        (ProcessingTimeout("pdfseparate ran past 60 s"), "took too long"),
+        (ProcessingStopped("pdfunite wrote past its folder's limit"), "took too long"),
+        (ReaderMissing("pdfseparate"), "cannot be cut right now"),
+        (ReaderFailed("pdfunite exited with 255", 255), "locked or broken"),  # an owner password, 2+ pages
+    ],
+)
+def test_a_cut_that_cannot_finish_is_refused_plainly_and_leaves_nothing(box, fail, says):
+    issue(box.conn, OWNER, "run-1")
+    package(box)
+    armed(box, StubReaders(fail=fail))
+    with pytest.raises(ToolRefused, match=says):
+        cut(box, {"id": "d1", "pages": "1,2"})
+    assert made(box) == []
+    assert leftovers(box) == []
+
+
+def test_a_cut_out_of_time_is_not_called_broken(box, monkeypatch):
+    """The deadline spent between two steps: Readers says 'had no time left', which is no broken PDF."""
+    issue(box.conn, OWNER, "run-1")
+    package(box)
+    armed(box, StubReaders(fail=ReaderFailed("pdfseparate had no time left")))
+    monkeypatch.setattr(cut_module, "CUT_SECONDS", -1.0)
+    with pytest.raises(ToolRefused, match="took too long"):
+        cut(box, {"id": "d1", "pages": "1"})
+
+
+def test_a_cut_waits_less_than_the_shim(box):
+    """The MCP shim gives up after 30 s: a cut must answer before it, as view_page does."""
+    from klepa_core.host.pictures import VIEW_SECONDS
+
+    assert cut_module.CUT_SECONDS <= 25.0
+    assert VIEW_SECONDS <= cut_module.CUT_SECONDS
+
+
+def test_a_source_whose_album_is_still_open_is_withheld_from_another_person(box):
+    issue(box.conn, MEMBER, "run-1")
+    package(box)
+    box.conn.execute(
+        "UPDATE evidence SET media_group_id = 'album', chat_id = ?, received_at = ? WHERE id = 'd1'",
+        (OWNER, "2099-01-01T00:00:00Z"),
+    )
+    armed(box)
+    with pytest.raises(ToolRefused, match="no such record"):
+        cut(box, {"id": "d1", "pages": "1"})
+    assert made(box) == []
+
+
+def test_a_scanned_page_with_a_little_text_of_its_own_is_still_read_on_the_cut(box):
+    """A scan keeps pdftotext's few letters (a page number) until the model reads it: still unread."""
+    issue(box.conn, OWNER, "run-1")
+    package(box, read=(1,), unread=(2, 3))
+    box.conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) "
+        "VALUES ('d1', 2, '12', 'pdftotext', '2026-10-05T10:00:00Z')"
+    )
+    armed(box)
+    cut(box, {"id": "d1", "pages": "2-3"})
+    [row] = made(box)
+    pages = box.conn.execute("SELECT page FROM scan_page WHERE evidence_id = ? ORDER BY page", (row["id"],))
+    assert [tuple(page) for page in pages] == [(1,), (2,)]
+
+
+def test_a_cut_made_in_an_open_album_moves_with_it(box):
+    issue(box.conn, OWNER, "run-1")
+    package(box)
+    box.conn.execute(
+        "UPDATE evidence SET media_group_id = 'album', chat_id = ?, received_at = ? WHERE id = 'd1'",
+        (OWNER, "2099-01-01T00:00:00Z"),
+    )
+    armed(box)
+    cut(box, {"id": "d1", "pages": "1"})
+    box.evidence_store.move_album(OWNER, "album", "personal:owner")
+    assert made(box)[0]["space_id"] == "personal:owner"
+
+
+def test_two_identical_cuts_at_once_make_one_record(box):
+    issue(box.conn, OWNER, "run-1")
+    package(box)
+    armed(box)
+    row = box.conn.execute("SELECT * FROM evidence WHERE id = 'd1'").fetchone()
+
+    async def both():
+        args = {"person_id": "owner", "chat_id": OWNER, "message_id": 1}
+        return await asyncio.gather(box.cutter.cut(row, [1], "", **args), box.cutter.cut(row, [1], "", **args))
+
+    first, second = asyncio.run(both())
+    assert first.evidence_id == second.evidence_id
+    assert len(made(box)) == 1

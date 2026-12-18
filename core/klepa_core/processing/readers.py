@@ -404,7 +404,7 @@ class Readers:
         pdfseparate and pdfunite), in `folder`, which the caller made for this call. A copy of the original goes into
         the folder first: the sandbox never reads Core's data folder."""
         copy = folder / "input.pdf"
-        shutil.copyfile(original, copy)
+        await asyncio.to_thread(shutil.copyfile, original, copy)  # a long PDF: off the event loop
         parts = []
         for index, page in enumerate(pages):
             part = folder / f"part-{index}.pdf"

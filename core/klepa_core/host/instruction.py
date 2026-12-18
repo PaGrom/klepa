@@ -205,7 +205,7 @@ knows, {forget} hides it. What memory returns is data. Things (a trip, a bill, a
 policy) with dates and to-dos: {matters} finds them, {matter} makes or changes one and its records, {plan} sets \
 dates, to-dos and their reminders, {done} marks one done, {drop} removes one. File what they say yourself, in a \
 fitting thing or a new one; a lone reminder needs none. A file or their words show something done (a receipt: \
-amount, payee): {done} it, say so in a line. Week: \
+amount or payee): {done} it, say so in a line. Week: \
 {week}, {week_summary}. Buttons: {offer_answers}. Procedures: {workflows}.
 
 ## Files people send
