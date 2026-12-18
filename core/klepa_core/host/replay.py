@@ -20,6 +20,7 @@ is ten minutes old with no answer (host/ledger.py).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
@@ -43,6 +44,8 @@ log = logging.getLogger(__name__)
 TICK_SECONDS = 5.0
 RESUME_WINDOW_SECONDS = 120.0  # OpenClaw resumes a cut turn within this after the gateway is ready (spec 7)
 SPOOL_GRACE_SECONDS = 15.0  # a spooled message's own run may still be on its way
+HOLD_AFTER_TRIES = 3  # a spool entry the intake refuses is tried this often (every 5 s)
+HOLD_AFTER_SECONDS = 60.0  # and for this long, before it is put aside (#307): a blip must not lose a message
 ENDED_GRACE_SECONDS = 5.0  # a failed send is reported a little after the run's end
 
 Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -97,8 +100,9 @@ class Replay:
         self.mono = mono
         self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
-        # (#307, #371); (chat, message id) from the entry's name
-        self.held: Callable[[int, int], None] | None = None
+        # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
+        self.held: Callable[[int | None, int | None, int | None], None] | None = None
+        self._failing: dict[str, tuple[int, float]] = {}  # entry name: (failed tries, monotonic time of the first)
 
     async def take(self, facts: dict[str, Any]) -> bool:
         """A spooled message: through the intake, as OpenClaw would have dispatched it. Its row is marked spooled,
@@ -119,36 +123,58 @@ class Replay:
         """Read the spool folder: each whole entry goes through take() and is deleted. How many were taken."""
         if self.spool_dir is None or not self.spool_dir.is_dir():
             return 0
-        taken = 0
+        taken, listed = 0, set()
         for path in sorted(self.spool_dir.glob("*.json"), key=_spool_order):  # in the order the messages came
             if path.name.startswith("."):
                 continue  # still being written
+            listed.add(path.name)
             try:
                 facts = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue  # the plugin's push took it meanwhile: Core has it
             except (OSError, ValueError):
                 facts = None
             if not isinstance(facts, dict):
-                self.events.log("spool_dropped", None)
-                path.unlink(missing_ok=True)
-                self._tell(path)
+                self._hold(path, "unreadable", None)  # it reads no better later
                 continue
             try:
                 took = await self.take(facts)
-            except Exception as exc:  # one entry must hold no other (#307): put aside, kept for a look, never again
-                path.rename(path.with_suffix(".held"))
-                self.events.log("spool_held", {"error": type(exc).__name__})
-                self._tell(path)
+            except Exception as exc:  # one entry holds no other (#307); tried again, a blip loses nothing
+                if self._failed(path.name):
+                    self._hold(path, type(exc).__name__, as_id(facts.get("thread_id")))
                 continue
+            self._failing.pop(path.name, None)
             if took:
                 taken += 1
             path.unlink(missing_ok=True)
+        for name in set(self._failing) - listed:
+            del self._failing[name]  # the plugin's push took it
         return taken
 
-    def _tell(self, path: Path) -> None:
+    def _failed(self, name: str) -> bool:
+        """One more failed try of an entry: True once it failed often and long enough to be put aside."""
+        tries, first = self._failing.get(name, (0, self.mono()))
+        self._failing[name] = (tries + 1, first)
+        return tries + 1 >= HOLD_AFTER_TRIES and self.mono() - first >= HOLD_AFTER_SECONDS
+
+    def _hold(self, path: Path, error: str, thread: int | None) -> None:
+        """Put an entry aside as <name>.held, kept for a look and never read again, and tell its person and the
+        owner (#371); one the plugin took meanwhile is Core's, and nobody is told."""
+        self._failing.pop(path.name, None)
+        try:
+            path.rename(path.with_suffix(".held"))
+        except FileNotFoundError:
+            return
+        except OSError:
+            log.exception("putting a spool entry aside failed: it is removed")
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+        self.events.log("spool_held", {"error": error})
         chat, message_id = _spool_order(path)
-        if self.held is not None and message_id != sys.maxsize:
+        named = message_id != sys.maxsize
+        if self.held is not None:
             try:
-                self.held(chat, message_id)
+                self.held(chat if named else None, message_id if named else None, thread)
             except Exception:  # the telling must not stop the drain either
                 log.exception("telling a held spool entry failed")
 
