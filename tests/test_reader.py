@@ -1035,7 +1035,7 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
 
 def test_an_extraction_saved_then_quiet_ends_done(worker):
     """The final review's I5: a model may end with no words; a turn that used its tools and fell quiet is over."""
-    from klepa_core.host.reader import THINK_IDLE_SECONDS, SAVE_IDLE_SECONDS
+    from klepa_core.host.reader import SAVE_IDLE_SECONDS, THINK_IDLE_SECONDS
 
     reader, conn, clock, _, _, _, _ = worker
     document(conn)
@@ -1052,6 +1052,51 @@ def test_an_extraction_saved_then_quiet_ends_done(worker):
     asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "running")]
     clock.advance(THINK_IDLE_SECONDS)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "done")]
+
+
+def _extraction_run(conn, clock):
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES ('x', 'b', 1, 1, ?, ?, ?, ?)",
+        (clock(), extraction_message(conn), clock(), clock() + 600),
+    )
+
+
+def _call(conn, clock, call):
+    conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('x', ?, 'remember', ?)",
+                 (call, clock()))  # fmt: skip
+
+
+def test_a_fact_retried_after_a_refusal_keeps_the_extraction_going(worker):
+    """#424: the model fixes a refused quote and calls again some 21 s later; the window counts from that call."""
+    from klepa_core.host.reader import THINK_IDLE_SECONDS
+
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    _extraction_run(conn, clock)
+    _call(conn, clock, "c1")
+    clock.advance(21)
+    asyncio.run(reader.step())
+    _call(conn, clock, "c2")
+    clock.advance(THINK_IDLE_SECONDS - 1)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+
+
+def test_an_extraction_out_of_time_whose_tools_fell_quiet_is_done(worker):
+    """Review of #426: a turn that called late and then went quiet with no reply is over, not an overrun."""
+    from klepa_core.host.reader import EXTRACT_SECONDS
+
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    asyncio.run(reader.step())
+    _extraction_run(conn, clock)
+    _call(conn, clock, "c1")
+    clock.advance(30)
+    reader.tick_running(EXTRACT_SECONDS)
     asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "done")]
 

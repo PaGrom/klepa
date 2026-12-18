@@ -341,6 +341,12 @@ class Reader:
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
         elif self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think between calls (#424)
             self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
+        elif (
+            current.running_seconds >= EXTRACT_SECONDS
+            and self._called(current)
+            and (self._idle(current) >= SAVE_IDLE_SECONDS)
+        ):
+            self._end(current, "done")  # out of time, its tools quiet: it is over, not cut off (review of #426)
         elif current.running_seconds >= EXTRACT_SECONDS:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
