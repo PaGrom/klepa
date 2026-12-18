@@ -102,7 +102,8 @@ def next_ready(conn: sqlite3.Connection, now: float) -> sqlite3.Row | None:
         "AND NOT EXISTS (SELECT 1 FROM evidence_text t WHERE t.evidence_id = p.evidence_id) "
         "AND NOT EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = p.evidence_id "
         "AND r.state IN ('done', 'failed', 'cancelled')) "
-        "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = p.evidence_id AND j.state = 'failed')) "
+        "AND NOT EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = p.evidence_id "
+        "AND j.state IN ('failed', 'cancelled'))) "
         "ORDER BY g.id LIMIT 1",
         (now,),
     ).fetchone()

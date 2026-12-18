@@ -375,3 +375,13 @@ def test_a_large_group_is_told_in_a_bounded_message(conn):
     text = arrange.arrange_text(conn, conn.execute("SELECT id FROM import_group").fetchone()[0])
     assert len(text) <= arrange.MESSAGE_CHARS + 1000
     assert text.count("record p") == 100
+
+
+def test_a_photo_whose_job_was_cancelled_does_not_hold_its_group(conn):
+    from helpers import job_of
+
+    vault_photo(conn, "a", 1000, text="one")
+    vault_photo(conn, "b", 1001)
+    job_of(conn, "b", "image", "cancelled")
+    arrange.group(conn, lambda: NOW)
+    assert arrange.next_ready(conn, NOW) is not None
