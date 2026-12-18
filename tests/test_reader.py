@@ -1035,7 +1035,7 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
 
 def test_an_extraction_saved_then_quiet_ends_done(worker):
     """The final review's I5: a model may end with no words; a turn that used its tools and fell quiet is over."""
-    from klepa_core.host.reader import SAVE_IDLE_SECONDS
+    from klepa_core.host.reader import THINK_IDLE_SECONDS, SAVE_IDLE_SECONDS
 
     reader, conn, clock, _, _, _, _ = worker
     document(conn)
@@ -1048,7 +1048,10 @@ def test_an_extraction_saved_then_quiet_ends_done(worker):
     assert run
     conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('x', 'c', 'get', ?)",
                  (clock(),))  # fmt: skip
-    clock.advance(SAVE_IDLE_SECONDS + 1)
+    clock.advance(SAVE_IDLE_SECONDS + 10)  # #424: a model retrying refused facts thinks longer than a save's pause
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+    clock.advance(THINK_IDLE_SECONDS)
     asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "done")]
 
