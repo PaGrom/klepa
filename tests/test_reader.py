@@ -637,13 +637,13 @@ def test_a_busy_provider_or_a_refused_key_never_uses_up_the_readings_attempts(wo
     reader, conn, clock, _, _, _, _ = worker
     photo(conn, "p1", "owner")
     reader.queue_reading("p1", 1)
-    for kind, wait in (("rate_limit", 0), ("provider", 61), ("auth", 301), ("timeout", 1801)):
+    for kind, wait in (("rate_limit", 0), ("provider", 61), ("auth", 601), ("timeout", 1801)):  # #419: all wait
         clock.advance(wait)
         _, message = issued(reader, conn)
         reader.on_reply(message, ok=False, kind=kind)
         asyncio.run(reader.step())
         assert tuple(conn.execute("SELECT state, attempts FROM reading").fetchone()) == ("queued", 0)
-    clock.advance(reader_module.BACKOFF_SECONDS[-1] + 1)
+    clock.advance(reader_module.BUSY_PAUSE_SECONDS[-1] + 1)
     _, message = issued(reader, conn)
     reader.on_reply(message, ok=True, kind=None)  # reached the model, saved nothing: one attempt of three
     asyncio.run(reader.step())  # and it is tried again at once
@@ -1112,3 +1112,92 @@ def test_a_failed_extraction_is_not_tried_again_at_every_start(worker):
     assert extractions(conn) == [("d1", "failed")]
     reader.recover()
     assert extractions(conn) == [("d1", "failed")]
+
+
+# ---- #419: the archive at its pace, and a busy provider pauses all background work ----------------------------------
+def paced(worker, per_hour):
+    from klepa_core.host.reader import Reader
+
+    reader, conn, clock, gate, resets, alerts, queue = worker
+    paced = Reader(conn, queue, gate, resets, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock,
+                   archive_per_hour=per_hour)  # fmt: skip
+    return paced, conn, clock
+
+
+def finish(reader, conn):
+    message = conn.execute(
+        "SELECT host_message_id FROM extraction WHERE state = 'running' UNION ALL "
+        "SELECT host_message_id FROM reading WHERE state = 'running'"
+    ).fetchone()[0]
+    reader.on_reply(message, ok=True, kind=None)
+
+
+def test_the_archive_is_read_at_its_pace(worker):
+    reader, conn, clock = paced(worker, 2)
+    for number in (1, 2, 3):
+        document(conn, f"d{number}", message_id=40 + number)
+    asyncio.run(reader.step())
+    finish(reader, conn)
+    asyncio.run(reader.step())
+    finish(reader, conn)
+    asyncio.run(reader.step())
+    assert [state for _, state in extractions(conn)] == ["done", "done", "queued"]
+    clock.advance(3601)
+    asyncio.run(reader.step())
+    assert [state for _, state in extractions(conn)] == ["done", "done", "running"]
+
+
+def test_a_persons_photo_is_read_whatever_the_archive_pace(worker):
+    reader, conn, _clock = paced(worker, 1)
+    document(conn)
+    asyncio.run(reader.step())
+    finish(reader, conn)
+    asyncio.run(reader.step())
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "running"}
+
+
+def test_an_old_klepa_photo_waits_for_the_archive_pace(worker):
+    reader, conn, _clock = paced(worker, 1)
+    for name in ("v1", "v2"):
+        photo(conn, name, "owner")
+        conn.execute("UPDATE evidence SET channel = 'vault' WHERE id = ?", (name,))
+        reader.queue_reading(name, 1)
+    asyncio.run(reader.step())
+    assert sorted(states(conn).values()) == ["queued", "running"]
+    running = conn.execute("SELECT id, evidence_id FROM reading WHERE state = 'running'").fetchone()
+    saved(conn, running["id"], running["evidence_id"])
+    finish(reader, conn)
+    asyncio.run(reader.step())
+    assert sorted(states(conn).values()) == ["done", "queued"]
+
+
+def test_a_busy_provider_pauses_all_background_work_longer_each_time(worker):
+    """A usage limit lasts hours: each unit trying it in turn spent a call every few minutes all the while."""
+    from klepa_core.host.reader import BUSY_PAUSE_SECONDS
+
+    reader, conn, clock = worker[0], worker[1], worker[2]
+    document(conn, "d1", message_id=41)
+    document(conn, "d2", message_id=42)
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=False, kind="rate_limit")
+    asyncio.run(reader.step())
+    assert [state for _, state in extractions(conn)] == ["queued", "queued"]  # not the other one at once
+    clock.advance(BUSY_PAUSE_SECONDS[0] + 1)
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=False, kind="rate_limit")
+    asyncio.run(reader.step())
+    clock.advance(BUSY_PAUSE_SECONDS[0] + 1)
+    asyncio.run(reader.step())
+    assert "running" not in [state for _, state in extractions(conn)]  # the second time, longer
+    clock.advance(BUSY_PAUSE_SECONDS[1])
+    asyncio.run(reader.step())
+    finish(reader, conn)  # it works again
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=False, kind="rate_limit")
+    asyncio.run(reader.step())
+    clock.advance(BUSY_PAUSE_SECONDS[0] + 1)
+    asyncio.run(reader.step())
+    assert "running" in [state for _, state in extractions(conn)]  # the pause starts short again

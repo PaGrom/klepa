@@ -946,6 +946,7 @@ def _drafts(
             events,
             alerts=alerts,
             album_quiet=cfg.album_quiet_seconds,
+            archive_per_hour=cfg.archive_per_hour,  # #419
         )
         host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
         if host.adapter is not None:

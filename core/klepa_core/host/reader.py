@@ -44,6 +44,10 @@ COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 LAUNCH_ALERT_AFTER = 3  # channel mode: launches in a row the gateway refused, before the owner hears of it
 BACKOFF_SECONDS = (60.0, 300.0, 1800.0)  # after the provider said it is busy
+# #419: after a background turn met a busy provider, no background turn for this long, longer each time in a row: a
+# usage limit lasts hours, and each unit trying it in turn spent a call every few minutes all the while
+BUSY_PAUSE_SECONDS = (60.0, 600.0, 1800.0, 3600.0)
+ARCHIVE_WINDOW_SECONDS = 3600.0  # #419: the archive's turns are counted over the last hour
 RESET_ALERT_AFTER = 5  # failed resets of one peer before the owner is told
 PERSON_PAUSE_SECONDS = 60.0  # after a person's turn met a busy provider
 TICK_SECONDS = 1.0
@@ -93,6 +97,7 @@ class Reader:
         *,
         alerts: Alerts | None = None,
         album_quiet: float = 60.0,
+        archive_per_hour: int | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn = conn
@@ -102,7 +107,9 @@ class Reader:
         self.events = events
         self.alerts = alerts
         self.album_quiet = album_quiet
+        self.archive_per_hour = archive_per_hour  # #419: None, no limit
         self.clock = clock
+        self._busy_streak = 0  # background turns in a row that met a busy provider (#419)
         self.current: _Current | None = None
         self.paused_until = 0.0
         self._launch_failures = 0  # in a row: the gateway refusing every job is no unit's fault (1b-4 review I2)
@@ -357,6 +364,25 @@ class Reader:
         self._backoffs[key] = backoffs
         backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
         self._end(current, "queued", not_before=self.clock() + backoff)
+        self._busy_streak += 1  # #419: the provider is busy for every unit, not for this one
+        pause = BUSY_PAUSE_SECONDS[min(self._busy_streak, len(BUSY_PAUSE_SECONDS)) - 1]
+        self.paused_until = max(self.paused_until, self.clock() + pause)
+        self.events.log("background_paused", {"seconds": pause, "in_a_row": self._busy_streak})
+
+    def _archive_room(self) -> bool:
+        """#419: whether the archive may take another turn this hour. The old Klepa's records (their readings and the
+        groups of their photos) and every extraction count; a person's own file is read whatever the pace."""
+        if not self.archive_per_hour:
+            return True
+        since = self.clock() - ARCHIVE_WINDOW_SECONDS
+        row = self.conn.execute(
+            "SELECT (SELECT COUNT(*) FROM extraction WHERE started_at > ?) "
+            "+ (SELECT COUNT(*) FROM import_group WHERE started_at > ?) "
+            "+ (SELECT COUNT(*) FROM reading r JOIN evidence e ON e.id = r.evidence_id "
+            "WHERE e.channel = 'vault' AND r.started_at > ?)",
+            (since, since, since),
+        ).fetchone()
+        return int(row[0]) < self.archive_per_hour
 
     def _called(self, current: _Current) -> bool:
         row = self.conn.execute(
@@ -392,6 +418,8 @@ class Reader:
         uncounted: int | None = None,
         not_before: float = 0.0,
     ) -> None:
+        if state == "done":
+            self._busy_streak = 0  # the provider answers again
         with transaction(self.conn):
             if current.kind == "extraction" and state == "done" and self.knowledge is not None:
                 row = self.conn.execute(
@@ -459,8 +487,9 @@ class Reader:
             "SELECT r.*, e.space_id AS now_space, e.chat_id, e.media_group_id, e.authenticated_subject "
             "FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             f"WHERE r.state = 'queued' AND r.not_before <= ? AND e.state IN ({', '.join('?' * len(READABLE))}) "
+            "AND (? OR e.channel != 'vault') "  # #419: the old Klepa's records at the archive's pace
             "ORDER BY r.page > 1, r.page, e.received_at DESC, r.id",  # newest first: what a person asks about next
-            (self.clock(), *READABLE),
+            (self.clock(), *READABLE, self._archive_room()),
         ).fetchall()
         self.conn.execute(  # a record deleted or set aside since its reading was queued: never issued (#94 M3)
             "UPDATE reading SET state = 'cancelled', ended_at = ? WHERE state = 'queued' AND EXISTS (SELECT 1 FROM "
@@ -520,6 +549,12 @@ class Reader:
             "LIMIT 1"
         ).fetchone()
         if busy is not None:
+            return
+        if not self._archive_room():  # #419: the rest of the archive waits for the next hour's room
+            if extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet) is None and (
+                arrange.next_ready(self.conn, self.clock()) is None
+            ):
+                self._issue_digest()  # nothing of the archive waits: its deadlines are no archive turn
             return
         if self._issue_arrange():  # #412: the old Klepa's photos of one document, before their facts
             return

@@ -553,3 +553,12 @@ def test_channel_mode_needs_the_own_bot_api_server(make_config):
             + HOST
             + 'mode = "channel"\nchannel_preview = true\n'
         )
+
+
+def test_the_archive_pace_defaults_to_a_dozen_turns_an_hour(make_config):
+    """#419: the old Klepa's archive must not use up the model account the family talks through."""
+    assert make_config().archive_per_hour == 12
+    text = BASE_CONFIG + "\n[reader]\narchive_per_hour = 30\n"
+    assert make_config(text=text).archive_per_hour == 30
+    with pytest.raises(ConfigError, match="archive_per_hour"):
+        make_config(text=BASE_CONFIG + "\n[reader]\narchive_per_hour = 0\n")

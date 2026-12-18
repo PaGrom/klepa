@@ -123,6 +123,7 @@ class Config:
     host: HostConfig | None = None
     processing: ProcessingConfig | None = None  # absent: attachments are kept, not read
     quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
+    archive_per_hour: int = 12  # #419: the archive's background turns an hour (its readings, groups and extractions)
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
     # stage 4b part 3: an empty week's summary is not sent (the owner, 2026-12-14; on 2026-12-06 it was, "but I may
     # change my mind"); a person's own choice, by a message to Klepa, wins over it
@@ -460,6 +461,11 @@ def load_config(path: Path) -> Config:
     if album_quiet_seconds < 0:
         raise ConfigError("intake.album_quiet_seconds must not be negative")
 
+    reader = raw.get("reader", {})
+    archive_per_hour = reader.get("archive_per_hour", 12)
+    if isinstance(archive_per_hour, bool) or not isinstance(archive_per_hour, int) or archive_per_hour < 1:
+        raise ConfigError("reader.archive_per_hour must be a whole number of turns, at least 1")
+
     schedule = raw.get("schedule", {})
     try:
         snapshot_at = parse_time_of_day(str(schedule.get("snapshot_at", "03:30")))
@@ -526,6 +532,7 @@ def load_config(path: Path) -> Config:
         max_file_bytes=int(intake.get("max_file_bytes", 20 * 1024 * 1024)),
         batch_window_seconds=float(intake.get("batch_window_seconds", 2.0)),
         album_quiet_seconds=album_quiet_seconds,
+        archive_per_hour=archive_per_hour,
         snapshot_at=snapshot_at,
         full_path_at=full_path_at,
         daily_line_at=daily_line_at,
