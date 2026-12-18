@@ -198,7 +198,8 @@ def test_issued_in_chat_knows_only_issued_messages_of_that_chat(setup):
     assert not queue.issued_in_chat(MEMBER, 10)
 
 
-def test_hold_replies_go_once_per_ten_minutes_per_waiting_chat(setup):
+def test_hold_replies_go_once_per_new_message_at_most_every_ten_minutes(setup):
+    """#418: one waiting message got the notice every ten minutes for hours; once is enough until another comes."""
     queue, journal, conn, clock = setup
     outbox = Outbox(conn, None, EventLog(conn))
     enqueue(queue, journal, 1, OWNER, 10)
@@ -206,6 +207,8 @@ def test_hold_replies_go_once_per_ten_minutes_per_waiting_chat(setup):
     assert queue.send_hold_replies(outbox, "on hold") == 1
     assert queue.send_hold_replies(outbox, "on hold") == 0
     clock.advance(600)
+    assert queue.send_hold_replies(outbox, "on hold") == 0  # nothing new since the notice
+    enqueue(queue, journal, 3, OWNER, 12)
     assert queue.send_hold_replies(outbox, "on hold") == 1
     queue.serve(None, 100, everything)
     clock.advance(600)
