@@ -94,7 +94,7 @@ While the bot is on the own server:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `archive_per_hour` | `12` | Background turns an hour for the archive: readings of the old Klepa's records, groups of its photos, and every extraction of facts (#419). It keeps a share of the model account for people, since they talk through the same account. A person's own file is read whatever the pace. After a move the old archive is read at this pace: some 500 turns take about two days at 12 an hour. |
+| `archive_per_hour` | `12` | Background turns an hour for the archive: readings of the old Klepa's records, groups of its photos, and the extractions of their facts (#419). It keeps a share of the model account for people, since they talk through the same account. A person's own file is read, and its facts found, whatever the pace. After a move the old archive is read at this pace: count turns, not records: a photo takes a reading and an extraction, so 500 photos take some 1,000 turns, three to four days at 12 an hour. |
 
 ## `[schedule]`
 

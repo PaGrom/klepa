@@ -1136,6 +1136,7 @@ def test_the_archive_is_read_at_its_pace(worker):
     reader, conn, clock = paced(worker, 2)
     for number in (1, 2, 3):
         document(conn, f"d{number}", message_id=40 + number)
+    conn.execute("UPDATE evidence SET channel = 'vault'")  # the old Klepa's documents; a person's go at once
     asyncio.run(reader.step())
     finish(reader, conn)
     asyncio.run(reader.step())
@@ -1201,3 +1202,40 @@ def test_a_busy_provider_pauses_all_background_work_longer_each_time(worker):
     clock.advance(BUSY_PAUSE_SECONDS[0] + 1)
     asyncio.run(reader.step())
     assert "running" in [state for _, state in extractions(conn)]  # the pause starts short again
+
+
+def test_a_timeout_backs_its_unit_off_without_pausing_the_rest(worker):
+    """Review of #430, I1: only a usage limit is the account's; a turn that timed out is its own unit's trouble."""
+    reader, conn, _clock = worker[0], worker[1], worker[2]
+    document(conn, "d1", message_id=41)
+    document(conn, "d2", message_id=42)
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=False, kind="timeout")
+    asyncio.run(reader.step())
+    assert sorted(state for _, state in extractions(conn)) == ["queued", "running"]
+
+
+def test_a_persons_answered_turn_ends_the_pause(worker):
+    """Review of #430, I3: the provider answers a person again, so the background need not wait out its hour."""
+    reader, conn, _clock = worker[0], worker[1], worker[2]
+    document(conn, "d1", message_id=41)
+    document(conn, "d2", message_id=42)
+    asyncio.run(reader.step())
+    reader.on_reply(extraction_message(conn), ok=False, kind="rate_limit")
+    asyncio.run(reader.step())
+    assert "running" not in [state for _, state in extractions(conn)]
+    reader.on_person_ok()
+    asyncio.run(reader.step())
+    assert "running" in [state for _, state in extractions(conn)]
+
+
+def test_a_persons_document_is_not_kept_behind_the_archive(worker):
+    """Review of #430, I2: a contract sent the day after a move has its facts found, the old photos wait."""
+    reader, conn, _clock = paced(worker, 12)
+    photo(conn, "v1", "owner")
+    conn.execute("UPDATE evidence SET channel = 'vault' WHERE id = 'v1'")
+    reader.queue_reading("v1", 1)
+    document(conn)
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+    assert states(conn) == {"v1#1": "queued"}

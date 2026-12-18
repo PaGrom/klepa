@@ -109,7 +109,8 @@ class Reader:
         self.album_quiet = album_quiet
         self.archive_per_hour = archive_per_hour  # #419: None, no limit
         self.clock = clock
-        self._busy_streak = 0  # background turns in a row that met a busy provider (#419)
+        self._busy_streak = 0  # background turns in a row that met a usage limit (#419)
+        self._busy_until = 0.0  # no background turn before this: the account's usage limit (#419)
         self.current: _Current | None = None
         self.paused_until = 0.0
         self._launch_failures = 0  # in a row: the gateway refusing every job is no unit's fault (1b-4 review I2)
@@ -226,6 +227,8 @@ class Reader:
         """The reading's turn replied: it reached the model, and is over."""
         if self.current is not None and host_message_id == self.current.message_id:
             self.current.reply = (ok, kind)
+            if ok:
+                self._busy_streak = 0  # the model answered: the next usage limit starts the pauses over (#419)
             self.wake.set()
 
     def on_person_error(self, kind: str | None) -> None:
@@ -364,10 +367,18 @@ class Reader:
         self._backoffs[key] = backoffs
         backoff = BACKOFF_SECONDS[min(backoffs, len(BACKOFF_SECONDS)) - 1]
         self._end(current, "queued", not_before=self.clock() + backoff)
-        self._busy_streak += 1  # #419: the provider is busy for every unit, not for this one
+        if current.reply is None or current.reply[1] != "rate_limit":
+            return  # a timeout or an error of the provider is this unit's trouble: the others go on (review of #430)
+        self._busy_streak += 1  # #419: a usage limit is the account's, for every unit, not for this one
         pause = BUSY_PAUSE_SECONDS[min(self._busy_streak, len(BUSY_PAUSE_SECONDS)) - 1]
-        self.paused_until = max(self.paused_until, self.clock() + pause)
+        self._busy_until = self.clock() + pause
         self.events.log("background_paused", {"seconds": pause, "in_a_row": self._busy_streak})
+
+    def on_person_ok(self) -> None:
+        """A person's turn was answered: the provider answers again, so the background need not wait out its pause
+        (review of #430)."""
+        self._busy_streak = 0
+        self._busy_until = 0.0
 
     def _archive_room(self) -> bool:
         """#419: whether the archive may take another turn this hour. The old Klepa's records (their readings and the
@@ -473,7 +484,7 @@ class Reader:
         return True
 
     def _may_issue(self) -> bool:
-        if not self.gate.may_release() or self.clock() < self.paused_until:
+        if not self.gate.may_release() or self.clock() < max(self.paused_until, self._busy_until):
             return False
         live = self.conn.execute(  # a person's turn: registered or about to be
             "SELECT 1 FROM host_run WHERE expires_at > ? AND ended_at IS NULL "
@@ -484,7 +495,7 @@ class Reader:
 
     def _next(self) -> sqlite3.Row | None:
         rows = self.conn.execute(
-            "SELECT r.*, e.space_id AS now_space, e.chat_id, e.media_group_id, e.authenticated_subject "
+            "SELECT r.*, e.space_id AS now_space, e.chat_id, e.media_group_id, e.authenticated_subject, e.channel "
             "FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             f"WHERE r.state = 'queued' AND r.not_before <= ? AND e.state IN ({', '.join('?' * len(READABLE))}) "
             "AND (? OR e.channel != 'vault') "  # #419: the old Klepa's records at the archive's pace
@@ -515,6 +526,8 @@ class Reader:
         if self._issue_week():
             return
         row = self._next()
+        if (row is None or row["channel"] == "vault") and self._issue_extraction(people_only=True):
+            return  # a person's document has its facts found before the old Klepa's photos are read (review of #430)
         if row is None:
             self._issue_extraction()  # stage 3b: the archive's facts only when no reading waits
             return
@@ -541,27 +554,36 @@ class Reader:
         self.current = _Current(int(row["id"]), message, peer)
         self.events.log("reading_issued", {"page": int(row["page"])})
 
-    def _issue_extraction(self) -> None:
+    def _issue_extraction(self, *, people_only: bool = False) -> bool:
+        """The next extraction, True when one was issued. `people_only`: a person's own record, ahead of the old
+        Klepa's and whatever the archive's pace (review of #430)."""
         busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
+            "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' UNION ALL "
             "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
             "LIMIT 1"
         ).fetchone()
         if busy is not None:
-            return
+            return False
+        if people_only:
+            row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet, people_only=True)
+            return row is not None and self._start_extraction(row)
         if not self._archive_room():  # #419: the rest of the archive waits for the next hour's room
             if extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet) is None and (
                 arrange.next_ready(self.conn, self.clock()) is None
             ):
                 self._issue_digest()  # nothing of the archive waits: its deadlines are no archive turn
-            return
+            return False
         if self._issue_arrange():  # #412: the old Klepa's photos of one document, before their facts
-            return
+            return True
         row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet)
         if row is None:
             self._issue_digest()  # stage 4b part 2: once the archive is read, its deadlines
-            return
+            return False
+        return self._start_extraction(row)
+
+    def _start_extraction(self, row: sqlite3.Row) -> bool:
         space = str(row["now_space"])
         peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
         if peer is None:
@@ -569,7 +591,7 @@ class Reader:
                 "UPDATE extraction SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
                 (self.clock(), NO_READER, row["id"]),
             )
-            return
+            return False
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
@@ -583,6 +605,7 @@ class Reader:
         message = self.queue.add_extraction(int(row["id"]), peer)
         self.current = _Current(int(row["id"]), message, peer, kind="extraction")
         self.events.log("extraction_issued", {})
+        return True
 
     def _issue_arrange(self) -> bool:
         """An imported group whose photos are read (#412), on its space's reader: True when one was issued."""

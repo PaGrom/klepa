@@ -49,7 +49,7 @@ The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `b
   PDF of each document photographed in several pages, kept in the archive and sent to nobody (#412; see
   architecture.md, "Photos of one document").
   The archive is read in the background at `reader.archive_per_hour` turns an hour (12 by default, #419). The family
-  talks through the same model account, so the archive must not use it up: some 500 turns take about two days.
+  talks through the same model account, so the archive must not use it up. Count turns, not records: a photo takes a reading and an extraction, so 500 photos take three to four days.
 
 A documents folder inside the old Klepa's workspace is refused.
 
