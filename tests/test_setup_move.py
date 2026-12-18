@@ -182,3 +182,39 @@ async def test_prepare_stops_when_the_old_workspace_is_not_there(move_ctx) -> No
     ctx, _ = make()
     assert await asyncio.to_thread(run_all, ctx) == 1
     assert "import_vault" not in [name for name, _ in calls.log]
+
+
+async def test_the_move_asks_the_family_language(move_ctx) -> None:
+    """The rehearsal (#414): the Mac's first language is not the family's; a move asks, the Mac's as the default."""
+    make, _, _, _ = move_ctx
+    ctx, _ = make({"locale": "ru"})
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    assert load_config(Path(ctx.answers["config"])).locale.code == "ru"
+    ctx, _ = make()
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    assert ctx.answers["locale"] == "en"  # no answer: the Mac's
+
+
+def test_the_owner_and_the_language_can_be_given_as_flags(tmp_path, monkeypatch) -> None:
+    """#404: `setup --move-from --yes` needs the owner, and #414 the language, without a terminal."""
+    from klepa_core import instance
+    from klepa_core.__main__ import _parser as build_parser
+    from klepa_core.setup import run as setup_run
+
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path / "programs")
+    monkeypatch.setattr(discover, "mac_locale", lambda: "en")
+    seen = {}
+
+    def fake_run_steps(ctx, chosen, from_step=None):
+        seen["owner"] = ctx.ask.choose("move_owner", (str(OWNER), str(MEMBER)), None)
+        seen["locale"] = ctx.ask.choose("locale", discover.LOCALES, "en")
+        return 0
+
+    monkeypatch.setattr("klepa_core.setup.run_steps", fake_run_steps)
+    monkeypatch.setattr("klepa_core.setup.choose_instance", lambda *args: "trial")
+    args = build_parser().parse_args(
+        ["setup", "--instance", "trial", "--yes", "--move-from", str(tmp_path / "old"),
+         "--move-owner", str(OWNER), "--locale", "ru"]
+    )  # fmt: skip
+    assert setup_run(args) == 0
+    assert seen == {"owner": str(OWNER), "locale": "ru"}

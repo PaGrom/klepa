@@ -117,7 +117,8 @@ flowchart TD
 
 `--yes` takes every default; answers come from flags (`--data-dir`, `--documents-dir`, `--timezone`,
 `--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`,
-`--service-bot family|separate`, required with `--yes`) and secrets from stdin, one per line in the order asked: the
+`--service-bot family|separate`, required with `--yes`; with `--move-from` also `--move-owner <Telegram id>`, required, and
+`--locale en|ru|uk|sr`) and secrets from stdin, one per line in the order asked: the
 family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token. A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.

@@ -231,7 +231,11 @@ def checks(ctx: Context) -> None:
         port = discover.free_ports(start, taken | set(ports.values()), 1)[0]
         ports[name] = port
     ctx.progress.set_answer("ports", ports)
-    ctx.progress.set_answer("locale", discover.mac_locale())
+    locale = discover.mac_locale()
+    if ctx.move_from is not None:  # the Mac's first language need not be the family's (the rehearsal, #414)
+        names = {code: ctx.texts.get(f"locale_{code}") for code in discover.LOCALES}
+        locale = ctx.ask.choose("locale", discover.LOCALES, locale, names=names)
+    ctx.progress.set_answer("locale", locale)
     zone = ctx.ask.text("timezone", discover.mac_timezone())
     try:
         ZoneInfo(zone)

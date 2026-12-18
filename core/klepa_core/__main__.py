@@ -26,6 +26,7 @@ from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, pa
 from .logs import configure_logging
 from .servicebot import bind_owner_chat, new_bind_code
 from .setup import MOVE_STEP_NAMES, STEP_NAMES
+from .setup.discover import LOCALES
 from .telegram.client import BotApi
 from .watchdog import note_planned_restart
 
@@ -119,6 +120,8 @@ def _parser() -> argparse.ArgumentParser:
     setup_run.add_argument("--model-id", help="one of the models the account offers (setup lists them), as provider/id")
     setup_run.add_argument("--reading", action=argparse.BooleanOptionalAction, default=None)
     setup_run.add_argument("--service-bot", choices=("family", "separate"), help="family: one bot, with a System tab")
+    setup_run.add_argument("--move-owner", help="with --move-from: the owner's Telegram id (#404)")
+    setup_run.add_argument("--locale", choices=LOCALES, help="with --move-from: the family's language (#414)")
     upgrade_run = commands.add_parser("upgrade")  # the installer design, section 6: at the Mac, or Core's job
     which = upgrade_run.add_mutually_exclusive_group(required=True)
     which.add_argument("--config", type=Path)

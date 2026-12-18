@@ -15,6 +15,8 @@ FLAGS = {
     "model": "--model",
     "chatgpt_model": "--chatgpt-model",
     "service_mode": "--service-bot",
+    "move_owner": "--move-owner",
+    "locale": "--locale",
 }
 
 

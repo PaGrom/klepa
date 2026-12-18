@@ -2894,7 +2894,7 @@ Everything Core says itself, the default shared folder name and the private keyw
 - `sr` — Serbian, Latin script;
 - `uk` — Ukrainian.
 
-The config must name one. Each file declares its plural rule:
+The config must name one. Setup takes the Mac's first language; a move (`setup --move-from`) asks the family's, the Mac's as the default (`--locale`), since a Mac set to English may serve a Russian-speaking family (#414). Each file declares its plural rule:
 - `one-other`;
 - `one-few-many`;
 - `one-few-other`.

@@ -30,12 +30,15 @@ klepa-core setup --move-from ~/.openclaw
 The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `botapi`, `paper`, `prepare`.
 `setup --from <step>` does one again: an install prepared this way keeps to these steps.
 
+- **checks** also asks the family's language (Klepa's texts, the move report), the Mac's first language as the
+  default: on a Mac set to English, a Russian-speaking family's Klepa would otherwise speak English (#414).
+
 - **old-bot** reads the family bot's token from the old Klepa (inline, a token file, or its secret store) and asks
   Telegram whose it is; the owner confirms the bot's @name. The token stays in memory: this install's token file is
   written only at the cut-over, when the old Klepa has stopped. The config gets one bot (the System tab in the
   owner's chat), channel mode, and the own Bot API server (`bot_api = "local"`).
 - **old-members** takes the people the old Klepa answers (its allow list): each one's name is asked, with Telegram's
-  first name as the default, and the owner is chosen. No pairing: the old Klepa still owns the bot's updates.
+  first name as the default, and the owner is chosen (`--move-owner <Telegram id>` without a terminal, #404). No pairing: the old Klepa still owns the bot's updates.
 - **model**: the provider defaults to the old Klepa's, and the gateway is installed (its own token takes the bot's id
   from the old token). With ChatGPT, the sign-in and the model wait for the cut-over.
 - **botapi**: the own Bot API server's keys (api_id and api_hash from my.telegram.org, not shown) and its build.

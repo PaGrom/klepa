@@ -105,6 +105,8 @@ def run(args: argparse.Namespace) -> int:
             "model_id": args.model_id,
             "reading": args.reading,
             "service_mode": args.service_bot,
+            "move_owner": getattr(args, "move_owner", None),
+            "locale": getattr(args, "locale", None),
         }.items()
         if value is not None
     }
