@@ -399,6 +399,26 @@ class Readers:
             raise ReaderFailed(f"{output.name} is no picture of its size")
         return data
 
+    async def cut(self, original: Path, pages: Sequence[int], folder: Path, *, deadline: float | None = None) -> bytes:
+        """#126: a PDF of `pages` of the PDF `original`, in that order, copied without drawing them (poppler's
+        pdfseparate and pdfunite), in `folder`, which the caller made for this call. A copy of the original goes into
+        the folder first: the sandbox never reads Core's data folder."""
+        copy = folder / "input.pdf"
+        shutil.copyfile(original, copy)
+        parts = []
+        for index, page in enumerate(pages):
+            part = folder / f"part-{index}.pdf"
+            await self._step([self.processing.pdfseparate, "-f", page, "-l", page, copy, part], folder, 60,
+                             deadline=deadline)  # fmt: skip
+            parts.append(part)
+        output = folder / "cut.pdf"
+        if len(parts) == 1:
+            output = parts[0]
+        else:
+            await self._step([self.processing.pdfunite, *parts, output], folder, 120, deadline=deadline)
+        with _output(output) as file:
+            return file.read()
+
     async def picture(
         self,
         kind: str,

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from ..knowledge import Knowledge
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
+    from .cut import Cutter
     from .pictures import Pictures
 
 TOOL_DOMAIN = b"klepa-tool-call-v1"
@@ -259,6 +260,7 @@ class ToolBox:
         self.clock = clock
         self.drafts: Drafts | None = None  # documents from photos (make_pdf): None where Core makes none
         self.pictures: Pictures | None = None  # pages shown as pictures (stage 2c-2): None where Core draws none
+        self.cutter: Cutter | None = None  # pages cut out of a PDF (#126): None where Core has no sandbox
         self.readers: Mapping[int, str] = {}  # reader peer -> space (stage 2c-2): the senders of background readings
         self.model = "model"  # the gateway's model, named in what it reads (extractor "model <id>")
         # the supervisor's: while the owner has paused Klepa or the host is held, no tool does anything (2a's minor)
@@ -790,6 +792,38 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         reply_to=int(row["message_id"]) if here else None,
     )
     return {"sent": True, "name": clean(document["name"])}  # the file keeps its name; the model reads it clean
+
+
+async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """#126: some pages of a long PDF as a PDF of their own, sent to the person as an original."""
+    from .cut import CutRefused, parse_pages
+
+    cutter, pictures = box.cutter, box.pictures
+    if cutter is None or pictures is None or box.outbox is None or box.incoming_dir is None:
+        raise ToolRefused("PDFs are not cut here")
+    row = _record(box, caller, params["id"], "cut_pdf")
+    if _job_kind(row) != "pdf" or not row["incoming_path"] or row["state"] not in SENDABLE:
+        raise ToolRefused("this record is no PDF whose pages can be cut")
+    if pictures.withheld(row, caller.person_id):
+        raise ToolRefused("no such record")
+    total = _pages_of(box, row)
+    if total is None:
+        raise ToolRefused("its pages are not counted yet: try again once it is read")
+    try:
+        pages = parse_pages(params["pages"], total)
+        result = await cutter.cut(
+            row, pages, str(params.get("title") or ""), person_id=caller.person_id, chat_id=caller.chat_id,
+            message_id=caller.message_id or 0,
+        )  # fmt: skip
+    except CutRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    _record(box, caller, row["id"])  # moved away while it was cut: not sent
+    made = box.conn.execute("SELECT * FROM evidence WHERE id = ?", (result.evidence_id,)).fetchone()
+    document = None if made is None else original_document(made, box.incoming_dir)
+    if document is None:
+        raise ToolRefused("the cut has no file to send")
+    box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
+    return {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
 
 
 def _make_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1446,6 +1480,18 @@ TOOLS: tuple[Tool, ...] = (
         {"id": {"type": "string"}},
         ("id",),
         _send_original,
+    ),
+    Tool(
+        "cut_pdf",
+        "Send the person some pages of a long PDF as a PDF of their own, copied as they are (a ticket out of a "
+        "package).",
+        {
+            "id": {"type": "string"},
+            "pages": {"type": "string", "description": 'Pages in the order wanted, like "3, 5-6"; at most 50'},
+            "title": {"type": "string", "description": "The new PDF's name, without .pdf"},
+        },
+        ("id", "pages"),
+        _cut_pdf,
     ),
     Tool(
         "make_pdf",

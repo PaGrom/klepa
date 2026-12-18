@@ -134,6 +134,7 @@
   },
   "tools": {
    "deny": [
+    "klepa__cut_pdf",
     "klepa__done",
     "klepa__drop",
     "klepa__forget",
@@ -366,6 +367,7 @@
  },
  "tools": {
   "alsoAllow": [
+   "klepa__cut_pdf",
    "klepa__done",
    "klepa__drop",
    "klepa__forget",
