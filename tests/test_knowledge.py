@@ -647,3 +647,75 @@ def test_every_locale_names_twelve_months():
     words = month_words()
     assert words["march"] == 3
     assert words["dec"] == 12
+
+
+def day_of(memory, source, quote, value, *, repeat, entity="the owner's birthday", kind="date:birthday"):
+    """#429: a date that comes back, as the extractor remembers it."""
+    return memory[0].remember(
+        person="owner", space="shared", statement=f"{entity} is {value}", source=source, quote=quote, entity=entity,
+        entity_type="person", field_kind=kind, field_value=value, external=True, repeat=repeat,
+    )  # fmt: skip
+
+
+def stored(conn, key):
+    row = conn.execute(
+        "SELECT field_value, repeat FROM fact WHERE key = ? AND superseded_by IS NULL ORDER BY id DESC LIMIT 1", (key,)
+    ).fetchone()
+    return tuple(row)
+
+
+def test_a_yearly_birthday_from_a_full_date_keeps_its_year(memory):
+    _, conn, _ = memory
+    passport = RecordSource("ev10", 1, "Date of birth: 15.03.1990")
+    done = day_of(memory, passport, "Date of birth: 15.03.1990", "1990-03-15", repeat="yearly")
+    assert done.status == "remembered"
+    assert stored(conn, done.key) == ("1990-03-15", "yearly")
+
+
+def test_a_yearless_value_does_not_replace_a_full_date_with_the_same_day(memory):
+    _, conn, _ = memory
+    passport = RecordSource("ev10", 1, "Date of birth: 15.03.1990")
+    first = day_of(memory, passport, "Date of birth: 15.03.1990", "1990-03-15", repeat="yearly")
+    card = RecordSource("ev11", 1, "Happy birthday on 15 March!")
+    again = day_of(memory, card, "Happy birthday on 15 March", "--03-15", repeat="yearly")
+    assert (again.status, again.key, again.version) == ("same", first.key, 1)
+    assert stored(conn, first.key) == ("1990-03-15", "yearly")
+
+
+def test_a_fact_that_counts_as_the_same_gains_a_missing_repeat(memory):
+    _, conn, _ = memory
+    passport = RecordSource("ev10", 1, "Date of birth: 15.03.1990")
+    first = day_of(memory, passport, "Date of birth: 15.03.1990", "1990-03-15", repeat=None)
+    assert stored(conn, first.key) == ("1990-03-15", None)
+    again = day_of(memory, passport, "Date of birth: 15.03.1990", "1990-03-15", repeat="yearly")
+    assert (again.status, again.version) == ("same", 1)
+    assert stored(conn, first.key) == ("1990-03-15", "yearly")
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "repeat"),
+    [
+        ("amount", "120", "yearly"),  # not a date
+        ("date", "2027-03-15", "weekly"),  # not a repeat a date fact keeps
+        ("date", "---05", "yearly"),  # a monthly day is monthly
+        ("date", "--03-15", "monthly"),  # a day of the year is yearly
+    ],
+)
+def test_repeat_on_a_number_is_refused(memory, kind, value, repeat):
+    quote = "Fee: 120, due 15.03.2027 and on the 5th, 15 March"
+    with pytest.raises(Refused, match=r"^repeat: yearly or monthly, on a date$"):
+        day_of(memory, RecordSource("ev12", 1, quote), quote, value, repeat=repeat, kind=kind, entity="the fee")
+
+
+def test_a_changed_bill_day_asks_to_move_its_reminder(memory):
+    """The rent moved from the 5th to the 10th: a reminder bound to it asks, with the next 10th after today."""
+    knowledge, _, clock = memory
+    seen = []
+    knowledge.date_changed = lambda *args: seen.append(args)
+    clock.now = 1_800_000_000.0  # 2027-01-15
+    lease = RecordSource("ev13", 1, "Rent is due on the 5th of each month.")
+    first = day_of(memory, lease, "Rent is due on the 5th", "---05", repeat="monthly", entity="the rent", kind="date")
+    newer = RecordSource("ev14", 1, "From now on rent is due on the 10th of each month.")
+    moved = day_of(memory, newer, "rent is due on the 10th", "---10", repeat="monthly", entity="the rent", kind="date")
+    assert moved.status == "updated"
+    assert seen == [(first.key, 1, first.key, 2, "2027-02-10")]

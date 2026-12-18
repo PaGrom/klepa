@@ -24,6 +24,7 @@ from .db import transaction
 from .events import EventLog
 from .locale import month_words
 from .privacy import PrivacyJournal
+from .recurrence import REPEATS, date_parts, next_date
 from .search import fold, plain
 
 QUOTE_MAX = 300
@@ -140,6 +141,29 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
     return normalize(value) in normalize(quote)
 
 
+def _repeat_of(kind: str | None, value: str | None, repeat: str | None) -> str | None:
+    """#429: a date that comes back. A day of the year ("--03-15") is yearly and a day of the month ("---05") monthly,
+    said or not; a full date repeats only when asked."""
+    parts = None if value is None or (kind or "").partition(":")[0] != "date" else date_parts(value.strip())
+    implied = None if parts is None or parts[0] is not None else ("yearly" if parts[1] is not None else "monthly")
+    if repeat is None:
+        return implied
+    if repeat not in REPEATS or parts is None or implied not in (None, repeat):
+        raise Refused("repeat: yearly or monthly, on a date")
+    return repeat
+
+
+def _same_day(one: str, other: str, repeat: str | None) -> bool:
+    """Two values of a repeating date that name the same day: a yearless one and a full one, by month and day for a
+    yearly repeat, by the day for a monthly one."""
+    first, second = date_parts(one.strip()), date_parts(other.strip())
+    if repeat is None or first is None or second is None or (first[0] is None) == (second[0] is None):
+        return False
+    if repeat == "yearly":
+        return first[1:] == second[1:]
+    return first[2] == second[2]
+
+
 class Knowledge:
     def __init__(
         self,
@@ -173,8 +197,10 @@ class Knowledge:
         external: bool,
         run_id: str | None = None,
         call_id: str | None = None,
+        repeat: str | None = None,
     ) -> Remembered:
         self._check_quote(quote, source)
+        repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
             raise Refused("a field needs its value")  # the final review's I5
         if field_value is not None and not _backs(quote, field_kind, field_value):
@@ -200,9 +226,23 @@ class Knowledge:
                     "ORDER BY id DESC LIMIT 1",
                     (entity_id, field_kind, space),
                 ).fetchone()
-            equal = current is not None and normalize(current["field_value"] or "") == normalize(field_value or "")
-            if current is not None and equal and not (status == "confirmed" and current["status"] == "extracted"):
-                return Remembered("same", str(current["key"]), int(current["version"]))
+            equal = current is not None and (
+                normalize(current["field_value"] or "") == normalize(field_value or "")
+                or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
+            )
+            if current is not None and repeat is None:
+                repeat = current["repeat"]  # a repeat stays with its fact
+            if current is not None and equal:
+                kept, said = (
+                    date_parts(str(current["field_value"] or "").strip()),
+                    date_parts((field_value or "").strip()),
+                )
+                if kept is not None and said is not None and kept[0] is not None and said[0] is None:
+                    field_value = current["field_value"]  # a yearless value never replaces a full one (#429)
+                if not (status == "confirmed" and current["status"] == "extracted"):
+                    if repeat is not None and current["repeat"] is None:
+                        self.conn.execute("UPDATE fact SET repeat = ? WHERE id = ?", (repeat, current["id"]))
+                    return Remembered("same", str(current["key"]), int(current["version"]))
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -238,6 +278,7 @@ class Knowledge:
                 person,
                 run_id,
                 call_id,
+                repeat,
             )
             if result == "updated":
                 assert current is not None
@@ -253,11 +294,19 @@ class Knowledge:
             and current is not None
             and result in ("updated", "conflict")
             and (field_kind or "").startswith("date")
-            and _iso_date(field_value)
             and normalize(current["field_value"] or "") != normalize(field_value or "")
+            and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
         ):
-            self.date_changed(str(current["key"]), int(current["version"]), key, version, str(field_value))
+            self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return Remembered(result, key, version)
+
+    def _shown_date(self, value: str, repeat: str | None) -> str | None:
+        """The date a moved deadline asks about: a one-off's own; a repeat's next one after today (#429)."""
+        if repeat is None:
+            return value if _iso_date(value) else None
+        today = datetime.fromtimestamp(self.clock(), self.zone).date()
+        found = next_date(value, repeat, today)
+        return None if found is None else found.isoformat()
 
     def _older(self, source: Source, current: sqlite3.Row) -> bool:
         """The incoming record was received before the record the current value came from."""
@@ -328,6 +377,7 @@ class Knowledge:
         person: str,
         run_id: str | None,
         call_id: str | None,
+        repeat: str | None = None,
     ) -> int:
         record = source if isinstance(source, RecordSource) else None
         message = source if isinstance(source, MessageSource) else None
@@ -335,8 +385,8 @@ class Knowledge:
         cursor = self.conn.execute(
             "INSERT INTO fact(key, version, space_id, entity_id, statement, field_kind, field_value, source_kind, "
             "source_evidence_id, source_page, source_chat_id, source_message_id, quote, status, conflict_with, "
-            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from, repeat) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 version,
@@ -359,6 +409,7 @@ class Knowledge:
                 call_id,
                 self.clock(),
                 moved,
+                repeat,
             ),
         )
         return int(cursor.lastrowid or 0)
