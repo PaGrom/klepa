@@ -394,6 +394,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "recall",
         "remember",
         "save_text",
+        "say_reminder",
         "search",
         "send_original",
         "view_draft",
@@ -1397,3 +1398,36 @@ async def test_a_sent_answer_tells_core_its_telegram_id_for_the_quick_answers(ch
     await adapter.send("turn_sent", run_id="run-1", success=True)  # no id: nothing to put buttons on
     await adapter.send("turn_sent", run_id="run-1", success=False, message_id="4322")
     assert seen == [(MEMBER, 10, 4321)]
+
+
+async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the_reader_reads(channel):
+    """2026-12-18: a reminder's turn runs beside the reader's unit on the same reader peer, on a session of its own."""
+    from helpers import reader_of
+    from klepa_core.host.instruction import REMINDER_TOOLS, reminder_instruction
+
+    adapter_server, adapter, conn, _ = channel
+    peer = reader_of("personal:owner", KEY)
+    adapter_server.reader = reader = KindReader(peer, "extraction")
+    message = job_message(conn, peer)
+
+    class Voice:
+        def __init__(self):
+            self.ended = []
+
+        def is_turn(self, host_message_id):
+            return host_message_id == message
+
+        def on_end(self, host_message_id, ok):
+            self.ended.append((host_message_id, ok))
+
+    adapter_server.voice = voice = Voice()
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-say:{message}"}
+    built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+    assert (built["instruction"], built["tools_allow"]) == (
+        reminder_instruction(adapter_server.locale.code),
+        list(REMINDER_TOOLS),
+    )
+    await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)
+    assert voice.ended == [(message, False)]
+    assert reader.replies == [(message, False, "other")]  # the reader's own check ignores what is not its unit

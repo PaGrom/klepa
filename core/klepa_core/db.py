@@ -915,6 +915,28 @@ SCHEMA_V39 = (
     "ALTER TABLE draft ADD COLUMN imported INTEGER NOT NULL DEFAULT 0",
 )
 
+# 2026-12-18: each message of a firing in the model's words, written by a turn as it fires; Core's template goes when
+# none come in time (reminders.WORDS_SECONDS). One row per recipient and repeat; session_gone: its session deleted
+SCHEMA_V40 = (
+    """CREATE TABLE reminder_words (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        firing_id INTEGER NOT NULL REFERENCES reminder_firing(id),
+        repeat_n INTEGER NOT NULL,
+        person_id TEXT NOT NULL,
+        buttons INTEGER NOT NULL,
+        later INTEGER NOT NULL,
+        fallback TEXT NOT NULL,
+        facts TEXT NOT NULL,
+        due_at REAL NOT NULL,
+        created_at REAL NOT NULL,
+        host_message_id INTEGER,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'said', 'fallback', 'dropped')),
+        ended_at REAL,
+        turn_over INTEGER NOT NULL DEFAULT 0,
+        session_gone INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (firing_id, repeat_n, person_id))""",
+)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1177,6 +1199,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (39)")
         current = 39
+    if current < 40:
+        with transaction(conn):
+            for statement in SCHEMA_V40:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (40)")
+        current = 40
     return current
 
 

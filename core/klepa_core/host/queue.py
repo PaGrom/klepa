@@ -127,6 +127,7 @@ class HostQueue:
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.digest_text: Callable[[int], str] | None = None  # stage 4b part 2: a deadline digest's message
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
+        self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
@@ -273,7 +274,18 @@ class HostQueue:
         self.wake()
         return message
 
-    def _background(self, peer: int) -> int:
+    def add_reminder(self, words_id: int, peer: int) -> int:
+        """A reminder message's turn (2026-12-18): a background turn of the recipient's reader peer, beside its unit."""
+
+        def bind(message: int) -> None:  # in the message's own transaction (review of #439, M6)
+            self.conn.execute(
+                "UPDATE reminder_words SET host_message_id=?, state='running' WHERE id=? AND state='queued'",
+                (message, words_id),
+            )
+
+        return self._background(peer, bind)
+
+    def _background(self, peer: int, bind: Callable[[int], None] | None = None) -> int:
         now = self.clock()
         with transaction(self.conn):
             last = self.conn.execute(
@@ -284,6 +296,9 @@ class HostQueue:
                 "VALUES (NULL, 'reading', ?, ?, ?, ?, ?)",
                 (peer, max(int(last) + 1, math.ceil(now)), peer, math.ceil(now), now),
             )
+            if bind is not None:
+                assert cursor.lastrowid is not None
+                bind(cursor.lastrowid)
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
@@ -690,6 +705,11 @@ class HostQueue:
             from .arrange import arrange_text
 
             return arrange_text(self.conn, int(group["id"]))
+        words = self.conn.execute(  # 2026-12-18: or a reminder message, in the model's words
+            "SELECT id FROM reminder_words WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if words is not None and self.reminder_text is not None:
+            return self.reminder_text(int(words["id"]))
         week = self.conn.execute(  # stage 4b part 3: or a Monday summary
             "SELECT id FROM week_summary WHERE host_message_id=?", (host_message_id,)
         ).fetchone()

@@ -55,6 +55,7 @@ MAX_REPEATS = 3  # the default; the person may choose another number, or none: u
 EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for what is not urgent)
 DONE = "reminder_done:"
 LATER = "reminder_later:"
+WORDS_SECONDS = 120.0  # a firing's words wait this long for the model, then Core's template goes (2026-12-18)
 NIGHT_DRIFT_SECONDS = 5 * 60.0  # a yes to a night time holds this much later: "in a minute" counted again (#407)
 
 
@@ -117,6 +118,9 @@ class Reminders:
         self.events = events
         self.clock = clock
         self.wake = asyncio.Event()
+        # 2026-12-18: each message of a firing is written by a turn as it fires (host/voice.py); off, the template goes
+        self.words = False
+        self.words_wake: Callable[[], None] = lambda: None
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
         # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
@@ -893,7 +897,7 @@ class Reminders:
                 self._end_repeats(int(row["id"]), fired_id, int(row["item_id"]), occurrence)
                 for person in json.loads(row["recipients"]):
                     if person in self.members:
-                        self._send(fired_id, 0, person, self._text(row, person, late, len(due) - 1), row["until_done"])
+                        self._deliver(row, fired_id, 0, person, late, len(due) - 1, row["until_done"])
                 if row["until_done"]:
                     self.conn.execute(
                         "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",
@@ -937,7 +941,7 @@ class Reminders:
                 for person in json.loads(row["recipients"]):
                     if person in self.members:
                         self._mark_message(firing, n - 1, person, None)
-                        self._send(firing, n, person, self._text(row, person, 0, 0), True, later=more)
+                        self._deliver(row, firing, n, person, 0, 0, True, later=more)
                 after = self._again_at(row["again_every"], float(row["fired_due"]), now) if more else None
                 self.conn.execute(
                     "UPDATE reminder_firing SET repeats = ?, next_repeat_at = ? WHERE id = ?", (n, after, firing)
@@ -974,6 +978,141 @@ class Reminders:
                 self._mark_message(firing, int(row["repeats"]), person, ("later", person))
         self.events.log("reminder_marked", {"firing": firing, "kind": kind.rstrip(":")})
         return True
+
+    # ---- in the model's words (2026-12-18) ---------------------------------------------------------------------------
+    def _deliver(
+        self,
+        row: sqlite3.Row,
+        firing: int,
+        n: int,
+        person: str,
+        late: float,
+        missed: int,
+        buttons: bool,
+        *,
+        later: bool = True,
+    ) -> None:
+        """One recipient's message of a firing: the template now, or, with words on, a row a turn writes it for."""
+        template = self._text(row, person, late, missed)
+        if not self.words:
+            self._send(firing, n, person, template, buttons, later=later)
+            return
+        recipients = [str(other) for other in json.loads(row["recipients"])]
+        facts = {
+            "to": self._name(person),
+            "text": str(row["text"]),
+            "set_by": None if row["created_by"] == person else self._name(str(row["created_by"])),
+            "also_to": [self._name(other) for other in recipients if other != person and other in self.members],
+            "repeats": Rule.from_json(row["rule"]).kind,
+            "repeat": n,
+            "late_minutes": int(late // 60) if late >= LATE_MARK_SECONDS else 0,
+            "missed": missed,
+            "now": self.zone_now().strftime("%A %H:%M"),
+        }
+        self.conn.execute(
+            "INSERT OR IGNORE INTO reminder_words(firing_id, repeat_n, person_id, buttons, later, fallback, facts, "
+            "due_at, created_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
+            (firing, n, person, int(bool(buttons)), int(later), template, json.dumps(facts, ensure_ascii=False),
+             self.clock(), self.clock()),
+        )  # fmt: skip
+        self.words_wake()
+
+    def _words_row(self, words: int) -> sqlite3.Row:
+        row: sqlite3.Row | None = self.conn.execute(
+            f"SELECT w.*, f.version AS fired, f.repeats, r.version, r.state AS reminder_state, {FIRING_OPEN} AS waits, "
+            # a firing made after the message supersedes it; an older occurrence asked for again does not (N1)
+            "EXISTS (SELECT 1 FROM reminder_firing g WHERE g.reminder_id = f.reminder_id AND g.id > f.id "
+            "AND g.created_at >= w.created_at) AS newer "
+            "FROM reminder_words w JOIN reminder_firing f ON f.id = w.firing_id "
+            "JOIN reminder r ON r.id = f.reminder_id WHERE w.id = ?",
+            (words,),
+        ).fetchone()
+        if row is None:
+            raise ReminderRefused("no such reminder message")
+        return row
+
+    def words_current(self, words: int) -> bool:
+        """Whether a message still has a sense: its firing not done, cancelled, moved or followed by a newer one (a
+        later occurrence or repeat), and its person still a member."""
+        row = self._words_row(words)
+        return self._current(row)
+
+    def _current(self, row: sqlite3.Row) -> bool:
+        return bool(
+            row["waits"]
+            and row["reminder_state"] != "cancelled"
+            and row["fired"] == row["version"]
+            and not row["newer"]
+            and int(row["repeat_n"]) == int(row["repeats"])
+            and str(row["person_id"]) in self.members
+        )
+
+    def _words_end(self, words: int, text: str | None, state: str) -> bool:
+        """The words or the template, sent once; a message without a sense any more: nothing (dropped)."""
+        row = self._words_row(words)
+        if row["state"] not in ("queued", "running"):
+            return False
+        current = self._current(row)
+        with transaction(self.conn):
+            ended = self.conn.execute(
+                "UPDATE reminder_words SET state = ?, ended_at = ? WHERE id = ? AND state IN ('queued', 'running')",
+                (state if current else "dropped", self.clock(), words),
+            ).rowcount
+            if ended and current:
+                person = str(row["person_id"])
+                self._send(int(row["firing_id"]), int(row["repeat_n"]), person, text or str(row["fallback"]),
+                           bool(row["buttons"]), later=bool(row["later"]))  # fmt: skip
+        self.events.log("reminder_words", {"state": state if current else "dropped"})
+        return bool(ended and current)
+
+    def say(self, words: int, text: str) -> None:
+        """A turn's words for one recipient's message: sent at once with the buttons, the only time."""
+        row = self._words_row(words)
+        if row["state"] not in ("queued", "running"):
+            raise ReminderRefused("this reminder message went already")
+        if not self._words_end(words, text, "said"):
+            raise ReminderRefused("the reminder is done or cancelled: nothing to say")
+
+    def fall_back(self, words: int) -> bool:
+        """The template instead of the words: no turn, a turn that failed, or none in time."""
+        return self._words_end(words, None, "fallback")
+
+    def fall_back_due(self) -> int:
+        """The template for each message whose words did not come in time; how many went."""
+        rows = self.conn.execute(
+            "SELECT id FROM reminder_words WHERE state IN ('queued', 'running') AND due_at <= ?",
+            (self.clock() - WORDS_SECONDS,),
+        ).fetchall()
+        went = 0
+        for row in rows:  # one that fails holds no other (review of #439)
+            try:
+                went += self.fall_back(int(row[0]))
+            except Exception as exc:
+                self.events.log("reminder_words_failed", {"error": type(exc).__name__})
+        return went
+
+    def words_text(self, words: int) -> str | None:
+        """A words turn's message: what to say, as facts; None when the row is not one."""
+        row = self.conn.execute("SELECT facts FROM reminder_words WHERE id = ?", (words,)).fetchone()
+        if row is None:
+            return None
+        facts = json.loads(row[0])
+        lines = [f"Write the reminder message to {facts['to']}.", f"Reminder: {facts['text']}"]
+        if facts["set_by"]:
+            lines.append(f"Set by: {facts['set_by']}")
+        else:
+            lines.append(f"Set by: {facts['to']} themself")
+        if facts["also_to"]:
+            lines.append("Also sent to: " + ", ".join(facts["also_to"]))
+        lines.append(f"Repeats: {facts['repeats']}")
+        if facts["repeat"]:
+            lines.append(f"Not marked done yet: this is reminder number {facts['repeat'] + 1} of this time")
+        if facts["late_minutes"]:
+            lines.append(f"Late by {facts['late_minutes']} minutes (Klepa was off)")
+        if facts["missed"]:
+            lines.append(f"Missed while Klepa was off: {facts['missed']}")
+        lines.append(f"Now: {facts['now']}")
+        return "\n".join(lines)
 
     def _send(self, firing: int, n: int, person: str, text: str, buttons: bool, *, later: bool = True) -> None:
         """One recipient's message of an occurrence, the nth repeat, with its buttons in the same transaction."""
@@ -1086,12 +1225,19 @@ class Reminders:
             and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
         )
 
+    def step(self) -> None:
+        """One pass: what is due, what comes again, what went unknown, what waits to be said, and the template for a
+        message whose words did not come in time, whatever the voice's loop does (review of #439)."""
+        self.fire_due()
+        self.repeat_due()
+        self.retry_unknown()
+        self.say_unsaid()
+        if self.words:
+            self.fall_back_due()
+
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
-            self.fire_due()
-            self.repeat_due()
-            self.retry_unknown()
-            self.say_unsaid()
+            self.step()
             self.wake.clear()
             stopped = asyncio.ensure_future(stop.wait())
             woken = asyncio.ensure_future(self.wake.wait())

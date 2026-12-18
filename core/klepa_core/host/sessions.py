@@ -128,6 +128,17 @@ def forget_chat(runtime: Runtime, layout: HostLayout, base: str, *, run: Runner 
     return all(forget(runtime, layout, key, run=run) for key in (keys or [base]))
 
 
+def delete_one(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+    """Delete one finished turn's session with its transcript (a reminder message's, 2026-12-18): True once gone."""
+    try:
+        if not _delete(runtime, layout, key, run):
+            return False
+        _sweep(layout)
+    except (rt.HostRuntimeError, OSError):
+        return False
+    return True
+
+
 JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
 
 

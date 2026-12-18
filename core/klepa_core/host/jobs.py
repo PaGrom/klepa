@@ -25,13 +25,21 @@ class JobLauncher:
     """The reader's launch in channel mode: True once the gateway took the unit's job."""
 
     def __init__(
-        self, turns: TurnRegistry, queue: HostQueue, rpc: Rpc, boot: Callable[[], str | None], events: EventLog
+        self,
+        turns: TurnRegistry,
+        queue: HostQueue,
+        rpc: Rpc,
+        boot: Callable[[], str | None],
+        events: EventLog,
+        *,
+        key: Callable[[int], str] = job_key,  # the session: a reminder's words have their own (turns.say_key)
     ) -> None:
         self.turns = turns
         self.queue = queue
         self.rpc = rpc
         self.boot = boot
         self.events = events
+        self.key = key
 
     async def __call__(self, host_message_id: int) -> bool:
         boot = self.boot()
@@ -42,7 +50,7 @@ class JobLauncher:
         self.turns.preregister(run_id, boot, host_message_id)  # before the call: its hooks may come before the answer
         params: dict[str, object] = {
             "message": text,
-            "sessionKey": job_key(host_message_id),
+            "sessionKey": self.key(host_message_id),
             "deliver": False,
             "idempotencyKey": run_id,
         }

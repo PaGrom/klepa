@@ -23,6 +23,12 @@ REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/repla
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
 
 
+def say_key(host_message_id: int) -> str:
+    """The gateway's session of one reminder message's turn (2026-12-18): apart from the reader's jobs, whose sessions
+    the reader deletes before each unit while this one may still run, and deleted after it by the voice."""
+    return f"agent:main:klepa-say:{host_message_id}"
+
+
 def job_key(host_message_id: int) -> str:
     """The gateway's session of one background job: its own, deleted after it (spec §11)."""
     return f"agent:main:klepa-job:{host_message_id}"
@@ -293,7 +299,8 @@ class TurnRegistry:
             "JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? AND m.kind = 'reading'",
             (run_id,),
         ).fetchone()
-        if row is None or row[0] is None or row[1] is None or session_key != job_key(int(row[2])):
+        keys = (job_key(int(row[2])), say_key(int(row[2]))) if row is not None else ()
+        if row is None or row[0] is None or row[1] is None or session_key not in keys:
             return None
         return int(row[0]), int(row[1])
 
