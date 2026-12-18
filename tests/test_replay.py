@@ -5,6 +5,7 @@ reply was never sent, or whose run died with the gateway is replayed once throug
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +16,7 @@ from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
 from klepa_core.host.queue import HostQueue
-from klepa_core.host.replay import RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.replay import HOLD_AFTER_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
 from klepa_core.host.turns import TurnRegistry
 
 NOW = 1_800_000_000.0
@@ -134,11 +135,14 @@ async def test_a_spooled_message_a_run_already_claimed_is_left_to_that_run(stand
     assert stand.calls == []
 
 
-async def test_a_spool_entry_that_is_not_a_message_is_dropped(stand):
+async def test_a_spool_entry_that_is_not_a_message_is_put_aside(stand):
     (stand.spool / f"{MEMBER}-11.json").write_text("{not json")
     (stand.spool / ".partial.tmp").write_text("{}")
     assert await stand.replay.drain() == 0
-    assert sorted(path.name for path in stand.spool.iterdir()) == [".partial.tmp"]  # still being written
+    assert sorted(path.name for path in stand.spool.iterdir()) == [
+        ".partial.tmp",
+        f"{MEMBER}-11.held",
+    ]  # .partial: still being written
 
 
 async def test_a_row_whose_run_was_blocked_is_replayed_once_the_gateway_runs(stand):
@@ -384,3 +388,198 @@ async def test_a_press_while_the_gateway_is_not_ready_is_replayed_once_it_is(sta
     await stand.replay.tick()
     await stand.replay.press(77)  # a late one: done already
     assert [call["message"] for call in stand.calls] == ["Yes"]
+
+
+# ---- #307, #371: one entry Core cannot take holds no other, and nobody is left waiting -----------------------------
+def _poison(stand, monkeypatch, fails):
+    """The intake raises on message 11 while `fails` (a list of bools, consumed per try) says so; True if empty."""
+    real = stand.intake.dispatch
+
+    async def dispatch(facts):
+        if facts["message_id"] == "11" and (fails.pop(0) if fails else True):
+            raise ValueError("a shape the intake cannot read")
+        return await real(facts)
+
+    monkeypatch.setattr(stand.intake, "dispatch", dispatch)
+
+
+def _telling(stand):
+    held = []
+    stand.replay.held = lambda chat, message_id, thread: held.append((chat, message_id, thread))
+    return held
+
+
+def _spool_events(stand):
+    return [row[0] for row in stand.conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'spool_%'")]
+
+
+async def test_an_entry_the_intake_refuses_is_put_aside_and_the_rest_go_on(stand, monkeypatch):
+    """#307: an exception from take() used to end the drain at that file, every tick, for every entry behind it.
+    Now the rest go on; the entry is tried again, and put aside only after three tries over a minute."""
+    held = _telling(stand)
+    _poison(stand, monkeypatch, [])
+    topic_table(stand.journal.conn, (MEMBER, "chat", 7))
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11, thread_id=7)))
+    (stand.spool / f"{MEMBER}-12.json").write_text(json.dumps(facts("good", message_id=12)))
+    assert await stand.replay.drain() == 1
+    assert stand.row(12) is not None
+    for _ in range(2):  # three tries in ten seconds: a blip, not yet a loss
+        stand.later(5)
+        assert await stand.replay.drain() == 0
+    assert sorted(path.name for path in stand.spool.iterdir()) == [f"{MEMBER}-11.json"]
+    assert held == []
+    stand.later(HOLD_AFTER_SECONDS)
+    assert await stand.replay.drain() == 0
+    assert sorted(path.name for path in stand.spool.iterdir()) == [f"{MEMBER}-11.held"]  # kept, never taken again
+    assert held == [(MEMBER, 11, 7)]  # in its topic
+    assert await stand.replay.drain() == 0
+    assert held == [(MEMBER, 11, 7)]  # told once
+    assert _spool_events(stand) == ["spool_held"]
+
+
+async def test_a_thread_klepa_did_not_make_is_no_topic_for_the_note(stand, monkeypatch):
+    """Re-review of #446 (N1): a plain reply's thread id is no topic (#330); a note sent into it would fail, and the
+    person would never be asked to send the message again."""
+    held = _telling(stand)
+    _poison(stand, monkeypatch, [])
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11, thread_id=9)))
+    for _ in range(2):
+        await stand.replay.drain()
+        stand.later(HOLD_AFTER_SECONDS)
+    await stand.replay.drain()
+    assert held == [(MEMBER, 11, None)]
+
+
+async def test_a_failure_that_passes_takes_the_entry_with_no_note(stand, monkeypatch):
+    """Review of #446 (I3): a busy database once must not lose a message the intake takes a moment later."""
+    held = _telling(stand)
+    _poison(stand, monkeypatch, [True, True, False])
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("late", message_id=11)))
+    for _ in range(2):
+        assert await stand.replay.drain() == 0
+        stand.later(HOLD_AFTER_SECONDS)
+    assert await stand.replay.drain() == 1
+    assert stand.row(11) is not None
+    assert list(stand.spool.iterdir()) == []
+    assert held == []
+
+
+async def test_an_entry_the_plugin_took_meanwhile_is_not_reported(stand, monkeypatch):
+    """Review of #446 (I1, I2): the plugin's push may take and delete an entry between Core's listing and its read,
+    or between a failed try and the putting aside: the message is Core's, so nobody is told it was lost."""
+    held = _telling(stand)
+    target = f"{MEMBER}-11.json"
+    real_read, real_rename = Path.read_text, Path.rename
+
+    def read_text(self, *args, **kwargs):
+        if self.name == target:
+            self.unlink()
+            raise FileNotFoundError(self)
+        return real_read(self, *args, **kwargs)
+
+    (stand.spool / target).write_text(json.dumps(facts("taken", message_id=11)))
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert await stand.replay.drain() == 0
+    monkeypatch.setattr(Path, "read_text", real_read)
+
+    def rename(self, other):
+        if self.name == target:
+            self.unlink()
+            raise FileNotFoundError(self)
+        return real_rename(self, other)
+
+    (stand.spool / target).write_text("{not json")
+    monkeypatch.setattr(Path, "rename", rename)
+    assert await stand.replay.drain() == 0
+    assert held == []
+    assert _spool_events(stand) == []
+
+
+async def test_an_entry_that_cannot_be_put_aside_is_removed_told_and_the_rest_go_on(stand, monkeypatch):
+    """Review of #446 (I2): a rename that fails must not end the drain either."""
+    held = _telling(stand)
+    real_rename = Path.rename
+
+    def rename(self, other):
+        if self.name == f"{MEMBER}-11.json":
+            raise PermissionError(self)
+        return real_rename(self, other)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    (stand.spool / f"{MEMBER}-11.json").write_text("{not json")
+    (stand.spool / f"{MEMBER}-12.json").write_text(json.dumps(facts("good", message_id=12)))
+    assert await stand.replay.drain() == 1
+    assert stand.row(12) is not None
+    assert list(stand.spool.iterdir()) == []
+    assert held == [(MEMBER, 11, None)]
+
+
+async def test_an_entry_that_is_not_a_message_is_put_aside_at_once_and_its_person_told(stand):
+    """#371: the plugin promised the person an answer; an unreadable entry never reads later, so it waits for nothing.
+    A group's chat id is negative; a name not of the plugin's tells the owner only."""
+    held = _telling(stand)
+    (stand.spool / f"{MEMBER}-11.json").write_text("{not json")
+    (stand.spool / "-100500-11.json").write_text("[1, 2]")
+    (stand.spool / "junk.json").write_text("{not json")
+    assert await stand.replay.drain() == 0
+    assert sorted(held, key=str) == sorted([(MEMBER, 11, None), (-100500, 11, None), (None, None, None)], key=str)
+    assert sorted(path.name for path in stand.spool.iterdir()) == sorted(
+        [f"{MEMBER}-11.held", "-100500-11.held", "junk.held"]
+    )
+    assert await stand.replay.drain() == 0
+    assert len(held) == 3
+
+
+async def test_a_telling_that_fails_does_not_stop_the_drain(stand):
+    def broken(chat, message_id, thread):
+        raise RuntimeError("the outbox is gone")
+
+    stand.replay.held = broken
+    (stand.spool / f"{MEMBER}-11.json").write_text("{not json")
+    (stand.spool / f"{MEMBER}-12.json").write_text(json.dumps(facts("good", message_id=12)))
+    assert await stand.replay.drain() == 1
+    assert stand.row(12) is not None
+
+
+def test_a_held_entry_asks_its_person_again_in_its_topic_once_and_tells_the_owner(stand, make_config):
+    """#371: the wiring in app.py, on the real outbox and alerts: the person's 'send it again', keyed like the
+    ledger's note so they never get both, and one owner alert an hour."""
+    from klepa_core import app
+    from klepa_core.alerts import Alerts
+
+    cfg = make_config()
+    outbox = Outbox(stand.conn, None, stand.events)
+    service = Outbox(stand.conn, None, stand.events, bot="service")
+    stand.conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', 1, 't')")
+    alerts = Alerts(stand.conn, service, stand.events, cfg.locale, clock=lambda: NOW)
+    for _ in range(2):
+        app._spool_held(cfg, outbox, alerts, MEMBER, 11, 7)
+    app._spool_held(cfg, outbox, alerts, None, None, None)  # a name not of the plugin's: the owner only
+    rows = stand.conn.execute("SELECT bot, chat_id, payload FROM outbound ORDER BY id").fetchall()
+    family = [(row["chat_id"], json.loads(row["payload"])) for row in rows if row["bot"] != "service"]
+    assert len(family) == 1
+    chat, payload = family[0]
+    assert chat == MEMBER
+    assert payload["text"] == cfg.locale.text("message_lost")
+    assert (payload.get("reply_to"), payload.get("thread")) == (11, 7)
+    assert sum(1 for row in rows if row["bot"] == "service") == 1
+
+
+async def test_a_topic_that_cannot_be_read_still_tells_the_person(stand, monkeypatch):
+    """Re-review of #446: the topic's lookup failing must not leave a held entry untold."""
+    import sqlite3
+
+    from klepa_core.host import replay
+
+    def broken(conn, chat, thread):
+        raise sqlite3.OperationalError("database is locked")
+
+    held = _telling(stand)
+    _poison(stand, monkeypatch, [])
+    monkeypatch.setattr(replay, "topic_purpose", broken)
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11, thread_id=7)))
+    for _ in range(2):
+        await stand.replay.drain()
+        stand.later(HOLD_AFTER_SECONDS)
+    await stand.replay.drain()
+    assert held == [(MEMBER, 11, None)]

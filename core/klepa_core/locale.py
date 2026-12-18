@@ -300,6 +300,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_failed": ("reason",),
     "alert_host_turn_failed": ("reason",),
     "alert_host_turn_refused": ("reason",),
+    "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
     "alert_host_model_auth": (),
     "alert_host_model_unavailable": ("reason",),

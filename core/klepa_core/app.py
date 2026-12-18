@@ -716,6 +716,23 @@ def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
     return reset
 
 
+def _spool_held(
+    cfg: Config, outbox: Outbox, alerts: Alerts, chat: int | None, message_id: int | None, thread: int | None
+) -> None:
+    """A spooled message Core could not take (#371): the plugin promised its person an answer, so they are asked to
+    send it again in its topic, as a lost message is (the same key: never both notes); the owner hears that one was
+    put aside, and where. An entry with a name not of the plugin's names nobody to tell but the owner."""
+    if chat is not None and message_id is not None:
+        outbox.enqueue_text(
+            f"lost:{chat}:{message_id}",
+            chat,
+            cfg.locale.text("message_lost"),
+            reply_to=message_id,
+            thread=thread,
+        )
+    alerts.raise_("spool_held", folder=str(cfg.spool_dir))
+
+
 def _replay(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
 ) -> Replay:
@@ -1236,6 +1253,7 @@ async def run_service(
                         botapi=cfg.botapi_dir,
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
+                    host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
