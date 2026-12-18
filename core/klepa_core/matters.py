@@ -105,8 +105,8 @@ def _iso(value: object) -> date | None:
 
 def bind_fact(conn: sqlite3.Connection, reminder: int, key: str, version: int) -> None:
     """The reminder's item is about that fact: when the fact holds an ISO date on or after the reminder's day, the item
-    is on that date and the reminder comes as many days before it; anything else, a repeat above all, keeps its lead
-    time and stands that many days after the reminder's day (§5.9 call 6; #265's final review I1)."""
+    is on that date and the reminder comes as many days before it; a repeat keeps its lead time (#265's final review
+    I1); any other one-off is on the reminder's own day with no lead time (§5.9 call 6)."""
     row = conn.execute(
         "SELECT item_id, start_date, rule, days_before FROM reminder WHERE id = ?", (reminder,)
     ).fetchone()
@@ -124,11 +124,13 @@ def bind_fact(conn: sqlite3.Connection, reminder: int, key: str, version: int) -
 
 def _dated(value: object, start: date, rule: Rule, lead: int) -> tuple[date, int]:
     """Where a reminder's item stands and how many days before it the reminder comes: a one-off about a dated fact on
-    or after it is on that date; anything else, a repeat above all, keeps its lead (§5.9 call 6; #265)."""
+    or after it is on that date; a repeat keeps its lead (#265); another one-off is on its own day (§5.9 call 6)."""
     deadline = None if value is None else _iso(value)
     if rule.kind == "once" and deadline is not None and deadline >= start:
         return deadline, (deadline - start).days
-    return start + timedelta(days=lead), lead
+    if rule.kind != "once":
+        return start + timedelta(days=lead), lead
+    return start, 0
 
 
 def came_last(conn: sqlite3.Connection, reminder: int, now: float, today: date) -> None:
