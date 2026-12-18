@@ -215,3 +215,24 @@ def test_changed_names_the_jobs_the_rules_will_map_again(tmp_path, make_config):
     change_job(old.root, cron_job("pills", "45 11 * * *", to=MEMBER, tz=ZONE, message="SECRET-pills-text"))
     change_job(old.root, cron_job("new", "0 7 * * *", to=OWNER, tz=ZONE))
     assert sorted(movefile.changed(move, old.jobs())) == ["job new", "job pills"]
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda m: m["facts"][0].update(field_kind=None, field_value=1234),
+        lambda m: m["habits"].insert(0, "a habit by hand"),
+        lambda m: m["facts"].insert(0, ["not", "an", "entry"]),
+        lambda m: m["jobs"].append({"job_id": "gone-by-hand", "action": "skip", "reason": "x"}),
+        lambda m: m["jobs"][0].pop("name"),
+    ],
+)
+def test_check_lists_a_malformed_hand_edit_instead_of_failing(tmp_path, make_config, spoil):
+    """#397: the owner edits move.json by hand; a wrong shape is a problem to name, not a crash."""
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    spoil(move)
+    problems = movefile.check(move, old, cfg, NOW)
+    assert problems
+    assert no_text_in(problems)

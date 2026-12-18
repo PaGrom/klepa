@@ -4,7 +4,7 @@ import json
 import sqlite3
 import subprocess
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -419,3 +419,116 @@ def test_a_model_lost_to_a_setup_rerun_is_picked_again_without_a_new_sign_in(wor
     assert world.run() == 0
     assert "login" not in world.log
     assert load_config(world.config_path).host.model == "openai/gpt-test"
+
+
+# ---- #436, #397 ----------------------------------------------------------------------------------------------------
+def a_dead_account(world, *, comes_back):
+    """The login step lists the account's models; the preflight's call finds the refresh token dead; a new sign-in
+    brings it back, or not."""
+    calls = [0]
+    signed = [False]
+
+    def models(cfg):
+        calls[0] += 1
+        if calls[0] == 1 or (signed[0] and comes_back):
+            return [("openai/gpt-test", "GPT test")]
+        return []
+
+    def login(cfg):
+        signed[0] = True
+        world.log.append(("login", world.launchd.verbs(GATEWAY_LABEL).count("bootout")))
+
+    world.deps.models, world.deps.login = models, login
+
+
+def test_a_dead_sign_in_found_by_the_preflight_is_signed_in_again_before_the_old_klepa_stops(world):
+    """#436: a stored profile is not a working one: the preflight asks the account itself."""
+    a_dead_account(world, comes_back=True)
+    assert world.run() == 0
+    assert world.log.count(("login", 0)) == 1
+
+
+def test_a_sign_in_that_stays_dead_leaves_the_old_klepa_running(world, capsys):
+    a_dead_account(world, comes_back=False)
+    assert world.run() == 1
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+    assert "sign-in" in capsys.readouterr().out
+
+
+def test_the_model_the_move_picks_is_kept_in_setups_answers(world):
+    """#397: setup composes the config again from its answers; the move's model must survive that."""
+    assert world.run() == 0
+    assert json.loads(world.progress.read_text())["answers"]["model"] == "openai/gpt-test"
+
+
+def test_a_malformed_model_from_the_old_klepa_is_refused_not_written(world):
+    world.deps.models = lambda cfg: [("openai/gpt test", "bad")]  # the old primary is not offered: the first is taken
+    assert world.run() == 1
+    assert 'model = "openai/gpt-old"' in world.config_path.read_text()
+
+
+def test_an_agent_launchd_still_tears_down_is_waited_for(world):
+    """#397: bootout returns before launchd is done; a moment later the agent is gone."""
+    real = world.launchd.__call__
+    left = [0]
+
+    def slow(argv):
+        if argv[1] == "bootout":
+            left[0] = 2  # launchd still lists it twice
+        if argv[1] == "print" and left[0]:
+            left[0] -= 1
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return real(argv)
+
+    world.deps.launchctl = slow
+    assert world.run() == 0
+
+
+def test_a_partial_stop_tells_the_way_back(world, capsys):
+    """#397: the old Klepa may be half stopped: the --back hint is said as soon as anything was stopped."""
+    real = world.launchd.__call__
+
+    def stuck(argv):
+        result = real(argv)
+        if argv[1] == "bootout":
+            world.launchd.loaded.add(GATEWAY_LABEL)
+        return result
+
+    world.deps.launchctl = stuck
+    assert world.run() == 1
+    assert "move --back" in capsys.readouterr().out
+
+
+def test_back_when_nothing_was_stopped_leaves_everything_as_it_is(world, capsys):
+    """#397: --back after a failure before stop_old: the old Klepa still runs; nothing to undo."""
+    world.deps.botapi_ready = lambda cfg: False
+    assert world.run() == 1
+    world.launchd.calls.clear()
+    assert cutover.back(load_config(world.config_path), world.deps) == 0
+    assert world.launchd.calls == []
+    assert "service_uninstall" not in world.log
+    assert "still runs" in capsys.readouterr().out
+
+
+def test_backs_week_warning_counts_from_the_stop(world, capsys):
+    """#397: moved_at is the first attempt; the old Klepa knows nothing only since it was stopped."""
+    assert world.run() == 0
+    journal = world.journal()
+    journal["moved_at"] = (NOW - timedelta(days=30)).isoformat()
+    (world.cfg.data_dir / "move-journal.json").write_text(json.dumps(journal))
+    answers_after_the_wait(world)
+    cutover.back(load_config(world.config_path), world.deps)
+    assert "days ago" not in capsys.readouterr().out
+
+
+def test_a_telegram_call_never_says_its_url(monkeypatch):
+    """#397: http.client's errors may carry the URL, which holds the token."""
+    import http.client
+
+    def boom(request, timeout):
+        raise http.client.InvalidURL(f"nonnumeric port: {request.full_url}")
+
+    monkeypatch.setattr(cutover.urllib.request, "urlopen", boom)
+    with pytest.raises(cutover.MoveError) as caught:
+        cutover._call("https://api.telegram.org", TOKEN, "getMe", None)
+    assert TOKEN not in str(caught.value)

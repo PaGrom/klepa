@@ -216,6 +216,9 @@ def _fact_problem(fact: object, members: set[str], sources: dict[str, Any]) -> s
     return None if _numbers(statement) <= held else "the statement holds a number the quote does not"
 
 
+MALFORMED = "not in the shape the draft wrote: fix it by hand, or write the draft again"
+
+
 def check(move: dict[str, Any], old: OldKlepa, cfg: Config, now: datetime) -> list[str]:
     """What still keeps the move from applying, one line each; empty when it is ready."""
     members = {member.person_id for member in cfg.members}
@@ -225,25 +228,38 @@ def check(move: dict[str, Any], old: OldKlepa, cfg: Config, now: datetime) -> li
     except Unsettled as exc:
         return [f"job {name!r}: not settled: say what it becomes, or skip it with a reason" for name in exc.names]
     problems = []
-    for entry in entries:
-        if entry["action"] == "reminder":
-            problem = _reminder_problem(entry.get("reminder"), members, zone, now)
-            if problem is not None:
-                problems.append(f"job {entry['name']!r}: {problem}")
-        elif entry["action"] == "skip" and not str(entry.get("reason") or "").strip():
-            problems.append(f"job {entry['name']!r}: a skip needs its reason")
+    for index, entry in enumerate(entries):
+        name = entry.get("name") if isinstance(entry.get("name"), str) else None
+        if name is None:
+            problems.append(f"job {index}: {MALFORMED}")
+            continue
+        try:
+            if entry["action"] == "reminder":
+                problem = _reminder_problem(entry.get("reminder"), members, zone, now)
+                if problem is not None:
+                    problems.append(f"job {name!r}: {problem}")
+            elif entry["action"] == "skip" and not str(entry.get("reason") or "").strip():
+                problems.append(f"job {name!r}: a skip needs its reason")
+        except (KeyError, TypeError, ValueError, AttributeError):  # a hand edit of the wrong shape (#397)
+            problems.append(f"job {name!r}: {MALFORMED}")
     sources = old.sources()  # as the old Klepa has its notes now: it rewrites them itself
     kinds: set[tuple[object, object]] = set()
     for index, habit in enumerate(move["habits"]):
-        problem = _habit_problem(habit, members, sources)
-        if problem is None and (habit["person"], habit["kind"]) in kinds:
-            problem = "a habit of this kind for this person is there already: keep one"
+        try:
+            problem = _habit_problem(habit, members, sources)
+            if problem is None and (habit["person"], habit["kind"]) in kinds:
+                problem = "a habit of this kind for this person is there already: keep one"
+        except (KeyError, TypeError, ValueError, AttributeError):
+            problem = MALFORMED
         if problem is not None:
             problems.append(f"habit {index}: {problem}")
         elif isinstance(habit, dict):
             kinds.add((habit["person"], habit["kind"]))
     for index, fact in enumerate(move["facts"]):
-        problem = _fact_problem(fact, members, sources)
+        try:
+            problem = _fact_problem(fact, members, sources)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            problem = MALFORMED
         if problem is not None:
             problems.append(f"fact {index}: {problem}")
     return problems

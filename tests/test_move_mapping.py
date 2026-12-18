@@ -123,3 +123,10 @@ def test_every_reminder_proposal_parses_as_a_rule():
         p = propose(job(row), PEOPLE, ZONE, NOW)
         assert p.action == "reminder"
         Rule.parse(p.reminder["rule"])
+
+
+def test_the_person_may_be_named_only_in_the_jobs_owner():
+    """#397: some old jobs keep the chat only under owner.sessionKey."""
+    row = cron_job("a", "0 9 * * *", to=22)
+    row["job"]["owner"] = {"sessionKey": row["job"].pop("sessionKey")}
+    assert propose(job(row), PEOPLE, ZONE, NOW).reminder["recipients"] == ["member2"]
