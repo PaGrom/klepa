@@ -76,6 +76,7 @@ class World:
             import_vault=lambda cfg, root: self.log.append("import_vault"),
             login=lambda cfg: self.log.append("login"), has_model_access=lambda cfg: True,
             models=lambda cfg: [("openai/gpt-test", "GPT test"), ("openai/gpt-other", "Other")],
+            account_models=lambda cfg: [("openai/gpt-test", "GPT test"), ("openai/gpt-other", "Other")],
             botapi_ready=lambda cfg: True, gateway_installed=lambda cfg: True, botapi_use=self.botapi_use,
             botapi_leave=lambda cfg: self.log.append("botapi_leave") or 0, botapi_up=lambda cfg: True,
             service_install=lambda cfg, path: self.log.append("service_install"),
@@ -423,22 +424,18 @@ def test_a_model_lost_to_a_setup_rerun_is_picked_again_without_a_new_sign_in(wor
 
 # ---- #436, #397 ----------------------------------------------------------------------------------------------------
 def a_dead_account(world, *, comes_back):
-    """The login step lists the account's models; the preflight's call finds the refresh token dead; a new sign-in
-    brings it back, or not."""
-    calls = [0]
+    """OpenClaw still prints the list stored at the sign-in, `available: true`, when its refresh fails short of a
+    refused sign-in (review of #445, I2): only the account's own answer counts. A new sign-in brings it back, or not."""
     signed = [False]
 
-    def models(cfg):
-        calls[0] += 1
-        if calls[0] == 1 or (signed[0] and comes_back):
-            return [("openai/gpt-test", "GPT test")]
-        return []
+    def account(cfg):
+        return [("openai/gpt-test", "GPT test")] if signed[0] and comes_back else []
 
     def login(cfg):
         signed[0] = True
         world.log.append(("login", world.launchd.verbs(GATEWAY_LABEL).count("bootout")))
 
-    world.deps.models, world.deps.login = models, login
+    world.deps.account_models, world.deps.login = account, login
 
 
 def test_a_dead_sign_in_found_by_the_preflight_is_signed_in_again_before_the_old_klepa_stops(world):
@@ -505,7 +502,7 @@ def test_back_when_nothing_was_stopped_leaves_everything_as_it_is(world, capsys)
     assert world.run() == 1
     world.launchd.calls.clear()
     assert cutover.back(load_config(world.config_path), world.deps) == 0
-    assert world.launchd.calls == []
+    assert [call[1] for call in world.launchd.calls] == ["print"]  # only asked whether it runs
     assert "service_uninstall" not in world.log
     assert "still runs" in capsys.readouterr().out
 
@@ -532,3 +529,78 @@ def test_a_telegram_call_never_says_its_url(monkeypatch):
     with pytest.raises(cutover.MoveError) as caught:
         cutover._call("https://api.telegram.org", TOKEN, "getMe", None)
     assert TOKEN not in str(caught.value)
+
+
+# ---- review of #445 ------------------------------------------------------------------------------------------------
+def test_an_account_that_answers_on_the_second_ask_needs_no_new_sign_in(world):
+    """M1: a list OpenClaw could not read in time is no dead account: asked once more before a sign-in."""
+    answers = [[]]
+    world.deps.account_models = lambda cfg: answers.pop() if answers else [("openai/gpt-test", "GPT test")]
+    world.deps.login = lambda cfg: world.log.append("login")
+    assert world.run() == 0
+    assert "login" not in world.log
+
+
+def test_a_model_the_account_no_longer_offers_is_chosen_again_before_the_stop(world):
+    """I3: login was done on an earlier run; the account dropped the model since. The start gate would stop the
+    gateway with the family already silent."""
+    world.deps.login = lambda cfg: world.log.append("login")
+    world.deps.account_models = lambda cfg: [("openai/gpt-other", "Other")]
+    assert world.run() == 0
+    assert "login" not in world.log
+    assert load_config(world.config_path).host.model == "openai/gpt-other"
+    assert json.loads(world.progress.read_text())["answers"]["model"] == "openai/gpt-other"
+
+
+def test_a_check_that_raises_and_a_sign_in_that_fails_leave_the_old_klepa_running(world):
+    def broken(cfg):
+        raise RuntimeError("openclaw's state is busy")
+
+    def login(cfg):
+        raise RuntimeError("the device code expired")
+
+    world.deps.account_models, world.deps.login = broken, login
+    assert world.run() == 1
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+
+
+def test_an_old_model_of_another_openai_provider_keeps_its_model(world):
+    """M10: the old Klepa's openai-codex/<id> is the account's openai/<id>."""
+    config = world.old_root / "openclaw.json"
+    config.write_text(config.read_text().replace('"openai/gpt-test"', '"openai-codex/gpt-other"'))
+    assert world.run() == 0
+    assert load_config(world.config_path).host.model == "openai/gpt-other"
+
+
+def test_unreadable_setup_answers_stop_the_move_with_a_way_on(world, capsys):
+    """M4: a hand-spoiled setup.json is named, not a traceback; the old Klepa still runs."""
+    world.progress.write_text("{not json")
+    assert world.run() == 1
+    out = capsys.readouterr().out
+    assert "setup's answers" in out
+    assert "JSONDecodeError" not in out
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+
+
+def test_back_with_no_stop_in_the_journal_still_starts_an_old_klepa_that_is_down(world, capsys):
+    """I1: the journal may be gone or remade by a setup rerun: the old Klepa's own state decides."""
+    world.launchd.loaded.discard(GATEWAY_LABEL)
+    answers_after_the_wait(world)
+    cutover.back(load_config(world.config_path), world.deps)
+    assert "bootstrap" in world.launchd.verbs(GATEWAY_LABEL)
+    assert "still runs" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("stopped", "warned"), [(timedelta(days=8), True), ("not a time", False)])
+def test_back_warns_a_week_after_the_stop_and_bears_a_spoiled_time(world, capsys, stopped, warned):
+    """M11, M12: the week's warning is said; a spoiled time in the journal must not stop the way back."""
+    assert world.run() == 0
+    journal = world.journal()
+    journal["silent_from"] = (NOW - stopped).isoformat() if isinstance(stopped, timedelta) else stopped
+    if not warned:
+        journal["botapi_at"] = "not a time either"
+    (world.cfg.data_dir / "move-journal.json").write_text(json.dumps(journal))
+    answers_after_the_wait(world)
+    cutover.back(load_config(world.config_path), world.deps)
+    assert ("days ago" in capsys.readouterr().out) is warned
+    assert "bootstrap" in world.launchd.verbs(GATEWAY_LABEL)

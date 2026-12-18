@@ -223,15 +223,23 @@ def check(move: dict[str, Any], old: OldKlepa, cfg: Config, now: datetime) -> li
     """What still keeps the move from applying, one line each; empty when it is ready."""
     members = {member.person_id for member in cfg.members}
     zone = ZoneInfo(cfg.timezone)
+    jobs = move.get("jobs")
+    stray = [  # settle passes over them: the rules would map their jobs again, unasked (review of #445)
+        f"jobs entry {number}: {MALFORMED}"
+        for number, entry in enumerate(jobs if isinstance(jobs, list) else [], 1)
+        if not isinstance(entry, dict)
+    ]
     try:
         entries = settle(move, old.jobs(), people(cfg), cfg.timezone, now)
     except Unsettled as exc:
-        return [f"job {name!r}: not settled: say what it becomes, or skip it with a reason" for name in exc.names]
-    problems = []
-    for index, entry in enumerate(entries):
+        return stray + [
+            f"job {name!r}: not settled: say what it becomes, or skip it with a reason" for name in exc.names
+        ]
+    problems = stray
+    for entry in entries:
         name = entry.get("name") if isinstance(entry.get("name"), str) else None
         if name is None:
-            problems.append(f"job {index}: {MALFORMED}")
+            problems.append(f"job {entry.get('job_id')!r}: {MALFORMED}")  # its id finds it in the file
             continue
         try:
             if entry["action"] == "reminder":

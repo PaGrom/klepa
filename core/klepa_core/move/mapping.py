@@ -43,9 +43,8 @@ def _person(job: dict[str, Any]) -> int | None:
         if found:
             return int(found.group(1))
     owner = job.get("owner")
-    key = job.get("sessionKey") or (owner.get("sessionKey") if isinstance(owner, dict) else None)  # #397
-    if isinstance(key, str):
-        found = _DIRECT.search(key)
+    for key in (job.get("sessionKey"), owner.get("sessionKey") if isinstance(owner, dict) else None):  # #397
+        found = _DIRECT.search(key) if isinstance(key, str) else None
         if found:
             return int(found.group(1))
     return None

@@ -1385,8 +1385,9 @@ flowchart TD
   to one account could sign each other out. On the stage 6 rehearsal two OpenClaw installs on one account kept
   working side by side for days (#406), so a move signs in before it stops the old Klepa; right before the
   stop its preflight checks that the sign-in is still stored and the model set, and then asks the account itself
-  (`models list --refresh`): a refresh token OpenAI retired since is signed in again there, while the old Klepa still
-  answers (#436). OpenClaw sends the sign-in through the egress proxy too. When Core is
+  (`models list --refresh`, counted only with the provider's outcome `ready`, since OpenClaw prints its stored list
+  when a refresh fails short of a refused sign-in): a refresh token OpenAI retired since is signed in again there,
+  while the old Klepa still answers, and a model the account no longer offers is chosen again (#436). OpenClaw sends the sign-in through the egress proxy too. When Core is
   stopped, as on a first install, which signs in before Core ever starts, nothing listens on `host.proxy_port`, so
   `host login` runs its own proxy there, with the same allow list, for as long as the sign-in lasts. A running
   Core's proxy serves the sign-in itself.

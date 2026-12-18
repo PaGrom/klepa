@@ -225,6 +225,7 @@ def test_changed_names_the_jobs_the_rules_will_map_again(tmp_path, make_config):
         lambda m: m["facts"].insert(0, ["not", "an", "entry"]),
         lambda m: m["jobs"].append({"job_id": "gone-by-hand", "action": "skip", "reason": "x"}),
         lambda m: m["jobs"][0].pop("name"),
+        lambda m: m["jobs"].insert(0, 5),  # review of #445, M7: settle drops it; check must name it
     ],
 )
 def test_check_lists_a_malformed_hand_edit_instead_of_failing(tmp_path, make_config, spoil):
@@ -236,3 +237,13 @@ def test_check_lists_a_malformed_hand_edit_instead_of_failing(tmp_path, make_con
     problems = movefile.check(move, old, cfg, NOW)
     assert problems
     assert no_text_in(problems)
+
+
+def test_a_malformed_job_is_named_by_its_id(tmp_path, make_config):
+    """Review of #445, M8: the index is into the settled list, not the file: the job's id finds it."""
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    ident = move["jobs"][0]["job_id"]
+    move["jobs"][0].pop("name")
+    assert any(repr(ident) in problem for problem in movefile.check(move, old, cfg, NOW))
