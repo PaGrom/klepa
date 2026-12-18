@@ -96,6 +96,9 @@ class Replay:
         self.clock = clock
         self.mono = mono
         self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
+        # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
+        # (#307, #371); (chat, message id) from the entry's name
+        self.held: Callable[[int, int], None] | None = None
 
     async def take(self, facts: dict[str, Any]) -> bool:
         """A spooled message: through the intake, as OpenClaw would have dispatched it. Its row is marked spooled,
@@ -124,12 +127,30 @@ class Replay:
                 facts = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 facts = None
-            if isinstance(facts, dict) and await self.take(facts):
-                taken += 1
-            else:
+            if not isinstance(facts, dict):
                 self.events.log("spool_dropped", None)
+                path.unlink(missing_ok=True)
+                self._tell(path)
+                continue
+            try:
+                took = await self.take(facts)
+            except Exception as exc:  # one entry must hold no other (#307): put aside, kept for a look, never again
+                path.rename(path.with_suffix(".held"))
+                self.events.log("spool_held", {"error": type(exc).__name__})
+                self._tell(path)
+                continue
+            if took:
+                taken += 1
             path.unlink(missing_ok=True)
         return taken
+
+    def _tell(self, path: Path) -> None:
+        chat, message_id = _spool_order(path)
+        if self.held is not None and message_id != sys.maxsize:
+            try:
+                self.held(chat, message_id)
+            except Exception:  # the telling must not stop the drain either
+                log.exception("telling a held spool entry failed")
 
     def due(self, only: int | None = None) -> list[sqlite3.Row]:
         """The rows to replay now (or the one row, if it still is): none while the gateway is not ready."""

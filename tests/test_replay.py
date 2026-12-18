@@ -384,3 +384,57 @@ async def test_a_press_while_the_gateway_is_not_ready_is_replayed_once_it_is(sta
     await stand.replay.tick()
     await stand.replay.press(77)  # a late one: done already
     assert [call["message"] for call in stand.calls] == ["Yes"]
+
+
+# ---- #307, #371: one entry Core cannot take holds no other, and nobody is left waiting -------------------------------
+async def test_an_entry_the_intake_refuses_is_put_aside_and_the_rest_go_on(stand, monkeypatch):
+    """#307: an exception from take() used to end the drain at that file, every tick, for every entry behind it."""
+    held = []
+    stand.replay.held = lambda chat, message_id: held.append((chat, message_id))
+    real = stand.intake.dispatch
+
+    async def poison(facts):
+        if facts["message_id"] == "11":
+            raise ValueError("a shape the intake cannot read")
+        return await real(facts)
+
+    monkeypatch.setattr(stand.intake, "dispatch", poison)
+    (stand.spool / f"{MEMBER}-11.json").write_text(json.dumps(facts("bad", message_id=11)))
+    (stand.spool / f"{MEMBER}-12.json").write_text(json.dumps(facts("good", message_id=12)))
+    assert await stand.replay.drain() == 1
+    assert stand.row(12) is not None
+    assert sorted(path.name for path in stand.spool.iterdir()) == [f"{MEMBER}-11.held"]  # kept, never taken again
+    assert held == [(MEMBER, 11)]
+    assert await stand.replay.drain() == 0
+    assert held == [(MEMBER, 11)]  # told once
+    events = [row[0] for row in stand.conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'spool_%'")]
+    assert events == ["spool_held"]
+
+
+async def test_an_entry_that_is_not_a_message_tells_its_person_too(stand):
+    """#371: the plugin promised the person an answer; an entry dropped unread must not leave them waiting."""
+    held = []
+    stand.replay.held = lambda chat, message_id: held.append((chat, message_id))
+    (stand.spool / f"{MEMBER}-11.json").write_text("{not json")
+    assert await stand.replay.drain() == 0
+    assert held == [(MEMBER, 11)]
+
+
+def test_a_held_entry_asks_its_person_again_and_tells_the_owner(tmp_path, make_config):
+    """#371: the wiring in app.py: the person's 'send it again', keyed like the ledger's, and one owner alert."""
+    from klepa_core import app
+
+    cfg = make_config()
+    sent, raised = [], []
+
+    class Box:
+        def enqueue_text(self, key, chat, text, **kw):
+            sent.append((key, chat, kw.get("reply_to")))
+
+    class Alarm:
+        def raise_(self, name, **fields):
+            raised.append(name)
+
+    app._spool_held(cfg, Box(), Alarm(), MEMBER, 11)
+    assert sent == [(f"lost:{MEMBER}:11", MEMBER, 11)]
+    assert raised == ["spool_held"]

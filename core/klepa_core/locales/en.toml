@@ -236,6 +236,7 @@ alert_host_send_failed = "⚠️ Telegram refused an answer from the host ({erro
 alert_host_send_refused = "⚠️ The gatekeeper did not take an answer of the host ({reason}). The person may have got no answer."
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run klepa-core host login. If it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
+alert_spool_held = "⚠️ A message the family bot kept while Core was away could not be taken. Its sender was asked to send it again. The entry is kept in {folder} as a .held file."
 alert_host_update_unread = "⚠️ The host handed over something Core could not read ({shape}), so nobody answered it. A gateway update may have changed how it names chats."
 alert_host_model_auth = "⚠️ The model refused its sign-in: people get a fixed reply until it works again. Run klepa-core host login --config <config>: a new setup-token for Claude, or sign in to ChatGPT again. If the host stopped, press Resume."
 alert_host_model_unavailable = "⚠️ The model did not answer the start check ({reason}). The host runs anyway: people get an apology for each message until the model answers again."

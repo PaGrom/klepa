@@ -1708,7 +1708,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   refuses the turn, because Core has no row for it. The plugin pushes up to 10 entries as `spooled` after every call
   that goes through, the heartbeat included. Core also reads the folder every 5 s. Either way the entry goes through
   the channel intake like any message and is deleted, so one message is one row. A row a run already claimed is left
-  to that run.
+  to that run. An entry Core cannot take (the intake raises on it, or it is not a message) holds no other (#307): it
+  is renamed `<chat>-<message id>.held` (kept for a look, never read again) or dropped, its person gets the ledger's
+  `message_lost` ("send it again", key `lost:<chat>:<message id>`), and the owner the `spool_held` alert (#371).
 - **What the person reads of a spooled message (#293, #297).** For each message the spool kept (one it could not name
   is not kept, and gets no mark), the plugin marks its session, once per message id, for ten minutes. Each of that
   session's next turns takes one mark and says `spooled: true`. A turn refused for want of its row
@@ -1777,6 +1779,7 @@ sequenceDiagram
     C->>C: channel intake: journal, gatekeeper, row (spooled_at)
     C-->>P: ok → the file is deleted
     C->>S: every 5 s: read what is left
+    Note over C,S: an entry Core cannot take: renamed .held,<br/>its person asked to send it again, the owner alerted (#307, #371)
     Note over C: 15 s later, no run of it: replay
     C->>C: host_run replay-<row> on the row
     C->>G: agent RPC (text, the person's session, deliver)
