@@ -160,3 +160,15 @@ def test_where_a_clone_cannot_be_made_the_bytes_are_copied(tmp_path, monkeypatch
     digest = durable.copy_new_atomically(tmp_path / "out", "copy.bin", source)
     assert digest == hashlib.sha256(b"abc" * 1000).hexdigest()
     assert (tmp_path / "out" / "copy.bin").read_bytes() == b"abc" * 1000
+
+
+def test_replace_atomically_overwrites_and_leaves_no_partial(tmp_path):
+    """#392: an expired record's card is replaced in place, never seen half-written."""
+    target = tmp_path / "ev00.card.json"
+    target.write_bytes(b"old")
+    durable.replace_atomically(target, b"new")
+    assert target.read_bytes() == b"new"
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["ev00.card.json"]
+    durable.replace_atomically(tmp_path / "fresh.json", b"first")
+    assert (tmp_path / "fresh.json").read_bytes() == b"first"

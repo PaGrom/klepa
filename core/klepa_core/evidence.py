@@ -542,7 +542,7 @@ class EvidenceStore:
         folder = self.conn.execute("SELECT folder FROM space WHERE space_id=?", (row["space_id"],)).fetchone()["folder"]
         month = row["incoming_path"].rsplit("/", 1)[0]
         relative = Path(folder) / month / row["disk_name"]
-        card = cards.build_card(row)
+        card = cards.card_for(self.conn, row)
         try:
             source = self.incoming_dir / row["incoming_path"]
             if await asyncio.to_thread(sha256_of, source) != row["sha256"]:
