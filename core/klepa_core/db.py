@@ -940,6 +940,54 @@ SCHEMA_V40 = (
 # #401: an original whose reading failed, set aside by the owner from the "needs attention" list: off it and its count
 SCHEMA_V41 = ("ALTER TABLE evidence ADD COLUMN unread_set_aside_at TEXT",)
 
+# #429: a date that comes again (a birthday, a yearly payment) keeps its repeat, and so does its offer. The archive's
+# deadlines are offered by a digest each month, not once per space, so a space has many digests (SQLite drops a UNIQUE
+# only by building the table anew); what a done digest showed is not shown again (`deadline_considered`).
+SCHEMA_V42 = (
+    "ALTER TABLE fact ADD COLUMN repeat TEXT",
+    "ALTER TABLE deadline_offer ADD COLUMN repeat TEXT",
+    """CREATE TABLE deadline_digest_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        candidates TEXT NOT NULL,
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        error TEXT,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        sent_at REAL)""",
+    "INSERT INTO deadline_digest_new SELECT id, space_id, state, candidates, host_message_id, attempts, uncounted, "
+    "not_before, error, queued_at, started_at, ended_at, sent_at FROM deadline_digest",
+    "DROP TABLE deadline_digest",
+    "ALTER TABLE deadline_digest_new RENAME TO deadline_digest",
+    "CREATE INDEX deadline_digest_space ON deadline_digest(space_id, id)",
+    """CREATE TABLE deadline_considered (
+        fact_key TEXT PRIMARY KEY,
+        digest_id INTEGER NOT NULL REFERENCES deadline_digest(id),
+        at REAL NOT NULL)""",
+    "INSERT OR IGNORE INTO deadline_considered(fact_key, digest_id, at) SELECT j.value, d.id, "
+    "COALESCE(d.ended_at, d.queued_at) FROM deadline_digest d, json_each(d.candidates) j WHERE d.state = 'done' "
+    "ORDER BY d.id",
+)
+
+
+def _v42(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys=OFF")  # outside a transaction, or it does nothing
+    try:
+        with transaction(conn):
+            for statement in SCHEMA_V42:
+                conn.execute(statement)
+            if conn.execute("PRAGMA foreign_key_check(deadline_offer)").fetchall():  # the one table referencing it
+                raise sqlite3.IntegrityError("a reference broke while deadline_digest was rebuilt")
+            conn.execute("INSERT INTO schema_version(version) VALUES (42)")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1214,6 +1262,9 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (41)")
         current = 41
+    if current < 42:
+        _v42(conn)
+        current = 42
     return current
 
 
