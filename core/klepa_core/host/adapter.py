@@ -418,6 +418,8 @@ class AdapterServer:
         elif replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
+        elif kind is not None and ok and self.reader is not None:
+            self.reader.on_person_ok()  # the provider answers a person: the background's pause is over (#419)
         elif kind is not None and not ok:
             if self.reader is not None:
                 self.reader.on_person_error(reason)

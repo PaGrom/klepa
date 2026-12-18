@@ -90,6 +90,12 @@ While the bot is on the own server:
 | `poll_timeout_seconds` | `30` | Long-polling timeout for `getUpdates`. |
 | `private_keywords` | every locale's | Caption words that make a file, or a whole album, personal. They match whole words, ignoring case and spacing. By default the words of every language Core knows, the install's own first, so "just for me" works in a Russian Klepa and «только мне» in an English one; a list here replaces them. |
 
+## `[reader]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `archive_per_hour` | `12` | Background turns an hour for the archive: readings of the old Klepa's records, groups of its photos, and the extractions of facts from its files and migrated notes (#419). It keeps a share of the model account for people, since they talk through the same account. A person's own file is read, and its facts found, whatever the pace. After a move the old archive is read at this pace: count turns, not records: a photo takes a reading and an extraction, so 500 photos take some 1,000 turns, three to four days at 12 an hour. |
+
 ## `[schedule]`
 
 | Key | Default | Meaning |
