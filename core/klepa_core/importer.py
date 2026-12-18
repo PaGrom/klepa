@@ -46,7 +46,7 @@ class Report:
 
 
 class NotInitialized(Exception):
-    """The installation has no core.db or key yet: `klepa-core init` first."""
+    """The installation has no core.db or key yet: `klepa init` first."""
 
 
 def run(cfg: Config, root: Path, *, dry_run: bool = False) -> Report:

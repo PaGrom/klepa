@@ -915,7 +915,7 @@ the names it always had.
 install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one), reads the Python
 Core's agent runs from the agent's plist (awk, as install.sh does), else takes the newest `venv-*` (then the legacy
 `venv`) whose Python imports `klepa_core`, and `exec`s `python -m klepa_core "$@"`. So it always runs the version
-the agent runs, across upgrades and rollbacks. Core's alerts name it in full: `Locale.command` and
+the agent runs, across upgrades and rollbacks (a rolled-back upgrade removes the venv that failed). Core's alerts name it in full: `Locale.command` and
 `Locale.config_path`, filled by `load_config` (`instance.command`, `shlex.quote`), go into every text that tells a
 person to run something, on its own line; setup's texts get it once the install is chosen. `klepa` is a reserved
 instance name.

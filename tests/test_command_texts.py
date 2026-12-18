@@ -10,7 +10,9 @@ from klepa_core.config import load_config
 from klepa_core.locale import SERVICE_FIELDS, load_locale
 
 ROOT = Path(__file__).resolve().parent.parent
-COMMANDS = re.compile(r"klepa-core (host|service|setup|move|upgrade|botapi|import-vault|status|restore|backup)\b")
+COMMANDS = re.compile(
+    r"klepa-core (host|service|setup|move|upgrade|botapi|import-vault|status|restore|backup|init)\b|klepa-core: "
+)
 # lines that may still say klepa-core: the old name described, never a command to paste
 ALLOWED = ("User-Agent",)
 

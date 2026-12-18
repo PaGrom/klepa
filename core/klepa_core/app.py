@@ -845,8 +845,9 @@ def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayContr
     table = reference.table(reference.settings_of(cfg, key), layout)
     channel_token = cfg.channel_token_path if cfg.host.mode == "channel" else None
     control = LaunchdGateway(
-        Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=channel_token
-    )
+        Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=channel_token,
+        command=cfg.locale.command, config=cfg.locale.config_path,
+    )  # fmt: skip
     return reference.expectations(table, adapter_sha256(), OPENCLAW_VERSION), control
 
 

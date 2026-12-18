@@ -264,8 +264,11 @@ class LaunchdGateway:
         validate: Callable[[], None] | None = None,
         model_access: Callable[[], bool | None] | None = None,
         channel_token: Path | None = None,
+        command: str = GENERIC_COMMAND,
+        config: str = "<config>",
     ) -> None:
         self.runtime = runtime
+        self.command, self.config = command, config  # #242: the install's own command and config, ready to paste
         self.channel_token = channel_token  # channel mode: the token file every start deletes first
         self.layout = layout
         self.reference = reference
@@ -320,11 +323,11 @@ class LaunchdGateway:
     async def start(self) -> str | None:
         """Write the gateway's files and load the agent unless it already runs exactly them. None, or why not."""
         if not self.runtime.openclaw_entry.exists():
-            return f"OpenClaw is not installed: run {GENERIC_COMMAND} host install --config <config>"
+            return f"OpenClaw is not installed: run {self.command} host install --config {self.config}"
         if not rt.state_ready(self.layout):
             return (
                 f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run "
-                f"{GENERIC_COMMAND} service uninstall --config <config>, host install, service install"
+                f"{self.command} service uninstall --config {self.config}, host install, service install"
             )
         try:
             await asyncio.to_thread(prepare_host, self.runtime, self.layout, self.reference)
@@ -347,7 +350,7 @@ class LaunchdGateway:
             await self.stop()
         # While the gateway is down its state is free to read (OpenClaw 2026.10 refuses it to others while one runs).
         if await asyncio.to_thread(self.model_access) is False:
-            return f"no model token: run {GENERIC_COMMAND} host login --config <config>"
+            return f"no model token: run {self.command} host login --config {self.config}"
         error = ""
         for _ in range(BOOTSTRAP_ATTEMPTS):
             result = await self._launchctl("bootstrap", self.target, str(self.plist_path))
@@ -393,7 +396,7 @@ class LaunchdGateway:
             return problem
         if await asyncio.to_thread(self.model_access) is False:  # None: a running gateway owns the state
             # OpenClaw refuses every turn before the hooks
-            return f"no model token: run {GENERIC_COMMAND} host login --config <config>"
+            return f"no model token: run {self.command} host login --config {self.config}"
         return None
 
     async def _probe(self, session: aiohttp.ClientSession) -> str | None:

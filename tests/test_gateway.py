@@ -103,7 +103,7 @@ def setup(tmp_path):
     return runtime, layout, reference
 
 
-def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, token=True):
+def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, token=True, **names):
     runtime, layout, reference = setup
     gateway = gw.LaunchdGateway(
         runtime,
@@ -115,6 +115,7 @@ def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, tok
         ready_seconds=ready_seconds,
         validate=validate or (lambda: None),
         model_access=lambda: token,
+        **names,
     )
     gateway.retry_seconds = 0.0
     return gateway
@@ -540,3 +541,15 @@ async def test_in_channel_mode_readiness_never_waits_for_the_stopped_channel(set
         assert await gateway.ready() is None
     finally:
         await runner.cleanup()
+
+
+async def test_a_gateway_problem_names_the_installs_own_command_and_config(setup):
+    """#242's final review I2: these problems reach the owner's Telegram; they must be ready to paste."""
+    port = free_port()
+    runner = await health_server(port, "started", True)
+    try:
+        gateway = control(setup, FakeLaunchd(), port=port, token=False, command="'/a b/klepa'", config="'/c d.toml'")
+        problem = await gateway.ready()
+    finally:
+        await runner.cleanup()
+    assert problem == "no model token: run '/a b/klepa' host login --config '/c d.toml'"

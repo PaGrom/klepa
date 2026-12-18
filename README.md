@@ -93,7 +93,7 @@ curl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh |
 ```
 
 ```bash
-"$HOME/Library/Application Support/Klepa/family/venv-<version>/bin/python" -m klepa_core upgrade --instance family
+"$HOME/Library/Application Support/Klepa/family/klepa" upgrade --instance family
 ```
 
 What it does:
@@ -114,6 +114,8 @@ alone is enough to bring Klepa back on another Mac:
 `KLEPA_HOME` below is the program folder: `~/Library/Application Support/Klepa/<instance>` for a Klepa made by
 `install.sh`, `~/Library/Application Support/Klepa` for an unnamed one made by hand.
 
+A hand-made install has no `klepa` command (install.sh writes it), so these steps run Core's Python itself.
+
 1. On a new Mac, install by hand up to the service ([manual install](docs/manual-install.md), steps 1–3 of
    «Running as a service»), with the same config and tokens. Type the signing
    key back in from paper: `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys restore --config <config>`.
@@ -125,7 +127,7 @@ alone is enough to bring Klepa back on another Mac:
 5. Start Core: `service install --config <config>`. Klepa holds, answering people that it will reply later, until you
    check the members and roles in the report (in the service bot, or the System tab) and press «Leave the restore».
    Without a bound service bot (two bots, never bound) no report comes: stop Core again (`service uninstall`), run
-   `klepa_core restore --config <config> --done`, and start Core.
+   `"$KLEPA_HOME/venv/bin/python" -m klepa_core restore --config <config> --done`, and start Core.
 
 The db that was replaced stays in `<data_dir>/before-restore-<stamp>/`. To go back to it, stop Core and move its
 `core.db` (and any `core.db-wal`, `core.db-shm`) back into `<data_dir>`.

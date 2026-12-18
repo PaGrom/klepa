@@ -346,6 +346,15 @@ def test_a_service_install_that_fails_is_rolled_back_at_once(world):
     assert w.now[0] == SINCE  # no waiting for a gate that cannot pass
 
 
+def test_a_rolled_back_upgrade_removes_the_venv_that_failed(world):
+    """#242's final review I1: the klepa command falls back to the newest venv that imports Core; the one that just
+    failed must not be it (after a later service uninstall, say)."""
+    w = world(fail={f"venv-{NEW}/bin/python -m klepa_core service install"})
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert not w.new_py.parent.parent.exists()
+    assert w.old_py.parent.parent.is_dir()
+
+
 def test_a_changed_openclaw_pin_runs_host_install_with_each_side_and_keeps_the_host_state(world):
     w = world(own_gateway=True, gate=False, pins=("2026.10.33", "2026.12.1"))
     state = w.cfg.host_dir / "state"

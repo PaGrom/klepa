@@ -790,7 +790,7 @@ async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make
         assert control.starts == 1
         control.login = None
         await wait_until(lambda: control.starts == 2)
-    control = FakeControl(managed=True, start="no model token: run klepa-core host login")
+    control = FakeControl(managed=True, start="no model token: run klepa host login")
     supervisor, _, _ = make(control=control, timing=repairing())
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
