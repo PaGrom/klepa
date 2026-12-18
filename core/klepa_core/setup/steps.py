@@ -234,7 +234,9 @@ def checks(ctx: Context) -> None:
     locale = discover.mac_locale()
     if ctx.move_from is not None:  # the Mac's first language need not be the family's (the rehearsal, #414)
         names = {code: ctx.texts.get(f"locale_{code}") for code in discover.LOCALES}
-        locale = ctx.ask.choose("locale", discover.LOCALES, locale, names=names)
+        chosen = ctx.answers.get("locale")  # a rerun keeps the family's language (review of #415)
+        default = chosen if chosen in discover.LOCALES else locale
+        locale = ctx.ask.choose("locale", discover.LOCALES, default, names=names)
     ctx.progress.set_answer("locale", locale)
     zone = ctx.ask.text("timezone", discover.mac_timezone())
     try:
@@ -242,6 +244,8 @@ def checks(ctx: Context) -> None:
     except (ZoneInfoNotFoundError, ValueError):
         raise ctx.fail("bad_timezone", zone=zone) from None
     ctx.progress.set_answer("timezone", zone)
+    if ctx.move_from is not None and "config" in ctx.answers:  # a prepared move's language or zone, mended
+        ctx.write_config()
 
 
 def folders(ctx: Context) -> None:

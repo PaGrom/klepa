@@ -1,4 +1,7 @@
-"""What the setup run says, in Klepa's language (the Mac's): data files `texts/<code>.toml`, one key per line."""
+"""What the setup run says, in the Mac's language: data files `texts/<code>.toml`, one key per line.
+
+A move's Klepa may speak another language: the `locale` answer (#414).
+"""
 
 from __future__ import annotations
 

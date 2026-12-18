@@ -218,3 +218,41 @@ def test_the_owner_and_the_language_can_be_given_as_flags(tmp_path, monkeypatch)
     )  # fmt: skip
     assert setup_run(args) == 0
     assert seen == {"owner": str(OWNER), "locale": "ru"}
+
+
+async def test_a_rerun_of_checks_keeps_the_chosen_language_and_writes_it(move_ctx, monkeypatch) -> None:
+    """Review of #415: `setup --from checks` without `--locale` keeps the family's language, not the Mac's; a language
+    changed on a prepared install reaches its config at once."""
+    make, _, _, _ = move_ctx
+    ctx, _ = make({"locale": "ru"})
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    ctx, _ = make()
+    ctx.progress.set_answer("locale", "ru")
+    await asyncio.to_thread(steps.checks, ctx)
+    assert ctx.answers["locale"] == "ru"
+    ctx, _ = make({"locale": "uk"})
+    await asyncio.to_thread(steps.checks, ctx)
+    assert load_config(Path(ctx.answers["config"])).locale.code == "uk"
+
+
+async def test_a_first_move_takes_the_macs_language_by_default(move_ctx, monkeypatch) -> None:
+    make, _, _, _ = move_ctx
+    monkeypatch.setattr(discover, "mac_locale", lambda: "sr")
+    ctx, _ = make()
+    ctx.progress.answers.pop("locale")
+    await asyncio.to_thread(steps.checks, ctx)
+    assert ctx.answers["locale"] == "sr"
+
+
+def test_the_move_flags_without_a_move_are_refused(tmp_path, monkeypatch, capsys) -> None:
+    from klepa_core import instance
+    from klepa_core.__main__ import _parser
+    from klepa_core.setup import run as setup_run
+
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path / "programs")
+    monkeypatch.setattr(discover, "mac_locale", lambda: "en")
+    monkeypatch.setattr("klepa_core.setup.choose_instance", lambda *args: "trial")
+    monkeypatch.setattr("klepa_core.setup.run_steps", lambda *args: 0)
+    args = _parser().parse_args(["setup", "--instance", "trial", "--yes", "--locale", "ru"])
+    assert setup_run(args) == 2
+    assert "--move-from" in capsys.readouterr().err

@@ -124,7 +124,7 @@ class WithFlags:
 
 
 class Terminal:
-    """A person at the terminal. `label(key)` gives each question's words in Klepa's language."""
+    """A person at the terminal. `label(key)` gives each question's words in the Mac's language."""
 
     def __init__(
         self,

@@ -31,7 +31,8 @@ The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `b
 `setup --from <step>` does one again: an install prepared this way keeps to these steps.
 
 - **checks** also asks the family's language (Klepa's texts, the move report), the Mac's first language as the
-  default: on a Mac set to English, a Russian-speaking family's Klepa would otherwise speak English (#414).
+  default: on a Mac set to English, a Russian-speaking family's Klepa would otherwise speak English (#414). A rerun
+  keeps the language chosen; `setup --from checks --locale <code>` changes it, and a prepared install's config with it.
 
 - **old-bot** reads the family bot's token from the old Klepa (inline, a token file, or its secret store) and asks
   Telegram whose it is; the owner confirms the bot's @name. The token stays in memory: this install's token file is
