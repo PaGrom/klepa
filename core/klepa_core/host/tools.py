@@ -261,6 +261,7 @@ class ToolBox:
         self.drafts: Drafts | None = None  # documents from photos (make_pdf): None where Core makes none
         self.pictures: Pictures | None = None  # pages shown as pictures (stage 2c-2): None where Core draws none
         self.cutter: Cutter | None = None  # pages cut out of a PDF (#126): None where Core has no sandbox
+        self.voice_days = 30  # #392: after how many days a voice note's audio goes ([retention] voice_days)
         self.readers: Mapping[int, str] = {}  # reader peer -> space (stage 2c-2): the senders of background readings
         self.model = "model"  # the gateway's model, named in what it reads (extractor "model <id>")
         # the supervisor's: while the owner has paused Klepa or the host is held, no tool does anything (2a's minor)
@@ -778,6 +779,10 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _record(box, caller, params["id"], "send_original")
+    if row["state"] == "expired":  # #392: a voice note's audio went after its days; what it said is kept
+        texts = box.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (row["id"],))
+        transcript = "\n".join(str(text[0]) for text in texts)
+        return {"sent": False, "audio_removed_after_days": box.voice_days, "transcript": clean(transcript)}
     # a file too large to download has no bytes here, but Telegram still holds it (the owner, 2026-12-05);
     # by Telegram's id for the file, with no upload, as a reply where it came in; the outbox uploads the stored bytes
     # when there is none or Telegram refuses it.

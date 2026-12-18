@@ -57,6 +57,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "silence": 3600,  # stage 4c: a person's message without an answer for ten minutes
     "repair_done": 0,  # stage 4c: repair step 1 (spec 9.4)
     "repair_gave_up": 0,
+    "voice_no_transcript": 0,  # #392: once per voice note, by its marker
 }
 DOCUMENTS_GRACE_SECONDS = 300.0
 

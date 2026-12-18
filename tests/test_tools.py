@@ -282,7 +282,7 @@ def test_a_search_returns_between_one_and_fifty_records(box, limit, count):
 
 def test_search_lists_only_records_get_can_read(box):
     issue(box.conn, MEMBER, "run-1")
-    store(box.conn, "ev-gone", "member", "gone.pdf", state="expired")
+    store(box.conn, "ev-gone", "member", "gone.pdf", state="deleted")
     store(box.conn, "ev-kept", "member", "kept.pdf")
     found = box.call("search", signed("search", {"query": "insurance"}))
     assert [record["name"] for record in found["results"]] == ["kept.pdf"]
@@ -796,3 +796,16 @@ def test_every_nested_object_names_its_fields():
         and not isinstance(schema.get("additionalProperties"), dict)
     ]
     assert loose == []
+
+
+def test_send_original_says_the_audio_was_removed_and_offers_the_transcript(box):
+    """#392: a voice note's audio goes after 30 days; its record stays, found and read, and the model says so."""
+    issue(box.conn, OWNER, "run-1")
+    store(box.conn, "ev-voice", "owner", "voice.ogg", caption=None, state="expired", mime="audio/ogg")
+    read_as(box.conn, "ev-voice", "buy milk and bread", kind="voice")
+    sent = box.call("send_original", signed("send_original", {"id": "ev-voice"}, call_id="c1"))
+    assert sent == {"sent": False, "audio_removed_after_days": 30, "transcript": "buy milk and bread"}
+    assert box.conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+    assert box.call("get", signed("get", {"id": "ev-voice"}, call_id="c2"))["text"] == "buy milk and bread"
+    found = box.call("search", signed("search", {"query": "milk"}, call_id="c3"))["results"]
+    assert [item["id"] for item in found] == ["ev-voice"]
