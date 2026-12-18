@@ -38,7 +38,8 @@ from .queue import HostQueue
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
 EXTRACT_SECONDS = 300.0  # stage 3b: an extraction's turn reads a whole record and remembers its facts
 SAVE_IDLE_SECONDS = 20.0  # saved, and its tools quiet this long: the turn is over even if no reply comes
-DIGEST_IDLE_SECONDS = 120.0  # a digest's model thinks between offers: it runs once, so it is not cut off early
+THINK_IDLE_SECONDS = 120.0  # an extraction, digest or arrange turn thinks between calls (a refused fact is
+# retried after a while, #424): its tools quiet this long, it is over
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 LAUNCH_ALERT_AFTER = 3  # channel mode: launches in a row the gateway refused, before the owner hears of it
@@ -338,12 +339,14 @@ class Reader:
             else:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif self._called(current) and self._idle(current) >= (
-            DIGEST_IDLE_SECONDS
-            if current.kind in ("digest", "arrange")
-            else SAVE_IDLE_SECONDS  # they think between calls
-        ):
+        elif self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think between calls (#424)
             self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
+        elif (
+            current.running_seconds >= EXTRACT_SECONDS
+            and self._called(current)
+            and (self._idle(current) >= SAVE_IDLE_SECONDS)
+        ):
+            self._end(current, "done")  # out of time, its tools quiet: it is over, not cut off (review of #426)
         elif current.running_seconds >= EXTRACT_SECONDS:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
