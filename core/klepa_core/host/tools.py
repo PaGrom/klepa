@@ -64,6 +64,7 @@ EXTRACTOR_TOOLS = (
     "offer_workflow",
 )  # what an extraction may call (stage 3b), on its own record
 DIGEST_TOOLS = ("offer_deadline",)
+ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may call (#412)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
@@ -162,6 +163,7 @@ class Caller:
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     digest: tuple[int, str] | None = None  # a deadline digest's turn (stage 4b part 2): its id and its space
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
+    arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
@@ -292,9 +294,13 @@ class ToolBox:
             raise ToolRefused("only a week summary writes it")
         if caller.week is not None:
             return tool.run(self, caller, tool.check(params))
+        if caller.arrange is not None and name not in ARRANGE_TOOLS:  # before the parameters say anything (#412)
+            raise ToolRefused("an arrange turn may only look at its photos and make PDFs of them")
         if caller.extraction is not None and name not in EXTRACTOR_TOOLS:  # before the parameters say anything
             raise ToolRefused("an extraction may only read its own record and remember from it")
         checked = tool.check(params)
+        if caller.arrange is not None:
+            self._arranged(caller.arrange, name, checked)
         if caller.extraction is not None:  # stage 3b: its own record only, read and remembered from
             _, record = caller.extraction
             if (
@@ -491,6 +497,30 @@ class ToolBox:
         return Caller(run_id, space.removeprefix("personal:") if space != "shared" else "", chat_id, (space,), mid,
                       digest=(int(row["id"]), space))  # fmt: skip
 
+    def _arranged(self, arrange: tuple[int, tuple[str, ...]], name: str, checked: dict[str, Any]) -> None:
+        """What an imported group's turn may do (#412): look at its photos, and make a new document of two or more of
+        them, each photo in one document at most."""
+        _, records = arrange
+        if name == "view_page":
+            if checked.get("id") not in records or checked.get("page", 1) != 1:
+                raise ToolRefused("an arrange turn may only look at its photos and make PDFs of them")
+            return
+        if any(key in checked for key in ("draft", "order", "revision", "not_a_document")):
+            raise ToolRefused("an arranged document is new: give add, its photos in page order, and title only")
+        add = list(checked.get("add") or ())
+        if not set(add) <= set(records):
+            raise ToolRefused("add only photos of this group, by the records the message lists")
+        if len(set(add)) < 2:
+            raise ToolRefused("a document of the group needs two photos at least; leave a single one alone")
+        marks = ",".join("?" * len(add))
+        taken = self.conn.execute(
+            "SELECT p.evidence_id FROM draft_page p JOIN draft d ON d.id = p.draft_id "
+            f"WHERE d.imported = 1 AND p.evidence_id IN ({marks}) LIMIT 1",
+            add,
+        ).fetchone()
+        if taken is not None:
+            raise ToolRefused(f"record {taken[0]} is already in a document made of this group")
+
     def _week(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """A Monday summary's turn (stage 4b part 3) acts for its person and may only write the week; one that ended,
         or a turn no summary is behind, may do nothing."""
@@ -499,11 +529,33 @@ class ToolBox:
             "JOIN week_summary w ON w.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None or row["state"] != "running":
+        if row is None:  # #412: the background turn may be an imported group's
+            return self._arrange(run_id, chat_id, message_id)
+        if row["state"] != "running":
             raise ToolRefused("the summary is over")
         person = str(row["person_id"])
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, week=int(row["id"]))
+
+    def _arrange(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """An imported group's turn (#412) acts for its sender, in its space, on its photos alone; one that ended, or a
+        turn no group is behind, may do nothing."""
+        row = self.conn.execute(
+            "SELECT g.id, g.space_id, g.person_id, g.state FROM host_run h "
+            "JOIN import_group g ON g.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None or row["state"] != "running":
+            raise ToolRefused("the summary is over" if row is None else "the arrange turn is over")
+        records = tuple(
+            str(page[0])
+            for page in self.conn.execute(
+                "SELECT evidence_id FROM import_group_page WHERE group_id = ? ORDER BY position", (row["id"],)
+            )
+        )
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, str(row["person_id"]), chat_id, (str(row["space_id"]),), mid,
+                      arrange=(int(row["id"]), records))  # fmt: skip
 
 
 _stems = stems
@@ -723,10 +775,11 @@ def _make_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             draft_id=params.get("draft"),
             order=params.get("order"),
             add=params.get("add"),
-            reply_to=caller.message_id,
+            reply_to=None if caller.arrange is not None else caller.message_id,
             revision=params.get("revision"),
             not_a_document=bool(params.get("not_a_document", False)),
             title=params.get("title"),
+            **({"imported": True} if caller.arrange is not None else {}),  # #412: kept in the archive, sent to nobody
         )
     except DraftRefused as exc:
         raise ToolRefused(str(exc)) from None

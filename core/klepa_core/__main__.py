@@ -458,7 +458,8 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     print(
         f"klepa-core: {'would import' if dry_run else 'imported'}: originals {report.originals_new} new, "
         f"{report.originals_known} known, {report.originals_same} before; notes {report.notes_new} new, "
-        f"{report.notes_changed} changed, {report.notes_same} the same; problems {len(report.problems)}"
+        f"{report.notes_changed} changed, {report.notes_same} the same; photo groups {report.groups}; "
+        f"problems {len(report.problems)}"
     )
     for problem in report.problems:
         print(f"  {problem.path}: {problem.reason}")

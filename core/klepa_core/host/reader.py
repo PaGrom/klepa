@@ -32,7 +32,7 @@ from ..deadlines import Deadlines
 from ..events import EventLog
 from ..knowledge import Knowledge
 from ..week import WEEK_TURN_SECONDS, Week
-from . import extraction
+from . import arrange, extraction
 from .queue import HostQueue
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
@@ -68,14 +68,17 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction", "digest" or "week"
+    kind: str = "reading"  # "reading", "extraction", "digest", "week" or "arrange" (#412)
     launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
 
     @property
     def table(self) -> str:
-        return {"extraction": "extraction", "digest": "deadline_digest", "week": "week_summary"}.get(
-            self.kind, "reading"
-        )
+        return {
+            "extraction": "extraction",
+            "digest": "deadline_digest",
+            "week": "week_summary",
+            "arrange": "import_group",
+        }.get(self.kind, "reading")
 
 
 class Reader:
@@ -175,6 +178,13 @@ class Reader:
             "not_before = 0, error = NULL, ended_at = NULL "
             "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",  # a failed one waits for a new text
             (NO_READER,),
+        )
+        for row in self.conn.execute("SELECT host_message_id FROM import_group WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(  # #412: an imported group a stop cut off is looked at again
+            "UPDATE import_group SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
+            "not_before = 0 WHERE state = 'running'"
         )
         for row in self.conn.execute("SELECT host_message_id FROM deadline_digest WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
@@ -286,7 +296,7 @@ class Reader:
             if current.reply is not None or current.running_seconds >= WEEK_TURN_SECONDS:
                 self._end(current, "failed")
             return
-        if current.kind in ("extraction", "digest"):  # both end with their turn's reply
+        if current.kind in ("extraction", "digest", "arrange"):  # each ends with its turn's reply
             self._settle_extraction(current, reading)
             return
         if current.reply is not None:
@@ -504,6 +514,8 @@ class Reader:
         ).fetchone()
         if busy is not None:
             return
+        if self._issue_arrange():  # #412: the old Klepa's photos of one document, before their facts
+            return
         row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet)
         if row is None:
             self._issue_digest()  # stage 4b part 2: once the archive is read, its deadlines
@@ -529,6 +541,33 @@ class Reader:
         message = self.queue.add_extraction(int(row["id"]), peer)
         self.current = _Current(int(row["id"]), message, peer, kind="extraction")
         self.events.log("extraction_issued", {})
+
+    def _issue_arrange(self) -> bool:
+        """An imported group whose photos are read (#412), on its space's reader: True when one was issued."""
+        row = arrange.next_ready(self.conn, self.clock())
+        if row is None:
+            return False
+        space = str(row["space_id"])
+        peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
+        if peer is None:
+            self.conn.execute(
+                "UPDATE import_group SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                (self.clock(), NO_READER, row["id"]),
+            )
+            return False
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute(
+                "UPDATE import_group SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), row["id"])
+            )
+        message = self.queue.add_arrange(int(row["id"]), peer)
+        self.current = _Current(int(row["id"]), message, peer, kind="arrange")
+        self.events.log("arrange_issued", {"photos": len(arrange.records(self.conn, int(row["id"])))})
+        return True
 
     def _issue_digest(self) -> None:
         """Each reader space's deadlines, once: after the archive's extraction is done, never in quiet hours. A space

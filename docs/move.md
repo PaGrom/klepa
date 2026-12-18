@@ -41,6 +41,9 @@ The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `b
 - **botapi**: the own Bot API server's keys (api_id and api_hash from my.telegram.org, not shown) and its build.
 - **prepare**: the data layout, the old Klepa's documents and notes imported (`import-vault`, a copy; refused when
   its workspace is not there, a drive not mounted), and the move file drafted. Core is never installed or started on this path.
+  Photos one person sent within a minute are grouped: once Klepa runs and has read them, a background turn makes a
+  PDF of each document photographed in several pages, kept in the archive and sent to nobody (#412; see
+  architecture.md, "Photos of one document").
 
 A documents folder inside the old Klepa's workspace is refused.
 

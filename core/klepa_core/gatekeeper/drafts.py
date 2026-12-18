@@ -238,12 +238,13 @@ class Drafts:
         *,
         ordered: bool = False,
         by: int | None = None,
+        imported: bool = False,
     ) -> int:
         now = self.clock()
         cursor = self.conn.execute(
             "INSERT INTO draft(chat_id, person_id, state, revision, reply_to, created_at, updated_at, ordered, "
-            "ordered_by) VALUES (?, ?, 'open', 1, ?, ?, ?, ?, ?)",
-            (chat_id, person_id, reply_to, now, now, 1 if ordered else None, by),
+            "ordered_by, imported) VALUES (?, ?, 'open', 1, ?, ?, ?, ?, ?, ?)",
+            (chat_id, person_id, reply_to, now, now, 1 if ordered else None, by, int(imported)),
         )
         assert cursor.lastrowid is not None
         self._set_pages(cursor.lastrowid, 1, records)
@@ -297,12 +298,14 @@ class Drafts:
         revision: int | None = None,
         not_a_document: bool = False,
         title: str | None = None,
+        imported: bool = False,
     ) -> dict[str, Any]:
         """A new revision of the person's own draft, or a new draft from images they may see, and its PDF after the
         model's answer. `add`: records of images to add; `order`: the pages to keep by number, the draft's pages as
         they are and then the added ones after them, in their new order (none: all, the added ones last); `revision`:
         the revision the numbers belong to. `not_a_document`: the model read that the images are no document (the
-        owner's choice of 2026-10-26): the draft is closed, and no PDF is made."""
+        owner's choice of 2026-10-26): the draft is closed, and no PDF is made. `imported`: a new draft of photos the
+        importer brought over (#412), made by a background turn: its PDF is kept, never sent."""
         if not_a_document and (order is not None or add):
             raise DraftRefused("not_a_document goes alone: no order, no add")
         if not_a_document and draft_id is None:
@@ -322,7 +325,7 @@ class Drafts:
                 if not pages:
                     raise DraftRefused("give the photos of the new document in add")
                 records = [str(page["id"]) for page in pages]
-                draft_id = self._create(chat_id, person_id, reply_to, records, ordered=True, by=by)
+                draft_id = self._create(chat_id, person_id, reply_to, records, ordered=True, by=by, imported=imported)
                 revision, lost, repeated = 1, 0, len(added) - len(pages)
             else:
                 draft = self.conn.execute(
@@ -450,7 +453,7 @@ class Drafts:
             "SELECT * FROM draft WHERE state = 'open' AND ordered = revision ORDER BY id"
         ).fetchall()
         for draft in due:
-            if self._held(draft):
+            if not draft["imported"] and self._held(draft):  # an imported one waits for nobody's answer (#412)
                 continue
             self.conn.execute(
                 "UPDATE draft SET state = 'building', updated_at = ? WHERE id = ? AND state = 'open' AND revision = ?",
@@ -558,9 +561,10 @@ class Drafts:
                     "(SELECT evidence_id FROM document_version WHERE draft_id = ? AND version < ?)",
                     (draft_id, version),
                 )
-                self.outbox.enqueue_document(
-                    f"draft_pdf:{draft_id}:{version}", int(draft["chat_id"]), document, reply_to=reply_to
-                )
+                if not draft["imported"]:  # an imported one is kept in the archive, sent to nobody (#412)
+                    self.outbox.enqueue_document(
+                        f"draft_pdf:{draft_id}:{version}", int(draft["chat_id"]), document, reply_to=reply_to
+                    )
         if not built:
             self.events.log("draft_superseded", {"draft": draft_id, "revision": revision})
             return
@@ -646,7 +650,7 @@ class Drafts:
                 "AND state IN ('open', 'building')",
                 (self.clock(), draft_id, revision),
             ).rowcount
-            if failed:
+            if failed and not draft["imported"]:  # an imported one's failure is the event alone (#412)
                 text = self.locale.text("draft_too_large" if isinstance(exc, OutputTooLarge) else "draft_failed")
                 reply_to = draft["reply_to"]
                 self.outbox.enqueue_text(f"draft_failed:{draft_id}:{revision}", int(draft["chat_id"]), text, reply_to)

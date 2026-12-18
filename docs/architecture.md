@@ -2462,9 +2462,36 @@ flowchart LR
     same -- yes --> arrival[an arrival of that record]
     same -- no --> record[record: channel vault,<br/>stored, copied]
     notes --> text[text record: migrated,<br/>read, never copied]
+    record --> group[photos one person sent<br/>within a minute: a group]
     record --> core[Core's start:<br/>readings]
+    group --> core
+    core --> arrange[a group's turn:<br/>make_pdf per document]
+    arrange --> pdf[(PDF kept,<br/>sent to nobody)]
     core --> facts[3b: facts]
     text --> facts
+```
+
+**Photos of one document** (#412; `host/arrange.py`, schema 39). The old Klepa kept a document photographed page by page as separate photos, and kept no albums: only who sent each photo and when. After an import, the photos one person sent in one space, each at most 60 seconds after the one before, two or more, are an **import group** (`import_group`, its photos in the order sent, by name within a second; a photo is in one group at most, and a later run groups only photos no group holds and none sent within a minute of a grouped one). The group is no document yet: an act and its back and a notice sent together are two documents, photos of a flat are none.
+
+- **The turn.** Once no job or reading of its photos waits, the reader loop issues the group, after people's files and readings and before the archive's extractions, as a background turn of its space's reader (`kind` "arrange"). The message lists each photo with its record, file name and up to 1,500 characters of its text; the turn's instruction asks for one `make_pdf` per document of two or more pages, its records in page order with a title, and nothing else (`view_page` on its own photos when the text is not enough). No new tool: the person's turn budget stays as it is.
+- **What Core allows.** Core refuses in such a turn any other tool; `make_pdf` only with `add` of two or more of the group's own photos and a title (no draft, order, revision or not_a_document); a photo already in a document made of a group. It ends with its reply, or when its tools are quiet, as an extraction does; a stop sends it back to the queue.
+- **The PDF.** Each call is a new draft marked `imported`: it is built at once, with no answer to wait for, into a derived record (channel `core`, its sources the photos, its text theirs, so it is neither read nor extracted again), and sent to nobody; a PDF that cannot be drawn is an event, not a message. The photos stay as they are; search finds both, and asked for the document, Klepa can send the PDF.
+
+```mermaid
+sequenceDiagram
+    participant I as importer
+    participant R as reader loop
+    participant M as reader peer's turn
+    participant T as tools (Core)
+    participant D as drafts
+    I->>I: group photos (same sender, space, within 60 s)
+    R->>R: readings of the photos done
+    R->>M: arrange text: records, names, texts
+    M->>T: make_pdf(add=[records in page order], title)
+    T->>T: only this group's photos, two at least, each once
+    T->>D: new draft, imported
+    D->>D: PDF built at once, kept as a derived record
+    M-->>R: done
 ```
 
 ## Reminders

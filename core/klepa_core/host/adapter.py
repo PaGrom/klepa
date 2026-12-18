@@ -37,12 +37,14 @@ from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
 from .instruction import (
+    ARRANGE_TOOLS,
     CHANNEL_TOOLS,
     DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
     READER_TOOLS,
     TOOLS,
     WEEK_TOOLS,
+    arrange_instruction,
     digest_instruction,
     extractor_instruction,
     reader_instruction,
@@ -376,6 +378,9 @@ class AdapterServer:
             if kind == "digest":  # stage 4b part 2: the archive's deadlines, offered once
                 return {"ok": True, "instruction": digest_instruction(self.locale.code),
                         "tools_allow": list(DIGEST_TOOLS), "failure": ""}  # fmt: skip
+            if kind == "arrange":  # #412: the old Klepa's photos of one document
+                return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
+                        "failure": ""}  # fmt: skip
             if kind == "extraction":  # stage 3b
                 return {"ok": True, "instruction": extractor_instruction(), "tools_allow": list(EXTRACTOR_TOOLS),
                         "failure": ""}  # fmt: skip
