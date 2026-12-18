@@ -891,6 +891,30 @@ SCHEMA_V38 = (
         PRIMARY KEY (kind, ref))""",
 )
 
+# #412: photos one person sent the old Klepa within a minute, brought over by the importer, are looked at together by a
+# background turn that makes a PDF of each document among them; such a draft's PDF is kept, never sent
+SCHEMA_V39 = (
+    """CREATE TABLE import_group (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        space_id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        host_message_id INTEGER,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        error TEXT)""",
+    """CREATE TABLE import_group_page (
+        group_id INTEGER NOT NULL REFERENCES import_group(id),
+        position INTEGER NOT NULL,
+        evidence_id TEXT NOT NULL UNIQUE REFERENCES evidence(id),
+        PRIMARY KEY (group_id, position))""",
+    "ALTER TABLE draft ADD COLUMN imported INTEGER NOT NULL DEFAULT 0",
+)
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1147,6 +1171,12 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(statement)
             conn.execute("INSERT INTO schema_version(version) VALUES (38)")
         current = 38
+    if current < 39:
+        with transaction(conn):
+            for statement in SCHEMA_V39:
+                conn.execute(statement)
+            conn.execute("INSERT INTO schema_version(version) VALUES (39)")
+        current = 39
     return current
 
 

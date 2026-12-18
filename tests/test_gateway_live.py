@@ -2101,6 +2101,68 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
         assert "TEMPLATE" not in live.sent()
 
 
+async def test_channel_an_imported_group_becomes_its_pdf_by_a_job(stand_args, fake_model, tmp_path):
+    """#412: two photos the importer brought over, read, grouped: a job of the agent RPC with the arrange instruction
+    calls make_pdf with both; Core builds the PDF with its real renderer, keeps it, and sends nothing."""
+    import hashlib
+    from contextlib import closing
+
+    from klepa_core import db
+
+    seen = []
+
+    def script(request):
+        if "These photos were sent" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                records = re.findall(r"^\d+\. record (\S+?), file", request.human, re.MULTILINE)
+                return fakemodel.Call("klepa__make_pdf", {"add": records, "title": "Report"})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        with closing(db.connect(live.cfg.core_db_path)) as conn, conn:
+            for number, colour in enumerate(("red", "blue"), 1):
+                data = page_photo(f"page {number}", colour)
+                path = live.cfg.incoming_dir / "2026" / "12" / f"imp{number}.jpg"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                conn.execute(
+                    "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, "
+                    "sha256, received_at, message_date, channel, chat_id, message_id, update_id, "
+                    "authenticated_subject, ingest_key, state, tags) VALUES (?, 'shared', 'photo', ?, ?, ?, "
+                    "'image/jpeg', ?, ?, '2026-12-01T10:00:00+00:00', ?, 'vault', 0, 0, 0, 'owner', ?, 'processed', "
+                    "'[\"migrated\"]')",
+                    (f"imp{number}", f"report {number}.jpg", f"imp{number}.jpg", f"2026/12/imp{number}.jpg", len(data),
+                     hashlib.sha256(data).hexdigest(), 1_780_000_000 + number, f"vault:imp{number}"),
+                )  # fmt: skip
+                conn.execute(
+                    "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) "
+                    "VALUES (?, 1, ?, 'model', 1)",
+                    (f"imp{number}", f"Report, page {number} of 2"),
+                )
+            from klepa_core.host import arrange
+
+            assert arrange.group(conn, lambda: 1.0) == 1
+        await wait_until(
+            lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM document_version")[0]["n"] == 1, timeout=240
+        )
+        [pdf] = query(live.cfg, "SELECT e.channel, e.derived_from, e.mime FROM document_version v "
+                      "JOIN evidence e ON e.id = v.evidence_id")  # fmt: skip
+        assert (pdf["channel"], json.loads(pdf["derived_from"]), pdf["mime"]) == (
+            "core",
+            ["imp1", "imp2"],
+            "application/pdf",
+        )
+        await wait_until(lambda: query(live.cfg, "SELECT state FROM import_group")[0]["state"] == "done", timeout=60)
+        assert seen
+        assert all("# Klepa documents" in system for system in seen)
+        assert live.telegram.documents == []  # kept, sent to nobody
+        assert "done" not in live.sent()
+
+
 async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_args, fake_model, tmp_path):
     """1b-4 review C1: OpenClaw's agent_end says success for a run whose provider call failed (the error is the
     assistant's last message), so the plugin reads the failure there: the extraction backs off, never ends done."""

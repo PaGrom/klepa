@@ -242,6 +242,10 @@ def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
             conn.execute(f"DELETE FROM extraction_fact WHERE extraction_id IN ({twins})", (old, keep))
             conn.execute(f"DELETE FROM extraction WHERE id IN ({twins})", (old, keep))
         conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (keep, old))
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'import_group_page'").fetchone():
+        # #412: a photo is in one group at most: the kept record takes the page unless it is in a group already
+        conn.execute("UPDATE OR IGNORE import_group_page SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
+        conn.execute("DELETE FROM import_group_page WHERE evidence_id = ?", (old,))
     conn.execute("UPDATE OR IGNORE host_picture_record SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
     conn.execute("DELETE FROM host_picture_record WHERE evidence_id = ?", (old,))
     conn.execute("UPDATE disclosure_log SET item = ? WHERE kind = 'record' AND item = ?", (keep, old))

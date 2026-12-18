@@ -195,3 +195,21 @@ def test_one_picture_kept_twice_as_photos_is_one_record(setup):
     report = importer.run(cfg, root)
     assert (report.originals_new, report.originals_known) == (2, 1)
     assert len(rows(cfg, "SELECT ingest_key FROM arrival")) == 3
+
+
+def test_photos_sent_within_a_minute_are_grouped_for_their_pdf(setup):
+    """#412: the old Klepa kept a document photographed page by page as separate photos; the import groups them."""
+    cfg, root = setup
+    photo = {"mime_type": "image/jpeg", "telegram_user_id": str(OWNER)}
+    original(root, "raw/pasha/2026/12/report 1.jpg", data=b"jpeg one", received_at="2026-12-01T10:00:00+01:00",
+             telegram_message_id="50", **photo)  # fmt: skip
+    original(root, "raw/pasha/2026/12/report 2.jpg", data=b"jpeg two", received_at="2026-12-01T10:00:20+01:00",
+             telegram_message_id="51", **photo)  # fmt: skip
+    original(root, "raw/pasha/2026/12/Invoice.pdf", data=b"%PDF invoice", received_at="2026-12-01T10:00:30+01:00")
+    assert importer.run(cfg, root, dry_run=True).groups == 0
+    report = importer.run(cfg, root)
+    assert report.groups == 1
+    pages = rows(cfg, "SELECT e.original_name FROM import_group_page p JOIN evidence e ON e.id = p.evidence_id "
+                 "ORDER BY p.position")  # fmt: skip
+    assert [row["original_name"] for row in pages] == ["report 1.jpg", "report 2.jpg"]
+    assert importer.run(cfg, root).groups == 0  # run again: nothing twice

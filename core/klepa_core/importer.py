@@ -41,6 +41,7 @@ class Report:
     notes_new: int = 0
     notes_changed: int = 0
     notes_same: int = 0
+    groups: int = 0  # #412: photos one person sent within a minute, to be looked at for their PDF
     problems: list[vault.Problem] = field(default_factory=list)
 
 
@@ -69,6 +70,9 @@ def run(cfg: Config, root: Path, *, dry_run: bool = False) -> Report:
             for note in notes:
                 importer.note(note, report)
             if not dry_run:
+                from .host import arrange
+
+                report.groups = arrange.group(conn, _now)
                 events.log(
                     "vault_imported",
                     {
@@ -77,6 +81,7 @@ def run(cfg: Config, root: Path, *, dry_run: bool = False) -> Report:
                         "notes": report.notes_new,
                         "changed": report.notes_changed,
                         "problems": len(report.problems),
+                        "groups": report.groups,
                     },
                 )
         finally:

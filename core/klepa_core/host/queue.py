@@ -252,6 +252,13 @@ class HostQueue:
         self.wake()
         return message
 
+    def add_arrange(self, group_id: int, peer: int) -> int:
+        """An imported group's message (#412): a background turn of the reader peer, as an extraction's."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE import_group SET host_message_id=? WHERE id=?", (message, group_id))
+        self.wake()
+        return message
+
     def add_digest(self, digest_id: int, peer: int) -> int:
         """A deadline digest's message (stage 4b part 2): a background turn of the reader peer, as an extraction's."""
         message = self._background(peer)
@@ -676,6 +683,13 @@ class HostQueue:
                 ).fetchone()
                 listing = None if sender is None else self.workflows_listing(str(sender[0]))
             return extraction_text(str(extraction["evidence_id"]), listing)
+        group = self.conn.execute(  # #412: or an imported group's photos
+            "SELECT id FROM import_group WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if group is not None:
+            from .arrange import arrange_text
+
+            return arrange_text(self.conn, int(group["id"]))
         week = self.conn.execute(  # stage 4b part 3: or a Monday summary
             "SELECT id FROM week_summary WHERE host_message_id=?", (host_message_id,)
         ).fetchone()
