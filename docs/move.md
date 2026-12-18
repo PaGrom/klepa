@@ -126,7 +126,9 @@ sequenceDiagram
     M->>N: report into the owner's System tab
 ```
 
-Each step is marked done in `<data_dir>/move-journal.json` only after it returned. A failed step says what to do; the
+Each step is marked done in `<data_dir>/move-journal.json` only after it returned. When the sign-in succeeded but
+the preflight refused, the old Klepa keeps answering; a rerun skips the sign-in, but its preflight signs in again
+when the model is no longer in the config (a setup rerun writes it anew) or the sign-in has lapsed (#406). A failed step says what to do; the
 same command then goes on from it. A job that changed since the draft is mapped again by the rules (and named in the
 report, and named before the old Klepa stops); a new one the rules cannot map, or a quote no longer found in its
 source, stops the move at the `apply` step, with the old Klepa already stopped: fix the file and run `move` again, or

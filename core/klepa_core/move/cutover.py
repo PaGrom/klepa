@@ -1,8 +1,9 @@
 """`klepa-core move`: the family moves to this install in one run, in steps a rerun goes on from.
 
-The old Klepa is stopped only after everything that can fail before it has been checked; from then on each step is
-marked done in `<data_dir>/move-journal.json` (0600) only once it returned, so a failed step is fixed and the same
-command run again. The family bot's token is read from the old Klepa and written only to this install's 0600 token
+The owner signs in first, while the old Klepa still answers (#406); the old Klepa is stopped only after everything
+that can fail before it has been checked, the sign-in and the model again among them. Each step is marked done in
+`<data_dir>/move-journal.json` (0600) only once it returned, so a failed step is fixed and the same command run
+again. The family bot's token is read from the old Klepa and written only to this install's 0600 token
 file: never printed, never journaled. `back` is the emergency way home: this install stops, the bot returns to the
 cloud and the old Klepa's agents are started again; what this install made stays, unused.
 """
@@ -270,23 +271,34 @@ class _Move:
 
     # the steps, in STEPS order
 
-    def preflight(self) -> None:
+    def _first_checks(self) -> dict[str, Any]:
+        """What must hold before this install is touched at all, the sign-in included (review of #435, M1)."""
         move = movefile.load(self.cfg)
         if move.get("old") and Path(str(move["old"])).resolve() != self.old.root.resolve():
             raise MoveError(f"the move file is of the old Klepa at {move['old']}, not {self.old.root}")
+        for part in ("core", "gateway"):
+            if self.loaded(label(self.cfg.instance, part)):
+                raise MoveError(f"{label(self.cfg.instance, part)} runs: this install must not run before the move")
+        if not self.deps.gateway_installed(self.cfg):
+            raise MoveError("the gateway is not installed: run setup --from model (or klepa-core host install)")
+        return move
+
+    def preflight(self) -> None:
+        move = self._first_checks()
+        model = None if self.cfg.host is None else self.cfg.host.model
+        if not model or self.deps.has_model_access(self.cfg) is not True:
+            # signed in on an earlier run, but setup rewrote the config since or the sign-in lapsed: again, while the
+            # old Klepa still answers (review of #435, I1/I2)
+            self.deps.say("move: the sign-in or the model is gone since the last run: signing in again")
+            self.login()
         problems = movefile.check(move, self.old, self.cfg, self.deps.clock())
         if problems:
             raise MoveError("the move file is not ready: " + "; ".join(problems) + "; then: move --check")
         again = movefile.changed(move, self.old.jobs())
         if again:  # their hand's entries give way to the rules' (the spec): said before anything stops
             self.deps.say(f"move: changed since the draft, mapped again by the rules: {', '.join(again)}")
-        for part in ("core", "gateway"):
-            if self.loaded(label(self.cfg.instance, part)):
-                raise MoveError(f"{label(self.cfg.instance, part)} runs: this install must not run before the move")
         if not self.deps.botapi_ready(self.cfg):
             raise MoveError("the own Bot API server is not built or has no keys: botapi keys, then botapi install")
-        if not self.deps.gateway_installed(self.cfg):
-            raise MoveError("the gateway is not installed: run setup --from model (or klepa-core host install)")
         if {member.telegram_id for member in self.cfg.members} != set(self.old.allowed_ids()):
             raise MoveError("the members are not the people the old Klepa answers: run setup --from old-members")
         workspace = self.old.workspace()
@@ -378,8 +390,7 @@ class _Move:
     def login(self) -> None:
         if self.cfg.host is None:
             raise MoveError("the config has no [host] table: run setup --from model")
-        if not self.deps.gateway_installed(self.cfg):
-            raise MoveError("the gateway is not installed: run setup --from model (or klepa-core host install)")
+        self._first_checks()
         if self.deps.has_model_access(self.cfg) is not True:
             self.deps.login(self.cfg)
             self.deps.say(  # OpenClaw's own line after a sign-in alarms on the family's day (#406)
