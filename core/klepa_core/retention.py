@@ -64,12 +64,12 @@ async def remove_expired(
         if age < voice_days * 86400:
             continue
         if not _has_transcript(conn, row) and age < REMOVED_AFTER_NO_TEXT * voice_days * 86400:
-            if row["voice_alerted_at"] is None:
-                conn.execute("UPDATE evidence SET voice_alerted_at = ? WHERE id = ?", (now, row["id"]))
-                events.log("voice_kept_no_transcript", {"evidence_id": row["id"]})
-                if alert is not None:
-                    alert(days=voice_days, until=REMOVED_AFTER_NO_TEXT * voice_days)
-                alerted += 1
+            if row["voice_alerted_at"] is None:  # marked once the alert is queued: none bound yet, the next pass tries
+                told = True if alert is None else bool(alert(days=voice_days, until=REMOVED_AFTER_NO_TEXT * voice_days))
+                if told:
+                    conn.execute("UPDATE evidence SET voice_alerted_at = ? WHERE id = ?", (now, row["id"]))
+                    events.log("voice_kept_no_transcript", {"evidence_id": row["id"]})
+                    alerted += 1
             continue
         card = cards.build_card(
             {**dict(row), "state": "expired", "removed_at": now}, cards.texts_of(conn, str(row["id"]))
@@ -89,6 +89,9 @@ async def remove_expired(
             continue
         with transaction(conn):
             conn.execute("UPDATE evidence SET state = 'expired', removed_at = ? WHERE id = ?", (now, row["id"]))
+            conn.execute(  # an unread note gone at three times the limit: its reading would only fail
+                "UPDATE job SET state = 'cancelled' WHERE evidence_id = ? AND state = 'queued'", (row["id"],)
+            )
         events.log("voice_removed", {"evidence_id": row["id"]})
         count += 1
     return Removed(count, skipped, alerted)
@@ -101,11 +104,15 @@ def _since(row: sqlite3.Row) -> float:
 
 
 def _has_transcript(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Read to the end: its text, or a done reading with no words in it (a silent note)."""
     if row["state"] != "processed":
         return False
-    return (
-        conn.execute("SELECT 1 FROM evidence_text WHERE evidence_id = ? LIMIT 1", (row["id"],)).fetchone() is not None
-    )
+    found = conn.execute(
+        "SELECT 1 FROM evidence_text WHERE evidence_id = ? UNION ALL "
+        "SELECT 1 FROM job WHERE evidence_id = ? AND state = 'done' LIMIT 1",
+        (row["id"], row["id"]),
+    ).fetchone()
+    return found is not None
 
 
 def _expire_copy(root: Path, documents_path: str, sha256: str, card: dict[str, Any], key: bytes) -> None:

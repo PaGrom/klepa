@@ -226,8 +226,8 @@ flowchart LR
 3. After the batch is closed (its receipt queued, or with a host its message for the host), the file is copied to the documents folder. The copy is written the same way, read back and compared by SHA-256. A signed card, `<id>.card.json`, is written next to it.
 
 **Guarantees:**
-- a row never points to a missing file;
-- the code never modifies or deletes an original;
+- a row never points to a missing file, except an `expired` voice record, whose audio went after its days (#392);
+- the code never modifies or deletes an original, except that removal of a voice note's audio (below);
 - month folders follow the installation's timezone.
 
 **A record Core made from others** (stage 2c-1): the PDF of a document from photos. It is written and copied like an original, under the person whose photos it is, with channel `core`, the tag `derived` and its sources, in order, in `derived_from` and on its card. Its text is its pages' texts, page by page, so search finds it by what its photos say; it is in the most private of its pages' spaces. Its key names the draft and the revision it was built from, so a build a crash interrupted finds it. It needs no update to close: it is copied to the documents folder at once. When a late private caption moves an album, the records made from its items move with it until they are copied, and the owner's alert counts the copied ones too.
@@ -918,7 +918,7 @@ macOS lets a background process without permission write a known path in a prote
 
 **Daily jobs** run once a day after their time, and once on wake after sleep or downtime. A job is marked as run
 before it starts, so a job that brings Core down is not repeated in a loop. They are: `snapshot` and `daily_line` (their
-configured times), `forget_sessions` (04:15), `week_summary` (09:00, Mondays), `workflows` (09:05, the yearly summaries)
+configured times), `forget_sessions` (04:15), `voice_retention` (04:45, #392), `week_summary` (09:00, Mondays), `workflows` (09:05, the yearly summaries)
 and `full_path` (its configured time, last).
 
 **Fault isolation.** Only family intake can stop Core; launchd then starts it again. The service bot, the scheduler,

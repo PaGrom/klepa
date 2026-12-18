@@ -693,6 +693,8 @@ def test_restore_brings_back_an_expired_record_with_its_transcript_search_and_im
     row = conn.execute("SELECT * FROM evidence WHERE id = 'ev-v'").fetchone()
     assert (row["state"], row["removed_at"], row["imported_at"]) == ("expired", T0 + 100, T0 - 40 * 86400)
     assert pages_of(conn, "ev-v") == ([(1, "buy milk")], 1)
+    job = conn.execute("SELECT kind, state, pages FROM job WHERE evidence_id = 'ev-v'").fetchone()
+    assert tuple(job) == ("voice", "done", 1)  # the review's I1: get reads a done job's pages
     assert [hit.evidence_id for hit in find(conn, ["shared"], READABLE, ["milk"], 5)] == ["ev-v"]
     assert (report.records_recreated, report.records_quarantined) == (1, 0)
 
@@ -718,11 +720,16 @@ def test_restore_from_a_snapshot_older_than_the_removal_ends_expired(scene):
         )
         index_names(scene.conn, "ev-w", "v.ogg", None)
         index_pages(scene.conn, "ev-w", ["buy milk"])
+        scene.conn.execute(  # the snapshot caught it still being read
+            "INSERT INTO job(evidence_id, kind, state, created_at, error) VALUES ('ev-w', 'voice', 'queued', 1, 'x')"
+        )
     folder = snapshot(scene)
     conn, _ = restore(scene, folder)
     row = conn.execute("SELECT state, removed_at FROM evidence WHERE id = 'ev-w'").fetchone()
     assert tuple(row) == ("expired", T0 + 100)
     assert pages_of(conn, "ev-w") == ([(1, "buy milk"), (2, "and bread")], 2)
+    job = conn.execute("SELECT state, pages, error FROM job WHERE evidence_id = 'ev-w'").fetchone()
+    assert tuple(job) == ("done", 2, None)
 
 
 def test_a_restored_mp3_whose_old_card_says_voice_is_not_removed(scene):

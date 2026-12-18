@@ -398,6 +398,11 @@ def _expire(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
         ],
     )
     pages = dict(conn.execute("SELECT page, text FROM evidence_text WHERE evidence_id = ?", (evidence_id,)).fetchall())
+    conn.execute(  # get reads a done reading's pages (the review's I1); a reading the snapshot queued is over
+        "INSERT INTO job(evidence_id, kind, state, pages, created_at) VALUES (?, 'voice', 'done', ?, ?) "
+        "ON CONFLICT(evidence_id) DO UPDATE SET state = 'done', pages = excluded.pages, error = NULL",
+        (evidence_id, max(pages, default=0), time.time()),
+    )
     conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ? AND page > 0", (evidence_id,))
     index_pages(conn, evidence_id, [pages.get(n, "") for n in range(1, max(pages, default=0) + 1)])
 

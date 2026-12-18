@@ -12,7 +12,7 @@ Family members send documents, photos and voice messages to a Telegram bot. Klep
 
 ## Principles
 
-- **Originals are sacred.** Every file is written once and flushed to stable storage. The code never modifies or deletes an original.
+- **Originals are sacred.** Every file is written once and flushed to stable storage. The code never modifies or deletes an original, with one exception: a voice note's audio goes after 30 days, its transcript kept (`[retention]`).
 - **Core owns the channel.** Core is the only process that polls the family bot. From stage 1c the agent host sees Telegram only through Core's gatekeeper, with a fake token.
 - **Private where it matters.** A caption such as "just for me" puts a file, or a whole album, into the sender's personal space.
 - **Nothing leaves by accident.** There is no telemetry. Secrets live in 0600 files and never reach databases, logs or error messages.

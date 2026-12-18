@@ -63,7 +63,8 @@ async def run(place, *, now=NOW, alerts=None):
     conn, root = place
     return await retention.remove_expired(
         conn, incoming_dir=root / "incoming", documents=DocumentsFolder(root / "documents"), key=KEY, voice_days=30,
-        events=EventLog(conn), now=now, alert=None if alerts is None else (lambda **fields: alerts.append(fields)),
+        events=EventLog(conn), now=now,
+        alert=None if alerts is None else (lambda **fields: alerts.append(fields) or True),
     )  # fmt: skip
 
 
@@ -148,3 +149,44 @@ async def test_a_cut_off_removal_finishes_next_pass(place):
     assert not incoming.exists()
     assert row(place, "ev-cut")["state"] == "expired"
     assert read_card(copy.parent / "ev-cut.card.json", KEY)["expired"] == {"removed_at": NOW}
+
+
+async def test_the_owner_is_told_once_the_alert_could_go(place):
+    """The review's I2: no service bot yet, so the alert is not queued: the next pass tries again, until it goes."""
+    conn, root = place
+    voice(place, "ev-mute", text=None, state="failed")
+    answers, asked = [False, True], []
+
+    def alert(**fields):
+        asked.append(fields)
+        return answers.pop(0) if answers else True
+
+    async def once(now):
+        return await retention.remove_expired(
+            conn, incoming_dir=root / "incoming", documents=DocumentsFolder(root / "documents"), key=KEY,
+            voice_days=30, events=EventLog(conn), now=now, alert=alert,
+        )  # fmt: skip
+
+    assert (await once(NOW)).alerted == 0
+    assert (await once(NOW + DAY)).alerted == 1
+    assert (await once(NOW + 2 * DAY)).alerted == 0
+    assert len(asked) == 2
+
+
+async def test_a_silent_voice_note_read_without_words_is_removed_at_30_days(place):
+    """A note read to the end with no words in it has its transcript: empty. No alert, no 90 days."""
+    voice(place, "ev-quiet", text=None, state="processed")
+    place[0].execute(
+        "INSERT INTO job(evidence_id, kind, state, pages, created_at) VALUES ('ev-quiet', 'voice', 'done', 0, 1)"
+    )
+    alerts = []
+    assert await run(place, alerts=alerts) == retention.Removed(count=1, skipped=0, alerted=0)
+    assert alerts == []
+
+
+async def test_a_note_removed_unread_has_no_reading_left_waiting(place):
+    """At three times the limit an unread note goes; its queued reading would only fail later."""
+    voice(place, "ev-unread", days_old=91, text=None, state="stored")
+    place[0].execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev-unread', 'voice', 'queued', 1)")
+    assert (await run(place)).count == 1
+    assert place[0].execute("SELECT state FROM job WHERE evidence_id = 'ev-unread'").fetchone()[0] == "cancelled"
