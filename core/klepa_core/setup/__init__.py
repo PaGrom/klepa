@@ -105,6 +105,8 @@ def run(args: argparse.Namespace) -> int:
             "model_id": args.model_id,
             "reading": args.reading,
             "service_mode": args.service_bot,
+            "move_owner": getattr(args, "move_owner", None),
+            "locale": getattr(args, "locale", None),
         }.items()
         if value is not None
     }
@@ -124,6 +126,9 @@ def run(args: argparse.Namespace) -> int:
     stored = progress.answers.get("move_from")  # a move install goes on with the move's steps
     given = args.move_from if args.move_from is not None else (Path(stored) if stored else None)
     move_from = None if given is None else given.expanduser()
+    if move_from is None and (getattr(args, "locale", None) or getattr(args, "move_owner", None)):
+        print("klepa-core: --locale and --move-owner are for a move: give --move-from", file=sys.stderr)
+        return 2
     ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts, move_from=move_from)
     chosen = steps.STEPS if move_from is None else steps.MOVE_STEPS
     if args.from_step is not None and args.from_step not in {step.name for step in chosen}:

@@ -51,7 +51,9 @@ def move_ctx(tmp_path, monkeypatch, fake_tg, short_dir):
             botapi_install=calls("botapi_install"), import_vault=calls("import_vault"),
             private_screen=lambda: False,
         )  # fmt: skip
-        ctx.progress.set_answer("ports", {"api_port": 1, "proxy_port": 2, "gateway_port": 3, "bot_api_port": 4})
+        ctx.progress.set_answer(
+            "ports", {"api_port": 18101, "proxy_port": 18102, "gateway_port": 18103, "bot_api_port": 18104}
+        )
         ctx.progress.set_answer("locale", "en")
         return ctx, asker
 
@@ -182,3 +184,94 @@ async def test_prepare_stops_when_the_old_workspace_is_not_there(move_ctx) -> No
     ctx, _ = make()
     assert await asyncio.to_thread(run_all, ctx) == 1
     assert "import_vault" not in [name for name, _ in calls.log]
+
+
+async def test_the_move_asks_the_family_language(move_ctx) -> None:
+    """The rehearsal (#414): the Mac's first language is not the family's; a move asks, the Mac's as the default."""
+    make, _, _, _ = move_ctx
+    ctx, _ = make({"locale": "ru"})
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    assert load_config(Path(ctx.answers["config"])).locale.code == "ru"
+    ctx, _ = make()
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    assert ctx.answers["locale"] == "en"  # no answer: the Mac's
+
+
+def test_the_owner_and_the_language_can_be_given_as_flags(tmp_path, monkeypatch) -> None:
+    """#404: `setup --move-from --yes` needs the owner, and #414 the language, without a terminal."""
+    from klepa_core import instance
+    from klepa_core.__main__ import _parser as build_parser
+    from klepa_core.setup import run as setup_run
+
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path / "programs")
+    monkeypatch.setattr(discover, "mac_locale", lambda: "en")
+    seen = {}
+
+    def fake_run_steps(ctx, chosen, from_step=None):
+        seen["owner"] = ctx.ask.choose("move_owner", (str(OWNER), str(MEMBER)), None)
+        seen["locale"] = ctx.ask.choose("locale", discover.LOCALES, "en")
+        return 0
+
+    monkeypatch.setattr("klepa_core.setup.run_steps", fake_run_steps)
+    monkeypatch.setattr("klepa_core.setup.choose_instance", lambda *args: "trial")
+    args = build_parser().parse_args(
+        ["setup", "--instance", "trial", "--yes", "--move-from", str(tmp_path / "old"),
+         "--move-owner", str(OWNER), "--locale", "ru"]
+    )  # fmt: skip
+    assert setup_run(args) == 0
+    assert seen == {"owner": str(OWNER), "locale": "ru"}
+
+
+async def test_a_rerun_of_checks_keeps_the_chosen_language_and_writes_it(move_ctx, monkeypatch) -> None:
+    """Review of #415: `setup --from checks` without `--locale` keeps the family's language, not the Mac's; a language
+    changed on a prepared install reaches its config at once."""
+    make, _, _, _ = move_ctx
+    ctx, _ = make({"locale": "ru"})
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    ctx, _ = make()
+    ctx.progress.set_answer("locale", "ru")
+    await asyncio.to_thread(steps.checks, ctx)
+    assert ctx.answers["locale"] == "ru"
+    ctx, _ = make({"locale": "uk"})
+    await asyncio.to_thread(steps.checks, ctx)
+    assert load_config(Path(ctx.answers["config"])).locale.code == "uk"
+
+
+async def test_a_first_move_takes_the_macs_language_by_default(move_ctx, monkeypatch) -> None:
+    make, _, _, _ = move_ctx
+    monkeypatch.setattr(discover, "mac_locale", lambda: "sr")
+    ctx, _ = make()
+    ctx.progress.answers.pop("locale")
+    await asyncio.to_thread(steps.checks, ctx)
+    assert ctx.answers["locale"] == "sr"
+
+
+def test_the_move_flags_without_a_move_are_refused(tmp_path, monkeypatch, capsys) -> None:
+    from klepa_core import instance
+    from klepa_core.__main__ import _parser
+    from klepa_core.setup import run as setup_run
+
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path / "programs")
+    monkeypatch.setattr(discover, "mac_locale", lambda: "en")
+    monkeypatch.setattr("klepa_core.setup.choose_instance", lambda *args: "trial")
+    monkeypatch.setattr("klepa_core.setup.run_steps", lambda *args: 0)
+    args = _parser().parse_args(["setup", "--instance", "trial", "--yes", "--locale", "ru"])
+    assert setup_run(args) == 2
+    assert "--move-from" in capsys.readouterr().err
+
+
+async def test_a_rerun_of_checks_keeps_the_installs_ports(move_ctx, monkeypatch) -> None:
+    """Re-review of #415: its own services hold its ports, so a rerun that looked for free ones again would write
+    other ports into the config than the running services use."""
+    make, _, _, _ = move_ctx
+    ctx, _ = make()
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    monkeypatch.setattr(discover, "free_ports", lambda start, taken, count: [start + 500])
+    ctx, _ = make({"locale": "ru"})
+    await asyncio.to_thread(steps.checks, ctx)
+    assert ctx.answers["ports"] == {
+        "api_port": 18101,
+        "proxy_port": 18102,
+        "gateway_port": 18103,
+        "bot_api_port": 18104,
+    }

@@ -15,6 +15,8 @@ FLAGS = {
     "model": "--model",
     "chatgpt_model": "--chatgpt-model",
     "service_mode": "--service-bot",
+    "move_owner": "--move-owner",
+    "locale": "--locale",
 }
 
 
@@ -122,7 +124,7 @@ class WithFlags:
 
 
 class Terminal:
-    """A person at the terminal. `label(key)` gives each question's words in Klepa's language."""
+    """A person at the terminal. `label(key)` gives each question's words in the Mac's language."""
 
     def __init__(
         self,
