@@ -204,3 +204,14 @@ def test_a_sidecar_with_a_byte_order_mark_is_read(root):
     side.write_bytes(b"\xef\xbb\xbf" + side.read_bytes())
     originals, _, problems = vault.read(root)
     assert ([item.path for item in originals], problems) == (["raw/pasha/2026/11/a.pdf"], [])
+
+
+def test_an_imported_mp3_is_audio_and_an_ogg_is_voice(root):
+    """#392: only Telegram's own voice formats are voice notes, whose audio goes after 30 days; any other audio is a
+    recording, kept for good."""
+    for name in ("a.ogg", "b.OGA", "c.opus", "d.mp3", "e.m4a", "f.wav"):
+        original(root, f"raw/pasha/2026/11/{name}", data=name.encode(), mime_type="audio/mpeg")
+    originals, _, _ = vault.read(root)
+    kinds = {item.name: item.kind for item in originals}
+    assert kinds == {"a.ogg": "voice", "b.OGA": "voice", "c.opus": "voice", "d.mp3": "audio", "e.m4a": "audio",
+                     "f.wav": "audio"}  # fmt: skip

@@ -102,6 +102,11 @@ class ProcessingConfig:
 
 
 @dataclass(frozen=True)
+class RetentionConfig:
+    voice_days: int = 30  # #392: a voice note's audio is removed after this many days; its transcript stays
+
+
+@dataclass(frozen=True)
 class Config:
     data_dir: Path
     documents_dir: Path
@@ -136,6 +141,7 @@ class Config:
     bot_api_port: int = 8081
     instance: str | None = None  # one of several Klepas on this Mac; None: the unnamed install (instance.py)
     source: Path | None = None  # the file it was read from: the owner's pick of a model is written back into it
+    retention: RetentionConfig = RetentionConfig()
     service_in_family: bool = False  # one-bot mode: the service part lives in the family bot's System tab
 
     @property
@@ -472,6 +478,10 @@ def load_config(path: Path) -> Config:
     if isinstance(archive_per_hour, bool) or not isinstance(archive_per_hour, int) or archive_per_hour < 1:
         raise ConfigError("reader.archive_per_hour must be a whole number of turns, at least 1")
 
+    voice_days = raw.get("retention", {}).get("voice_days", 30)
+    if isinstance(voice_days, bool) or not isinstance(voice_days, int) or voice_days < 1:
+        raise ConfigError("retention.voice_days must be a whole number of days, at least 1")
+
     schedule = raw.get("schedule", {})
     try:
         snapshot_at = parse_time_of_day(str(schedule.get("snapshot_at", "03:30")))
@@ -539,6 +549,7 @@ def load_config(path: Path) -> Config:
         batch_window_seconds=float(intake.get("batch_window_seconds", 2.0)),
         album_quiet_seconds=album_quiet_seconds,
         archive_per_hour=archive_per_hour,
+        retention=RetentionConfig(voice_days=voice_days),
         snapshot_at=snapshot_at,
         full_path_at=full_path_at,
         daily_line_at=daily_line_at,

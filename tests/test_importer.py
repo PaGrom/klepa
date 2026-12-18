@@ -213,3 +213,16 @@ def test_photos_sent_within_a_minute_are_grouped_for_their_pdf(setup):
                  "ORDER BY p.position")  # fmt: skip
     assert [row["original_name"] for row in pages] == ["report 1.jpg", "report 2.jpg"]
     assert importer.run(cfg, root).groups == 0  # run again: nothing twice
+
+
+def test_the_importer_sets_imported_at(setup):
+    """#392: a voice note's 30 days count from its import, not from when it was recorded."""
+    import time
+
+    cfg, root = setup
+    original(root, "raw/pasha/2026/11/voice.ogg", data=b"OggS", mime_type="audio/ogg")
+    before = time.time()
+    importer.run(cfg, root)
+    [record] = rows(cfg, "SELECT kind, imported_at FROM evidence WHERE channel = 'vault'")
+    assert record["kind"] == "voice"
+    assert before <= record["imported_at"] <= time.time()

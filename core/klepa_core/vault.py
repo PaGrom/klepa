@@ -38,7 +38,8 @@ _SKIPPED_NAMES = frozenset(
 )
 _SUMMARY = re.compile(r"\d{4}-\d{2}-\d{2}.*\.md")  # memory/: only its dated session summaries
 _PHOTOS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".gif"})
-_VOICES = frozenset({".ogg", ".oga", ".opus", ".m4a", ".mp3", ".wav"})
+_VOICES = frozenset({".ogg", ".oga", ".opus"})  # #392: Telegram's own voice formats; their audio goes after 30 days
+_AUDIO = frozenset({".m4a", ".mp3", ".wav"})  # any other audio: a recording, kept for good
 SIDECAR = ".source.md"
 TRANSCRIPT = ".transcript.md"
 
@@ -51,7 +52,7 @@ class Original:
     size: int
     name: str
     mime: str | None
-    kind: str  # file, photo or voice
+    kind: str  # file, photo, voice or audio
     received_at: str
     telegram_user_id: int | None
     message_id: int | None
@@ -205,7 +206,9 @@ def _original(root: Path, path: Path) -> Original | Problem:
         "photo"
         if suffix in _PHOTOS or (mime or "").startswith("image/")
         else "voice"
-        if suffix in _VOICES or (mime or "").startswith("audio/")
+        if suffix in _VOICES
+        else "audio"
+        if suffix in _AUDIO or (mime or "").startswith("audio/")
         else "file"
     )
     return Original(

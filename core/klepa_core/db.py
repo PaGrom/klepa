@@ -988,6 +988,29 @@ def _v42(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys=ON")
 
 
+# #392: a voice note's audio is removed after `[retention] voice_days`; the record and its transcript stay. An
+# imported record counts from its import (`imported_at`; for one imported before, the upgrade), never from when it was
+# recorded; `removed_at` says when its audio went, `voice_alerted_at` that the owner heard once of one with no
+# transcript. Only Telegram's own voice formats imported from the old Klepa are voice notes: any other imported audio is
+# a recording, kept for good.
+SCHEMA_V43 = (
+    "ALTER TABLE evidence ADD COLUMN imported_at REAL",
+    "ALTER TABLE evidence ADD COLUMN removed_at REAL",
+    "ALTER TABLE evidence ADD COLUMN voice_alerted_at REAL",
+    "UPDATE evidence SET imported_at = (julianday('now') - 2440587.5) * 86400.0 WHERE channel = 'vault'",
+    "UPDATE evidence SET kind = 'audio' WHERE channel = 'vault' AND kind = 'voice' AND NOT (LOWER(original_name) "
+    "LIKE '%.ogg' OR LOWER(original_name) LIKE '%.oga' OR LOWER(original_name) LIKE '%.opus')",
+)
+VOICE_SUFFIXES = (".ogg", ".oga", ".opus")
+
+
+def _v43(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V43:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (43)")
+
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1265,6 +1288,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 42:
         _v42(conn)
         current = 42
+    if current < 43:
+        _v43(conn)
+        current = 43
     return current
 
 

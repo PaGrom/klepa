@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -142,8 +143,8 @@ class _Importer:
             self.conn.execute(
                 "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, sha256, "
                 "received_at, message_date, channel, chat_id, message_id, update_id, authenticated_subject, "
-                "claimed_subject, ingest_key, state, copy_state, tags) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vault', 0, 0, 0, ?, ?, ?, 'stored', 'pending', ?)",
+                "claimed_subject, ingest_key, state, copy_state, tags, imported_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vault', 0, 0, 0, ?, ?, ?, 'stored', 'pending', ?, ?)",
                 (
                     evidence_id,
                     space,
@@ -160,6 +161,7 @@ class _Importer:
                     claimed,
                     key,
                     TAGS,
+                    time.time(),  # #392: a voice note's days count from here, not from its recording
                 ),
             )
             self._add_arrival(key, evidence_id, item, person, received)
