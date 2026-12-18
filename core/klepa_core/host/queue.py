@@ -888,6 +888,17 @@ class HostQueue:
         ).fetchall()
         return [int(row[0]) for row in rows]
 
+    def _new_since_notice(self, chat_id: int, kind: str) -> bool:
+        """Whether a message of the chat waits that came after its last notice of this kind (#418)."""
+        row = self.conn.execute(
+            "SELECT MAX(m.created_at) > COALESCE((SELECT sent_at FROM host_notice WHERE chat_id = ? AND kind = ?), -1) "
+            "FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id WHERE m.chat_id = ? "
+            "AND u.update_id IS NULL AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL "
+            "AND m.joined_to IS NULL",
+            (chat_id, kind, chat_id),
+        ).fetchone()
+        return bool(row[0])
+
     def claim_notice(self, chat_id: int, kind: str) -> bool:
         """Whether a fixed notice of this kind may go to the chat now, at most once per ten minutes (spec 4.6).
         One statement, so it composes with the caller's transaction."""
@@ -900,10 +911,13 @@ class HostQueue:
         return cursor.rowcount == 1
 
     def send_hold_replies(self, outbox: Outbox, text: str) -> int:
-        """While the host is on hold, a chat with waiting text gets the fixed reply (spec 4.6)."""
+        """While the host is on hold, a chat with waiting text gets the fixed reply (spec 4.6): once for what waits,
+        again only when a new message came since, and at most every ten minutes (#418)."""
         sent = 0
         for chat_id in self.waiting_chats():
             with transaction(self.conn):
+                if not self._new_since_notice(chat_id, "hold"):
+                    continue
                 if self.claim_notice(chat_id, "hold"):
                     outbox.enqueue_text(f"hold:{chat_id}:{self.clock():.3f}", chat_id, text)
                     sent += 1
