@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from .db import transaction
 from .events import EventLog
+from .locale import month_words
 from .privacy import PrivacyJournal
 from .search import fold, plain
 
@@ -31,6 +32,9 @@ HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding")
 ENTITY_TYPES = ("person", "pet", "vehicle", "place", "document", "organization", "other")
 _DIGITS = re.compile(r"\d+")
 _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+_YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
+_MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
+_WORDS = re.compile(r"\w+")
 _WORD = re.compile(r"\w+")
 
 
@@ -117,6 +121,19 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
         # a month in numbers must be the value's (the final review's M1); one written in words is not checked
         months = {number for number in held - {year, day} if 1 <= int(number) <= 12}
         return not months or month in months or (month == day and day in held)
+    if base == "date" and (monthly := _MONTHLY.fullmatch(value.strip())) is not None:
+        return monthly.group(1).lstrip("0") in _numbers(quote)
+    if base == "date" and (yearless := _YEARLESS.fullmatch(value.strip())) is not None:
+        month, day = (int(part) for part in yearless.groups())
+        held = _numbers(quote)
+        if str(day) not in held:
+            return False
+        written = {int(number) for number in held - {str(day)} if 1 <= int(number) <= 12}
+        if month == day and quote.count(str(day)) > 1:  # "11.11."
+            written.add(day)
+        words = month_words()
+        named = {words[word] for word in _WORDS.findall(quote.lower()) if word in words}
+        return month in written | named
     numbers = _numbers(value)
     if numbers:
         return numbers <= _numbers(quote)

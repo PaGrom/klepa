@@ -257,3 +257,19 @@ alert_botapi_back = "✅ Sopstveni Telegram server ponovo radi i porodični bot 
 
 [cancel]
 words = ["otkaži", "otkazi", "откажи", "stop", "стоп", "cancel"]
+
+# #429: month words that back a yearless date ("15. marta"), in both scripts: nominative, genitive, usual
+# abbreviations; lower case, no dot
+[months]
+"1" = ["januar", "januara", "jan", "јануар", "јануара", "јан"]
+"2" = ["februar", "februara", "feb", "фебруар", "фебруара", "феб"]
+"3" = ["mart", "marta", "mar", "март", "марта", "мар"]
+"4" = ["april", "aprila", "apr", "април", "априла", "апр"]
+"5" = ["maj", "maja", "мај", "маја"]
+"6" = ["jun", "juna", "јун", "јуна"]
+"7" = ["jul", "jula", "јул", "јула"]
+"8" = ["avgust", "avgusta", "avg", "август", "августа", "авг"]
+"9" = ["septembar", "septembra", "sep", "септембар", "септембра", "сеп"]
+"10" = ["oktobar", "oktobra", "okt", "октобар", "октобра", "окт"]
+"11" = ["novembar", "novembra", "nov", "новембар", "новембра", "нов"]
+"12" = ["decembar", "decembra", "dec", "децембар", "децембра", "дец"]

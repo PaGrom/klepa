@@ -608,3 +608,42 @@ def test_a_migrated_fact_is_confirmed_and_marked(memory):
     assert (row["status"], row["migrated_from"]) == ("confirmed", "USER.md")
     [item] = [item for item in knowledge.recall(["shared"]) if item["id"] == f"fact:{made.key}"]
     assert item["source"] == {"migrated": "USER.md"}
+
+
+def test_a_yearless_value_is_backed_by_a_month_word():
+    """#429: a birthday comes without a year: its day's number and its month, in numbers or words, back it."""
+    from klepa_core.knowledge import _backs
+
+    assert _backs("Born on 15 March", "date:birthday", "--03-15")
+    assert _backs("Renewal: Mar 15", "date", "--03-15")
+    assert _backs("Renewal: 15.03.", "date", "--03-15")
+
+
+def test_a_yearless_value_with_the_wrong_month_is_refused():
+    from klepa_core.knowledge import _backs
+
+    assert not _backs("Born on 15 April", "date", "--03-15")
+    assert not _backs("Born on 15.04.", "date", "--03-15")
+    assert not _backs("Born in March", "date", "--03-15")  # no day
+    assert not _backs("Born on 15", "date", "--03-15")  # no month
+
+
+def test_a_monthly_day_is_backed_by_its_number():
+    from klepa_core.knowledge import _backs
+
+    assert _backs("Rent is due on the 5th of each month", "date", "---05")
+    assert not _backs("Rent is due monthly", "date", "---05")
+
+
+def test_every_locale_names_twelve_months():
+    from klepa_core.locale import available_locales, load_locale, month_words
+
+    for code in available_locales():
+        months = load_locale(code).months
+        assert sorted(months) == list(range(1, 13)), code
+        assert all(
+            words and all(word == word.lower() and "." not in word for word in words) for words in months.values()
+        )
+    words = month_words()
+    assert words["march"] == 3
+    assert words["dec"] == 12

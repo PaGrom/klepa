@@ -256,3 +256,19 @@ alert_botapi_back = "✅ The own Telegram server is up again, and the family bot
 
 [cancel]
 words = ["cancel", "stop"]
+
+# #429: month words that back a yearless date ("15 March"): nominative, genitive, usual abbreviations; lower case,
+# no dot
+[months]
+"1" = ["january", "jan"]
+"2" = ["february", "feb"]
+"3" = ["march", "mar"]
+"4" = ["april", "apr"]
+"5" = ["may"]
+"6" = ["june", "jun"]
+"7" = ["july", "jul"]
+"8" = ["august", "aug"]
+"9" = ["september", "sep", "sept"]
+"10" = ["october", "oct"]
+"11" = ["november", "nov"]
+"12" = ["december", "dec"]

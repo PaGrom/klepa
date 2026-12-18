@@ -460,3 +460,21 @@ def test_the_model_auth_alert_fits_both_providers(code):
     assert "setup-token" in text
     assert "ChatGPT" in text
     assert "host login --config" in text
+
+
+@pytest.mark.parametrize(
+    ("months", "message"),
+    [
+        ('[months]\n"1" = ["january"]\n', "twelve months"),
+        (
+            "[months]\n" + "".join(f'"{n}" = ["{"x" * n}"]\n' for n in range(1, 12)) + '"12" = ["dec."]\n',
+            "without its dot",
+        ),
+        ("[months]\n" + "".join(f'"{n}" = ["{"x" * n}"]\n' for n in range(1, 12)) + '"12" = ["Dec"]\n', "lower-case"),
+    ],
+)
+def test_a_locales_months_must_be_twelve_lists_of_plain_words(tmp_path, months, message):
+    """#429: the words that back a yearless date; a broken list fails the locale, not a date later."""
+    (tmp_path / "xx.toml").write_text(COMPLETE + "\n" + months, encoding="utf-8")
+    with pytest.raises(LocaleError, match=message):
+        load_locale("xx", directory=tmp_path)
