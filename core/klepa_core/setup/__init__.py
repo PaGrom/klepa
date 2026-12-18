@@ -117,8 +117,9 @@ def run(args: argparse.Namespace) -> int:
         asker = ui.WithFlags(ui.Terminal(texts.label, pastes={"setup_token": _paste}), flags)
     try:
         instance = choose_instance(asker, texts, Path.home() / "Library" / "LaunchAgents", PROGRAMS_HOME)
+        texts.use_instance(instance)
     except (steps.StepFailed, ui.Missing) as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
@@ -127,12 +128,12 @@ def run(args: argparse.Namespace) -> int:
     given = args.move_from if args.move_from is not None else (Path(stored) if stored else None)
     move_from = None if given is None else given.expanduser()
     if move_from is None and (getattr(args, "locale", None) or getattr(args, "move_owner", None)):
-        print("klepa-core: --locale and --move-owner are for a move: give --move-from", file=sys.stderr)
+        print("klepa: --locale and --move-owner are for a move: give --move-from", file=sys.stderr)
         return 2
     ctx = steps.Context(instance=instance, ask=asker, progress=progress, texts=texts, move_from=move_from)
     chosen = steps.STEPS if move_from is None else steps.MOVE_STEPS
     if args.from_step is not None and args.from_step not in {step.name for step in chosen}:
-        print(f"klepa-core: {args.from_step} is not a step of this setup", file=sys.stderr)
+        print(f"klepa: {args.from_step} is not a step of this setup", file=sys.stderr)
         return 2
     return run_steps(ctx, chosen, args.from_step)
 

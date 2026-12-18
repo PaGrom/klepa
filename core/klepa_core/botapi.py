@@ -136,7 +136,7 @@ def read_keys(cfg: Config) -> tuple[str, str]:
             raise BotApiError(f"{path} must be readable by its owner only (chmod 600)")
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
-        raise BotApiError("no Bot API keys: run klepa-core botapi keys first") from None
+        raise BotApiError("no Bot API keys: run klepa botapi keys first") from None
     return str(data.get("api_id", "")), str(data.get("api_hash", ""))
 
 
@@ -151,7 +151,7 @@ def serve(
     api_id, api_hash = read_keys(cfg)
     program = binary(build_root or server_root(cfg))
     if not program.exists():
-        raise BotApiError("the server is not built: run klepa-core botapi install first")
+        raise BotApiError("the server is not built: run klepa botapi install first")
     ensure_private_dir(cfg.botapi_dir)
     ensure_private_dir(cfg.botapi_dir / "tmp")
     argv = [
@@ -486,15 +486,15 @@ def switch(
         deadline = time.monotonic() + wait
         while not _answers(http, local + "/"):
             if time.monotonic() >= deadline:
-                raise BotApiError("the own Bot API server does not answer: check klepa-core botapi status and its log")
+                raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
             time.sleep(2.0)
-        say("klepa-core: stopping Core; messages sent in the next seconds may be lost")
+        say("klepa: stopping Core; messages sent in the next seconds may be lost")
         run(["launchctl", "bootout", f"{target}/{core}"])
         try:
             if not _ok(http, f"{cfg.api_root}/bot{token}/logOut", "POST"):
                 raise BotApiError("the cloud did not let the bot go; nothing changed")
             if not _ok(http, f"{local}/bot{token}/getMe"):
-                say(f"klepa-core: the own server did not take the bot; the cloud takes it back in {CLOUD_BACK_MINUTES} "
+                say(f"klepa: the own server did not take the bot; the cloud takes it back in {CLOUD_BACK_MINUTES} "
                     "minutes, and Core stays on the cloud")  # fmt: skip
                 return 7
             conn = db.connect(cfg.core_db_path)
@@ -502,12 +502,12 @@ def switch(
                 set_mode(conn, "local", "use")
             finally:
                 conn.close()
-            say("klepa-core: the family bot is on the own Bot API server")
+            say("klepa: the family bot is on the own Bot API server")
             return 0
         finally:
             run(["launchctl", "bootstrap", target, str(core_plist)])
     if action == "leave":
-        say("klepa-core: stopping Core; messages sent in the next seconds may be lost")
+        say("klepa: stopping Core; messages sent in the next seconds may be lost")
         run(["launchctl", "bootout", f"{target}/{core}"])
         try:
             _ok(http, f"{local}/bot{token}/logOut", "POST")  # a server that is down has nothing to give back
@@ -517,7 +517,7 @@ def switch(
                 set_mode(conn, "cloud", "leave")
             finally:
                 conn.close()
-            say(f"klepa-core: the family bot is back on the cloud; Telegram lets it in {CLOUD_BACK_MINUTES} minutes "
+            say(f"klepa: the family bot is back on the cloud; Telegram lets it in {CLOUD_BACK_MINUTES} minutes "
                 "after it left the cloud, so it may answer late until then")  # fmt: skip
             return 0
         finally:

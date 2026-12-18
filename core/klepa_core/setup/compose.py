@@ -25,7 +25,7 @@ def _value(value: Any) -> str:
 def render(answers: dict[str, Any]) -> str:
     ports = answers["ports"]
     lines = [
-        "# Written by klepa-core setup. Edit it if you like; setup --from <step> writes it again.",
+        "# Written by klepa setup. Edit it if you like; setup --from <step> writes it again.",
         f"instance = {_value(answers['instance'])}",
         f"timezone = {_value(answers['timezone'])}",
         f"locale = {_value(answers['locale'])}",

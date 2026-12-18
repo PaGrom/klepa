@@ -89,7 +89,8 @@ def _migrate(
     except AlreadyRunning:
         raise rt.HostRuntimeError(
             f"OpenClaw {rt.OPENCLAW_VERSION} must migrate the gateway's state while Core is stopped: "
-            "run klepa-core service uninstall --config <config>, then host install again, then service install"
+            f"run {cfg.locale.command} service uninstall --config {cfg.locale.config_path}, then host install again, "
+            "then service install"
         ) from None
     try:
         run(["launchctl", "bootout", _agent(layout)])  # an agent launchd does not have is already down
@@ -143,7 +144,7 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     runtime, layout = _parts(cfg)
     token = setup_token(token)
     if not layout.config_path.exists():
-        raise rt.HostRuntimeError("the gateway is not installed: run klepa-core host install first")
+        raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
     argv = rt.openclaw_argv(
         runtime, "models", "auth", "paste-token", "--provider", "anthropic", "--profile-id", PROFILE_ID
     )
@@ -268,7 +269,7 @@ def login_device(
         raise rt.HostRuntimeError("a Claude model logs in with a setup-token: run host login and paste it")
     runtime, layout = _parts(cfg)
     if not layout.config_path.exists():
-        raise rt.HostRuntimeError("the gateway is not installed: run klepa-core host install first")
+        raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
     profile = reference.model_profile("openai")
     env = rt.gateway_env(runtime, layout)
     listing = rt.openclaw_argv(runtime, "models", "auth", "list", "--provider", "openai", "--json")
@@ -392,7 +393,7 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
     if openclaw is not None and layout.config_path.exists():
         stored = has_model_access(cfg, run=run)
         access = {True: "stored", None: "not readable while the gateway runs"}.get(
-            stored, "missing: run klepa-core host login"
+            stored, "missing: run klepa host login"
         )
         assert cfg.host is not None
         lines.append(f"model token ({reference.model_profile(cfg.host.provider)}): {access}")

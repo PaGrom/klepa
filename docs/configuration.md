@@ -135,7 +135,7 @@ Optional. With it, members' text goes to an agent host behind the gatekeeper ([a
 | `provider` | — | Whose model: `"anthropic"` (Anthropic's API, logged in with a setup-token) or `"openai"` (a ChatGPT account, signed in by a device code). Needed while `model` is unset; `model` implies it. |
 | `model` | none | The one model the gateway may use, `anthropic/<id>` or `openai/<id>`: one the account offers, as `host models` lists them. Klepa names no model of its own and picks none: until it is set, Core starts no gateway and says so. |
 | `runtime_dir` | `~/Library/Application Support/Klepa/openclaw` | Where `host install` puts Node, OpenClaw and the adapter plugin. |
-| `mode` | `"fake_api"` | How the gateway reaches Telegram. `"fake_api"`: through Core's fake Bot API, as described here. `"channel"` (v3, the way forward): OpenClaw polls the family bot itself through the own Bot API server, and Core gives it the bot's token only while the plugin and the start gate stand (architecture: Channel mode). It needs `gateway = "launchd"` and the family bot on the own Bot API server (`telegram.bot_api = "local"`, moved there with `klepa-core botapi use`). The one-bot service works in it: the System tab comes through OpenClaw's channel, which stays open while Klepa is paused. |
+| `mode` | `"fake_api"` | How the gateway reaches Telegram. `"fake_api"`: through Core's fake Bot API, as described here. `"channel"` (v3, the way forward): OpenClaw polls the family bot itself through the own Bot API server, and Core gives it the bot's token only while the plugin and the start gate stand (architecture: Channel mode). It needs `gateway = "launchd"` and the family bot on the own Bot API server (`telegram.bot_api = "local"`, moved there with `klepa botapi use`). The one-bot service works in it: the System tab comes through OpenClaw's channel, which stays open while Klepa is paused. |
 | `channel_preview` | `false` | No longer needed (since 1b-6): an older config may still have it, and it changes nothing. |
 
 At its first `run` or `host install` with this section Core makes two secrets, each 0600 in `keys/`: `host-bot.token`, the host's fake family bot token, and `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at both files; neither goes into chats, logs or the repository.
@@ -175,30 +175,33 @@ One table per family member. Exactly one member has the role `owner`.
 
 ## Commands
 
+`klepa` is the install's own command (`"$HOME/Library/Application Support/Klepa/<name>/klepa"`, see
+[setup](setup.md)); the `uv run` lines are for a source checkout.
+
 ```bash
 uv run python -m klepa_core init --config PATH   # create the data layout, the signing key, core.db and the documents folder; keep keys/ out of Time Machine
 uv run python -m klepa_core run --config PATH    # run Core in the foreground until SIGINT or SIGTERM
 uv run python -m klepa_core service-bot bind --config PATH      # bind the service bot to the owner's chat; stop Core first (two bots only)
-python -m klepa_core service install --config PATH [--python P] # check, install and start the launchd agent
-python -m klepa_core service restart [--config PATH]            # for example after allowing the documents folder
-python -m klepa_core service status [--config PATH]
-python -m klepa_core service uninstall [--config PATH]          # stop Core for good and remove the agent
+klepa service install --config PATH [--python P] # check, install and start the launchd agent
+klepa service restart [--config PATH]            # for example after allowing the documents folder
+klepa service status [--config PATH]
+klepa service uninstall [--config PATH]          # stop Core for good and remove the agent
 # without --config these act on the unnamed install; with it, on that config's instance
-python -m klepa_core keys paper-backup --config PATH            # print the signing key for a paper copy; run it yourself
-python -m klepa_core keys restore --config PATH                 # type the paper copy back in (stdin)
-python -m klepa_core restore --config PATH --snapshot DIR       # restore from a snapshot; Core stopped (service uninstall)
-python -m klepa_core restore --config PATH --done                 # leave the hold after a restore without a service bot; Core stopped
-python -m klepa_core host install --config PATH                 # put the gateway's Node, OpenClaw, adapter and config in place
-python -m klepa_core host login --config PATH                   # give the gateway the model's setup-token: pasted without echo, or piped in
-python -m klepa_core host models --config PATH                  # the models the signed-in account offers: one of them goes in host.model
-python -m klepa_core host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
-python -m klepa_core host allowed --config PATH                 # the ids the gateway admits: the members' stand-ins and the live probe's
-python -m klepa_core host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again
-python -m klepa_core botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)
-python -m klepa_core botapi install --config PATH               # build Telegram's Bot API server and load its agent
-python -m klepa_core botapi use --config PATH                   # move the family bot onto it (Core is stopped meanwhile)
-python -m klepa_core botapi leave --config PATH                 # move it back to the cloud; no coming back by itself
-python -m klepa_core botapi status --config PATH                # which server the family bot is on
+klepa keys paper-backup --config PATH            # print the signing key for a paper copy; run it yourself
+klepa keys restore --config PATH                 # type the paper copy back in (stdin)
+klepa restore --config PATH --snapshot DIR       # restore from a snapshot; Core stopped (service uninstall)
+klepa restore --config PATH --done                 # leave the hold after a restore without a service bot; Core stopped
+klepa host install --config PATH                 # put the gateway's Node, OpenClaw, adapter and config in place
+klepa host login --config PATH                   # give the gateway the model's setup-token: pasted without echo, or piped in
+klepa host models --config PATH                  # the models the signed-in account offers: one of them goes in host.model
+klepa host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
+klepa host allowed --config PATH                 # the ids the gateway admits: the members' stand-ins and the live probe's
+klepa host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again
+klepa botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)
+klepa botapi install --config PATH               # build Telegram's Bot API server and load its agent
+klepa botapi use --config PATH                   # move the family bot onto it (Core is stopped meanwhile)
+klepa botapi leave --config PATH                 # move it back to the cloud; no coming back by itself
+klepa botapi status --config PATH                # which server the family bot is on
 ```
 
 Exit codes:

@@ -14,6 +14,7 @@ from klepa_core.host import gateway as gw
 from klepa_core.host import runtime as rt
 from klepa_core.host.reference import HostLayout
 from klepa_core.host.supervisor import GatewayUnknown
+from klepa_core.instance import GENERIC_COMMAND
 
 PRINT_RUNNING = """gui/501/klepa.gateway = {
 \tactive count = 1
@@ -102,7 +103,7 @@ def setup(tmp_path):
     return runtime, layout, reference
 
 
-def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, token=True):
+def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, token=True, **names):
     runtime, layout, reference = setup
     gateway = gw.LaunchdGateway(
         runtime,
@@ -114,6 +115,7 @@ def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, tok
         ready_seconds=ready_seconds,
         validate=validate or (lambda: None),
         model_access=lambda: token,
+        **names,
     )
     gateway.retry_seconds = 0.0
     return gateway
@@ -389,7 +391,7 @@ async def test_ready_names_a_missing_model_token(setup):
         problem = await control(setup, FakeLaunchd(), port=port, token=False).ready()
     finally:
         await runner.cleanup()
-    assert problem == "no model token: run klepa-core host login"
+    assert problem == f"no model token: run {GENERIC_COMMAND} host login --config <config>"
 
 
 def test_preparing_keeps_the_folder_out_of_time_machine_every_time(setup):
@@ -421,7 +423,7 @@ async def test_the_model_token_is_checked_before_the_gateway_starts(setup):
     """While the gateway is down its state is free to read: a missing token is named before launchd loads it."""
     launchd = FakeLaunchd()
     problem = await control(setup, launchd, token=False).start()
-    assert problem == "no model token: run klepa-core host login"
+    assert problem == f"no model token: run {GENERIC_COMMAND} host login --config <config>"
     assert not any(call[1] == "bootstrap" for call in launchd.calls)
 
 
@@ -539,3 +541,15 @@ async def test_in_channel_mode_readiness_never_waits_for_the_stopped_channel(set
         assert await gateway.ready() is None
     finally:
         await runner.cleanup()
+
+
+async def test_a_gateway_problem_names_the_installs_own_command_and_config(setup):
+    """#242's final review I2: these problems reach the owner's Telegram; they must be ready to paste."""
+    port = free_port()
+    runner = await health_server(port, "started", True)
+    try:
+        gateway = control(setup, FakeLaunchd(), port=port, token=False, command="'/a b/klepa'", config="'/c d.toml'")
+        problem = await gateway.ready()
+    finally:
+        await runner.cleanup()
+    assert problem == "no model token: run '/a b/klepa' host login --config '/c d.toml'"

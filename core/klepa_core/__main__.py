@@ -1,4 +1,4 @@
-"""klepa-core command line."""
+"""The klepa command line (#242: each install has its own `klepa` command; `klepa-core` stays the entry point)."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def _no_echo(fd: int) -> Iterator[None]:
 
 
 def _read_token() -> str:
-    """The setup-token, never shown. From a pipe (`pbpaste | klepa-core host login …`), all of it; from a terminal,
+    """The setup-token, never shown. From a pipe (`pbpaste | klepa host login …`), all of it; from a terminal,
     the whole paste, also when the display that printed the token broke it into lines (getpass took the first line
     only, and the rest of the paste ran in the shell)."""
     if not sys.stdin.isatty():
@@ -75,7 +75,7 @@ def _read_token() -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="klepa-core")
+    parser = argparse.ArgumentParser(prog="klepa")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("init", "run"):
         commands.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -167,15 +167,15 @@ async def _bind(cfg: Config, token: str) -> int:
     finally:
         conn.close()
     if chat is None:
-        print("klepa-core: the service bot was not bound", file=sys.stderr)
+        print("klepa: the service bot was not bound", file=sys.stderr)
         return 4
-    print("klepa-core: the service bot is bound to the owner's chat")
+    print("klepa: the service bot is bound to the owner's chat")
     return 0
 
 
 def _bind_service_bot(cfg: Config) -> int:
     if cfg.service_in_family:  # binding would poll the family bot, and the family's messages would be lost
-        print("klepa-core: not needed in one-bot mode: the owner's chat with the family bot is the service chat",
+        print("klepa: not needed in one-bot mode: the owner's chat with the family bot is the service chat",
               file=sys.stderr)  # fmt: skip
         return 2
     ensure_private_dir(cfg.data_dir)
@@ -196,13 +196,13 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
     for path in paths:
         problem = macos.exclude_from_time_machine(path)
         if problem is not None:
-            print(f"klepa-core: warning: {path.name} is not excluded from Time Machine: {problem}", file=sys.stderr)
+            print(f"klepa: warning: {path.name} is not excluded from Time Machine: {problem}", file=sys.stderr)
 
 
 def _service(action: str, config: Path | None) -> int:
     """The launchd commands that need no config; with one, they act on its instance (instance.py)."""
     name = None if config is None else load_config(config).instance
-    who = "klepa-core" if name is None else f"klepa-core ({name})"
+    who = "klepa" if name is None else f"klepa ({name})"
     if action == "uninstall":
         macos.uninstall(instance=name)
         macos.unload_gateway(instance=name)  # without Core nobody gives the gateway messages; it goes too
@@ -225,19 +225,19 @@ def _move(cfg: Config, args: argparse.Namespace) -> int:
     try:
         if args.draft:
             path = movefile.write_draft(cfg, OldKlepa.open(deps.old_root), datetime.now(UTC))
-            print(f"klepa-core: the move file is {path}; complete it, then: move --check")
+            print(f"klepa: the move file is {path}; complete it, then: move --check")
             return 0
         if args.check:
             problems = movefile.check(movefile.load(cfg), OldKlepa.open(deps.old_root), cfg, datetime.now(UTC))
             for problem in problems:
-                print(f"klepa-core: {problem}")
+                print(f"klepa: {problem}")
             again = movefile.changed(movefile.load(cfg), OldKlepa.open(deps.old_root).jobs())
             if again:
-                print(f"klepa-core: changed since the draft, the rules will map them again: {', '.join(again)}")
-            print("klepa-core: the move file is ready" if not problems else "klepa-core: the move file is not ready")
+                print(f"klepa: changed since the draft, the rules will map them again: {', '.join(again)}")
+            print("klepa: the move file is ready" if not problems else "klepa: the move file is not ready")
             return 1 if problems else 0
     except (movefile.MoveFileError, OldKlepaError) as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         return 1
     if args.back:
         return cutover.back(cfg, deps)
@@ -253,12 +253,12 @@ def _upgrade(args: argparse.Namespace) -> int:
         cfg = load_config(config_path)
         outcome = upgrade.upgrade(cfg, config_path, to=args.to, venv=args.venv)
     except (upgrade.UpgradeError, ValueError) as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         if args.report and cfg is not None:
             log = cfg.data_dir / "logs" / upgrade.LOG_NAME
             upgrade.tell_owner(cfg, "upgrade_not_done", version=args.to or "?", log=log)
         return 2
-    print(f"klepa-core: {outcome.value}")
+    print(f"klepa: {outcome.value}")
     return 0 if outcome in (upgrade.Outcome.UPGRADED, upgrade.Outcome.CURRENT) else 1
 
 
@@ -269,7 +269,7 @@ def _keys(cfg: Config, action: str) -> int:
         return 0
     print("Type the lines of the paper copy, then press Ctrl-D:", file=sys.stderr)
     restore_key(cfg.signing_key_path, key_from_paper(sys.stdin.read()))
-    print("klepa-core: the signing key is restored")
+    print("klepa: the signing key is restored")
     return 0
 
 
@@ -277,18 +277,19 @@ def _host(cfg: Config, action: str) -> int:
     """The gateway's runtime and model access (spec 7.1). Core starts and watches the gateway itself."""
     if action == "install":
         runtime = host.install(cfg)
-        print("klepa-core: the gateway's runtime is installed. Next:")
+        print("klepa: the gateway's runtime is installed. Next:")
+        klepa, config = cfg.locale.command, cfg.locale.config_path
         if cfg.host is not None and cfg.host.provider == "openai":
-            print("  1. Sign the gateway in to ChatGPT: klepa-core host login --config <this config> shows a link and")
-            print("     a device code; open the link in any browser, sign in, enter the code.")
+            print(f"  1. Sign the gateway in to ChatGPT: {klepa} host login --config {config}")
+            print("     shows a link and a device code; open the link in any browser, sign in, enter the code.")
         else:
             print("  1. Give the gateway the model: in your own terminal run `claude setup-token`, then")
-            print("     klepa-core host login --config <this config>, and paste the token when it asks.")
+            print(f"     {klepa} host login --config {config}, and paste the token when it asks.")
         if cfg.host is not None and cfg.host.model is None:
-            print("  2. Pick the model: klepa-core host models --config <this config> lists those the account offers;")
+            print(f"  2. Pick the model: {klepa} host models --config {config} lists those the account offers;")
             print('     put one under [host] as model = "<provider/id>".')
         print(
-            "  3. Restart Core (service restart --config <this config>): it starts the gateway and checks it "
+            f"  3. Restart Core ({klepa} service restart --config {config}): it starts the gateway and checks it "
             "before it gets messages."
         )
         print(f"  OpenClaw as the engine runs it, for your own use: {runtime.wrapper}")
@@ -297,10 +298,10 @@ def _host(cfg: Config, action: str) -> int:
         try:
             taken = host.login_device(cfg, say=print)
         except KeyboardInterrupt:
-            print("\nklepa-core: the sign-in was stopped; the gateway starts again as before", file=sys.stderr)
+            print("\nklepa: the sign-in was stopped; the gateway starts again as before", file=sys.stderr)
             return 130
         profile = model_profile("openai")
-        print(f"klepa-core: the gateway is signed in to ChatGPT ({profile}); OpenClaw refreshes the sign-in itself")
+        print(f"klepa: the gateway is signed in to ChatGPT ({profile}); OpenClaw refreshes the sign-in itself")
         print(
             {
                 "now": "The running gateway uses it now.",
@@ -312,7 +313,7 @@ def _host(cfg: Config, action: str) -> int:
         paste = _read_token()
         taken = host.login(cfg, paste)
         size = len(host.setup_token(paste))
-        print(f"klepa-core: the setup-token is stored for the gateway ({host.PROFILE_ID}), {size} characters")
+        print(f"klepa: the setup-token is stored for the gateway ({host.PROFILE_ID}), {size} characters")
         print(
             {
                 "now": "The running gateway uses it now.",
@@ -323,9 +324,9 @@ def _host(cfg: Config, action: str) -> int:
     if action == "models":
         offered = host.available_models(cfg)
         if not offered:
-            print("klepa-core: the account's models could not be read: sign in first (host login)", file=sys.stderr)
+            print("klepa: the account's models could not be read: sign in first (host login)", file=sys.stderr)
             return 1
-        print("klepa-core: the models the account offers. Put one under [host] as host.model, then run")
+        print("klepa: the models the account offers. Put one under [host] as host.model, then run")
         print("service restart --config <this config>:")
         for key, name in offered:
             print(f"  {key}  {name}")
@@ -335,13 +336,13 @@ def _host(cfg: Config, action: str) -> int:
             print(line)
         return 0
     if action == "allowed":
-        print("klepa-core: the ids the gateway admits (channels.telegram.allowFrom), and whose each is:")
+        print("klepa: the ids the gateway admits (channels.telegram.allowFrom), and whose each is:")
         for peer, whose in host.allowed(cfg):
             print(f"  {peer}  {whose}")
         print("Core puts them in its own gateway's config; a gateway you run yourself needs exactly these.")
         return 0
     host.uninstall(cfg)
-    print("klepa-core: the gateway is unloaded; its runtime and folder stay")
+    print("klepa: the gateway is unloaded; its runtime and folder stay")
     return 0
 
 
@@ -360,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
             init_layout(cfg)
             cfg.documents_dir.mkdir(parents=True, exist_ok=True)
             _exclude_keys_from_backups(cfg)
-            print("klepa-core: initialized")
+            print("klepa: initialized")
             return 0
         if args.command == "import-vault":
             return _import_vault(cfg, args.vault, args.dry_run)
@@ -386,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "service":
             path = macos.install(cfg, args.config, args.python)
             _exclude_keys_from_backups(cfg)
-            print(f"klepa-core: installed {path}; Core and its watchdog now run under launchd")
+            print(f"klepa: installed {path}; Core and its watchdog now run under launchd")
             print(
                 "If macOS asks whether Python may open the documents folder, allow it, then run: "
                 "service restart --config <this config>"
@@ -395,20 +396,20 @@ def main(argv: list[str] | None = None) -> int:
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
         return _serve(cfg)
     except (ConfigError, KeyFileError) as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         return 2
     except AlreadyRunning:
-        print("klepa-core: another instance is running", file=sys.stderr)
+        print("klepa: another instance is running", file=sys.stderr)
         return 3
 
     except macos.ServiceError as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         return 5
     except HostRuntimeError as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         return 6
     except botapi.BotApiError as exc:
-        print(f"klepa-core: {exc}", file=sys.stderr)
+        print(f"klepa: {exc}", file=sys.stderr)
         return 7
 
 
@@ -418,7 +419,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
         api_id = getpass.getpass("api_id from my.telegram.org (it is not shown): ")
         api_hash = getpass.getpass("api_hash (it is not shown): ")
         botapi.write_keys(cfg, api_id, api_hash)
-        print("klepa-core: the Bot API keys are stored")
+        print("klepa: the Bot API keys are stored")
         return 0
     if action == "serve":
         botapi.serve(cfg)
@@ -426,19 +427,19 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
     if action == "install":
         missing = botapi.prerequisites()
         if missing:
-            print("klepa-core: the build needs: " + "; ".join(missing), file=sys.stderr)
+            print("klepa: the build needs: " + "; ".join(missing), file=sys.stderr)
             return 7
         botapi.read_keys(cfg)
-        print("klepa-core: building Telegram's Bot API server; this takes ten to twenty minutes")
+        print("klepa: building Telegram's Bot API server; this takes ten to twenty minutes")
         program = botapi.build(botapi.server_root(cfg))
         for problem in botapi.exclude_from_backups(cfg):
-            print(f"klepa-core: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
+            print(f"klepa: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
-        print(f"klepa-core: built {program} and installed {path}")
-        print('Then: set bot_api = "local" under [telegram] in the config, and run klepa-core botapi use')
+        print(f"klepa: built {program} and installed {path}")
+        print('Then: set bot_api = "local" under [telegram] in the config, and run klepa botapi use')
         return 0
     if action == "status":
-        print(f"klepa-core: the family bot is on the {botapi.status(cfg)}")
+        print(f"klepa: the family bot is on the {botapi.status(cfg)}")
         return 0
     return botapi.switch(cfg, action, say=print)
 
@@ -448,18 +449,18 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     from . import importer
 
     if not root.is_dir():
-        print(f"klepa-core: no vault at {root}", file=sys.stderr)
+        print(f"klepa: no vault at {root}", file=sys.stderr)
         return 2
     try:
         report = importer.run(cfg, root, dry_run=dry_run)
     except AlreadyRunning:
-        print("klepa-core: Core is running: stop it first (service uninstall --config <this config>)", file=sys.stderr)
+        print("klepa: Core is running: stop it first (service uninstall --config <this config>)", file=sys.stderr)
         return 3
     except importer.NotInitialized:
-        print("klepa-core: run init first", file=sys.stderr)
+        print("klepa: run init first", file=sys.stderr)
         return 2
     print(
-        f"klepa-core: {'would import' if dry_run else 'imported'}: originals {report.originals_new} new, "
+        f"klepa: {'would import' if dry_run else 'imported'}: originals {report.originals_new} new, "
         f"{report.originals_known} known, {report.originals_same} before; notes {report.notes_new} new, "
         f"{report.notes_changed} changed, {report.notes_same} the same; photo groups {report.groups}; "
         f"problems {len(report.problems)}"
