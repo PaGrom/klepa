@@ -137,7 +137,7 @@ def test_preflight_refuses_a_busy_old_klepa(tmp_path, make_config, short_dir):
     assert busy.run() == 1
     assert busy.sleeps == cutover.BUSY_SECONDS // cutover.BUSY_EVERY
     assert busy.launchd.verbs(GATEWAY_LABEL) == ["print"]  # never stopped
-    assert busy.journal()["done"] == []
+    assert busy.journal()["done"] == ["login"]  # #406: signed in already, while the old Klepa answers
 
 
 def test_preflight_refuses_when_core_runs(world):
@@ -355,5 +355,25 @@ def test_the_old_klepa_is_the_one_setup_prepared(world, tmp_path):
 def test_preflight_refuses_when_the_gateway_is_not_installed(world):
     """Final review C2: found before the old Klepa stops, not at the login step after it."""
     world.deps.gateway_installed = lambda cfg: False
+    assert world.run() == 1
+    assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)
+
+
+def test_the_owner_signs_in_before_the_old_klepa_stops(world):
+    """#406: the family's silent time does not include the sign-in. Two logins of one account coexist (the rehearsal:
+    the old Klepa answered a day after the new install signed in)."""
+    world.deps.has_model_access = lambda cfg: False
+    world.deps.login = lambda cfg: world.log.append(("login", world.launchd.verbs(GATEWAY_LABEL).count("bootout")))
+    assert world.run() == 0
+    assert ("login", 0) in world.log
+    assert cutover.STEPS.index("login") < cutover.STEPS.index("stop_old")
+
+
+def test_a_failed_sign_in_leaves_the_old_klepa_running(world):
+    def refused(cfg):
+        raise cutover.MoveError("the device code expired")
+
+    world.deps.has_model_access = lambda cfg: False
+    world.deps.login = refused
     assert world.run() == 1
     assert "bootout" not in world.launchd.verbs(GATEWAY_LABEL)

@@ -41,7 +41,8 @@ The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `b
 - **old-members** takes the people the old Klepa answers (its allow list): each one's name is asked, with Telegram's
   first name as the default, and the owner is chosen (`--move-owner <Telegram id>` without a terminal, #404). No pairing: the old Klepa still owns the bot's updates.
 - **model**: the provider defaults to the old Klepa's, and the gateway is installed (its own token takes the bot's id
-  from the old token). With ChatGPT, the sign-in and the model wait for the cut-over.
+  from the old token). With ChatGPT, the sign-in and the model wait for the cut-over, whose first step they are:
+  the old Klepa still answers meanwhile, since two sign-ins of one account coexist (#406).
 - **botapi**: the own Bot API server's keys (api_id and api_hash from my.telegram.org, not shown) and its build.
 - **prepare**: the data layout, the old Klepa's documents and notes imported (`import-vault`, a copy; refused when
   its workspace is not there, a drive not mounted), and the move file drafted. Core is never installed or started on this path.
@@ -111,6 +112,7 @@ sequenceDiagram
     participant TG as Telegram
     participant N as new Klepa
     O->>M: move
+    M->>N: sign in, pick the model (the old Klepa still answers, #406)
     M->>M: preflight: move file checked, this install stopped,<br/>Bot API built, members = allow list, same bot
     M->>OK: wait until nothing is being sent (2 min at most)
     M->>OK: launchctl bootout + disable
@@ -118,7 +120,6 @@ sequenceDiagram
     M->>N: import the vault again, apply the move file
     M->>N: copy the token (0600)
     M->>TG: topics on (setMySettings, or BotFather)
-    M->>N: sign in, pick the model
     M->>TG: the bot onto the own Bot API server
     M->>N: start Core, wait for RUNNING
     Note over OK,N: silence ends

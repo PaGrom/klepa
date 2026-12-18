@@ -37,7 +37,9 @@ from . import movefile
 from .apply import ApplyError, apply
 from .old import GATEWAY_LABEL, OldKlepa, OldKlepaError
 
-STEPS = ("preflight", "stop_old", "archive", "apply", "token", "topics", "login", "botapi", "start", "report")
+# #406: the sign-in first, while the old Klepa still answers: two sign-ins of one account coexist (the rehearsal),
+# so the family's silence no longer holds however long the owner takes to sign in
+STEPS = ("login", "preflight", "stop_old", "archive", "apply", "token", "topics", "botapi", "start", "report")
 CLOUD = "https://api.telegram.org"
 START_SECONDS = 600.0
 BUSY_SECONDS, BUSY_EVERY = 120, 5  # the old Klepa finishing what it is sending
@@ -376,8 +378,14 @@ class _Move:
     def login(self) -> None:
         if self.cfg.host is None:
             raise MoveError("the config has no [host] table: run setup --from model")
+        if not self.deps.gateway_installed(self.cfg):
+            raise MoveError("the gateway is not installed: run setup --from model (or klepa-core host install)")
         if self.deps.has_model_access(self.cfg) is not True:
             self.deps.login(self.cfg)
+            self.deps.say(  # OpenClaw's own line after a sign-in alarms on the family's day (#406)
+                "move: signed in. OpenClaw's note that its config is externally managed is expected: "
+                "Klepa sets the model itself"
+            )
         offered = dict(self.deps.models(self.cfg))
         primary = self.old.primary_model()
         mine = [key for key in offered if key.split("/", 1)[0] == self.cfg.host.provider]
