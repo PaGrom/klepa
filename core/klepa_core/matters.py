@@ -23,11 +23,6 @@ SOURCES = ("person", "document", "import", "workflow")
 FIRING_OPEN = "NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence)"
 
 
-def occurrence_of(moment: datetime, days_before: int) -> str:
-    """The item occurrence a reminder moment stands for: its local day plus the reminder's lead time."""
-    return (moment.date() + timedelta(days=days_before)).isoformat()
-
-
 def new_item(
     conn: sqlite3.Connection,
     *,

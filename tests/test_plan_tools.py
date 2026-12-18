@@ -2,7 +2,7 @@
 remind, move_reminder, cancel_reminder, comes_again and mark_done made (their tests are ported here)."""
 
 import json
-from datetime import datetime, time
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -13,7 +13,7 @@ from klepa_core.buttons import callback_data
 from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.recurrence import Rule
-from klepa_core.reminders import Reminders
+from klepa_core.reminders import Reminders, skip_through
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_tools import NOW, read_as, store
 
@@ -1250,3 +1250,66 @@ def test_the_model_writes_a_reminder_for_its_reader():
 def test_the_model_is_told_an_appointment_is_no_to_do():
     [plan] = [tool for tool in TOOLS if tool.name == "plan"]
     assert "false for an appointment, a visit, a class or a flight" in plan.spec()["description"]
+
+
+# ---- a repeat's reminder ahead of its day (#265) ---------------------------------------------------------------------
+def with_lead(box, rule, on, lead, start=None):
+    """A repeating item on `on` and its reminder `lead` days before each of its days, at 09:00."""
+    conn = box[0].conn
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay the bill", on_date=on, rule=rule,
+                            todo=True, now=NOW)  # fmt: skip
+    created = box[0].reminders.create(
+        creator="owner", recipients=["owner"], text="pay the bill", rule=rule, start=start or on.fromordinal(
+            on.toordinal() - lead), at=time(9), exact=False, night_ok=False, private=False, run_id=None, item=item,
+        days_before=lead,
+    )  # fmt: skip
+    return created.id
+
+
+def due_at(conn, reminder):
+    stamp = conn.execute("SELECT next_due FROM reminder WHERE id = ?", (reminder,)).fetchone()[0]
+    return datetime.fromtimestamp(stamp, ZONE)
+
+
+def test_a_monthly_bill_reminded_two_days_before_fires_on_the_30th_then_the_27th(box):
+    reminder = with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    conn = box[0].conn
+    assert due_at(conn, reminder) == datetime(2027, 1, 30, 9, tzinfo=ZONE)
+    at(box, 2027, 1, 30, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-02-01",)]
+    assert due_at(conn, reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+
+
+def test_done_early_skips_that_occurrence_and_leaves_the_next(box):
+    owner(box)
+    with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    assert call(box, "done", {"id": "i1", "date": "2027-02-01"})["occurrence"] == "2027-02-01"
+    at(box, 2027, 1, 30, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM event_log WHERE kind = 'reminder_skipped_done'") == [(1,)]
+    at(box, 2027, 2, 27, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-03-01",)]
+
+
+def test_moving_a_reminder_with_a_lead_anchors_its_rule_on_the_occurrence(box):
+    reminder = with_lead(box, Rule("weekly", weekdays=(3,)), date(2027, 1, 21), 1)
+    box[0].reminders.move("owner", reminder, date(2027, 1, 19), None)
+    conn = box[0].conn
+    rule, lead = conn.execute("SELECT rule, days_before FROM reminder WHERE id = ?", (reminder,)).fetchone()
+    assert (Rule.from_json(rule).weekdays, lead) == ((2,), 1)
+    assert rows(conn, "SELECT on_date FROM item") == [("2027-01-20",)]
+    assert due_at(conn, reminder) == datetime(2027, 1, 19, 9, tzinfo=ZONE)
+
+
+def test_skip_through_and_restore_honour_the_lead(box):
+    reminder = with_lead(box, Rule("monthly", day=1), date(2027, 2, 1), 2)
+    conn = box[0].conn
+    moment = datetime(2027, 1, 30, 10, tzinfo=ZONE).timestamp()
+    skip_through(conn, ZONE, moment, EventLog(conn))
+    assert due_at(conn, reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
+    box[0].reminders.cancel("owner", reminder)
+    box[0].reminders.clock = lambda: moment
+    assert box[0].reminders.restore("owner", reminder) == datetime(2027, 2, 27, 9, tzinfo=ZONE)
