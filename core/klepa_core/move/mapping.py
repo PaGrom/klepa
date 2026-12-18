@@ -42,9 +42,9 @@ def _person(job: dict[str, Any]) -> int | None:
         found = _TO.fullmatch(to.strip())
         if found:
             return int(found.group(1))
-    key = job.get("sessionKey")
-    if isinstance(key, str):
-        found = _DIRECT.search(key)
+    owner = job.get("owner")
+    for key in (job.get("sessionKey"), owner.get("sessionKey") if isinstance(owner, dict) else None):  # #397
+        found = _DIRECT.search(key) if isinstance(key, str) else None
         if found:
             return int(found.group(1))
     return None

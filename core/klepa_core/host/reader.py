@@ -37,9 +37,11 @@ from .queue import HostQueue
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
 EXTRACT_SECONDS = 300.0  # stage 3b: an extraction's turn reads a whole record and remembers its facts
-SAVE_IDLE_SECONDS = 20.0  # saved, and its tools quiet this long: the turn is over even if no reply comes
+CHANNEL_JOB_SECONDS = 900.0  # channel mode: a job's end is reported, so its time only catches a lost end (#427)
+# v2 only, where no end is reported (#427): a turn's tools quiet this long take it as over
+SAVE_IDLE_SECONDS = 20.0  # a reading saved, and its tools quiet this long
 THINK_IDLE_SECONDS = 120.0  # an extraction, digest or arrange turn thinks between calls (a refused fact is
-# retried after a while, #424): its tools quiet this long, it is over
+# retried after a while, #424)
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 LAUNCH_ALERT_AFTER = 3  # channel mode: launches in a row the gateway refused, before the owner hears of it
@@ -321,8 +323,9 @@ class Reader:
             else:
                 attempts = int(reading["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif self._saved(current.reading_id) and self._idle(current) >= SAVE_IDLE_SECONDS:
-            # Saved, then quiet: a model may end with no words, and then no reply comes (the final review's I2).
+        elif self.launch is None and self._saved(current.reading_id) and self._idle(current) >= SAVE_IDLE_SECONDS:
+            # v2: saved, then quiet: a model may end with no words, and then no reply comes (the final review's I2);
+            # in channel mode its end is reported, and a model thinking between saved parts is not cut off (#448)
             self._end(current, "done")
         elif current.running_seconds >= READ_SECONDS:
             if self._saved(current.reading_id):  # still saving past its time: an attempt; its text is kept at the end
@@ -339,7 +342,10 @@ class Reader:
 
     def _settle_extraction(self, current: _Current, row: sqlite3.Row) -> None:
         """An extraction ends with its turn's reply: done whatever it remembered (a record may hold nothing worth
-        keeping); a busy provider backs it off without an attempt; past its time, it counts apart."""
+        keeping); a busy provider backs it off without an attempt; past its time, it counts apart. In channel mode
+        the job's end is always reported, so only that ends it: tools quiet for minutes is a model thinking, and a
+        turn with no end by its time is tried again, never done (#427), since done retires what it did not re-find."""
+        guessed = self.launch is None  # v2: no end is reported, so a turn whose tools fell quiet is taken as over
         if current.reply is not None:
             ok, kind = current.reply
             if ok:
@@ -349,15 +355,16 @@ class Reader:
             else:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think between calls (#424)
+        elif guessed and self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think (#424)
             self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
         elif (
-            current.running_seconds >= EXTRACT_SECONDS
+            guessed
+            and current.running_seconds >= EXTRACT_SECONDS
             and self._called(current)
             and (self._idle(current) >= SAVE_IDLE_SECONDS)
         ):
             self._end(current, "done")  # out of time, its tools quiet: it is over, not cut off (review of #426)
-        elif current.running_seconds >= EXTRACT_SECONDS:
+        elif current.running_seconds >= (EXTRACT_SECONDS if guessed else CHANNEL_JOB_SECONDS):
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
 

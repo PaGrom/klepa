@@ -113,6 +113,7 @@ sequenceDiagram
     participant N as new Klepa
     O->>M: move
     M->>N: sign in, pick the model (the old Klepa still answers, #406)
+    M->>N: preflight: the account answers now (models list --refresh, outcome ready),<br/>else sign in again; its model still offered, else chosen again (#436)
     M->>M: preflight: move file checked, this install stopped,<br/>Bot API built, members = allow list, same bot
     M->>OK: wait until nothing is being sent (2 min at most)
     M->>OK: launchctl bootout + disable
@@ -128,11 +129,22 @@ sequenceDiagram
 
 Each step is marked done in `<data_dir>/move-journal.json` only after it returned. When the sign-in succeeded but
 the preflight refused, the old Klepa keeps answering; a rerun skips the sign-in, but its preflight signs in again
-when the model is no longer in the config (a setup rerun writes it anew) or the sign-in is no longer stored (#406). A failed step says what to do; the
+when the model is no longer in the config or the sign-in is no longer stored (#406). The model the move picks is
+written through the config's own check and kept in setup's answers, so a rerun of other setup steps keeps it (`setup
+--from model` asks it again; the preflight then picks it again). The model is the old Klepa's own if the account
+offers it, matched by its id (`openai-codex/<id>` is `openai/<id>`). The preflight then asks the account itself for
+its models, and counts only a list the account gave now: OpenClaw prints the list it stored at the sign-in when its
+refresh fails short of a refused sign-in, so the provider's outcome must be `ready` (a provider OpenClaw gives no
+outcome for is not refused). It asks twice, ten seconds
+apart. A stored sign-in whose refresh token was retired since is signed in again there, before anything stops; if
+the account still does not answer, the move stops with the old Klepa running (#436). A model the account no longer
+offers is chosen again from its list. A failed step says what to do; the
 same command then goes on from it. A job that changed since the draft is mapped again by the rules (and named in the
 report, and named before the old Klepa stops); a new one the rules cannot map, or a quote no longer found in its
 source, stops the move at the `apply` step, with the old Klepa already stopped: fix the file and run `move` again, or
-go back. Any failure after the stop says both ways. A reminder whose time fell in the silence comes once, a minute after the move. Moved reminders keep
+go back. Any failure once the stop began says both ways, even when the stop itself half failed; `stop_old` gives
+launchd up to ten seconds to drop an agent after `bootout`. A hand edit of the move file in the wrong shape is listed
+by `move --check` as a problem, never a crash. A reminder whose time fell in the silence comes once, a minute after the move. Moved reminders keep
 the family's own times: no quiet hours, no hourly nagging.
 
 The report lists the reminders moved (who, how often, the first time), what was not moved and why (with the old
@@ -151,4 +163,7 @@ It stops this install (Core, watchdog, gateway); if the bot had moved onto the o
 waits until Telegram gives it back to the cloud (ten minutes after the move onto the server); then enables and starts
 the old Klepa's agents, and waits up to 15 minutes for the old Klepa to answer a message. Each part is tried on its
 own: the old Klepa is started whatever failed before it. Topics are turned off in BotFather by hand. What the new install made stays, unused; this
-install is not moved again. After seven days it warns that the old Klepa knows nothing of the time since.
+install is not moved again. After seven days from the stop (not from the first try) it warns that the old Klepa
+knows nothing of the time since. When the journal names no stop and the old Klepa's agents are all loaded, `--back`
+changes nothing and says it still runs. A journal that is gone or remade does not hide an old Klepa that is down:
+then `--back` brings it back as after a stop. A time in the journal spoiled by hand does not stop the way back.

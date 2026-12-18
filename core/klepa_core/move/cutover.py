@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import json
 import os
-import re
 import sys
 import time
 import urllib.error
@@ -27,12 +26,13 @@ from pathlib import Path
 from typing import Any
 
 from .. import botapi, db, importer, macos
-from ..config import Config, ConfigError, load_config, read_token
+from ..config import Config, ConfigError, load_config, read_token, set_model
 from ..events import EventLog
 from ..gatekeeper.outbox import Outbox
 from ..host import install as host
 from ..instance import label, program_root
 from ..macos import Runner
+from ..setup.state import Progress
 from ..watchdog import write_private_json
 from . import movefile
 from .apply import ApplyError, apply
@@ -47,6 +47,8 @@ BUSY_SECONDS, BUSY_EVERY = 120, 5  # the old Klepa finishing what it is sending
 TOPICS_SECONDS, TOPICS_EVERY = 600, 5  # the owner turning topics on in BotFather
 BACK_SECONDS, BACK_EVERY = 900, 10  # the old Klepa answering again after `back`
 BACK_WARN_DAYS = 7
+STOP_TRIES = 10  # seconds launchd may take to drop an agent after bootout
+ACCOUNT_RETRY_SECONDS = 10  # the preflight asks the account once more before a new sign-in
 
 
 class MoveError(Exception):
@@ -69,7 +71,7 @@ def _call(root: str, token: str, method: str, params: dict[str, Any] | None) -> 
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             body = json.loads(response.read())
-    except (urllib.error.URLError, OSError, ValueError) as exc:  # the URL holds the token: never in the message
+    except Exception as exc:  # any (http.client's too, #397): the URL holds the token, so never the message
         raise MoveError(f"Telegram's {method} failed: {type(exc).__name__}") from None
     result = body.get("result") if isinstance(body, dict) and body.get("ok") else None
     if not isinstance(result, dict | bool):
@@ -115,6 +117,10 @@ def _wait_running(cfg: Config, seconds: float) -> bool:
     return wait(cfg, seconds)
 
 
+def _account_models(cfg: Config) -> list[tuple[str, str]]:
+    return host.available_models(cfg, reached=True)
+
+
 @dataclass
 class Deps:
     launchctl: Runner = macos._run
@@ -128,6 +134,8 @@ class Deps:
     login: Callable[[Config], object] = host.login_device
     has_model_access: Callable[[Config], bool | None] = host.has_model_access
     models: Callable[[Config], list[tuple[str, str]]] = host.available_models
+    # the preflight's: only a list the account gave now (#436, review of #445)
+    account_models: Callable[[Config], list[tuple[str, str]]] = _account_models
     botapi_ready: Callable[[Config], bool] = _botapi_ready
     gateway_installed: Callable[[Config], bool] = _gateway_installed
     botapi_use: Callable[[Config], int] = lambda cfg: botapi.switch(cfg, "use", say=print)
@@ -162,31 +170,6 @@ def _load_journal(cfg: Config) -> dict[str, Any]:
         return {"done": []}
     journal = json.loads(path.read_text(encoding="utf-8"))
     return journal if isinstance(journal, dict) and isinstance(journal.get("done"), list) else {"done": []}
-
-
-def _write_model(path: Path, model: str) -> None:
-    """The model in the config's [host] table, the rest of the file as it is (the owner may have edited it)."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    table, at, header = None, None, None
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("["):
-            table = stripped
-            if table == "[host]":
-                header = index
-            continue
-        if table == "[host]" and re.match(r"model\s*=", stripped):
-            at = index
-    entry = f"model = {json.dumps(model)}"
-    if at is not None:
-        lines[at] = entry
-    elif header is not None:
-        lines.insert(header + 1, entry)
-    else:
-        raise MoveError("the config has no [host] table: run setup's model step")
-    temp = path.with_name(f".{path.name}.partial")
-    temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.replace(temp, path)
 
 
 def _rule(rule: dict[str, Any]) -> str:
@@ -291,6 +274,7 @@ class _Move:
             # old Klepa still answers (review of #435, I1/I2)
             self.deps.say("move: the sign-in or the model is gone since the last run: checking both again")
             self.login()
+        self._account()
         problems = movefile.check(move, self.old, self.cfg, self.deps.clock())
         if problems:
             raise MoveError("the move file is not ready: " + "; ".join(problems) + "; then: move --check")
@@ -320,6 +304,38 @@ class _Move:
                 self.deps.say(f"move: the old Klepa is busy ({', '.join(busy)}); waiting up to {BUSY_SECONDS} s")
             self.deps.sleep(BUSY_EVERY)
 
+    def _account(self) -> None:
+        """The account itself answers, not only a stored profile: a refresh token retired since the sign-in would
+        leave the family silent at `start` (#436). A dead one is signed in again while the old Klepa still answers,
+        and a model the account no longer offers is chosen again (review of #445)."""
+        if self.cfg.host is None:
+            raise MoveError("the config has no [host] table: run setup --from model")
+        offered = self._offered()
+        if not offered:
+            self.deps.say(
+                f"move: the {self.cfg.host.provider} account does not answer, or its sign-in does not reach it any "
+                "more: signing in again"
+            )
+            self.deps.login(self.cfg)
+            offered = self._offered()
+        if not offered:
+            raise MoveError("the account still does not answer for the sign-in: check it, then run move again")
+        if self.cfg.host.model not in dict(offered):
+            self.deps.say(f"move: the account no longer offers {self.cfg.host.model}: choosing again")
+            self._choose(dict(offered))
+
+    def _offered(self) -> list[tuple[str, str]]:
+        """The account's own list, asked twice: OpenClaw may not tell in time once (its state held, a slow refresh)."""
+        for attempt in range(2):
+            try:
+                offered = list(self.deps.account_models(self.cfg))
+            except Exception:
+                offered = []
+            if offered or attempt:
+                return offered
+            self.deps.sleep(ACCOUNT_RETRY_SECONDS)
+        return []
+
     def stop_old(self) -> None:
         self.journal.setdefault("silent_from", self.deps.clock().isoformat())
         self.save()
@@ -327,6 +343,11 @@ class _Move:
             self.deps.launchctl(["launchctl", "bootout", self.target(agent)])
             self.deps.launchctl(["launchctl", "disable", self.target(agent)])
         still = [agent for agent in self.agents() if self.loaded(agent)]
+        for _ in range(STOP_TRIES):  # bootout returns before launchd is done tearing down (#397)
+            if not still:
+                return
+            self.deps.sleep(1)
+            still = [agent for agent in still if self.loaded(agent)]
         if still:
             raise MoveError(f"{', '.join(still)} still loaded: stop it with launchctl bootout")
 
@@ -397,16 +418,34 @@ class _Move:
                 "move: signed in. OpenClaw's note that its config is externally managed is expected: "
                 "Klepa sets the model itself"
             )
-        offered = dict(self.deps.models(self.cfg))
-        primary = self.old.primary_model()
+        self._choose(dict(self.deps.models(self.cfg)))
+
+    def _choose(self, offered: dict[str, str]) -> None:
+        """The model: the old Klepa's own if the account offers it (by its id: openai-codex/<id> is openai/<id>),
+        else the provider's first; written to the config and to setup's answers."""
+        assert self.cfg.host is not None
+        primary = self.old.primary_model() or ""
         mine = [key for key in offered if key.split("/", 1)[0] == self.cfg.host.provider]
-        choice = primary if primary in offered else (mine[0] if mine else None)
+        same = [key for key in mine if key.split("/", 1)[-1] == primary.split("/", 1)[-1]]
+        candidates = same or mine
+        choice = primary if primary in offered else (candidates[0] if candidates else None)
         if choice is None:
             raise MoveError(
                 f"OpenClaw lists no {self.cfg.host.provider} model for the account yet: check its sign-in, "
                 "then run move again"
             )
-        _write_model(self.config_path, choice)
+        try:
+            set_model(self.config_path, choice)  # checked: a config that would not load is never written (#397)
+        except ConfigError as exc:
+            raise MoveError(f"the model {choice!r} cannot be used: {exc}") from None
+        progress = self.deps.progress_path or program_root(self.cfg.instance) / "setup.json"
+        if progress.exists():  # setup composes the config again from its answers: the model must be among them
+            try:
+                Progress(progress).set_answer("model", choice)
+            except (OSError, ValueError):
+                raise MoveError(
+                    f"setup's answers ({progress}) cannot be read: fix or remove the file, then run move again"
+                ) from None
         self.cfg = load_config(self.config_path)
         self.deps.say(f"move: the model is {choice}")
 
@@ -487,13 +526,24 @@ def run(cfg: Config, config_path: Path, deps: Deps) -> int:
             move.save()
             deps.say(f"move: {step} failed: {exc if isinstance(exc, _SAID) else f'{type(exc).__name__}: {exc}'}")
             deps.say("move: fix that, then run the same command again: it goes on from this step")
-            if "stop_old" in move.journal["done"]:
+            if "silent_from" in move.journal:  # anything may be stopped already, even a half-done stop_old (#397)
                 deps.say("move: or bring the old Klepa back: move --back")
             return 1
         move.journal["done"].append(step)
         move.save()
     deps.say("move: done; the family's Klepa now runs here")
     return 0
+
+
+def _when(value: object) -> datetime | None:
+    """A time the journal keeps; None for one missing or spoiled by hand, which must not stop the way back."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None  # a hand edit with no offset cannot be compared
 
 
 def _count(value: object) -> int:
@@ -516,8 +566,13 @@ def back(cfg: Config, deps: Deps) -> int:
             deps.say(f"move: {what} failed: {type(exc).__name__}: {exc}")
             return None
 
-    moved_at = move.journal.get("moved_at")
-    if moved_at and now - datetime.fromisoformat(moved_at) > timedelta(days=BACK_WARN_DAYS):
+    if "silent_from" not in move.journal:  # the journal names no stop (#397); it may be gone or remade, though
+        if all(move.loaded(agent) for agent in move.agents()):
+            deps.say("move: the old Klepa was never stopped and still runs: nothing to bring back")
+            return 0
+        deps.say("move: the journal names no stop, yet the old Klepa does not run: bringing it back")
+    silent_from = _when(move.journal.get("silent_from"))  # it knows nothing since then, not since the first try
+    if silent_from is not None and now - silent_from > timedelta(days=BACK_WARN_DAYS):
         deps.say(f"move: the move was more than {BACK_WARN_DAYS} days ago: the old Klepa knows nothing since")
     deps.say("move: stopping this install")
     attempt("stopping this install", lambda: deps.service_uninstall(cfg))
@@ -525,7 +580,7 @@ def back(cfg: Config, deps: Deps) -> int:
         if attempt("botapi leave", lambda: deps.botapi_leave(cfg)) != 0:
             failed = True
             deps.say("move: the bot may still be on the own Bot API server: run botapi leave again")
-        since = now - datetime.fromisoformat(move.journal.get("botapi_at") or now.isoformat())
+        since = now - (_when(move.journal.get("botapi_at")) or now)  # unknown: the whole wait
         wait = timedelta(minutes=botapi.CLOUD_BACK_MINUTES) - since
         if wait > timedelta(0):  # the cloud refuses the bot until then, and the old Klepa would give up on it
             deps.say(f"move: Telegram gives the bot back to the cloud in {round(wait.total_seconds() / 60)} min")
