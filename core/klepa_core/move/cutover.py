@@ -289,7 +289,7 @@ class _Move:
         if not model or self.deps.has_model_access(self.cfg) is not True:
             # signed in on an earlier run, but setup rewrote the config since or the sign-in lapsed: again, while the
             # old Klepa still answers (review of #435, I1/I2)
-            self.deps.say("move: the sign-in or the model is gone since the last run: signing in again")
+            self.deps.say("move: the sign-in or the model is gone since the last run: checking both again")
             self.login()
         problems = movefile.check(move, self.old, self.cfg, self.deps.clock())
         if problems:

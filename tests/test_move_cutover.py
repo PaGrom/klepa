@@ -405,3 +405,17 @@ def test_the_sign_in_waits_for_the_install_to_be_stopped(world):
     world.deps.login = lambda cfg: world.log.append("login")
     assert world.run() == 1
     assert "login" not in world.log
+
+
+def test_a_model_lost_to_a_setup_rerun_is_picked_again_without_a_new_sign_in(world):
+    """Review of #435, N2: setup recomposes the config without the model; the sign-in itself is still stored."""
+    world.deps.login = lambda cfg: world.log.append("login")
+    world.deps.botapi_ready = lambda cfg: False
+    assert world.run() == 1
+    text = world.config_path.read_text()
+    world.config_path.write_text(text.replace('model = "openai/gpt-test"', 'provider = "openai"'))  # as setup writes it
+    assert load_config(world.config_path).host.model is None
+    world.deps.botapi_ready = lambda cfg: True
+    assert world.run() == 0
+    assert "login" not in world.log
+    assert load_config(world.config_path).host.model == "openai/gpt-test"

@@ -1382,8 +1382,9 @@ flowchart TD
   fails surfaces as the `auth` turn error and the `host_model_auth` alert, whose text names both ways back. Each
   sign-in starts a new refresh token; OpenAI may retire an older one of the same account, so two programs signed in
   to one account could sign each other out. On the stage 6 rehearsal two OpenClaw installs on one account kept
-  working side by side for days (#406), so a move signs in before it stops the old Klepa; it checks the sign-in
-  again right before the stop. OpenClaw sends the sign-in through the egress proxy too. When Core is
+  working side by side for days (#406), so a move signs in before it stops the old Klepa; right before the
+  stop it checks again that the sign-in is still stored and the model set (a refresh token OpenAI retired shows only
+  at the start). OpenClaw sends the sign-in through the egress proxy too. When Core is
   stopped, as on a first install, which signs in before Core ever starts, nothing listens on `host.proxy_port`, so
   `host login` runs its own proxy there, with the same allow list, for as long as the sign-in lasts. A running
   Core's proxy serves the sign-in itself.
