@@ -59,6 +59,7 @@ TEXT_KEYS = (
     "week_deadline",
     "week_event",
     "week_with",
+    "week_ahead",
     "deadline_me_button",
     "deadline_both_button",
     "deadline_no_button",
