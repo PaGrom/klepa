@@ -276,14 +276,16 @@ class HostQueue:
 
     def add_reminder(self, words_id: int, peer: int) -> int:
         """A reminder message's turn (2026-12-18): a background turn of the recipient's reader peer, beside its unit."""
-        message = self._background(peer)
-        self.conn.execute(
-            "UPDATE reminder_words SET host_message_id=?, state='running' WHERE id=? AND state='queued'",
-            (message, words_id),
-        )
-        return message
 
-    def _background(self, peer: int) -> int:
+        def bind(message: int) -> None:  # in the message's own transaction (review of #439, M6)
+            self.conn.execute(
+                "UPDATE reminder_words SET host_message_id=?, state='running' WHERE id=? AND state='queued'",
+                (message, words_id),
+            )
+
+        return self._background(peer, bind)
+
+    def _background(self, peer: int, bind: Callable[[int], None] | None = None) -> int:
         now = self.clock()
         with transaction(self.conn):
             last = self.conn.execute(
@@ -294,6 +296,9 @@ class HostQueue:
                 "VALUES (NULL, 'reading', ?, ?, ?, ?, ?)",
                 (peer, max(int(last) + 1, math.ceil(now)), peer, math.ceil(now), now),
             )
+            if bind is not None:
+                assert cursor.lastrowid is not None
+                bind(cursor.lastrowid)
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 

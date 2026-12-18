@@ -1019,7 +1019,8 @@ class Reminders:
 
     def _words_row(self, words: int) -> sqlite3.Row:
         row: sqlite3.Row | None = self.conn.execute(
-            f"SELECT w.*, f.version AS fired, r.version, r.state AS reminder_state, {FIRING_OPEN} AS waits "
+            f"SELECT w.*, f.version AS fired, f.repeats, r.version, r.state AS reminder_state, {FIRING_OPEN} AS waits, "
+            "EXISTS (SELECT 1 FROM reminder_firing g WHERE g.reminder_id = f.reminder_id AND g.id > f.id) AS newer "
             "FROM reminder_words w JOIN reminder_firing f ON f.id = w.firing_id "
             "JOIN reminder r ON r.id = f.reminder_id WHERE w.id = ?",
             (words,),
@@ -1028,12 +1029,28 @@ class Reminders:
             raise ReminderRefused("no such reminder message")
         return row
 
+    def words_current(self, words: int) -> bool:
+        """Whether a message still has a sense: its firing not done, cancelled, moved or followed by a newer one (a
+        later occurrence or repeat), and its person still a member."""
+        row = self._words_row(words)
+        return self._current(row)
+
+    def _current(self, row: sqlite3.Row) -> bool:
+        return bool(
+            row["waits"]
+            and row["reminder_state"] != "cancelled"
+            and row["fired"] == row["version"]
+            and not row["newer"]
+            and int(row["repeat_n"]) == int(row["repeats"])
+            and str(row["person_id"]) in self.members
+        )
+
     def _words_end(self, words: int, text: str | None, state: str) -> bool:
-        """The words or the template, sent once; a firing done, cancelled or moved since: nothing (dropped)."""
+        """The words or the template, sent once; a message without a sense any more: nothing (dropped)."""
         row = self._words_row(words)
         if row["state"] not in ("queued", "running"):
             return False
-        current = row["waits"] and row["reminder_state"] != "cancelled" and row["fired"] == row["version"]
+        current = self._current(row)
         with transaction(self.conn):
             ended = self.conn.execute(
                 "UPDATE reminder_words SET state = ?, ended_at = ? WHERE id = ? AND state IN ('queued', 'running')",
@@ -1064,7 +1081,13 @@ class Reminders:
             "SELECT id FROM reminder_words WHERE state IN ('queued', 'running') AND due_at <= ?",
             (self.clock() - WORDS_SECONDS,),
         ).fetchall()
-        return sum(self.fall_back(int(row[0])) for row in rows)
+        went = 0
+        for row in rows:  # one that fails holds no other (review of #439)
+            try:
+                went += self.fall_back(int(row[0]))
+            except Exception as exc:
+                self.events.log("reminder_words_failed", {"error": type(exc).__name__})
+        return went
 
     def words_text(self, words: int) -> str | None:
         """A words turn's message: what to say, as facts; None when the row is not one."""
@@ -1200,12 +1223,19 @@ class Reminders:
             and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
         )
 
+    def step(self) -> None:
+        """One pass: what is due, what comes again, what went unknown, what waits to be said, and the template for a
+        message whose words did not come in time, whatever the voice's loop does (review of #439)."""
+        self.fire_due()
+        self.repeat_due()
+        self.retry_unknown()
+        self.say_unsaid()
+        if self.words:
+            self.fall_back_due()
+
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
-            self.fire_due()
-            self.repeat_due()
-            self.retry_unknown()
-            self.say_unsaid()
+            self.step()
             self.wake.clear()
             stopped = asyncio.ensure_future(stop.wait())
             woken = asyncio.ensure_future(self.wake.wait())

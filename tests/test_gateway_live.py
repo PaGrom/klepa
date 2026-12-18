@@ -2548,3 +2548,10 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
         assert seen
         assert all("# Klepa reminder" in system for system in seen)
         assert not any(text.startswith("Reminder: water the plants") for text in live.sent())
+        # its session goes once the turn is over, and stays gone (review of #439)
+        await wait_until(lambda: query(live.cfg, "SELECT session_gone FROM reminder_words")[0]["session_gone"] == 1,
+                         timeout=60)  # fmt: skip
+        await asyncio.sleep(5)
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}")
+        assert not [s["key"] for s in listed.get("sessions", []) if "klepa-say" in s.get("key", "")]

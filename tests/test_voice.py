@@ -12,7 +12,8 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.turns import say_key
-from klepa_core.host.voice import ReminderVoice
+from klepa_core.host.voice import SESSION_GRACE_SECONDS, ReminderVoice
+from klepa_core.recurrence import Rule
 from klepa_core.reminders import WORDS_SECONDS, Reminders
 from test_reminders import ZONE, at, make, sent
 
@@ -28,11 +29,11 @@ class Launch:
 
 class Sessions:
     def __init__(self):
-        self.deleted = []
+        self.deleted, self.ok = [], True
 
     async def __call__(self, key):
         self.deleted.append(key)
-        return True
+        return self.ok
 
 
 @pytest.fixture
@@ -102,18 +103,83 @@ def test_a_turn_that_ends_without_words_sends_the_template(voice):
     assert len(sent(conn)) == 1
 
 
-def test_words_in_time_go_and_the_sessions_are_deleted_after(voice):
+def test_words_in_time_go_and_the_session_is_deleted_once_the_turn_is_over(voice):
     voice_, reminders, conn, clock, _, sessions, _, _ = voice
     fired(reminders, clock)
     asyncio.run(voice_.step())
     row = conn.execute("SELECT id, host_message_id FROM reminder_words").fetchone()
     reminders.say(row["id"], "Owner, the bill")
-    voice_.on_end(row["host_message_id"], True)
     asyncio.run(voice_.step())
     assert [text for _, text, _ in sent(conn)] == ["Owner, the bill"]
+    assert sessions.deleted == []  # the turn still says its closing word: its session stays until it is over
+    voice_.on_end(row["host_message_id"], True)
+    asyncio.run(voice_.step())
     assert sessions.deleted == [say_key(row["host_message_id"])]
     asyncio.run(voice_.step())
     assert len(sessions.deleted) == 1
+
+
+def test_a_turn_whose_end_never_came_has_its_session_deleted_later(voice):
+    voice_, reminders, _, clock, _, sessions, _, _ = voice
+    fired(reminders, clock)
+    asyncio.run(voice_.step())
+    clock.now += WORDS_SECONDS
+    asyncio.run(voice_.step())  # the template went; the turn may still run
+    assert sessions.deleted == []
+    clock.now += SESSION_GRACE_SECONDS
+    asyncio.run(voice_.step())
+    assert len(sessions.deleted) == 1
+
+
+def test_sessions_are_deleted_only_while_the_host_runs_and_a_failed_delete_waits(voice):
+    voice_, reminders, conn, clock, _, sessions, running, _ = voice
+    fired(reminders, clock)
+    asyncio.run(voice_.step())
+    message = conn.execute("SELECT host_message_id FROM reminder_words").fetchone()[0]
+    voice_.on_end(message, True)  # the template went
+    running[0] = False
+    asyncio.run(voice_.step())
+    assert sessions.deleted == []
+    running[0] = True
+    sessions.ok = False
+    asyncio.run(voice_.step())
+    asyncio.run(voice_.step())
+    assert len(sessions.deleted) == 1  # not again at once
+    clock.now += 61
+    sessions.ok = True
+    asyncio.run(voice_.step())
+    assert len(sessions.deleted) == 2
+    asyncio.run(voice_.step())
+    assert len(sessions.deleted) == 2
+
+
+def test_a_message_that_fails_holds_no_other(voice):
+    voice_, reminders, conn, clock, launch, _, _, _ = voice
+    fired(reminders, clock, recipients=("owner", "member"))
+    reminders.members = {key: value for key, value in reminders.members.items() if key != "owner"}
+    asyncio.run(voice_.step())
+    assert [row[0] for row in conn.execute("SELECT state FROM reminder_words ORDER BY id")] == ["dropped", "running"]
+    assert len(launch.launched) == 1
+
+
+def test_a_message_no_longer_wanted_starts_no_turn(voice):
+    voice_, reminders, conn, clock, launch, _, _, _ = voice
+    created = make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.cancel("owner", created.id)
+    asyncio.run(voice_.step())
+    assert launch.launched == []
+    assert conn.execute("SELECT state FROM reminder_words").fetchone()[0] == "dropped"
+
+
+def test_a_message_too_old_for_words_gets_the_template_without_a_turn(voice):
+    voice_, reminders, conn, clock, launch, _, _, _ = voice
+    fired(reminders, clock)
+    clock.now += WORDS_SECONDS
+    asyncio.run(voice_.step())
+    assert launch.launched == []
+    assert len(sent(conn)) == 1
 
 
 def test_a_slow_turn_gives_way_to_the_template(voice):

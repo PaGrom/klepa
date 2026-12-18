@@ -233,3 +233,22 @@ def test_the_channel_instruction_names_quick_answers_too():
     as in v2."""
     assert OFFER_ANSWERS in instruction("en", channel=True)
     assert set(CHANNEL_TOOLS) == set(TOOLS)
+
+
+def test_each_background_turn_stays_within_the_token_budget_too():
+    """Review of #439: the person's budget counts a person's tools only; each background turn has its own."""
+    import json
+
+    from klepa_core.host import instruction as ins
+
+    turns = [
+        (ins.reader_instruction(), ins.READER_TOOLS),
+        (ins.extractor_instruction(), ins.EXTRACTOR_TOOLS),
+        (ins.digest_instruction("en"), ins.DIGEST_TOOLS),
+        (ins.week_instruction("en"), ins.WEEK_TOOLS),
+        (ins.arrange_instruction(), ins.ARRANGE_TOOLS),
+        (ins.reminder_instruction("en"), ins.REMINDER_TOOLS),
+    ]
+    for text, names in turns:
+        described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in names])
+        assert tokens(text) + tokens(described) <= TOKEN_BUDGET

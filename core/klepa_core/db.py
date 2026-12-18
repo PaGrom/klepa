@@ -932,6 +932,7 @@ SCHEMA_V40 = (
         host_message_id INTEGER,
         state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'said', 'fallback', 'dropped')),
         ended_at REAL,
+        turn_over INTEGER NOT NULL DEFAULT 0,
         session_gone INTEGER NOT NULL DEFAULT 0,
         UNIQUE (firing_id, repeat_n, person_id))""",
 )

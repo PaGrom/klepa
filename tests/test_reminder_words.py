@@ -205,3 +205,67 @@ def test_say_reminder_only_in_a_words_turn(tbox):
     issue(tbox.conn, OWNER, "talk-1")
     with pytest.raises(ToolRefused, match="only a reminder's turn says it"):
         tbox.call("say_reminder", signed("say_reminder", {"text": "hi"}, "talk-1", "c1"))
+
+
+# ---- review of #439 ------------------------------------------------------------------------------------------------
+def test_a_reminder_done_before_its_words_sends_nothing(lively):
+    reminders, conn, clock, _ = lively
+    make(reminders, recipients=("owner", "member"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    firing = conn.execute("SELECT r.item_id, f.item_occurrence FROM reminder_firing f JOIN reminder r "
+                          "ON r.id = f.reminder_id").fetchone()  # fmt: skip
+    reminders.close_occurrence(int(firing[0]), str(firing[1]), "member", clock(), by_klepa=False)
+    with pytest.raises(ReminderRefused):
+        reminders.say(words(conn)[0]["id"], "too late")
+    assert sent(conn) == []
+
+
+def test_a_reminder_moved_before_its_words_sends_nothing(lively):
+    reminders, conn, clock, _ = lively
+    created = make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.move("owner", created.id, date(2027, 1, 16), time(12))
+    clock.now += WORDS_SECONDS
+    reminders.fall_back_due()
+    assert sent(conn) == []
+    assert words(conn)[0]["state"] == "dropped"
+
+
+def test_a_firing_a_newer_one_followed_sends_nothing(lively):
+    """Its words came late: the next occurrence is already out, with its own buttons."""
+    reminders, conn, clock, _ = lively
+    make(reminders, rule=Rule("daily"), until_done=False)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    at(clock, 2027, 1, 16, 10, 0, 1)
+    reminders.fire_due()
+    first, second = words(conn)
+    with pytest.raises(ReminderRefused):
+        reminders.say(first["id"], "yesterday's")
+    reminders.say(second["id"], "today's")
+    assert [text for _, text, _ in sent(conn)] == ["today's"]
+
+
+def test_a_recipient_no_longer_a_member_drops_the_message(lively):
+    reminders, conn, clock, _ = lively
+    make(reminders, recipients=("owner", "member"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.members = {key: value for key, value in reminders.members.items() if key != "member"}
+    clock.now += WORDS_SECONDS
+    assert reminders.fall_back_due() == 1
+    assert [chat for chat, _, _ in sent(conn)] == [OWNER]
+    assert [row["state"] for row in words(conn)] == ["fallback", "dropped"]
+
+
+def test_the_reminders_loop_sends_the_template_when_the_voice_is_stuck(lively):
+    reminders, conn, clock, _ = lively
+    make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.step()
+    assert sent(conn) == []
+    clock.now += WORDS_SECONDS
+    reminders.step()
+    assert [text for _, text, _ in sent(conn)] == ["Reminder: pay the bill"]
