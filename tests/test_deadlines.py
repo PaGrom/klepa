@@ -965,3 +965,84 @@ def test_bound_later_sets_the_item_fact(dl):
     dl.bind_found("ev-bill")
     thing = item_row(dl, reminder)
     assert (thing["fact_key"], thing["on_date"], thing["days_before"]) == ("due", "2027-01-25", 1)
+
+
+# ---- #429: dates that come back --------------------------------------------------------------------------------------
+def reminder_of(dl):
+    row = dl.conn.execute(
+        "SELECT r.rule, r.start_date, r.days_before, i.on_date FROM reminder r JOIN item i ON i.id = r.item_id"
+    ).fetchone()
+    return Rule.from_json(row["rule"]), row["start_date"], row["days_before"], row["on_date"]
+
+
+def test_a_monthly_bill_from_a_record_is_offered_as_a_monthly_reminder(dl):
+    from helpers import OWNER
+
+    fact(dl.conn, "rent", "---05", kind="date:due", repeat="monthly")
+    assert dl.candidates("shared") == ["rent"]
+    found = digest(dl.conn, candidates=["rent"])
+    assert "date:due ---05 (every month, next 2027-02-05)" in dl.digest_text(found)
+    offer_id = offer(dl, found, "rent", date="2027-02-04", text="pay the rent")
+    row = dl.conn.execute("SELECT deadline, repeat FROM deadline_offer WHERE id = ?", (offer_id,)).fetchone()
+    assert tuple(row) == ("2027-02-05", "monthly")
+    dl.conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
+    dl.send(found)
+    assert press(dl, "owner", "me", OWNER)
+    rule, start, lead, on_date = reminder_of(dl)
+    assert (rule.kind, rule.day, start, lead, on_date) == ("monthly", 5, "2027-02-04", 1, "2027-02-05")
+
+
+@pytest.mark.parametrize("value", ["--03-15", "1990-03-15"])
+def test_a_friends_birthday_is_offered_as_a_yearly_reminder(dl, value):
+    from helpers import OWNER
+
+    fact(dl.conn, "friend", value, kind="date:birth", repeat="yearly")
+    assert dl.candidates("shared") == ["friend"]
+    found = digest(dl.conn, candidates=["friend"])
+    assert f"date:birth {value} (every year, next 2027-03-15)" in dl.digest_text(found)
+    offer(dl, found, "friend", date="2027-03-14", text="a present for the friend", todo=False)
+    dl.conn.execute("UPDATE deadline_digest SET state = 'done' WHERE id = ?", (found,))
+    dl.send(found)
+    assert press(dl, "owner", "me", OWNER)
+    rule, start, lead, on_date = reminder_of(dl)
+    assert (rule.kind, rule.month, rule.day, start, lead, on_date) == ("yearly", 3, 15, "2027-03-14", 1, "2027-03-15")
+
+
+def test_a_members_birthday_is_not_a_candidate(dl):
+    """A member's own dates are theirs to ask for, not a document deadline to offer the family."""
+    member = dl.conn.execute("SELECT id FROM entity WHERE person_id = 'member'").fetchone()[0]
+    fact(dl.conn, "theirs", "--03-15", kind="date:birth", repeat="yearly", entity_id=member)
+    fact(dl.conn, "their-permit", "2027-02-01", entity_id=member)
+    assert dl.candidates("shared") == []
+
+
+def test_a_considered_fact_is_not_listed_again(dl):
+    fact(dl.conn, "seen", "2027-02-01")
+    fact(dl.conn, "new", "2027-02-02")
+    shown = digest(dl.conn, candidates=["seen"], state="done")
+    dl.conn.execute("INSERT INTO deadline_considered(fact_key, digest_id, at) VALUES ('seen', ?, ?)", (shown, NOW))
+    assert dl.candidates("shared") == ["new"]
+
+
+def test_a_lead_too_long_for_a_monthly_offer_is_refused(dl):
+    """A monthly reminder ahead of its day must come before the next one's: February's gap of 28 days bounds it."""
+    fact(dl.conn, "card", "---14", kind="date:due", repeat="monthly")  # next on 2027-02-14
+    found = digest(dl.conn, candidates=["card"])
+    with pytest.raises(OfferRefused, match=r"^date: at most 27 days before$"):
+        offer(dl, found, "card", date="2027-01-16")  # 29 days before
+    offer(dl, found, "card", date="2027-01-18")  # 27 days before
+
+
+def test_a_monthly_31st_waits_for_a_month_that_has_it():
+    from datetime import date
+
+    from klepa_core.recurrence import next_date
+
+    assert next_date("---31", "monthly", date(2027, 2, 1)) == date(2027, 3, 31)
+    assert next_date("---30", "monthly", date(2027, 2, 1)) == date(2027, 3, 30)
+    assert next_date("--02-29", "yearly", date(2027, 1, 1)) == date(2027, 2, 28)
+
+
+def test_a_repeat_due_today_is_not_a_candidate(dl):
+    fact(dl.conn, "today", "--01-15", kind="date:birth", repeat="yearly")  # NOW is 2027-01-15
+    assert dl.candidates("shared") == []

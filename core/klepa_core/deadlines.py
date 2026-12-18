@@ -28,7 +28,7 @@ from .gatekeeper.outbox import Outbox
 from .host.answers import rows
 from .host.served import clean
 from .locale import Locale
-from .recurrence import Rule, in_quiet_hours
+from .recurrence import Rule, in_quiet_hours, next_date, smallest_gap
 from .reminders import ReminderRefused, Reminders
 
 DIGEST_DAYS = 183  # the coming half year
@@ -78,28 +78,37 @@ class Deadlines:
 
     # ---- what the digest looks at ------------------------------------------------------------------------------------
     def candidates(self, space: str) -> list[str]:
-        """The space's deadlines worth offering, nearest first: current date facts after today within the half year,
-        none bound to a reminder or named by an offer."""
+        """The space's deadlines worth offering, nearest first: current date facts after today within the half year (a
+        repeat by its next day), none bound to a reminder or named by an offer, none a digest showed before, none a
+        member's own (#429: a member's birthday is theirs to ask for)."""
         today = self._today()
-        rows = self.conn.execute(
-            "SELECT f.key FROM fact f WHERE f.space_id = ? AND f.superseded_by IS NULL AND f.status != 'hidden' "
-            "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
-            "AND f.field_value GLOB ? AND f.field_value > ? AND f.field_value <= ? "
+        until = today + timedelta(days=DIGEST_DAYS)
+        unclaimed = (
+            "f.space_id = ? AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.conflict_with IS NULL "
+            "AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
             "AND NOT EXISTS (SELECT 1 FROM reminder r JOIN item i ON i.id = r.item_id "
             "WHERE i.fact_key = f.key AND r.state = 'active') "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o WHERE o.fact_key = f.key) "
             "AND NOT EXISTS (SELECT 1 FROM deadline_offer o, json_each(o.also) j WHERE j.value = f.key) "
-            "ORDER BY f.field_value, f.id LIMIT ?",
-            (
-                space,
-                ASKED_REMINDER_KINDS,
-                _ISO,
-                today.isoformat(),
-                (today + timedelta(days=DIGEST_DAYS)).isoformat(),
-                MAX_CANDIDATES,
-            ),
-        ).fetchall()
-        return [str(row["key"]) for row in rows]
+            "AND NOT EXISTS (SELECT 1 FROM deadline_considered c WHERE c.fact_key = f.key) "
+            "AND NOT EXISTS (SELECT 1 FROM entity e WHERE e.id = f.entity_id AND e.person_id IS NOT NULL)"
+        )
+        found: list[tuple[str, int, str]] = [
+            (str(row["field_value"]), int(row["id"]), str(row["key"]))
+            for row in self.conn.execute(
+                f"SELECT f.id, f.key, f.field_value FROM fact f WHERE {unclaimed} AND f.repeat IS NULL "
+                "AND f.field_value GLOB ? AND f.field_value > ? AND f.field_value <= ?",
+                (space, ASKED_REMINDER_KINDS, _ISO, today.isoformat(), until.isoformat()),
+            )
+        ]
+        for row in self.conn.execute(
+            f"SELECT f.id, f.key, f.field_value, f.repeat FROM fact f WHERE {unclaimed} AND f.repeat IS NOT NULL",
+            (space, ASKED_REMINDER_KINDS),
+        ):
+            day = next_date(str(row["field_value"]), str(row["repeat"]), today)
+            if day is not None and day <= until:
+                found.append((day.isoformat(), int(row["id"]), str(row["key"])))
+        return [key for _, _, key in sorted(found)[:MAX_CANDIDATES]]
 
     def quiet_now(self) -> bool:
         """The family's quiet hours: no digest then, so none of its messages comes at night."""
@@ -138,15 +147,22 @@ class Deadlines:
         if len({str(item["fact_key"]) for item in self._offers(digest)}) >= MAX_OFFERS:
             raise OfferRefused(f"at most {MAX_OFFERS} offers in a digest")
         current = self.conn.execute(
-            "SELECT key, version, field_value FROM fact WHERE key = ? AND superseded_by IS NULL AND status != 'hidden'",
+            "SELECT key, version, field_value, repeat FROM fact WHERE key = ? AND superseded_by IS NULL "
+            "AND status != 'hidden'",
             (key,),
         ).fetchone()
-        if current is None or _date(str(current["field_value"])) is None:
+        repeat = None if current is None else current["repeat"]
+        next_day = None if current is None else next_date(str(current["field_value"]), repeat, self._today())
+        if next_day is None:
             raise OfferRefused("that deadline changed since it was listed: skip it")
-        deadline = str(current["field_value"])
+        deadline = next_day.isoformat()  # a repeat's next day (#429)
         day = _date(date)
-        if day is None or not self._today() < day <= _date(deadline):  # type: ignore[operator]
+        if day is None or not self._today() < day <= next_day:
             raise OfferRefused(f"date: YYYY-MM-DD after today and on or before the deadline {deadline}")
+        rule = _rule(repeat, next_day)
+        gap = None if rule is None else smallest_gap(rule, next_day)
+        if gap is not None and (next_day - day).days >= gap:  # it must come before the next one's day (#265)
+            raise OfferRefused(f"date: at most {gap - 1} days before")
         at = DEFAULT_TIME if time is None else time
         try:
             clock = time_of_day.fromisoformat(at)
@@ -159,7 +175,8 @@ class Deadlines:
             raise OfferRefused(f"time: in quiet hours; pick one from {end} to {begin}")
         cursor = self.conn.execute(
             "INSERT INTO deadline_offer(digest_id, space_id, fact_key, fact_version, also, line, text, remind_date, "
-            "remind_time, deadline, state, created_at, todo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', ?, ?)",
+            "remind_time, deadline, state, created_at, todo, repeat) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', ?, ?, ?)",
             (
                 digest,
                 row["space_id"],
@@ -173,6 +190,7 @@ class Deadlines:
                 deadline,
                 self.clock(),
                 int(todo),
+                repeat,
             ),
         )
         self.events.log("deadline_offered", {"digest": digest})
@@ -194,9 +212,14 @@ class Deadlines:
             ).fetchone()
             if fact is None:
                 continue
+            value = f"{fact['field_kind']} {fact['field_value']}"
+            if fact["repeat"] is not None:  # #429: a date that comes back, with the day it comes next
+                every = "every year" if fact["repeat"] == "yearly" else "every month"
+                coming = next_date(str(fact["field_value"]), str(fact["repeat"]), self._today())
+                value += f" ({every}, next {'?' if coming is None else coming.isoformat()})"
             parts = [
                 f"fact:{key}",
-                f"{fact['field_kind']} {fact['field_value']}",
+                value,
                 clean(str(fact["statement"])),
                 "quote: " + clean(str(fact["quote"])),
             ]
@@ -314,13 +337,17 @@ class Deadlines:
         if has is not None:
             self.events.log("deadline_already_set", {"offer": int(item["id"])})
             return
+        remind = date.fromisoformat(str(item["remind_date"]))
+        occurrence = date.fromisoformat(str(item["deadline"]))
+        rule = _rule(item["repeat"], occurrence) or Rule("once")
         try:
             created = self.reminders.create(
                 creator=person,
                 recipients=recipients,
                 text=str(item["text"]),
-                rule=Rule("once"),
-                start=date.fromisoformat(str(item["remind_date"])),
+                rule=rule,
+                start=remind,
+                days_before=0 if rule.kind == "once" else (occurrence - remind).days,  # on its day each time (#429)
                 at=time_of_day.fromisoformat(str(item["remind_time"])),
                 exact=False,  # a flexible moment the model proposed: quiet hours make it wait, never refuse it
                 night_ok=False,
@@ -547,6 +574,15 @@ class Deadlines:
 
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self.clock(), UTC).astimezone(self.zone)
+
+
+def _rule(repeat: str | None, occurrence: date) -> Rule | None:
+    """#429: a date that comes back as a reminder's rule, on the occurrence's day (and month)."""
+    if repeat == "yearly":
+        return Rule("yearly", day=occurrence.day, month=occurrence.month)
+    if repeat == "monthly":
+        return Rule("monthly", day=occurrence.day)
+    return None
 
 
 def _date(value: str) -> date | None:
