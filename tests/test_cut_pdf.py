@@ -32,6 +32,15 @@ def pdf_of(pages, path):
     return path
 
 
+def poppler(tmp_path):
+    """The stand-in readers, but the real pdfseparate and pdfunite."""
+    from dataclasses import replace
+    from pathlib import Path
+
+    real = {name: Path(str(shutil.which(name))) for name in ("pdfseparate", "pdfunite")}
+    return replace(processing_config(tmp_path), **real)
+
+
 def text_of(path):
     return subprocess.run(["pdftotext", str(path), "-"], capture_output=True, check=True, text=True).stdout
 
@@ -42,7 +51,7 @@ def test_readers_cut_copies_the_pages_asked_in_their_order(tmp_path):
     original = pdf_of(["alpha page", "beta page", "gamma page"], tmp_path / "pack.pdf")
     folder = tmp_path / "job"
     folder.mkdir()
-    data = asyncio.run(Readers(processing_config(tmp_path), PlainRunner()).cut(original, [3, 1], folder))
+    data = asyncio.run(Readers(poppler(tmp_path), PlainRunner()).cut(original, [3, 1], folder))
     out = tmp_path / "cut.pdf"
     out.write_bytes(data)
     text = text_of(out)
@@ -59,7 +68,7 @@ def test_a_broken_pdf_cannot_be_cut(tmp_path):
     folder = tmp_path / "job"
     folder.mkdir()
     with pytest.raises(ReaderFailed):
-        asyncio.run(Readers(processing_config(tmp_path), PlainRunner()).cut(original, [1], folder))
+        asyncio.run(Readers(poppler(tmp_path), PlainRunner()).cut(original, [1], folder))
 
 
 # ---- which pages -----------------------------------------------------------------------------------------------------
