@@ -42,12 +42,14 @@ from .instruction import (
     DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
     READER_TOOLS,
+    REMINDER_TOOLS,
     TOOLS,
     WEEK_TOOLS,
     arrange_instruction,
     digest_instruction,
     extractor_instruction,
     reader_instruction,
+    reminder_instruction,
     week_instruction,
 )
 from .queue import HostQueue
@@ -159,6 +161,7 @@ class AdapterServer:
         self.reader_instruction = reader_instruction()
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
+        self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
         self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
@@ -355,6 +358,13 @@ class AdapterServer:
     async def _take_spooled(self, facts: dict[str, Any]) -> dict[str, Any]:
         return {"ok": bool(await self.replay.take(facts))}
 
+    def _words_turn(self, run_id: str) -> bool:
+        """A run Core registered for a reminder message's turn (2026-12-18)."""
+        if self.voice is None or not run_id.startswith(JOB_PREFIX):
+            return False
+        row = self.queue.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None and row[0] is not None and bool(self.voice.is_turn(int(row[0])))
+
     def _prompt_built(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
@@ -370,6 +380,10 @@ class AdapterServer:
             if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
                 chat_id, sender_id = person
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
+        words = self._words_turn(run_id)
+        if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
+            return {"ok": True, "instruction": reminder_instruction(self.locale.code),
+                    "tools_allow": list(REMINDER_TOOLS), "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
@@ -443,6 +457,9 @@ class AdapterServer:
         if run_id.startswith(JOB_PREFIX):  # deliver: false runs no reply hook, so a job's end is its reply (1b-4)
             ok = message.get("success") is True
             replied = self.turns.replied(run_id, ok)
+            voice, job = self.voice, replied[1] if replied is not None and replied[0] == "reading" else None
+            if voice is not None and job is not None and voice.is_turn(job):  # 2026-12-18: no words, the template
+                voice.on_end(job, ok)
             if replied is not None and replied[0] == "reading" and self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else _reason(message))
             return {"ok": True}

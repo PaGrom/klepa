@@ -62,7 +62,8 @@ from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
-from .host.turns import TurnRegistry
+from .host.turns import TurnRegistry, say_key
+from .host.voice import ReminderVoice
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
@@ -738,6 +739,31 @@ def _replay(
     )  # fmt: skip
 
 
+def _voice(
+    cfg: Config, conn: sqlite3.Connection, host: HostParts, reminders: Reminders, events: EventLog
+) -> ReminderVoice:
+    """Channel mode (2026-12-18): each reminder message in the model's words, written by a turn as it fires, beside the
+    reader's units; while the gate is shut or Core holds the host, the template goes at once."""
+    assert cfg.host is not None
+    assert host.adapter is not None
+    supervisor, adapter = host.supervisor, host.adapter
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    def ready() -> bool:
+        gate = supervisor.channel
+        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return open_ and not host.queue.held()
+
+    async def delete(key: str) -> bool:
+        return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
+
+    launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=say_key)
+    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, ready, events)
+    reminders.words, reminders.words_wake = True, voice.wake.set
+    host.queue.reminder_text, adapter.voice = reminders.words_text, voice
+    return voice
+
+
 def _file_turns(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
 ) -> FileTurns:
@@ -1260,6 +1286,9 @@ async def run_service(
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
                         host.reader.week, week.turns = week, True
+                voice = None
+                if host is not None and host.adapter is not None and host.adapter.channel and host.reader is not None:
+                    voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
                 if host is not None:
                     host.tools.reminders, host.tools.deadlines = reminders, deadlines
                     host.queue.digest_text = deadlines.digest_text
@@ -1297,6 +1326,7 @@ async def run_service(
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
+                    *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
                     ("topics_start", topics.keep_starting),  # returns at once when the start has answered
                     (

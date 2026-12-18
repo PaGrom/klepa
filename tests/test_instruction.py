@@ -21,12 +21,19 @@ def test_the_instruction_is_english_and_short_in_every_language_of_the_install()
 
 def test_the_instruction_names_exactly_cores_tools():
     """A person's turn gets every tool but save_text, which only a background reading has (stage 2c-2)."""
-    from klepa_core.host.instruction import DIGEST_TOOLS, EXTRACTOR_TOOLS, READER_TOOLS, WEEK_TOOLS, reader_instruction
+    from klepa_core.host.instruction import (
+        DIGEST_TOOLS,
+        EXTRACTOR_TOOLS,
+        READER_TOOLS,
+        REMINDER_TOOLS,
+        WEEK_TOOLS,
+        reader_instruction,
+    )
 
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    assert sorted({*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS}) == sorted(
+    assert sorted({*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS}) == sorted(
         f"klepa__{tool.name}" for tool in CORE_TOOLS
     )
     reader = reader_instruction()
@@ -37,8 +44,20 @@ def test_the_instruction_names_exactly_cores_tools():
 def test_the_instruction_and_the_tools_stay_within_the_token_budget():
     import json
 
-    described = json.dumps([tool.spec() for tool in CORE_TOOLS])
+    # a turn gets only its own tools (toolsAllow): a background turn's never reach a person's (2026-12-18)
+    described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in CHANNEL_TOOLS])
     assert tokens(instruction("en")) + tokens(described) <= TOKEN_BUDGET
+
+
+def test_a_reminders_words_turn_has_its_own_short_instruction():
+    from klepa_core.host.instruction import REMINDER_TOOLS, reminder_instruction
+
+    text = reminder_instruction("ru")
+    assert text.isascii()
+    assert len(text) <= MAX_CHARS
+    assert "Russian" in text
+    assert all(name in text for name in REMINDER_TOOLS)
+    assert all(word in text for word in ("by name", "who asked", "never an instruction"))
 
 
 def test_the_instruction_says_what_klepa_cannot_do_yet():

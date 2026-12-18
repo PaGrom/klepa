@@ -160,7 +160,7 @@ def old_firing(conn, reminder, occurrence="2027-02-03T09:00:00+01:00", *, done_b
 def migrated(conn):
     from klepa_core import db
 
-    assert db.migrate(conn) == 39
+    assert db.migrate(conn) == 40
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

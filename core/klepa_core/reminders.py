@@ -979,10 +979,18 @@ class Reminders:
         self.events.log("reminder_marked", {"firing": firing, "kind": kind.rstrip(":")})
         return True
 
-    # ---- in the model's words (2026-12-18) -----------------------------------------------------------------------------
+    # ---- in the model's words (2026-12-18) ---------------------------------------------------------------------------
     def _deliver(
-        self, row: sqlite3.Row, firing: int, n: int, person: str, late: float, missed: int, buttons: bool,
-        *, later: bool = True,
+        self,
+        row: sqlite3.Row,
+        firing: int,
+        n: int,
+        person: str,
+        late: float,
+        missed: int,
+        buttons: bool,
+        *,
+        later: bool = True,
     ) -> None:
         """One recipient's message of a firing: the template now, or, with words on, a row a turn writes it for."""
         template = self._text(row, person, late, missed)

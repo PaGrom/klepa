@@ -66,6 +66,8 @@ EXTRACTOR_TOOLS = (
 DIGEST_TOOLS = ("offer_deadline",)
 ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may call (#412)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
+REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
+SAY_CHARS = 1000
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
@@ -163,6 +165,7 @@ class Caller:
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     digest: tuple[int, str] | None = None  # a deadline digest's turn (stage 4b part 2): its id and its space
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
+    reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
@@ -287,6 +290,12 @@ class ToolBox:
                 raise ToolRefused("a deadline digest may only offer deadlines")
             raise ToolRefused("only a deadline digest offers deadlines")
         if caller.digest is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.reminder is not None) != (name in REMINDER_TOOLS):  # before the parameters say anything
+            if caller.reminder is not None:
+                raise ToolRefused("a reminder's turn may only say it")
+            raise ToolRefused("only a reminder's turn says it")
+        if caller.reminder is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
             if caller.week is not None:
@@ -546,8 +555,10 @@ class ToolBox:
             "JOIN import_group g ON g.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None or row["state"] != "running":
-            raise ToolRefused("the summary is over" if row is None else "the arrange turn is over")
+        if row is None:  # 2026-12-18: the background turn may be a reminder message's
+            return self._reminder(run_id, chat_id, message_id)
+        if row["state"] != "running":
+            raise ToolRefused("the arrange turn is over")
         records = tuple(
             str(page[0])
             for page in self.conn.execute(
@@ -557,6 +568,22 @@ class ToolBox:
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, str(row["person_id"]), chat_id, (str(row["space_id"]),), mid,
                       arrange=(int(row["id"]), records))  # fmt: skip
+
+    def _reminder(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A reminder message's turn (2026-12-18) acts for its recipient and may only say it, once; a turn no message is
+        behind may do nothing."""
+        row = self.conn.execute(
+            "SELECT w.id, w.person_id, w.state FROM host_run h "
+            "JOIN reminder_words w ON w.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            raise ToolRefused("the summary is over")  # as before: no background unit is behind the turn
+        if row["state"] not in ("queued", "running"):
+            raise ToolRefused("the reminder message went already")
+        person = str(row["person_id"])
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, reminder=int(row["id"]))
 
 
 _stems = stems
@@ -899,6 +926,21 @@ def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any
     except OfferRefused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "offered"}
+
+
+def _say_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    from ..reminders import ReminderRefused  # here: reminders imports what imports this module
+
+    text = str(params["text"]).strip()
+    if not text or len(text) > SAY_CHARS:
+        raise ToolRefused(f"say it in one message of 1 to {SAY_CHARS} characters")
+    if box.reminders is None or caller.reminder is None:
+        raise ToolRefused("no reminder here")
+    try:
+        box.reminders.say(caller.reminder, text)
+    except ReminderRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "sent"}
 
 
 def _write_week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1565,6 +1607,13 @@ TOOLS: tuple[Tool, ...] = (
         },
         ("fact", "line", "text", "date"),
         _offer_deadline,
+    ),
+    Tool(
+        "say_reminder",
+        "The reminder's message to its person, in your words; Core sends it with its buttons.",
+        {"text": {"type": "string", "description": "The message, plain text"}},
+        ("text",),
+        _say_reminder,
     ),
     Tool(
         "write_week",

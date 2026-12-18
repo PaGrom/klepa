@@ -9,12 +9,13 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import WORDS_SECONDS, ReminderRefused
+from test_reader import box as box
 from test_reminders import at, make, sent
-from test_reminders import setup as setup  # noqa: F401  (the fixture)
+from test_reminders import setup as setup
 
 
 @pytest.fixture
-def lively(setup):  # noqa: F811
+def lively(setup):
     reminders, conn, clock, cfg = setup
     reminders.words = True
     return reminders, conn, clock, cfg
@@ -107,10 +108,100 @@ def test_a_repeat_asks_for_new_words(lively):
     assert [text for _, text, _ in sent(conn)] == ["first", "second"]
 
 
-def test_without_words_the_template_goes_at_once(setup):  # noqa: F811
+def test_without_words_the_template_goes_at_once(setup):
     reminders, conn, clock, _ = setup
     make(reminders, recipients=("owner", "member"))
     at(clock, 2027, 1, 15, 10, 0, 1)
     reminders.fire_due()
     assert [chat for chat, _, _ in sent(conn)] == [OWNER, MEMBER]
     assert words(conn) == []
+
+
+# ---- the turn's tool -------------------------------------------------------------------------------------------------
+@pytest.fixture
+def tbox(box, core_db):
+    from datetime import time as tod
+
+    from klepa_core.events import EventLog
+    from klepa_core.reminders import Reminders
+    from test_reminders import ZONE
+
+    cfg, conn, _ = core_db
+    members = {member.person_id: member for member in cfg.members}
+    from helpers import Clock
+    from test_tools import NOW
+
+    box.reminder_clock = clock = Clock()
+    clock.now = NOW
+    box.reminders = Reminders(conn, box.outbox, cfg.locale, members, ZONE, (tod(23), tod(8)), True, EventLog(conn),
+                              clock=clock)  # fmt: skip
+    box.reminders.words = True
+    return box
+
+
+def words_turn(box, run_id="job-say"):
+    from datetime import datetime
+
+    from helpers import reader_of
+    from test_reminders import ZONE
+    from test_tools import NOW
+
+    start = datetime.fromtimestamp(NOW + 120, ZONE)
+    make(box.reminders, start=start.date(), when=start.time().replace(second=0, microsecond=0))
+    box.reminder_clock.now = NOW + 180
+    assert box.reminders.fire_due() == 1
+    words = box.conn.execute("SELECT id FROM reminder_words").fetchone()[0]
+    peer = reader_of("personal:owner")
+    message = box.conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (NULL, 'reading', ?, (SELECT COALESCE(MAX(message_id), 0) + 1 FROM host_message), ?, 1, ?)",
+        (peer, peer, NOW),
+    ).lastrowid
+    box.conn.execute("UPDATE reminder_words SET host_message_id = ?, state = 'running' WHERE id = ?", (message, words))
+    box.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) VALUES (?, 'boot', ?, ?, ?, ?, ?, ?)",
+        (run_id, peer, peer, NOW, message, NOW, NOW + 600),
+    )
+    return words
+
+
+def test_a_words_turn_says_the_reminder_once(tbox):
+    from test_tools import signed
+
+    words_turn(tbox)
+    params = {"text": "Owner, it is time to pay the bill"}
+    assert tbox.call("say_reminder", signed("say_reminder", params, "job-say", "c1")) == {"status": "sent"}
+    assert [text for _, text, _ in sent(tbox.conn)] == ["Owner, it is time to pay the bill"]
+    with pytest.raises(Exception, match=r"went already|is over"):
+        tbox.call("say_reminder", signed("say_reminder", params, "job-say", "c2"))
+
+
+@pytest.mark.parametrize("text", ["", "   ", "x" * 1001])
+def test_a_words_turn_says_one_short_message(tbox, text):
+    from klepa_core.host.tools import ToolRefused
+    from test_tools import signed
+
+    words_turn(tbox)
+    with pytest.raises(ToolRefused):
+        tbox.call("say_reminder", signed("say_reminder", {"text": text}, "job-say", "c1"))
+    assert sent(tbox.conn) == []
+
+
+@pytest.mark.parametrize(("tool", "params"), [("get", {"id": "ev-1"}), ("week", {}), ("search", {"query": "x"})])
+def test_a_words_turn_may_only_say(tbox, tool, params):
+    from klepa_core.host.tools import ToolRefused
+    from test_tools import signed
+
+    words_turn(tbox)
+    with pytest.raises(ToolRefused, match="a reminder's turn may only say it"):
+        tbox.call(tool, signed(tool, params, "job-say", "c1"))
+
+
+def test_say_reminder_only_in_a_words_turn(tbox):
+    from klepa_core.host.tools import ToolRefused
+    from test_tools import issue, signed
+
+    issue(tbox.conn, OWNER, "talk-1")
+    with pytest.raises(ToolRefused, match="only a reminder's turn says it"):
+        tbox.call("say_reminder", signed("say_reminder", {"text": "hi"}, "talk-1", "c1"))

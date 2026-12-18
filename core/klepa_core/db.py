@@ -916,7 +916,7 @@ SCHEMA_V39 = (
 )
 
 # 2026-12-18: each message of a firing in the model's words, written by a turn as it fires; Core's template goes when
-# none come in time (reminders.WORDS_SECONDS). One row per recipient and repeat; session_gone: its turn's session deleted
+# none come in time (reminders.WORDS_SECONDS). One row per recipient and repeat; session_gone: its session deleted
 SCHEMA_V40 = (
     """CREATE TABLE reminder_words (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

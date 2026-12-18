@@ -2511,3 +2511,40 @@ async def test_channel_a_turn_knows_what_klepa_itself_sent_the_person_and_what_t
         # Core's own prompt is masked by the plugin: OpenClaw never transforms a hook's system prompt (final review)
         assert any("water the plants with Surname" in system and "(pressed: done)" in system for system in systems)
         assert not [system for system in systems if "Quaxley" in system]
+
+
+async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_args, fake_model, tmp_path):
+    """2026-12-18: as a reminder fires, a job on its own session writes the message with its one tool, and Core sends
+    those words with the buttons instead of its template."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
+    quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
+    seen = []
+
+    def script(request):
+        if "remind me" in request.human and not request.tool_results:
+            return fakemodel.Call(
+                "klepa__plan",
+                {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
+                 "remind": [{}]},
+            )  # fmt: skip
+        if "Write the reminder message" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                return fakemodel.Call("klepa__say_reminder", {"text": "WORDS: time to water the plants"})
+            return fakemodel.Say("done")
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
+        await wait_until(lambda: "OK" in live.sent(), timeout=90)
+        await wait_until(lambda: "WORDS: time to water the plants" in live.sent(), timeout=240)
+        assert query(live.cfg, "SELECT state FROM reminder_words")[0]["state"] == "said"
+        assert seen
+        assert all("# Klepa reminder" in system for system in seen)
+        assert not any(text.startswith("Reminder: water the plants") for text in live.sent())
