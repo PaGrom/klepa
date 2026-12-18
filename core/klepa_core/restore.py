@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from . import cards
 from .config import Config
-from .db import connect, migrate, seed, transaction
+from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
@@ -34,6 +34,7 @@ from .host.sessions import RESTORE_MARK
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
+from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
 
@@ -332,9 +333,10 @@ def _count(conn: sqlite3.Connection, report: Report, entry: dict[str, Any], outc
 
 
 def _recreate(
-    conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report, quarantine: Path, moves: Moves
+    conn: sqlite3.Connection, cfg: Config, key: bytes, report: Report, quarantine: Path, moves: Moves, now: float
 ) -> None:
-    """Originals that came after the snapshot, from their signed cards; anything unsigned or broken is set aside."""
+    """Originals that came after the snapshot, from their signed cards; anything unsigned or broken is set aside. A
+    voice record whose audio went (#392) comes back from its card alone, with its transcript."""
     root = cfg.documents_dir
     for path in sorted(root.rglob("*" + cards.card_file_name(""))):
         relative = path.relative_to(root)
@@ -347,13 +349,22 @@ def _recreate(
             moves.append((path, quarantine / "cards"))
             report.records_quarantined += 1
             continue
-        known = conn.execute("SELECT 1 FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
+        known = conn.execute("SELECT state FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
         merged = conn.execute("SELECT 1 FROM merged_record WHERE old_id = ?", (evidence_id,)).fetchone()
-        if known is not None or merged is not None:
+        if merged is not None or (known is not None and "expired" not in raw):
             continue
         original = path.parent / disk_name
         card = cards.read_card(path, key)
-        if card is None or not original.is_file() or sha256_of(original) != card["sha256"] or not _fits(conn, card):
+        expired = card is not None and isinstance(card.get("expired"), dict)
+        if known is not None:  # the snapshot is older than the removal: the row ends as the card says
+            if expired and card is not None and known["state"] != "expired":
+                _expire(conn, card)
+            continue
+        if (
+            card is None
+            or not _fits(conn, card)
+            or (not expired and (not original.is_file() or sha256_of(original) != card["sha256"]))
+        ):
             for item in (path, original):
                 if item.is_file():
                     moves.append((item, quarantine / "cards"))
@@ -361,11 +372,34 @@ def _recreate(
             continue
         incoming = "/".join((*relative.parent.parts[1:], disk_name))
         target = cfg.incoming_dir / incoming
-        if not target.exists():
+        if not expired and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(original, target)
-        _insert(conn, card, incoming, str(relative.parent / disk_name))
+        _insert(conn, card, incoming, str(relative.parent / disk_name), now)
+        if expired:
+            index_names(conn, evidence_id, str(card["original_name"] or disk_name), card["caption"])
+            _expire(conn, card)
         report.records_recreated += 1
+
+
+def _expire(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
+    """#392: the row as the expired card says, its transcript's missing pages added and its search index built once."""
+    evidence_id = str(card["evidence_id"])
+    conn.execute(
+        "UPDATE evidence SET state = 'expired', removed_at = ?, imported_at = COALESCE(imported_at, ?) WHERE id = ?",
+        (card["expired"].get("removed_at"), card.get("imported_at"), evidence_id),
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES (?, ?, ?, ?, ?)",
+        [
+            (evidence_id, int(text["page"]), str(text["text"]), str(text["extractor"]), time.time())
+            for text in card.get("texts") or ()
+            if isinstance(text, dict) and int(text.get("page", 0)) >= 1
+        ],
+    )
+    pages = dict(conn.execute("SELECT page, text FROM evidence_text WHERE evidence_id = ?", (evidence_id,)).fetchall())
+    conn.execute("DELETE FROM evidence_fts WHERE evidence_id = ? AND page > 0", (evidence_id,))
+    index_pages(conn, evidence_id, [pages.get(n, "") for n in range(1, max(pages, default=0) + 1)])
 
 
 def _fits(conn: sqlite3.Connection, card: dict[str, Any]) -> bool:
@@ -374,7 +408,7 @@ def _fits(conn: sqlite3.Connection, card: dict[str, Any]) -> bool:
     return space is not None and member is not None
 
 
-def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, documents: str) -> None:
+def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, documents: str, now: float) -> None:
     key = f"restored:{card['evidence_id']}"
     if card["channel"] == "telegram":
         candidate = ingest_key(int(card["chat_id"]), int(card["message_id"]))
@@ -385,15 +419,22 @@ def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, docum
         key = key if taken else candidate
     tags = json.dumps(card.get("tags") or [])
     derived = json.dumps(card["derived_from"]) if card.get("derived_from") else None
+    kind = card["kind"]
+    vault = card["channel"] == "vault"
+    if vault and kind == "voice" and not str(card["original_name"] or "").lower().endswith(VOICE_SUFFIXES):
+        kind = "audio"  # #392: a card written before the upgrade; only Telegram's own voice formats are voice notes
+    imported = (card.get("imported_at") or now) if vault else None  # #392: an old vault card counts from here
     conn.execute(
         "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, documents_path, mime, size, "
         "sha256, received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state, "
-        "copy_state, caption, tags, derived_from) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?)",
-        (card["evidence_id"], card["space_id"], card["kind"], card["original_name"], card["disk_name"], incoming,
+        "copy_state, caption, tags, derived_from, imported_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?, ?)",
+        (card["evidence_id"], card["space_id"], kind, card["original_name"], card["disk_name"], incoming,
          documents, card["mime"], card["size"], card["sha256"], card["received_at"], card["channel"],
-         card["chat_id"], card["message_id"], card["authenticated_subject"], key, card["caption"], tags, derived),
+         card["chat_id"], card["message_id"], card["authenticated_subject"], key, card["caption"], tags, derived,
+         imported),
     )  # fmt: skip
+
     conn.execute(
         "INSERT INTO arrival(ingest_key, evidence_id, update_id, chat_id, message_id, received_at, "
         "authenticated_subject, caption, tags) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
@@ -517,7 +558,7 @@ def _restore_db(
             report.reminders_skipped = skip_through(conn, zone, now, events)
             _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
-            _recreate(conn, cfg, key, report, quarantine, moves)
+            _recreate(conn, cfg, key, report, quarantine, moves, now)
             # C1: an extraction the snapshot queued would remember again a fact hidden since
             conn.execute(
                 "UPDATE extraction SET state = 'cancelled', ended_at = ?, error = 'restore' "

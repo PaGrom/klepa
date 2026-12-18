@@ -412,7 +412,7 @@ def test_a_failed_restore_puts_the_old_db_back(scene, monkeypatch):
     EventLog(scene.conn).log("after_snapshot")
     place = place_card(scene.cfg, "ev8", signed=False)
 
-    def broken(conn, cfg, key, report, quarantine, moves):
+    def broken(conn, cfg, key, report, quarantine, moves, now):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(module, "_recreate", broken)
@@ -653,3 +653,87 @@ def test_in_one_bot_mode_the_command_names_the_system_tab_and_no_leave_hint(scen
     assert code == 0
     assert not any("--done" in line for line in said)
     assert any("System tab" in line for line in said)
+
+
+# ---- #392: an expired voice record -----------------------------------------------------------------------------------
+def voice_card(cfg, record_id, *, expired=True, texts=(("buy milk",)), name="v.ogg", channel="telegram", **extra):
+    """The card in the documents folder; an expired one with no audio beside it, a live one with its file."""
+    folder = cfg.documents_dir / "Shared" / "2026" / "11"
+    folder.mkdir(parents=True, exist_ok=True)
+    data = f"OggS {record_id}".encode()
+    row = {
+        "id": record_id, "space_id": "shared", "kind": "voice", "original_name": name,
+        "disk_name": f"{record_id}-{name}",
+        "mime": "audio/ogg", "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "received_at": "2026-11-01T10:00:00.000+00:00", "channel": channel,
+        "chat_id": 0 if channel == "vault" else OWNER,
+        "message_id": 0 if channel == "vault" else 78, "authenticated_subject": "owner", "caption": None, "tags": "[]",
+        "state": "expired" if expired else "processed", "removed_at": T0 + 100, "imported_at": None,
+    } | extra  # fmt: skip
+    pages = [{"page": n, "text": text, "extractor": "whisper"} for n, text in enumerate(texts, 1)]
+    if not expired:
+        (folder / row["disk_name"]).write_bytes(data)
+    cards.write_card(folder, cards.build_card(row, pages if expired else None), KEY)
+    return row
+
+
+def pages_of(conn, record_id):
+    texts = conn.execute("SELECT page, text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record_id,))
+    indexed = conn.execute("SELECT COUNT(*) FROM evidence_fts WHERE evidence_id = ? AND page > 0", (record_id,))
+    return [tuple(text) for text in texts], indexed.fetchone()[0]
+
+
+def test_restore_brings_back_an_expired_record_with_its_transcript_search_and_import_date(scene):
+    from klepa_core.originals import READABLE
+    from klepa_core.search import find
+
+    folder = snapshot(scene)
+    voice_card(scene.cfg, "ev-v", channel="vault", name="v.ogg", imported_at=T0 - 40 * 86400)
+    conn, report = restore(scene, folder)
+    row = conn.execute("SELECT * FROM evidence WHERE id = 'ev-v'").fetchone()
+    assert (row["state"], row["removed_at"], row["imported_at"]) == ("expired", T0 + 100, T0 - 40 * 86400)
+    assert pages_of(conn, "ev-v") == ([(1, "buy milk")], 1)
+    assert [hit.evidence_id for hit in find(conn, ["shared"], READABLE, ["milk"], 5)] == ["ev-v"]
+    assert (report.records_recreated, report.records_quarantined) == (1, 0)
+
+
+def test_restore_from_a_snapshot_older_than_the_removal_ends_expired(scene):
+    """The snapshot has the record with its audio and the first page read; the card, written at the removal, has
+    both pages: the row ends expired, with only the missing page added and the search index built once."""
+    from klepa_core.search import index_names, index_pages
+
+    row = voice_card(scene.cfg, "ev-w", texts=("buy milk", "and bread"))
+    with transaction(scene.conn):
+        scene.conn.execute(
+            "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, documents_path, mime, "
+            "size, sha256, received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, "
+            "state, copy_state) VALUES ('ev-w', 'shared', 'voice', 'v.ogg', ?, ?, ?, 'audio/ogg', ?, ?, ?, 'telegram', "
+            "?, 78, 1, 'owner', 'k:ev-w', 'processed', 'copied')",
+            (row["disk_name"], f"2026/11/{row['disk_name']}", f"Shared/2026/11/{row['disk_name']}", row["size"],
+             row["sha256"], row["received_at"], OWNER),
+        )  # fmt: skip
+        scene.conn.execute(
+            "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) "
+            "VALUES ('ev-w', 1, 'buy milk', 'whisper', 1)"
+        )
+        index_names(scene.conn, "ev-w", "v.ogg", None)
+        index_pages(scene.conn, "ev-w", ["buy milk"])
+    folder = snapshot(scene)
+    conn, _ = restore(scene, folder)
+    row = conn.execute("SELECT state, removed_at FROM evidence WHERE id = 'ev-w'").fetchone()
+    assert tuple(row) == ("expired", T0 + 100)
+    assert pages_of(conn, "ev-w") == ([(1, "buy milk"), (2, "and bread")], 2)
+
+
+def test_a_restored_mp3_whose_old_card_says_voice_is_not_removed(scene):
+    folder = snapshot(scene)
+    voice_card(scene.cfg, "ev-m", expired=False, channel="vault", name="memo.mp3")
+    conn, _ = restore(scene, folder)
+    assert conn.execute("SELECT kind FROM evidence WHERE id = 'ev-m'").fetchone()[0] == "audio"
+
+
+def test_an_old_vault_card_counts_from_the_restore(scene):
+    folder = snapshot(scene)
+    voice_card(scene.cfg, "ev-o", expired=False, channel="vault", name="old.ogg")
+    conn, _ = restore(scene, folder, now=T0 + 7200)
+    assert conn.execute("SELECT imported_at FROM evidence WHERE id = 'ev-o'").fetchone()[0] == T0 + 7200
