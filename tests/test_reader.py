@@ -1118,7 +1118,7 @@ def test_a_failed_extraction_is_not_tried_again_at_every_start(worker):
 def paced(worker, per_hour):
     from klepa_core.host.reader import Reader
 
-    reader, conn, clock, gate, resets, alerts, queue = worker
+    _, conn, clock, gate, resets, alerts, queue = worker
     paced = Reader(conn, queue, gate, resets, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock,
                    archive_per_hour=per_hour)  # fmt: skip
     return paced, conn, clock
