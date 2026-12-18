@@ -28,7 +28,7 @@ from typing import Protocol
 
 from ..alerts import Alerts
 from ..db import transaction
-from ..deadlines import Deadlines
+from ..deadlines import DIGEST_EVERY_DAYS, Deadlines
 from ..events import EventLog
 from ..knowledge import Knowledge
 from ..week import WEEK_TURN_SECONDS, Week
@@ -461,6 +461,8 @@ class Reader:
                 "host_message_id = CASE WHEN ? = 'done' THEN host_message_id END WHERE id = ?",
                 (state, attempts, uncounted, not_before, self.clock(), state, current.reading_id),
             )
+            if current.kind == "digest" and state == "done" and self.deadlines is not None:
+                self.deadlines.considered(current.reading_id)  # never a failed one: its candidates stay open
         if current.kind == "digest" and state in ("done", "failed") and self.deadlines is not None:
             self.deadlines.send(current.reading_id)  # what it offered, also when its last attempt failed
         outcome = "done" if state == "done" else "failed" if state == "failed" else "retried"
@@ -644,8 +646,8 @@ class Reader:
         return True
 
     def _issue_digest(self) -> None:
-        """Each reader space's deadlines, once: after the archive's extraction is done, never in quiet hours. A space
-        with nothing to offer is marked done without a turn."""
+        """Each reader space's deadlines, each month with what is new (#429): after the archive's extraction is done,
+        never in quiet hours. A space with nothing to offer is marked done without a turn."""
         if self.deadlines is None or self.deadlines.quiet_now():
             return
         pending = self.conn.execute("SELECT 1 FROM extraction WHERE state IN ('queued', 'running') LIMIT 1")
@@ -657,7 +659,13 @@ class Reader:
             (self.clock(),),
         ).fetchone()
         if row is None:
-            done = {str(item[0]) for item in self.conn.execute("SELECT space_id FROM deadline_digest")}
+            since = self.clock() - DIGEST_EVERY_DAYS * 86400
+            done = {  # a space whose newest digest is less than a month old waits
+                str(item[0])
+                for item in self.conn.execute(
+                    "SELECT space_id FROM deadline_digest GROUP BY space_id HAVING MAX(queued_at) > ?", (since,)
+                )
+            }
             read = {  # a space whose archive was never read (a fresh install) waits for its first facts
                 str(item[0])
                 for item in self.conn.execute("SELECT DISTINCT space_id FROM fact WHERE source_kind = 'record'")
@@ -673,6 +681,7 @@ class Reader:
                  None if candidates else self.clock()),
             )  # fmt: skip
             if not candidates:
+                self.deadlines.considered(int(cursor.lastrowid or 0))  # nothing listed: nothing to keep
                 self.events.log("digest_done", {"offers": 0})
                 return
             digest, space = int(cursor.lastrowid or 0), space
@@ -682,6 +691,7 @@ class Reader:
                 self.conn.execute(
                     "UPDATE deadline_digest SET state = 'done', ended_at = ? WHERE id = ?", (self.clock(), digest)
                 )
+                self.deadlines.considered(digest)
                 self.deadlines.send(digest)
                 return
         peer = peers.get(space)

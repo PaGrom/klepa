@@ -1046,3 +1046,65 @@ def test_a_monthly_31st_waits_for_a_month_that_has_it():
 def test_a_repeat_due_today_is_not_a_candidate(dl):
     fact(dl.conn, "today", "--01-15", kind="date:birth", repeat="yearly")  # NOW is 2027-01-15
     assert dl.candidates("shared") == []
+
+
+# ---- #429: a digest each month ---------------------------------------------------------------------------------------
+MONTH = 30 * 86400
+
+
+def run_digest(reader, conn, ok=True):
+    asyncio.run(reader.step())
+    if conn.execute("SELECT 1 FROM deadline_digest WHERE state = 'running'").fetchone() is not None:
+        reader.on_reply(digest_message(conn), ok=ok, kind=None if ok else "other")
+        asyncio.run(reader.step())
+
+
+def listed(conn):
+    return [json.loads(row[0]) for row in conn.execute("SELECT candidates FROM deadline_digest ORDER BY id")]
+
+
+def test_a_second_digest_a_month_later_offers_only_new_candidates(dworker):
+    reader, conn, clock = dworker[0], dworker[1], dworker[2]
+    fact(conn, "first", "2027-06-01")
+    run_digest(reader, conn)
+    assert digests(conn) == [("shared", "done")]
+    assert [row[0] for row in conn.execute("SELECT fact_key FROM deadline_considered")] == ["first"]
+    run_digest(reader, conn)
+    assert len(digests(conn)) == 1  # not again within the month
+    clock.advance(MONTH)
+    fact(conn, "new", "2027-05-01")
+    run_digest(reader, conn)
+    assert listed(conn) == [["first"], ["new"]]
+
+
+def test_the_passport_enters_at_six_months(dworker):
+    reader, conn, clock = dworker[0], dworker[1], dworker[2]
+    fact(conn, "passport", "2027-08-03")  # 200 days after 2027-01-15
+    run_digest(reader, conn)
+    assert listed(conn) == [[]]
+    clock.advance(MONTH)
+    run_digest(reader, conn)
+    assert listed(conn) == [[], ["passport"]]
+
+
+def test_a_failed_digest_leaves_its_candidates_open(dworker):
+    reader, conn, clock = dworker[0], dworker[1], dworker[2]
+    fact(conn, "first", "2027-06-01")
+    for _ in range(3):
+        run_digest(reader, conn, ok=False)
+    assert digests(conn) == [("shared", "failed")]
+    assert conn.execute("SELECT COUNT(*) FROM deadline_considered").fetchone()[0] == 0
+    clock.advance(MONTH)
+    run_digest(reader, conn)
+    assert listed(conn) == [["first"], ["first"]]
+
+
+def test_no_turn_with_nothing_new(dworker):
+    reader, conn, clock = dworker[0], dworker[1], dworker[2]
+    fact(conn, "first", "2027-06-01")
+    run_digest(reader, conn)
+    turns = conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0]
+    clock.advance(MONTH)
+    run_digest(reader, conn)
+    assert digests(conn) == [("shared", "done"), ("shared", "done")]
+    assert conn.execute("SELECT COUNT(*) FROM host_message").fetchone()[0] == turns

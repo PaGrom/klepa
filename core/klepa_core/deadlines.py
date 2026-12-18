@@ -32,6 +32,7 @@ from .recurrence import Rule, in_quiet_hours, next_date, smallest_gap
 from .reminders import ReminderRefused, Reminders
 
 DIGEST_DAYS = 183  # the coming half year
+DIGEST_EVERY_DAYS = 30  # #429: a space's digest comes back each month, with what is new since
 MAX_CANDIDATES = 40
 MAX_OFFERS = 20
 LINE_CHARS = 200
@@ -109,6 +110,14 @@ class Deadlines:
             if day is not None and day <= until:
                 found.append((day.isoformat(), int(row["id"]), str(row["key"])))
         return [key for _, _, key in sorted(found)[:MAX_CANDIDATES]]
+
+    def considered(self, digest: int) -> None:
+        """#429: what a done digest listed is not listed again, offered or not: it showed it to the model once."""
+        self.conn.execute(
+            "INSERT OR IGNORE INTO deadline_considered(fact_key, digest_id, at) SELECT j.value, d.id, ? "
+            "FROM deadline_digest d, json_each(d.candidates) j WHERE d.id = ? AND d.state = 'done'",
+            (self.clock(), digest),
+        )
 
     def quiet_now(self) -> bool:
         """The family's quiet hours: no digest then, so none of its messages comes at night."""
