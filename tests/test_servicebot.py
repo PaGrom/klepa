@@ -800,3 +800,115 @@ async def test_a_long_file_name_is_cut(running, setup):
     assert bot.send_attention()
     [text] = _attention_texts(conn)
     assert len(text) < 4096
+
+
+# ---- #401: set aside an unreadable original; the list again only for a new item -------------------------------------
+def _attention_buttons(service_tg):
+    sent = [s for s in service_tg.sent if "•" in (s["params"].get("text") or "")]
+    markup = sent[-1]["params"].get("reply_markup") or {}
+    return sent[-1], [button for row in markup.get("inline_keyboard", []) for button in row]
+
+
+async def test_an_unreadable_original_can_be_set_aside_from_the_list(running, setup, service_tg, service_api):
+    """#401: a damaged or locked file fails again on every try; the owner takes it off the list and the count."""
+    bot, outbox, _, now = running
+    cfg, conn = setup
+    _failed_reading(conn, "e1", "locked.pdf")
+    assert bot.send_attention()
+    await outbox.send_due()
+    message, buttons = _attention_buttons(service_tg)
+    [button] = [b for b in buttons if b["text"] == cfg.locale.service_text("attention_set_aside_button")]
+    service_tg.press(OWNER, message["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    assert conn.execute("SELECT unread_set_aside_at FROM evidence WHERE id = 'e1'").fetchone()[0] is not None
+    assert bot.health.unread() == 0
+    assert any(cfg.locale.service_text("attention_set_aside_done", count=1) == s["params"].get("text")
+               for s in service_tg.sent)  # fmt: skip
+    now[0] += 25 * 3600
+    assert not bot.send_attention()  # off the list for good
+    _failed_reading(conn, "e2", "new.pdf", at="2099-01-01T00:00:00.000+00:00")  # a later one is listed again
+    assert bot.send_attention()
+
+
+async def test_the_button_sets_aside_only_the_files_its_list_showed(running, setup, service_tg, service_api):
+    """Review of #401: a file received before the list but failing after it was never shown, so the press leaves it
+    alone."""
+    bot, outbox, _, _ = running
+    cfg, conn = setup
+    _failed_reading(conn, "e1", "locked.pdf")
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, received_at, channel, chat_id, message_id, update_id, "
+        "authenticated_subject, ingest_key, state) VALUES ('e2', 'shared', 'file', 'scan.pdf', "
+        "'2026-10-05T05:00:00.000+00:00', 'telegram', 1, 777, 1, 'owner', 'e2', 'stored')"
+    )
+    assert bot.send_attention()
+    await outbox.send_due()
+    conn.execute("UPDATE evidence SET state = 'failed' WHERE id = 'e2'")  # its reading fails after the list went
+    message, buttons = _attention_buttons(service_tg)
+    [button] = [b for b in buttons if b["text"] == cfg.locale.service_text("attention_set_aside_button")]
+    service_tg.press(OWNER, message["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    await outbox.send_due()
+    aside = conn.execute("SELECT id FROM evidence WHERE unread_set_aside_at IS NOT NULL").fetchall()
+    assert [row[0] for row in aside] == ["e1"]
+    assert bot.health.unread() == 1
+
+
+async def test_no_set_aside_button_when_the_list_shows_no_unread_file(running, setup, service_tg):
+    bot, outbox, _, now = running
+    _, conn = setup
+    lately = datetime.fromtimestamp(now[0] - 3600, UTC).isoformat(timespec="milliseconds")
+    _failed_send(conn, "r1", 222222, "NotSent", lately)
+    assert bot.send_attention()
+    await outbox.send_due()
+    _, buttons = _attention_buttons(service_tg)
+    assert buttons == []
+
+
+async def test_an_item_leaving_the_list_sends_it_no_sooner(running, setup):
+    """#401: a send aging out of its window, or one file read again, changes the list but tells nothing new."""
+    bot, _, _, now = running
+    _, conn = setup
+    _failed_reading(conn, "e1", "bill.pdf")
+    _failed_reading(conn, "e2", "card.pdf")
+    assert bot.send_attention()
+    conn.execute("UPDATE evidence SET state = 'processed' WHERE id = 'e2'")
+    now[0] += 600
+    assert not bot.send_attention()
+    _failed_reading(conn, "e3", "visa.pdf")
+    assert bot.send_attention()  # a new item: at once
+    assert len(_attention_texts(conn)) == 2
+
+
+async def test_an_undelivered_message_aging_out_tells_nothing_new(running, setup):
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    _failed_send(conn, "r1", 222222, "NotSent", "2026-10-03T10:00:00.000+00:00")  # 47 h ago
+    _failed_reading(conn, "e1", "bill.pdf")
+    assert bot.send_attention()
+    now[0] += 2 * 3600  # the send leaves the 48 h window
+    assert not bot.send_attention()
+
+
+async def test_a_time_that_is_not_iso_does_not_stop_the_list(running, setup):
+    bot, _, _, _ = running
+    _, conn = setup
+    _failed_reading(conn, "e1", "bill.pdf", at="yesterday")
+    assert bot.send_attention()
+    [text] = _attention_texts(conn)
+    assert "bill.pdf" in text
+
+
+async def test_the_list_waits_for_the_owners_service_chat(running, setup):
+    """#401: with the service bot not bound yet, nothing is sent or marked; once bound, the list goes."""
+    bot, _, _, _ = running
+    _, conn = setup
+    conn.execute("DELETE FROM service_binding")
+    _failed_reading(conn, "e1", "bill.pdf")
+    assert not bot.send_attention()
+    assert conn.execute("SELECT COUNT(*) FROM alert_state WHERE class LIKE 'attention%'").fetchone()[0] == 0
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
+    assert bot.send_attention()

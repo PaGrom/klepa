@@ -256,6 +256,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "attention_more": ("count",),
     "attention_unread_hint": (),
     "attention_repeat": (),
+    "attention_set_aside_button": (),
+    "attention_set_aside_done": ("count",),
     "full_path_failed": ("step",),
     "full_path_step_save": (),
     "full_path_step_read": (),

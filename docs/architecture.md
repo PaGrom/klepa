@@ -781,20 +781,28 @@ paused or Core stopped it. The reply to any other word in the service chat carri
 minutes: each family message Core failed to send in the last 48 hours (to whom and when, never its text; the same
 sends as the line counts), then each original whose reading failed (by its name, cut at 80 characters, or as "a
 private file" of a member for another member's personal space); newest first, so a new item shows above a long list.
-It goes when the list changes (an item leaving it too), and the same list again only a day later (`alert_state` class
-`attention:<digest of the list>`); at most 20 items, the rest counted; nothing while the owner's service chat is not
-bound. Sending a file again
-reads it again, which takes it off the list.
+It goes at once when it holds an item not told before, and otherwise again only a day after it was last told; an item
+leaving it (a send aging out of its 48 hours, one file read again) tells nothing new (#401). `alert_state` keeps when it
+was last told (`attention`) and each item told (`attention_item:<digest of the item>`). At most 20 items, the rest
+counted; nothing sent or marked while the owner's service chat is not bound. A time not as Core writes it shows as "?",
+never stopping the list. Sending a file again reads it again, which takes it off the list. A file that can never be
+read (damaged, password-protected) is taken off by the list's button "Stop listing these files", shown when the list
+shows an unread original. The button carries the records the list showed, and only those get
+`evidence.unread_set_aside_at`, so they leave the list and the line's count; a file whose reading failed after the list
+went is not touched. They stay kept. Another file that fails later is listed, and so is a set-aside file sent again
+whose reading fails again: the new reading clears the mark (#401).
 
 ```mermaid
 flowchart LR
     T[every 10 min] --> L{list empty?}
     L -- yes --> C[forget the last list]
-    L -- no --> D{same list told<br>in the last day?}
-    D -- yes --> W[wait]
-    D -- no --> B{owner's service<br>chat bound?}
+    L -- no --> D{an item not told before,<br>or a day since the last?}
+    D -- no --> W[wait]
+    D -- yes --> B{owner's service<br>chat bound?}
     B -- no --> W
     B -- yes --> S[System tab: Needs attention<br>whom and when, names]
+    S --> X[button: Stop listing these files]
+    X --> Y[the unread originals it showed<br>set aside: off the list and the count]
 ```
 
 **What a button carries** (#273): `klepa:<id>`, where `<id>` is the button's `button_action` row: 128 random bits,

@@ -582,6 +582,16 @@ def test_requeue_reads_a_document_again_after_a_failure_or_a_cancel(setup, state
     assert conn.execute("SELECT state FROM evidence").fetchone()[0] == "stored"
 
 
+def test_requeue_puts_a_set_aside_file_back_on_the_list_if_it_fails_again(setup):
+    """Review of #401: sending a set-aside file again is how the owner asks for it again; failing again lists it."""
+    cfg, conn, jobs, _ = setup
+    store(cfg, conn, "ev1", "file", "a.pdf", b"x", state="failed")
+    conn.execute("UPDATE evidence SET unread_set_aside_at = 't'")
+    conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'pdf', 'failed', 1)")
+    assert jobs.requeue("ev1")
+    assert conn.execute("SELECT unread_set_aside_at FROM evidence").fetchone()[0] is None
+
+
 @pytest.mark.parametrize("state", ["queued", "running", "done"])
 def test_requeue_leaves_a_live_or_done_job_alone(setup, state):
     cfg, conn, jobs, _ = setup

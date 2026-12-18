@@ -91,8 +91,10 @@ async def bind_owner_chat(
 BUTTON_TTL_SECONDS = 7 * 24 * 3600
 STATUS_SENT = "status_line"  # alert_state class: when a status line was last queued
 DAILY_LINE_QUIET_SECONDS = 12 * 3600  # a status line this fresh makes the morning one needless
-ATTENTION = "attention"  # alert_state class prefix: the list last told, by its digest (#398)
-ATTENTION_EVERY = 24 * 3600  # the same list again only a day later, like the old Klepa's
+ATTENTION = "attention"  # alert_state class: when the list was last told (#398)
+ATTENTION_ITEM = "attention_item"  # alert_state class prefix: each item last told, by its digest (#401)
+ATTENTION_EVERY = 24 * 3600  # the list again a day later, like the old Klepa's; at once only for a new item
+SET_ASIDE_ACTION = "attention_set_aside:"  # the button under the list: the unread originals it showed leave it
 ATTENTION_CHECK_SECONDS = 600
 ATTENTION_ITEMS = 20  # a long list is cut: the rest are counted
 REJECTED_LOG_SECONDS = 3600.0
@@ -350,31 +352,66 @@ class ServiceBot:
         return self._send_with_buttons(key, chat_id, text)
 
     def send_attention(self) -> bool:
-        """The owner's "needs attention" list (#398), when it changed, or a day after it was last told."""
+        """The owner's "needs attention" list (#398): at once when it has an item not told before, else a day after it
+        was last told; an item leaving it tells nothing new (#401). Unread originals come with a button that sets them
+        aside, off the list and its count, when they can never be read."""
         items = self.health.attention()
         if not items:
-            self.conn.execute("DELETE FROM alert_state WHERE class LIKE ?", (f"{ATTENTION}:%",))
+            self.conn.execute("DELETE FROM alert_state WHERE class = ? OR class LIKE ?", (ATTENTION, f"{ATTENTION}%:%"))
             return False
         chat_id = owner_service_chat(self.conn)
         if chat_id is None:
             return False
-        name = f"{ATTENTION}:{hashlib.sha256(chr(10).join(items).encode()).hexdigest()[:16]}"
-        row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (name,)).fetchone()
-        if row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < ATTENTION_EVERY:
+        keys = {hashlib.sha256(item.encode()).hexdigest()[:16] for item in items}
+        told = {
+            str(row[0]).removeprefix(f"{ATTENTION_ITEM}:")
+            for row in self.conn.execute("SELECT class FROM alert_state WHERE class LIKE ?", (f"{ATTENTION_ITEM}:%",))
+        }
+        row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (ATTENTION,)).fetchone()
+        lately = row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < ATTENTION_EVERY
+        if lately and keys <= told:
             return False
         loc = self.cfg.locale
         lines = [loc.service_text("attention_head"), *(f"• {item}" for item in items[:ATTENTION_ITEMS])]
         if len(items) > ATTENTION_ITEMS:
             lines.append(loc.service_text("attention_more", count=len(items) - ATTENTION_ITEMS))
-        if self.health.unread():
+        unread = self.health.unread_ids()
+        shown = unread[: max(0, ATTENTION_ITEMS - (len(items) - len(unread)))]  # sends come first in the list
+        if unread:
             lines.append(loc.service_text("attention_unread_hint"))
         lines.append(loc.service_text("attention_repeat"))
+        digest = hashlib.sha256(chr(10).join(items).encode()).hexdigest()[:16]
+        key = f"{ATTENTION}:{digest}:{int(self.clock())}"
+        if shown:
+            rows = [[(loc.service_text("attention_set_aside_button"), SET_ASIDE_ACTION + ",".join(shown))]]
+            sent = self._send_with_buttons(key, chat_id, "\n".join(lines), rows=rows, alert=ATTENTION)
+        else:
+            with transaction(self.conn):
+                sent = self.outbox.enqueue_text(key, chat_id, "\n".join(lines))
+                if sent:
+                    self._mark_alert(ATTENTION)
+        if not sent:
+            return False
         with transaction(self.conn):
-            self.conn.execute("DELETE FROM alert_state WHERE class LIKE ?", (f"{ATTENTION}:%",))
-            if not self.outbox.enqueue_text(f"{name}:{int(self.clock())}", chat_id, "\n".join(lines)):
-                return False
-            self._mark_alert(name)
+            self.conn.execute("DELETE FROM alert_state WHERE class LIKE ?", (f"{ATTENTION_ITEM}:%",))
+            for item in keys:
+                self._mark_alert(f"{ATTENTION_ITEM}:{item}")
         return True
+
+    def _set_aside(self, action: str, action_id: str, chat_id: int) -> None:
+        """The owner's "these can never be read": the unread originals the list showed leave it and the count (#401).
+        One that fails later, or is sent again and fails again, is listed again."""
+        ids = [part for part in action.removeprefix(SET_ASIDE_ACTION).split(",") if part]
+        if not ids:
+            return
+        cursor = self.conn.execute(
+            "UPDATE evidence SET unread_set_aside_at = ? WHERE state = 'failed' AND unread_set_aside_at IS NULL "
+            f"AND id IN ({','.join('?' * len(ids))})",
+            (utc_now_iso(), *ids),
+        )
+        self.events.log("unread_set_aside", {"count": cursor.rowcount})
+        text = self.cfg.locale.service_text("attention_set_aside_done", count=cursor.rowcount)
+        self.outbox.enqueue_text(f"set_aside:{action_id}", chat_id, text)
 
     async def attention_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -451,6 +488,8 @@ class ServiceBot:
             await self._answer_release(action, action_id, outbound_key, int(chat["id"]))
         elif valid and action.startswith(_MODEL_ACTION):
             self._pick_model(action_id, outbound_key, int(chat["id"]), action.removeprefix(_MODEL_ACTION))
+        elif valid and action.startswith(SET_ASIDE_ACTION):
+            self._set_aside(action, action_id, int(chat["id"]))
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")
