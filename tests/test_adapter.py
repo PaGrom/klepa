@@ -378,6 +378,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         async with session.post("http://core/v1/tool", json={"name": "search", "arguments": params}) as response:
             refused = await response.json()
     assert sorted(tool["name"] for tool in listed["tools"]) == [
+        "cut_pdf",
         "done",
         "drop",
         "forget",

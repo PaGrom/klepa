@@ -67,6 +67,7 @@ FIXED: dict[str, Any] = {
     "tools.toolSearch": False,
     "tools.codeMode": False,
     "tools.alsoAllow": [
+        "klepa__cut_pdf",
         "klepa__done",
         "klepa__drop",
         "klepa__forget",
@@ -95,6 +96,7 @@ FIXED: dict[str, Any] = {
     ],
     # never through /tools/invoke
     "gateway.tools.deny": [
+        "klepa__cut_pdf",
         "klepa__done",
         "klepa__drop",
         "klepa__forget",

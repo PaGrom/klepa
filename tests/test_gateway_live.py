@@ -615,6 +615,44 @@ async def test_the_model_sends_a_person_their_original_through_core(stand_args, 
         assert live.telegram.documents == []
 
 
+async def test_the_ticket_from_the_package_comes_back_as_its_own_pdf(stand_args, fake_model, tmp_path):
+    """#126: a person asks for the ticket inside a long PDF; the model cuts its pages out with cut_pdf, and the person
+    gets them as a PDF of its own, stored as a record Core made from the package."""
+
+    def script(request):
+        if "the ticket" not in request.human:
+            return fakemodel.Say("READ")
+        results = request.tool_results
+        if not results:
+            return fakemodel.Call("klepa__search", {"query": "package"})
+        if len(results) == 1:
+            found = json.loads(results[0])["results"][0]["id"]
+            return fakemodel.Call("klepa__cut_pdf", {"id": found, "pages": "2-3", "title": "Ticket"})
+        return fakemodel.Say("CUT: " + results[-1])
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    package = "travel package PAGEBREAK ticket seat 12A PAGEBREAK ticket gate B PAGEBREAK terms and conditions"
+    async with stand(stand_args, fake_model, "channel", extra=readers) as live:
+        await ready(live, "channel")
+        live.telegram.add_document(MEMBER, "package.pdf", package.encode())
+        await wait_until(lambda: "READ" in live.sent(), timeout=120)
+        await wait_until(
+            lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM job WHERE state = 'done' AND pages = 4")[0]["n"] == 1,
+            timeout=60,
+        )
+        live.telegram.add_text(MEMBER, "send me the ticket from the package")
+        await wait_until(lambda: live.telegram.documents, timeout=90)
+        [sent] = live.telegram.documents
+        assert sent["name"] == "Ticket.pdf"
+        assert int(sent["params"]["chat_id"]) == MEMBER
+        assert sent["data"] == b"ticket seat 12A PAGEBREAK ticket gate B"
+        await wait_until(lambda: any(text.startswith("CUT:") for text in live.sent()), timeout=30)
+        [cut] = query(live.cfg, "SELECT derived_from, ingest_key FROM evidence WHERE ingest_key LIKE 'cut:%'")
+        assert cut["derived_from"]
+        assert cut["ingest_key"].endswith(":2,3")
+
+
 @BOTH
 async def test_a_direct_call_of_cores_tools_through_the_gateway_is_refused(stand_args, mode):
     """/tools/invoke has no turn: the gateway denies Core's tools there, and Core runs nothing."""

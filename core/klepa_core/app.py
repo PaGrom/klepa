@@ -40,6 +40,7 @@ from .host.adapter import AdapterServer
 from .host.answers import QuickAnswers
 from .host.api import HostApi
 from .host.channel import ChannelGate
+from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
@@ -1014,6 +1015,7 @@ def _drafts(
     )
     host.queue.drafts = True
     host.tools.drafts = drafts
+    host.tools.cutter = Cutter(conn, store, host.tools.pictures)  # #126: pages of a long PDF, as a PDF of their own
     return drafts
 
 

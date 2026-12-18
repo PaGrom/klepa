@@ -67,6 +67,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         (
             "tools.alsoAllow",
             [
+                "klepa__cut_pdf",
                 "klepa__done",
                 "klepa__drop",
                 "klepa__forget",
@@ -97,6 +98,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         (
             "gateway.tools.deny",
             [
+                "klepa__cut_pdf",
                 "klepa__done",
                 "klepa__drop",
                 "klepa__forget",

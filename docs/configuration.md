@@ -154,6 +154,8 @@ Optional, macOS only. With it, Core reads what people send, in a sandbox: voice 
 | `ffprobe` | `/opt/homebrew/bin/ffprobe` | Reads an image's size before it is drawn, and whether a video has sound. |
 | `pdftotext` | `/opt/homebrew/bin/pdftotext` | Poppler's: a PDF's text layer. |
 | `pdftoppm` | beside `pdftotext` | Poppler's: draws a PDF's page for the model to look at (stage 2c-2). |
+| `pdfseparate` | beside `pdftotext` | Poppler's: copies a PDF's pages out one by one, for a cut (#126). |
+| `pdfunite` | beside `pdftotext` | Poppler's: joins the copied pages into the cut's PDF (#126). |
 | `tesseract` | — | Unused since stage 2c-2 (no OCR: the model reads photos); accepted and ignored. |
 | `ocrmypdf` | — | Unused since stage 2c-2 (the model reads scanned pages); accepted and ignored. |
 | `tessdata` | — | Unused since stage 2c-2; accepted and ignored. |
