@@ -51,7 +51,9 @@ def move_ctx(tmp_path, monkeypatch, fake_tg, short_dir):
             botapi_install=calls("botapi_install"), import_vault=calls("import_vault"),
             private_screen=lambda: False,
         )  # fmt: skip
-        ctx.progress.set_answer("ports", {"api_port": 1, "proxy_port": 2, "gateway_port": 3, "bot_api_port": 4})
+        ctx.progress.set_answer(
+            "ports", {"api_port": 18101, "proxy_port": 18102, "gateway_port": 18103, "bot_api_port": 18104}
+        )
         ctx.progress.set_answer("locale", "en")
         return ctx, asker
 
@@ -256,3 +258,20 @@ def test_the_move_flags_without_a_move_are_refused(tmp_path, monkeypatch, capsys
     args = _parser().parse_args(["setup", "--instance", "trial", "--yes", "--locale", "ru"])
     assert setup_run(args) == 2
     assert "--move-from" in capsys.readouterr().err
+
+
+async def test_a_rerun_of_checks_keeps_the_installs_ports(move_ctx, monkeypatch) -> None:
+    """Re-review of #415: its own services hold its ports, so a rerun that looked for free ones again would write
+    other ports into the config than the running services use."""
+    make, _, _, _ = move_ctx
+    ctx, _ = make()
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    monkeypatch.setattr(discover, "free_ports", lambda start, taken, count: [start + 500])
+    ctx, _ = make({"locale": "ru"})
+    await asyncio.to_thread(steps.checks, ctx)
+    assert ctx.answers["ports"] == {
+        "api_port": 18101,
+        "proxy_port": 18102,
+        "gateway_port": 18103,
+        "bot_api_port": 18104,
+    }
