@@ -208,9 +208,10 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
 
 
 def _service(action: str, config: Path | None) -> int:
-    """The launchd commands that need no config; with one, they act on its instance (instance.py)."""
-    name = None if config is None else load_config(config).instance
-    who = "klepa" if name is None else f"klepa ({name})"
+    """The launchd commands that need no config; with one, they act on its instance (instance.py), without one on the
+    install whose folder this Python runs from (#488)."""
+    name = instance.running_from(Path(sys.prefix)) if config is None else load_config(config).instance
+    who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
     if action == "uninstall":
         macos.uninstall(instance=name)
         macos.unload_gateway(instance=name)  # without Core nobody gives the gateway messages; it goes too

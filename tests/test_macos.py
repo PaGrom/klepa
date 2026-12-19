@@ -2,12 +2,13 @@ import os
 import plistlib
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from klepa_core import __main__ as cli
-from klepa_core import macos, watchdog
+from klepa_core import instance, macos, watchdog
 from klepa_core.config import ConfigError
 
 
@@ -253,10 +254,30 @@ def test_service_status_with_config_names_instance(make_config, install, monkeyp
     assert seen[-1][-1].endswith("/klepa.family.core")
 
 
-def test_service_status_without_config_is_unchanged(monkeypatch, capsys):
+def test_service_status_outside_any_install_names_the_unnamed_one(monkeypatch, capsys):
+    """A Python from no install's folder (a checkout's venv) keeps the unnamed install, and now says so (#488)."""
     monkeypatch.setattr(macos, "_run", lambda argv: subprocess.CompletedProcess(argv, 1))
+    monkeypatch.setattr(sys, "prefix", "/somewhere/else/.venv")
     assert cli.main(["service", "status"]) == 0
-    assert capsys.readouterr().out == "klepa: not installed\n"
+    assert capsys.readouterr().out == "klepa (the unnamed install): not installed\n"
+
+
+@pytest.mark.parametrize(
+    ("venv", "name"),
+    [("family/venv-0.3.56", "family"), ("venv-0.3.56", None), ("family/venv", "family"), ("Family/venv-1", None)],
+)
+def test_an_installs_own_command_acts_on_its_own_install(monkeypatch, capsys, tmp_path, venv, name):
+    """#488: the command in an install's folder runs that folder's venv; without --config, `service` acts on the
+    install whose folder holds the running Python, not on the unnamed one."""
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path)
+    (tmp_path / venv).mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / venv))
+    seen: list[list[str]] = []
+    monkeypatch.setattr(macos, "_run", lambda argv: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 1))
+    assert cli.main(["service", "status"]) == 0
+    assert seen[-1][-1].endswith(f"/{instance.label(name, 'core')}")
+    who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
+    assert capsys.readouterr().out == f"{who}: not installed\n"
 
 
 def test_restore_checks_its_own_instance_core(make_config, install, monkeypatch):
