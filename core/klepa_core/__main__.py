@@ -91,7 +91,9 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("--config", required=True, type=Path)
     install.add_argument("--python", type=Path, default=Path(sys.executable))
     for name in ("uninstall", "restart", "status"):
-        service.add_parser(name).add_argument("--config", type=Path)  # optional: the unnamed install without it
+        service.add_parser(name).add_argument(
+            "--config", type=Path
+        )  # optional: else the install this Python runs from (#488)
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
     for name in ("install", "login", "models", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)

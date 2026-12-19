@@ -174,6 +174,7 @@ def test_the_gateway_is_unloaded_with_core(monkeypatch):
     assert run.calls == [["launchctl", "bootout", "gui/501/klepa.gateway"]]
     calls: list[list[str]] = []
     monkeypatch.setattr(macos, "_run", lambda argv: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setattr(sys, "prefix", "/somewhere/else/.venv")  # a Python from no install's folder (#488)
     assert cli.main(["service", "uninstall"]) == 0
     assert [call[:2] for call in calls] == [["launchctl", "bootout"]] * 4
     assert [call[2].rsplit("/", 1)[1] for call in calls] == [
@@ -264,7 +265,14 @@ def test_service_status_outside_any_install_names_the_unnamed_one(monkeypatch, c
 
 @pytest.mark.parametrize(
     ("venv", "name"),
-    [("family/venv-0.3.56", "family"), ("venv-0.3.56", None), ("family/venv", "family"), ("Family/venv-1", None)],
+    [
+        ("family/venv-0.3.56", "family"),
+        ("venv-0.3.56", None),
+        ("family/venv", "family"),
+        ("Family/venv-1", None),
+        ("python/cpython-3.13", None),  # a reserved folder: the unnamed install's own Python
+        ("family/python/cpython-3.13", None),  # one level deeper: no venv of an install
+    ],
 )
 def test_an_installs_own_command_acts_on_its_own_install(monkeypatch, capsys, tmp_path, venv, name):
     """#488: the command in an install's folder runs that folder's venv; without --config, `service` acts on the

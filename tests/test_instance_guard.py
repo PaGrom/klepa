@@ -23,8 +23,8 @@ def test_no_hard_coded_labels_or_roots():
 
 
 def test_every_service_hint_names_the_config():
-    """`service uninstall|restart` without --config acts on the unnamed Klepa: a hint without it, followed on a named
-    one, would stop or restart the other Klepa."""
+    """`service uninstall|restart` without --config acts on the install the running Python comes from (#488): a hint
+    without it, followed with another install's Python, would stop or restart the other Klepa."""
     root = Path(klepa_core.__file__).parent
     hint = re.compile(r"service (uninstall|restart)\b(?!.*--config)")
     found = [

@@ -72,8 +72,8 @@ Core must not run in the foreground at the same time: the service holds the data
 
 **A second Klepa on the same Mac** (for example a test one beside the family's) needs `instance = "<name>"` at the
 top of its config, its own data folder, bots and ports, and its own program folder
-(`KLEPA_HOME="$HOME/Library/Application Support/Klepa/<name>"` in step 3). Its `service restart|status|uninstall`
-take `--config`. See [configuration](configuration.md#top-level).
+(`KLEPA_HOME="$HOME/Library/Application Support/Klepa/<name>"` in step 3). Its own command
+(`$KLEPA_HOME/klepa`) acts on it; any other Python's `service restart|status|uninstall` take `--config`. See [configuration](configuration.md#top-level).
 
 ## Running the agent host
 
