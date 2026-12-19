@@ -1001,18 +1001,21 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     sunday = today + timedelta(days=6 - today.weekday())
     items = [item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False)]
     shown = {str(item["id"]).partition("@")[0] for item in items}
-    later = sum(  # #484: the model answered "what reminders are set" from this week alone
+    other = sum(  # #484: the model answered "what reminders are set" from this week alone
         1
-        for row in box.conn.execute("SELECT id, recipients FROM reminder WHERE state = 'active'")
+        for row in box.conn.execute(
+            "SELECT r.id, r.recipients FROM reminder r JOIN item i ON i.id = r.item_id "
+            "WHERE r.state = 'active' AND i.state = 'open'"
+        )
         if caller.person_id in json.loads(row["recipients"]) and f"r{row['id']}" not in shown
     )
     return {
         "today": today.isoformat(),
         "items": items,
-        "later": later,
+        "other_reminders": other,
         "summary": box.week.mode(caller.person_id),
-        "say": "Answer from these in your own words, by day; never show ids. This week only: later counts the "
-        "person's other reminders, and klepa__matters lists them all",
+        "say": "Answer from these in your own words, by day; never show ids. This is this week only: asked which "
+        "reminders are set, do not answer from this, call klepa__matters and list every one",
     }
 
 

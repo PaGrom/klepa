@@ -2441,7 +2441,7 @@ sequenceDiagram
     M->>C: label_record(id, "Holiday 2019")
     Note over C: later: "send me the holiday archive" → search finds it → send_original by Telegram's id
 ```
-- `klepa__week` and `klepa__week_summary` (stage 4b part 3): the person's week from today to Sunday, and their Monday summary on, off or off for empty weeks. `week` also counts the person's active reminders that are not this week's (`later`, #484) and says that `klepa__matters` lists them all: asked what reminders were set, the model had answered from this week alone; `klepa__write_week` is a Monday summary's turn alone. Below under This week.
+- `klepa__week` and `klepa__week_summary` (stage 4b part 3): the person's week from today to Sunday, and their Monday summary on, off or off for empty weeks. `week` also counts the person's active reminders on open items that are not this week's (`other_reminders`, #484), and its answer tells the model not to answer "which reminders are set" from it but to call `klepa__matters` and list every one: asked that, the model had answered from this week alone; `klepa__write_week` is a Monday summary's turn alone. Below under This week.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__offer_deadline` (stage 4b part 2) is a deadline digest's alone: it offers a reminder for one of the archive's deadlines Core listed, below under Deadlines from documents.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
