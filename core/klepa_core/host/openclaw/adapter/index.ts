@@ -1,5 +1,5 @@
 /**
- * Klepa's adapter plugin for OpenClaw 2026.10.33 (spec 4.4–4.6): the gateway's link to Klepa Core.
+ * Klepa's adapter plugin for OpenClaw 2026.12.16 (spec 4.4–4.6): the gateway's link to Klepa Core.
  *
  * Every message to Core is one JSON object POSTed to /v1/message on Core's Unix socket, signed with HMAC-SHA256
  * over its exact bytes. Core's answer is signed the same way and echoes (boot_id, seq). A boot is one gateway
@@ -49,24 +49,21 @@ export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "mes
 export const MODES = ["fake_api", "channel"] as const;
 const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 export type Mode = (typeof MODES)[number];
-// OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
-// person reads, and a notice Core took for an answer would make it refuse the recovered turn that really answers.
+// OpenClaw's own words when a reply could not be delivered (OpenClaw 2026.12.16: bot-message-*.mjs). Core says what
+// the person reads, and a notice Core took for an answer would make it refuse the turn that really answers. 2026.10's
+// restart-recovery notices ("I'm continuing your interrupted request now", ...) are gone since 2026.12 (#485).
 export const RECOVERY_NOTICES: readonly string[] = [
-  "I'm continuing your interrupted request now (the gateway has just restarted).  Don't be concerned with the lack of typing; I am working behind the scenes and I'll send a message when I'm done!",
-  "I couldn\u2019t confirm whether my previous reply reached this chat, so I won\u2019t resend it automatically. Please ask for any missing remainder.",
+  "I couldn't deliver my reply. Please ask again.",
+  "I couldn't deliver my reply because of a network problem. Please ask again.",
 ];
 // Channel mode (1b-6): every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
 // cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
-// (OpenClaw 2026.10.33: main-session-restart-recovery-*.mjs, agent-runner-run-*.mjs).
+// (OpenClaw 2026.12.16: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
 export const NOTICES: readonly RegExp[] = [
-  /^I'm continuing your interrupted request now/,
-  /^I couldn\u2019t confirm whether my previous reply reached this chat/,
-  /^I couldn't confirm whether my previous reply reached this chat/,
-  /^I couldn't continue this session after a gateway restart/,
-  /^This interrupted turn could not resume after the Gateway restarted/,
-  /^I generated a reply but could not deliver it to this chat/,
+  /^The Gateway restarted, but this run could not resume/,
+  /^I couldn't deliver my reply/,
+  /^I couldn\u2019t deliver my reply/,
   /^Follow-up completed, but OpenClaw could not deliver it/,
-  /^Message delivered before gateway restart\./,
 ];
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";

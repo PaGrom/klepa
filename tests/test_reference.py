@@ -174,17 +174,17 @@ def test_a_table_where_one_key_hides_another_is_refused():
 
 def test_expectations_come_from_the_table():
     table = ref.table(SETTINGS, LAYOUT)
-    expect = ref.expectations(table, "a" * 64, "2026.10.33")
+    expect = ref.expectations(table, "a" * 64, "2026.12.16")
     assert expect.hooks == REQUIRED_HOOKS
     assert expect.plugin_sha256 == "a" * 64
-    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-sonnet-5", "openclaw", "2026.10.33")
+    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-sonnet-5", "openclaw", "2026.12.16")
     beat = {
         "registrations": sorted(REQUIRED_HOOKS),
         "plugin_sha256": "a" * 64,
         "policy": ref.policy(table),
         "model": "anthropic/claude-sonnet-5",
         "runtime": "openclaw",
-        "version": "2026.10.33",
+        "version": "2026.12.16",
     }
     assert check_heartbeat(beat, expect) == []
     assert check_heartbeat(beat | {"policy": ref.policy(table) | {"tools.profile": "full"}}, expect) == [
@@ -230,7 +230,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     layout = ref.HostLayout(runtime_dir=Path("/rt"), host_dir=Path("/h"))
     table = ref.table(settings, layout)
     assert table["mcp.servers.klepa"] == {
-        "command": "/rt/node-v24.22.3/bin/node",
+        "command": "/rt/node-v24.24.0/bin/node",
         "args": ["/rt/adapter/mcp.ts"],
         "env": {"KLEPA_SOCKET": "/run/adapter.sock"},
     }

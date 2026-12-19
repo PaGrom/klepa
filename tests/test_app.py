@@ -44,7 +44,7 @@ def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config
     readers = [str(reader_peer(key, space)) for space in ("shared", "personal:owner", "personal:member")]
     allowed = [str(stand_in(key, "owner")), str(stand_in(key, "member")), str(probe_peer(key)), *readers]
     assert expect.policy["channels.telegram.allowFrom"] == allowed
-    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-x-1", "openclaw", "2026.10.33")
+    assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-x-1", "openclaw", "2026.12.16")
 
 
 def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path):

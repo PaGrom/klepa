@@ -346,7 +346,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
       agents: { defaults: { model: { primary: "anthropic/m" }, models: { "anthropic/m": { agentRuntime: { id: "openclaw" } } } } },
     },
     logger: { warn() {} },
-    runtime: { version: "2026.10.33" },
+    runtime: { version: "2026.12.16" },
     on() {},
     registerService() {},
   };
@@ -357,7 +357,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
     policy: { "tools.profile": "minimal" },
     model: "anthropic/m",
     runtime: "openclaw",
-    version: "2026.10.33",
+    version: "2026.12.16",
   });
 });
 
@@ -1561,11 +1561,9 @@ test("channel mode: OpenClaw's notices are cancelled first, even while the chat 
     await admit("ok-3", "333003");
     const samples = [
       ...RECOVERY_NOTICES,
-      "I couldn't continue this session after a gateway restart: boom. Your transcript is safe.",
-      "This interrupted turn could not resume after the Gateway restarted: x. Your session and transcript are preserved.",
-      "I generated a reply but could not deliver it to this chat. Please try again.",
+      "The Gateway restarted, but this run could not resume. boom Resolve this error, then send a new message to continue.",
+      "I couldn\u2019t deliver my reply. Please ask again.",
       "Follow-up completed, but OpenClaw could not deliver it to the originating channel.",
-      "Message delivered before gateway restart.",
     ];
     for (const notice of samples) {
       assert.ok(NOTICES.some((shape) => shape.test(notice.trim())), notice);

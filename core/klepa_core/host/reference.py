@@ -176,9 +176,10 @@ FIXED: dict[str, Any] = {
     "session.dmScope": "per-channel-peer",
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
-    # Off: sandbox, heartbeat turns, skills, background learning, scheduled jobs, statistics and updates.
+    # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
+    # setting but a disabled automation job (automations are off with cron.enabled), and background learning is the
+    # skill-workshop plugin's, which plugins.allow leaves unloaded.
     "agents.defaults.sandbox.mode": "off",
-    "agents.defaults.heartbeat.every": "0m",
     "agents.defaults.skills": [],
     # OpenClaw's persona files and first-run ritual: never written, never in the prompt. Core's instruction is the
     # model's only one (spec 10).
@@ -187,7 +188,6 @@ FIXED: dict[str, Any] = {
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.
     "hooks.internal.enabled": False,
     "acp.enabled": False,
-    "skills.workshop.autonomous.mode": "off",
     "cron.enabled": False,
     "telemetry.enabled": False,
     "models.catalogRefresh.enabled": False,

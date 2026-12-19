@@ -152,7 +152,7 @@ def test_a_failed_or_wrong_openclaw_install_is_reported(tmp_path):
     with_node(runtime)
     with pytest.raises(rt.HostRuntimeError, match="EINTEGRITY"):
         rt.ensure_openclaw(runtime, run=FakeRunner(runtime, npm_fails=True), say=lambda line: None)
-    with pytest.raises(rt.HostRuntimeError, match=r"not 2026\.10\.33"):
+    with pytest.raises(rt.HostRuntimeError, match=r"not 2026\.12\.16"):
         rt.ensure_openclaw(runtime, run=FakeRunner(runtime, reports="2026.9.5"), say=lambda line: None)
 
 
@@ -244,7 +244,7 @@ def test_a_new_lockfile_installs_into_a_folder_of_its_own(tmp_path):
     runtime = rt.Runtime(tmp_path / "runtime")
     digest = hashlib.sha256(rt.packaged("runtime", "package-lock.json").read_bytes()).hexdigest()
     assert rt.lock_tag() == digest[:12]
-    assert runtime.openclaw_dir.name == f"openclaw-2026.10.33-{digest[:12]}"
+    assert runtime.openclaw_dir.name == f"openclaw-2026.12.16-{digest[:12]}"
 
 
 def test_private_files_are_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
