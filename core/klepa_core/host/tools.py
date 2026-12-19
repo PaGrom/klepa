@@ -999,12 +999,20 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("no week here")
     today = datetime.fromtimestamp(box.clock(), box.week.zone).date()
     sunday = today + timedelta(days=6 - today.weekday())
-    items = box.week.items(caller.person_id, today, sunday, left=False)
+    items = [item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False)]
+    shown = {str(item["id"]).partition("@")[0] for item in items}
+    later = sum(  # #484: the model answered "what reminders are set" from this week alone
+        1
+        for row in box.conn.execute("SELECT id, recipients FROM reminder WHERE state = 'active'")
+        if caller.person_id in json.loads(row["recipients"]) and f"r{row['id']}" not in shown
+    )
     return {
         "today": today.isoformat(),
-        "items": [item.as_data() for item in items],
+        "items": items,
+        "later": later,
         "summary": box.week.mode(caller.person_id),
-        "say": "Answer from these in your own words, by day; never show ids",
+        "say": "Answer from these in your own words, by day; never show ids. This week only: later counts the "
+        "person's other reminders, and klepa__matters lists them all",
     }
 
 
