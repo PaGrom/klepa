@@ -141,7 +141,7 @@ Then the preflight says that it could not ask, and goes on only if `models statu
 failed refresh recorded; a refusal (`auth-rejected`) still stops it. That does not prove the account answers (a
 revoked token still looks stored): the start's model probe asks it, and a failure there says how to go back with
 `move --back` (#482). It asks twice, ten seconds
-apart. A stored sign-in whose refresh token was retired since is signed in again there, before anything stops; if
+apart. When OpenClaw can ask the account, a stored sign-in whose refresh token was retired since is signed in again there, before anything stops; if
 the account still does not answer, the move stops with the old Klepa running (#436). A model the account no longer
 offers is chosen again from its list. A failed step says what to do; the
 same command then goes on from it. A job that changed since the draft is mapped again by the rules (and named in the
