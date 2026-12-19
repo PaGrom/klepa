@@ -152,3 +152,22 @@ def test_occurrence_for_is_the_first_rule_date_on_or_after_the_day():
 )
 def test_smallest_gap(rule, start, gap):
     assert smallest_gap(rule, start) == gap
+
+
+@pytest.mark.parametrize(
+    ("spec", "start", "words"),
+    [
+        ({"kind": "once"}, date(2027, 3, 1), "once"),
+        ({"kind": "daily"}, date(2027, 3, 1), "daily"),
+        ({"kind": "days", "every": 1}, date(2027, 3, 1), "daily"),
+        ({"kind": "days", "every": 60}, date(2027, 3, 1), "every 60 days"),
+        ({"kind": "weekly", "weekdays": [0, 3]}, date(2027, 3, 1), "weekly on Monday, Thursday"),
+        ({"kind": "weekly", "every": 2, "weekdays": [4]}, date(2027, 3, 1), "every 2 weeks on Friday"),
+        ({"kind": "weeks", "every": 3}, date(2027, 3, 1), "every 3 weeks on Monday"),
+        ({"kind": "monthly", "day": 11}, date(2027, 3, 1), "monthly on day 11"),
+        ({"kind": "months", "every": 3}, date(2027, 3, 15), "every 3 months on day 15"),
+        ({"kind": "yearly", "day": 3, "month": 9}, date(2027, 3, 1), "yearly on 3 September"),
+    ],
+)
+def test_a_rule_says_itself_in_words(spec, start, words):
+    assert Rule.parse(spec).words(start) == words

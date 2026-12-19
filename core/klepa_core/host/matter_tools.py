@@ -275,18 +275,25 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
                 "next": None if row["next_due"] is None else reminders.moment(reminders._local(float(row["next_due"]))),
             }
         )
-    return {
-        "id": f"i{item['id']}",
-        "text": str(item["text"]),
-        "date": item["on_date"],
-        "time": item["at_time"],
-        "until": item["end_date"],
-        "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
-        "todo": bool(item["todo"]),
-        "next": None if following is None else following.isoformat(),
-        "waits_done": _waits(box.conn, int(item["id"])),
-        "reminders": shown,
-    }
+    view: dict[str, Any] = {"id": f"i{item['id']}", "text": str(item["text"])}
+    if rule.kind == "once":
+        view["date"] = item["on_date"]
+    elif on_date is not None and (on_date > today or item["end_date"] is not None):
+        view["since"] = item["on_date"]  # #484: a repeat's anchor goes stale once passed; next is its day
+    view.update(
+        {
+            "time": item["at_time"],
+            "until": item["end_date"],
+            "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
+            "todo": bool(item["todo"]),
+            "next": None if following is None else following.isoformat(),
+            "waits_done": _waits(box.conn, int(item["id"])),
+            "reminders": shown,
+        }
+    )
+    if rule.kind != "once":
+        view["repeats"] = rule.words(on_date or today)
+    return view
 
 
 def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit: int | None) -> dict[str, Any]:
@@ -301,7 +308,7 @@ def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit:
             for row in matters.records_of(box.conn, int(matter["id"]))
         ],
         "items": [item_view(box, row) for row in items[:items_limit]],
-    }
+    } | ({"more": len(items) - items_limit} if items_limit is not None and len(items) > items_limit else {})
 
 
 def _matter_row(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
@@ -318,15 +325,16 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return {"matter": _matter_view(box, caller, _matter_row(box, caller, params["id"]), None)}
     query = str(params.get("query") or "").strip()
-    rows = (
-        matters.find(box.conn, caller.person_id, query, MATTERS_SHOWN)
-        if query
-        else matters.open_matters(box.conn, caller.person_id)[:MATTERS_SHOWN]
-    )
+    every = [] if query else matters.open_matters(box.conn, caller.person_id)
+    rows = matters.find(box.conn, caller.person_id, query, MATTERS_SHOWN) if query else every[:MATTERS_SHOWN]
     answer: dict[str, Any] = {"matters": [_matter_view(box, caller, row, ITEMS_PER_MATTER) for row in rows]}
+    if len(every) > MATTERS_SHOWN:
+        answer["more_matters"] = len(every) - MATTERS_SHOWN
     if not query:
-        loose = matters.items_of(box.conn, None, caller.person_id)[:LOOSE_SHOWN]
-        answer["loose"] = [item_view(box, row) for row in loose]
+        loose = matters.items_of(box.conn, None, caller.person_id)
+        answer["loose"] = [item_view(box, row) for row in loose[:LOOSE_SHOWN]]
+        if len(loose) > LOOSE_SHOWN:
+            answer["more_loose"] = len(loose) - LOOSE_SHOWN
     return answer
 
 
@@ -922,7 +930,10 @@ DROP_TOOL = Tool(
 MATTERS_TOOL = Tool(
     "matters",
     "What Klepa keeps: things (a trip, a bill, a policy) with their dates, to-dos and reminders, and loose items. "
-    "query finds things by words; id shows one whole. Look here before making a thing: use one that fits.",
+    "This is where Klepa's reminders are: asked what is set, list every one here, for whom and when it comes next; "
+    "a reminder a record or note mentions is history, not Klepa's. query finds "
+    "things by words; id shows one whole; more counts what a list left out. Look here before making a thing: use "
+    "one that fits.",
     {"query": {"type": "string"}, "id": {"type": "string", "description": "A matter's id, like m3"}},
     (),
     _matters,

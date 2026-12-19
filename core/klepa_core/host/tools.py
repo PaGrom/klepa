@@ -1685,8 +1685,9 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "week",
-        "The person's week from today to Sunday: reminders by day, deadlines from documents. Answer what's on this "
-        "week from it. summary says whether their Monday summary comes.",
+        "The person's week from today to Sunday: reminders by day, deadlines from documents, this week only; all "
+        "of Klepa's reminders are in klepa__matters. Answer what's on this week from it. summary says whether their "
+        "Monday summary comes.",
         {},
         (),
         _week,

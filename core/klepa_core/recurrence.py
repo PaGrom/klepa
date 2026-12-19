@@ -22,6 +22,9 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 KINDS = ("once", "daily", "weekly", "monthly", "yearly", "days", "weeks", "months")
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December")  # fmt: skip
 FLEXIBLE = {"morning": time(9), "day": time(13), "evening": time(19)}  # the owner's times (2026-12-04)
 DEFAULT_TIME = time(9)  # a day with no time
 _HORIZON_YEARS = 5  # how far ahead a next occurrence is looked for
@@ -72,6 +75,26 @@ class Rule:
                 "month": self.month,
             }
         )
+
+    def words(self, start: date) -> str:
+        """The rule in plain English for the model (#484): "yearly on 3 September", "every 60 days". `start` is the
+        anchor, whose weekday or day of the month some kinds repeat on."""
+        days = ", ".join(_WEEKDAYS[day] for day in self.weekdays)
+        if self.kind == "once":
+            return "once"
+        if self.kind == "daily" or (self.kind == "days" and self.every == 1):
+            return "daily"
+        if self.kind == "days":
+            return f"every {self.every} days"
+        if self.kind == "weekly":
+            return f"weekly on {days}" if self.every == 1 else f"every {self.every} weeks on {days}"
+        if self.kind == "weeks":
+            return f"every {self.every} weeks on {_WEEKDAYS[start.weekday()]}"
+        if self.kind == "monthly":
+            return f"monthly on day {self.day}"
+        if self.kind == "months":
+            return f"every {self.every} months on day {start.day}"
+        return f"yearly on {self.day} {_MONTHS[(self.month or 1) - 1]}"
 
     @staticmethod
     def from_json(text: str) -> Rule:
