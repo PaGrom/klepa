@@ -345,7 +345,7 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run, reached: bool = F
         listing = json.loads(result.stdout) if result.returncode == 0 else {}
     except (subprocess.TimeoutExpired, ValueError):
         return []
-    if reached and not _reached(listing, cfg.host.provider):
+    if reached and not _reached(listing, cfg.host.provider) and not _only_a_gateway_asks(cfg, run):
         return []
     rows = listing.get("models", []) if isinstance(listing, dict) else listing
     found = []
@@ -369,6 +369,42 @@ def _reached(listing: object, provider: str) -> bool:
         if isinstance(outcome, dict) and str(outcome.get("provider", "")).lower() == provider.lower()
     ]
     return not mine or any(outcome.get("status") == "ready" for outcome in mine)
+
+
+def _only_a_gateway_asks(cfg: Config, run: rt.Runner) -> bool:
+    """Whether the account cannot be asked now only because the gateway is down, with a usable, unexpired sign-in
+    (#482). OpenClaw asks a ChatGPT account through its codex harness, which only a running gateway activates; its CLI
+    says `owner-plugin-not-activatable`, and its refresh never says ready. A move's preflight runs with the new
+    gateway down by design. The sign-in's own state still tells: OpenClaw counts a failed refresh as expired (#436).
+    The start gate's model probe asks the account itself."""
+    assert cfg.host is not None
+    runtime, layout = _parts(cfg)
+    try:
+        answer = rt.openclaw_json(runtime, layout, "models", "status", run=run)
+    except rt.HostRuntimeError:
+        return False
+    auth = answer.get("auth")
+    if not isinstance(auth, dict):
+        return False
+    provider = cfg.host.provider.lower()
+
+    def mine(rows: object) -> list[dict[str, object]]:
+        return [
+            row
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and str(row.get("provider", "")).lower() == provider
+        ]
+
+    oauth = auth.get("oauth")
+    signed_in = mine(oauth.get("providers") if isinstance(oauth, dict) else None)
+    return (
+        any(
+            route.get("authStatus") == "usable" and route.get("runtimeReason") == "owner-plugin-not-activatable"
+            for route in mine(auth.get("runtimeAuthRoutes"))
+        )
+        and bool(signed_in)
+        and all(row.get("status") in ("ok", "expiring") for row in signed_in)
+    )
 
 
 def model_offered(cfg: Config) -> bool | None:

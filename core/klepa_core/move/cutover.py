@@ -47,7 +47,7 @@ BUSY_SECONDS, BUSY_EVERY = 120, 5  # the old Klepa finishing what it is sending
 TOPICS_SECONDS, TOPICS_EVERY = 600, 5  # the owner turning topics on in BotFather
 BACK_SECONDS, BACK_EVERY = 900, 10  # the old Klepa answering again after `back`
 BACK_WARN_DAYS = 7
-STOP_TRIES = 10  # seconds launchd may take to drop an agent after bootout
+STOP_TRIES = 60  # seconds launchd may take to drop an agent after bootout: the old gateway drains its polling (#483)
 ACCOUNT_RETRY_SECONDS = 10  # the preflight asks the account once more before a new sign-in
 
 
@@ -346,9 +346,11 @@ class _Move:
             self.deps.launchctl(["launchctl", "bootout", self.target(agent)])
             self.deps.launchctl(["launchctl", "disable", self.target(agent)])
         still = [agent for agent in self.agents() if self.loaded(agent)]
-        for _ in range(STOP_TRIES):  # bootout returns before launchd is done tearing down (#397)
+        for attempt in range(STOP_TRIES):  # bootout returns before launchd is done tearing down (#397)
             if not still:
                 return
+            if attempt == 2:
+                self.deps.say(f"move: waiting for the old Klepa to stop (up to {STOP_TRIES} s)")
             self.deps.sleep(1)
             still = [agent for agent in still if self.loaded(agent)]
         if still:

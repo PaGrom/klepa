@@ -113,7 +113,7 @@ sequenceDiagram
     participant N as new Klepa
     O->>M: move
     M->>N: sign in, pick the model (the old Klepa still answers, #406)
-    M->>N: preflight: the account answers now (models list --refresh, outcome ready),<br/>else sign in again; its model still offered, else chosen again (#436)
+    M->>N: preflight: the account answers now (models list --refresh, outcome ready;<br/>ChatGPT with the gateway down: models status, sign-in usable, #482),<br/>else sign in again; its model still offered, else chosen again (#436)
     M->>M: preflight: move file checked, this install stopped,<br/>Bot API built, members = allow list, same bot
     M->>OK: wait until nothing is being sent (2 min at most)
     M->>OK: launchctl bootout + disable
@@ -135,7 +135,10 @@ written through the config's own check and kept in setup's answers, so a rerun o
 offers it, matched by its id (`openai-codex/<id>` is `openai/<id>`). The preflight then asks the account itself for
 its models, and counts only a list the account gave now: OpenClaw prints the list it stored at the sign-in when its
 refresh fails short of a refused sign-in, so the provider's outcome must be `ready` (a provider OpenClaw gives no
-outcome for is not refused). It asks twice, ten seconds
+outcome for is not refused). A ChatGPT account is asked through OpenClaw's codex harness, which only a running
+gateway activates, and the new gateway is down at the preflight by design; there OpenClaw's `models status` must
+show the sign-in usable and not expired, as it counts a failed refresh as expired, and the start gate's model probe
+then asks the account itself (#482). It asks twice, ten seconds
 apart. A stored sign-in whose refresh token was retired since is signed in again there, before anything stops; if
 the account still does not answer, the move stops with the old Klepa running (#436). A model the account no longer
 offers is chosen again from its list. A failed step says what to do; the
@@ -143,7 +146,8 @@ same command then goes on from it. A job that changed since the draft is mapped 
 report, and named before the old Klepa stops); a new one the rules cannot map, or a quote no longer found in its
 source, stops the move at the `apply` step, with the old Klepa already stopped: fix the file and run `move` again, or
 go back. Any failure once the stop began says both ways, even when the stop itself half failed; `stop_old` gives
-launchd up to ten seconds to drop an agent after `bootout`. A hand edit of the move file in the wrong shape is listed
+launchd up to a minute to drop an agent after `bootout`, as the old gateway drains its polling first, and says that it
+waits (#483). A hand edit of the move file in the wrong shape is listed
 by `move --check` as a problem, never a crash. A reminder whose time fell in the silence comes once, a minute after the move. Moved reminders keep
 the family's own times: no quiet hours, no hourly nagging.
 

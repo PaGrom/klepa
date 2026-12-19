@@ -606,3 +606,48 @@ def test_back_warns_a_week_after_the_stop_and_bears_a_spoiled_time(world, capsys
     cutover.back(load_config(world.config_path), world.deps)
     assert ("days ago" in capsys.readouterr().out) is warned
     assert "bootstrap" in world.launchd.verbs(GATEWAY_LABEL)
+
+
+# ---- #483 -----------------------------------------------------------------------------------------------------------
+class SlowLaunchd(Launchd):
+    """The real old gateway under load: bootout returns, and launchd drops the agent only some seconds later."""
+
+    def __init__(self, loaded, *, drops_after):
+        super().__init__(loaded)
+        self.drops_after = drops_after
+        self.waited = 0
+        self.booted_out = False
+
+    def __call__(self, argv):
+        if argv[1] == "bootout":
+            self.calls.append(list(argv))
+            self.booted_out = True
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return super().__call__(argv)
+
+    def tick(self, seconds):
+        if self.booted_out:
+            self.waited += seconds
+            if self.drops_after is not None and self.waited >= self.drops_after:
+                self.loaded.discard(GATEWAY_LABEL)
+
+
+def slow_old_gateway(world, drops_after):
+    slow = SlowLaunchd(world.launchd.loaded, drops_after=drops_after)
+    world.launchd = world.deps.launchctl = slow
+    world.on_sleep = slow.tick
+
+
+def test_an_old_gateway_slow_to_stop_is_waited_for(world, capsys):
+    """#483: the family's old gateway took longer than ten seconds to be torn down; the move waits and says so."""
+    slow_old_gateway(world, drops_after=30)
+    assert world.run() == 0
+    assert "waiting for the old Klepa to stop" in capsys.readouterr().out
+
+
+def test_an_old_gateway_that_never_stops_still_fails_with_the_advice(world, capsys):
+    slow_old_gateway(world, drops_after=None)
+    assert world.run() == 1
+    out = capsys.readouterr().out
+    assert "still loaded: stop it with launchctl bootout" in out
+    assert world.launchd.waited >= 60

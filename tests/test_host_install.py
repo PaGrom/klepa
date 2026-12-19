@@ -745,3 +745,52 @@ def test_whether_the_account_still_offers_the_configured_model(cfg, monkeypatch)
     for case, expected in (("offered", True), ("gone", False), ("unknown", None)):
         monkeypatch.setattr(host, "available_models", lambda cfg, case=case: listings[case])
         assert host.model_offered(cfg) is expected
+
+
+def _status(auth_status="usable", reason="owner-plugin-not-activatable", oauth="ok", provider="openai"):
+    """`models status --json` as OpenClaw 2026.12.16 prints it for a ChatGPT sign-in with the gateway down (#482)."""
+    return {
+        "auth": {
+            "runtimeAuthRoutes": [
+                {
+                    "provider": provider,
+                    "runtime": "codex",
+                    "status": "unavailable",
+                    "authStatus": auth_status,
+                    "runtimeStatus": "unavailable",
+                    "runtimeReason": reason,
+                }
+            ],
+            "oauth": {"providers": [{"provider": provider, "status": oauth}]},
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "listed"),
+    [
+        (_status(), True),  # the sign-in is usable; only a gateway activates the harness that would ask the account
+        (_status(oauth="expiring"), True),
+        (_status(oauth="expired"), False),  # OpenClaw counts a failed refresh as expired (#436)
+        (_status(oauth="missing"), False),
+        (_status(auth_status="missing"), False),
+        (_status(reason="owner-plugin-unverified"), False),
+        (_status(provider="anthropic"), False),
+        ({}, False),
+    ],
+)
+def test_a_signin_only_a_running_gateway_could_ask_is_not_refused(openai_cfg, status, listed):
+    """#482: with the new install's gateway down, as in every move, OpenClaw's CLI cannot activate the codex harness
+    that asks a ChatGPT account, so its refresh never says ready. Its status still tells a usable, unexpired sign-in
+    from a refused or expired one."""
+    listing = {
+        "models": [{"key": "openai/gpt-5.6-sol", "name": "Sol", "available": True}],
+        "providerOutcomes": [{"provider": "openai", "profileId": "openai:klepa", "status": "unavailable"}],
+    }
+
+    def run(argv, **kwargs):
+        answer = status if "status" in argv else listing
+        return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+
+    expected = [("openai/gpt-5.6-sol", "Sol")] if listed else []
+    assert host.available_models(openai_cfg, run=run, reached=True) == expected
