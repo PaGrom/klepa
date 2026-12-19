@@ -259,7 +259,9 @@ def _round(
     decision = decide(brief, state, parse_agent(printed.returncode, printed.stdout), now, planned=planned)
     if decision.restart:
         note_planned_restart(brief_path.parent, now)
-        run(["launchctl", "kill", "SIGUSR1", target])  # Core's faulthandler: what blocked it goes to its error log
+        asked = run(["launchctl", "kill", "SIGUSR1", target])  # Core's faulthandler: what blocked it, to its error log
+        if asked.returncode != 0:
+            _log(f"Core's stack not asked for (launchctl exit {asked.returncode})")
         sleep(STACK_WAIT)
         result = run(["launchctl", "kickstart", "-k", target])
         _log(f"Core hung: restarted it (launchctl exit {result.returncode})")

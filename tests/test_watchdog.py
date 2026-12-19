@@ -236,6 +236,21 @@ def test_before_restarting_a_hung_core_it_asks_core_for_its_stack(tmp_path):
     assert slept == [watchdog.STACK_WAIT]
 
 
+def test_a_stack_request_that_fails_is_logged_and_core_is_still_restarted(tmp_path, capsys):
+    brief_path, state_path = _files(tmp_path, T0)
+
+    class KillFails(FakeRun):
+        def __call__(self, argv):
+            done = super().__call__(argv)
+            return subprocess.CompletedProcess(argv, 3, "", "") if argv[1] == "kill" else done
+
+    run, send = KillFails(), FakeSend()
+    for now in (T0, T0 + 300, T0 + 600):
+        _main(brief_path, state_path, now, run, send)
+    assert run.calls[-1][:3] == ["launchctl", "kickstart", "-k"]
+    assert "stack not asked for (launchctl exit 3)" in capsys.readouterr().err
+
+
 def test_no_brief_or_a_bad_brief_logs_and_exits_cleanly(tmp_path, capsys):
     state_path = tmp_path / watchdog.STATE_NAME
     run, send = FakeRun(returncode=113, stdout=""), FakeSend()
