@@ -975,7 +975,9 @@ flowchart LR
 - Core's and the watchdog's agents are written by `service install`; the watchdog gets Core's label as `--label`
   (an agent written before instances has none and watches `klepa.core`).
 - The gateway's agent lives in the data folder and is named by `HostLayout.label`.
-- `service restart|status|uninstall` act on the unnamed install, or on `--config`'s instance.
+- `service restart|status|uninstall` act on `--config`'s instance; without it, on the install whose program folder
+  holds the running Python, so an install's own command acts on its own install (#488); from any other Python, on the
+  unnamed install. They name the install they act on.
 - Ports, bots and folders are each config's own. The setup run (below) picks ports no other install's config names
   and refuses a bot token another install or the old Klepa uses.
 

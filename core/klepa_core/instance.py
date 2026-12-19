@@ -44,3 +44,18 @@ def command(name: str | None) -> str:
 def program_root(name: str | None) -> Path:
     """Where an install keeps its programs (Python, venv, OpenClaw, the Bot API server, tesseract's data)."""
     return PROGRAMS_HOME if name is None else PROGRAMS_HOME / name
+
+
+def running_from(prefix: Path) -> str | None:
+    """The install whose program folder holds this Python's venv (`<home>/<name>/venv-*`): its name, or None for the
+    unnamed install and for a Python from no install's folder. An install's own command runs its own venv (#488)."""
+    try:
+        folder, home = prefix.resolve().parent, PROGRAMS_HOME.resolve()
+    except OSError:
+        return None
+    if folder.parent != home:
+        return None
+    try:
+        return validate(folder.name)
+    except ValueError:
+        return None

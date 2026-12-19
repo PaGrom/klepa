@@ -194,7 +194,8 @@ klepa service install --config PATH [--python P] # check, install and start the 
 klepa service restart [--config PATH]            # for example after allowing the documents folder
 klepa service status [--config PATH]
 klepa service uninstall [--config PATH]          # stop Core for good and remove the agent
-# without --config these act on the unnamed install; with it, on that config's instance
+# with --config these act on that config's instance; without it, an install's own command acts on its own
+# install (#488), and any other Python on the unnamed install; they print the install they act on
 klepa keys paper-backup --config PATH            # print the signing key for a paper copy; run it yourself
 klepa keys restore --config PATH                 # type the paper copy back in (stdin)
 klepa restore --config PATH --snapshot DIR       # restore from a snapshot; Core stopped (service uninstall)

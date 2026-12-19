@@ -91,7 +91,9 @@ def _parser() -> argparse.ArgumentParser:
     install.add_argument("--config", required=True, type=Path)
     install.add_argument("--python", type=Path, default=Path(sys.executable))
     for name in ("uninstall", "restart", "status"):
-        service.add_parser(name).add_argument("--config", type=Path)  # optional: the unnamed install without it
+        service.add_parser(name).add_argument(
+            "--config", type=Path
+        )  # optional: else the install this Python runs from (#488)
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
     for name in ("install", "login", "models", "status", "allowed", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -208,9 +210,10 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
 
 
 def _service(action: str, config: Path | None) -> int:
-    """The launchd commands that need no config; with one, they act on its instance (instance.py)."""
-    name = None if config is None else load_config(config).instance
-    who = "klepa" if name is None else f"klepa ({name})"
+    """The launchd commands that need no config; with one, they act on its instance (instance.py), without one on the
+    install whose folder this Python runs from (#488)."""
+    name = instance.running_from(Path(sys.prefix)) if config is None else load_config(config).instance
+    who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
     if action == "uninstall":
         macos.uninstall(instance=name)
         macos.unload_gateway(instance=name)  # without Core nobody gives the gateway messages; it goes too
