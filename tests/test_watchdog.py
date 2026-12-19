@@ -206,9 +206,10 @@ def _files(tmp_path: Path, beat_at: float, **extra: object) -> tuple[Path, Path]
     return brief_path, tmp_path / watchdog.STATE_NAME
 
 
-def _main(brief_path: Path, state_path: Path, now: float, run: FakeRun, send: FakeSend) -> int:
+def _main(brief_path: Path, state_path: Path, now: float, run: FakeRun, send: FakeSend, slept=None) -> int:
     argv = ["--brief", str(brief_path), "--state", str(state_path)]
-    return watchdog.main(argv, run=run, send=send, clock=lambda: now)
+    sleep = (lambda seconds: None) if slept is None else slept.append
+    return watchdog.main(argv, run=run, send=send, clock=lambda: now, sleep=sleep)
 
 
 def test_main_sends_through_the_service_bot_and_restarts_core(tmp_path, capsys):
@@ -222,6 +223,32 @@ def test_main_sends_through_the_service_bot_and_restarts_core(tmp_path, capsys):
     assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
     assert json.loads(state_path.read_text())["last_run"] == T0 + 600
     assert "SECRET" not in capsys.readouterr().err
+
+
+def test_before_restarting_a_hung_core_it_asks_core_for_its_stack(tmp_path):
+    """#491: Core's loop stopped for 11 minutes and the restart left no trace of what blocked it."""
+    brief_path, state_path = _files(tmp_path, T0)
+    run, send, slept = FakeRun(), FakeSend(), []
+    for now in (T0, T0 + 300, T0 + 600):
+        _main(brief_path, state_path, now, run, send, slept)
+    target = f"gui/{os.getuid()}/klepa.core"
+    assert run.calls[-2:] == [["launchctl", "kill", "SIGUSR1", target], ["launchctl", "kickstart", "-k", target]]
+    assert slept == [watchdog.STACK_WAIT]
+
+
+def test_a_stack_request_that_fails_is_logged_and_core_is_still_restarted(tmp_path, capsys):
+    brief_path, state_path = _files(tmp_path, T0)
+
+    class KillFails(FakeRun):
+        def __call__(self, argv):
+            done = super().__call__(argv)
+            return subprocess.CompletedProcess(argv, 3, "", "") if argv[1] == "kill" else done
+
+    run, send = KillFails(), FakeSend()
+    for now in (T0, T0 + 300, T0 + 600):
+        _main(brief_path, state_path, now, run, send)
+    assert run.calls[-1][:3] == ["launchctl", "kickstart", "-k"]
+    assert "stack not asked for (launchctl exit 3)" in capsys.readouterr().err
 
 
 def test_no_brief_or_a_bad_brief_logs_and_exits_cleanly(tmp_path, capsys):
@@ -467,3 +494,20 @@ def test_a_refused_send_says_so(monkeypatch):
 
     monkeypatch.setattr(watchdog.urllib.request, "urlopen", urlopen)
     assert watchdog._send("https://x/bot1:T/sendMessage", 7, "hi", thread=55) is None
+
+
+def test_core_writes_every_threads_stack_when_asked():
+    """#491: the watchdog's SIGUSR1 before a restart leaves what blocked Core's loop in core.err.log."""
+    import subprocess
+    import sys
+
+    code = (
+        "import os, signal, time\n"
+        "from klepa_core.__main__ import stack_on_signal\n"
+        "stack_on_signal()\n"
+        "os.kill(os.getpid(), signal.SIGUSR1)\n"
+        "time.sleep(0.2)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0
+    assert "most recent call first" in done.stderr
