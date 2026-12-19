@@ -1,6 +1,6 @@
 """Core forgets the gateway's sessions itself (#93).
 
-In OpenClaw 2026.10.33 a reset only puts a boundary into a session: the old rows stay in the gateway's store, every
+In OpenClaw 2026.12.16 a reset only puts a boundary into a session: the old rows stay in the gateway's store, every
 picture the model saw among them, until the store reaches its 10 GB budget. A delete with the transcript removes
 them, but keeps the transcript as a compressed archive whose path the answer names; and with no reset after it, the
 next turn would carry earlier messages from the Telegram plugin's message cache (proven live). So a forget is all

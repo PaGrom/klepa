@@ -49,13 +49,13 @@ class FakeOpenClaw:
         self.calls.append((argv, env, input))
         tail = argv[2:]
         if argv[:2] == [str(self.runtime.node), "--version"]:
-            return subprocess.CompletedProcess(argv, 0, "v24.22.3\n", "")
+            return subprocess.CompletedProcess(argv, 0, "v24.24.0\n", "")
         if argv[0] == str(self.runtime.npm):
             self.runtime.openclaw_entry.parent.mkdir(parents=True, exist_ok=True)
             self.runtime.openclaw_entry.write_text("// openclaw\n")
             return subprocess.CompletedProcess(argv, 0, "", "")
         if tail == ["--version"]:
-            return subprocess.CompletedProcess(argv, 0, "OpenClaw 2026.10.33 (3a9d69d)\n", "")
+            return subprocess.CompletedProcess(argv, 0, "OpenClaw 2026.12.16 (3a9d69d)\n", "")
         if "validate" in tail:
             return subprocess.CompletedProcess(argv, 0, json.dumps({"valid": True, "warnings": []}), "")
         if "doctor" in tail:
@@ -235,7 +235,7 @@ def test_status_shows_the_runtime_the_agent_the_model_and_cores_view(cfg):
     conn.close()
     lines = host.status(cfg, run=fake, launchctl=fake)
     assert lines == [
-        "runtime: Node v24.22.3, OpenClaw 2026.10.33",
+        "runtime: Node v24.24.0, OpenClaw 2026.12.16",
         "gateway: not loaded (Core loads it when it runs)",
         "model token (anthropic:klepa): stored",
         "Core: not running; its last state was RUNNING since 2026-10-04T10:00:00Z",

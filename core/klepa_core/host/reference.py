@@ -60,6 +60,10 @@ FIXED: dict[str, Any] = {
     "plugins.entries.memory-core.config.dreaming.enabled": False,
     f"plugins.entries.{PLUGIN_ID}.enabled": True,
     f"plugins.entries.{PLUGIN_ID}.hooks.allowConversationAccess": True,
+    # #485: the model-request guard (the file strip and the masks) is a before_model_request hook since OpenClaw
+    # 2026.12, off unless allowed; it also needs prompt modification, allowed by default and pinned here
+    f"plugins.entries.{PLUGIN_ID}.hooks.allowModelRequest": True,
+    f"plugins.entries.{PLUGIN_ID}.hooks.allowPromptModification": True,
     # Tools: Core's own only, by exact name (spike report, point 25), through the adapter's MCP server.
     "tools.profile": "minimal",
     # The model sees each tool by name: OpenClaw 2026.10 would hide them behind tool_search, tool_describe and
@@ -123,7 +127,11 @@ FIXED: dict[str, Any] = {
         "klepa__workflows",
         "klepa__write_week",
     ],
-    "tools.deny": ["session_status"],
+    # OpenClaw 2026.12's minimal profile holds session_status and gateway, and a channel turn adds message and
+    # presence. gateway updates, restarts and cleans up OpenClaw itself, and Core owns the pinned version, its restarts
+    # and the rollback copies; message sends and acts in chats past Core, which decides who is sent what; presence
+    # tells which paired device is in use, and Klepa pairs none. How to adopt them is #494.
+    "tools.deny": ["session_status", "gateway", "message", "presence"],
     "tools.sessions.visibility": "self",
     "tools.fs.workspaceOnly": True,
     "tools.media.image.enabled": False,
@@ -176,9 +184,10 @@ FIXED: dict[str, Any] = {
     "session.dmScope": "per-channel-peer",
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
-    # Off: sandbox, heartbeat turns, skills, background learning, scheduled jobs, statistics and updates.
+    # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
+    # setting but a disabled automation job (automations are off with cron.enabled), and background learning is the
+    # skill-workshop plugin's, which plugins.allow leaves unloaded.
     "agents.defaults.sandbox.mode": "off",
-    "agents.defaults.heartbeat.every": "0m",
     "agents.defaults.skills": [],
     # OpenClaw's persona files and first-run ritual: never written, never in the prompt. Core's instruction is the
     # model's only one (spec 10).
@@ -187,7 +196,6 @@ FIXED: dict[str, Any] = {
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.
     "hooks.internal.enabled": False,
     "acp.enabled": False,
-    "skills.workshop.autonomous.mode": "off",
     "cron.enabled": False,
     "telemetry.enabled": False,
     "models.catalogRefresh.enabled": False,

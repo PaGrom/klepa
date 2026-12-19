@@ -1,5 +1,5 @@
 /**
- * Klepa's adapter plugin for OpenClaw 2026.10.33 (spec 4.4–4.6): the gateway's link to Klepa Core.
+ * Klepa's adapter plugin for OpenClaw 2026.12.16 (spec 4.4–4.6): the gateway's link to Klepa Core.
  *
  * Every message to Core is one JSON object POSTed to /v1/message on Core's Unix socket, signed with HMAC-SHA256
  * over its exact bytes. Core's answer is signed the same way and echoes (boot_id, seq). A boot is one gateway
@@ -49,24 +49,21 @@ export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "mes
 export const MODES = ["fake_api", "channel"] as const;
 const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 export type Mode = (typeof MODES)[number];
-// OpenClaw's own words after a gateway restart (main-session restart recovery, OpenClaw 2026.10): Core says what the
-// person reads, and a notice Core took for an answer would make it refuse the recovered turn that really answers.
+// OpenClaw's own words when a reply could not be delivered (OpenClaw 2026.12.16: bot-message-*.mjs). Core says what
+// the person reads, and a notice Core took for an answer would make it refuse the turn that really answers. 2026.10's
+// restart-recovery notices ("I'm continuing your interrupted request now", ...) are gone since 2026.12 (#485).
 export const RECOVERY_NOTICES: readonly string[] = [
-  "I'm continuing your interrupted request now (the gateway has just restarted).  Don't be concerned with the lack of typing; I am working behind the scenes and I'll send a message when I'm done!",
-  "I couldn\u2019t confirm whether my previous reply reached this chat, so I won\u2019t resend it automatically. Please ask for any missing remainder.",
+  "I couldn't deliver my reply. Please ask again.",
+  "I couldn't deliver my reply because of a network problem. Please ask again.",
 ];
 // Channel mode (1b-6): every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
 // cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
-// (OpenClaw 2026.10.33: main-session-restart-recovery-*.mjs, agent-runner-run-*.mjs).
+// (OpenClaw 2026.12.16: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
 export const NOTICES: readonly RegExp[] = [
-  /^I'm continuing your interrupted request now/,
-  /^I couldn\u2019t confirm whether my previous reply reached this chat/,
-  /^I couldn't confirm whether my previous reply reached this chat/,
-  /^I couldn't continue this session after a gateway restart/,
-  /^This interrupted turn could not resume after the Gateway restarted/,
-  /^I generated a reply but could not deliver it to this chat/,
+  /^The Gateway restarted, but this run could not resume/,
+  /^I couldn't deliver my reply/,
+  /^I couldn\u2019t deliver my reply/,
   /^Follow-up completed, but OpenClaw could not deliver it/,
-  /^Message delivered before gateway restart\./,
 ];
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
@@ -132,8 +129,6 @@ export interface PluginApi {
     namespace: string;
     handler: (ctx: never) => unknown;
   }): void;
-  // rewrites of every model request's text (OpenClaw 2026.10): String.replace with each, in turn
-  registerTextTransforms?(transforms: { input?: TextReplacement[]; output?: TextReplacement[] }): void;
 }
 
 export interface TextReplacement {
@@ -141,7 +136,9 @@ export interface TextReplacement {
   to: string | ((match: string) => string); // OpenClaw hands both to String.prototype.replace (1b-6 live capture)
 }
 
-// What the heartbeat lists once OpenClaw has the file strip: Core's gate wants it in channel mode (1b-5).
+// What the heartbeat lists while the model-request guard is live (the file strip and the masks): Core's gate wants it
+// in channel mode (1b-5). The name is the one OpenClaw 2026.10's text transforms had; since 2026.12 (#485) it is a
+// before_model_request hook, proven live by model_call_ended.
 export const STRIP_REGISTRATION = "transforms:files";
 // 1b-7a: OpenClaw's own Telegram renderer checks every reply's defused text; without it no reply goes out formatted
 export const RENDER_REGISTRATION = "render:telegram";
@@ -225,6 +222,11 @@ export interface HookFacts {
   success?: unknown;
   error?: unknown;
   inputProvenance?: unknown;
+  sessionId?: unknown; // before_model_request (compaction) and model_call_ended (#485)
+  outcome?: unknown;
+  requestPayloadBytes?: unknown;
+  responseStreamBytes?: unknown;
+  timeToFirstByteMs?: unknown;
 }
 
 export function sign(key: Buffer, body: Buffer): string {
@@ -692,6 +694,16 @@ function takeSpooled(sessionKey: unknown): boolean {
 }
 
 /** #334: the failure text Core gave each run, by run id: the owner's differs from a member's. */
+const RUN_TOOLS = Symbol.for("klepa-adapter.run-tools");
+
+/** Per run, the tools Core allowed it (#485): OpenClaw 2026.12 shows the model every tool every turn, to keep its
+ *  prompt cache, and only refuses a call outside the turn's list itself; the plugin refuses it too. */
+function runTools(): Map<string, ReadonlySet<string>> {
+  const store = globalThis as unknown as Record<symbol, Map<string, ReadonlySet<string>> | undefined>;
+  store[RUN_TOOLS] ??= new Map();
+  return store[RUN_TOOLS];
+}
+
 function runFailures(): Map<string, string> {
   const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
   store[RUN_FAILURES] ??= new Map();
@@ -911,7 +923,25 @@ export function assistantError(messages: unknown): string | undefined {
   return undefined;
 }
 
-export function failureKind(error: unknown): string {
+// OpenClaw 2026.12's own reason for a failed reply (payload.failure.failoverReason, #485), as Core's kinds
+const FAILOVER_KINDS: Record<string, string> = {
+  auth: "auth",
+  auth_permanent: "auth",
+  session_expired: "auth",
+  billing: "billing",
+  rate_limit: "rate_limit",
+  overloaded: "provider",
+  server_error: "provider",
+  route_unavailable: "provider",
+  timeout: "timeout",
+  context_overflow: "context",
+  model_not_found: "model",
+};
+
+export function failureKind(error: unknown, failure?: unknown): string {
+  const reason = isRecord(failure) && typeof failure.failoverReason === "string" ? failure.failoverReason : undefined;
+  const known = reason !== undefined && Object.hasOwn(FAILOVER_KINDS, reason) ? FAILOVER_KINDS[reason] : undefined;
+  if (known !== undefined) return known;
   const text = typeof error === "string" ? error : "";
   // a provider's raw error, as a failed job's last assistant message holds it, starts with its HTTP status (1b-4)
   const status = /^(?:HTTP )?([1-5]\d\d)\b/.exec(text.trim())?.[1];
@@ -921,7 +951,7 @@ export function failureKind(error: unknown): string {
   if (status !== undefined && status.startsWith("5")) return "provider";
   // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
-  const access = /doesn't have the access OpenClaw needs|Your AI session expired/i;
+  const access = /doesn't have the access OpenClaw needs|Your AI session expired|couldn[’']t sign in to the (?:model provider|AI service)/i;
   if (auth.test(text) || access.test(text)) return "auth";
   // kinds that tell the owner what to do (the final review of 2a): the account, the conversation, the disk, the model
   if (/reported a billing problem|HTTP 402/i.test(text)) return "billing";
@@ -1358,12 +1388,136 @@ export function processMasker(): Masker {
   return store[MASKER];
 }
 
-/** The transforms' rules: each takes a whole text (OpenClaw replaces the first match of `from`, here all of it). */
-export function maskRules(masker: Masker): { input: TextReplacement; output: TextReplacement } {
-  return {
-    input: { from: /[\s\S]+/, to: (whole: string) => masker.mask(whole) },
-    output: { from: /[\s\S]+/, to: (whole: string) => masker.unmask(whole) },
-  };
+// ---- the model-request guard (#485): every request's text masked and stripped of files, as it goes to the provider --
+// OpenClaw 2026.12 removed the text transforms; before_model_request hands over the provider's own request body. Its
+// text is walked; what the provider checks or cannot read is not: the protected fields (tools, tool_choice, model…,
+// which OpenClaw refuses to see changed), replayed reasoning and signatures, and base64 data. A tool call's arguments
+// are JSON in a string, so they are parsed, walked and written back whole.
+
+const PROTECTED = new Set(["tools", "tool_choice", "toolChoice", "toolConfig", "functions", "function_call", "model", "access_programs"]);
+const OPAQUE = new Set(["encrypted_content", "signature"]);
+const DATA_URL = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=\r\n]*$/;
+
+type Level = "top" | "config" | "inner";
+
+function isPlain(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function guardJson(value: string, masker: Masker): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return masker.mask(value); // not JSON: masked, never cut short
+  }
+  const next = guardValue(parsed, masker, "inner");
+  return next === parsed ? value : JSON.stringify(next);
+}
+
+function guardValue(value: unknown, masker: Masker, level: Level): unknown {
+  if (typeof value === "string") return DATA_URL.test(value) ? value : masker.mask(stripFiles(value));
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const next = guardValue(item, masker, "inner");
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  if (!isPlain(value)) return value; // a Buffer, a typed array: passed by reference
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    let next: unknown = item;
+    if (level !== "inner" && PROTECTED.has(key)) next = item;
+    else if (OPAQUE.has(key)) next = item;
+    else if (key === "data" && (value.type === "redacted_thinking" || value.type === "base64")) next = item;
+    // the model's own signed thinking, from masked input: a stem's chance match would break its signature
+    else if (key === "thinking" && typeof value.signature === "string") next = item;
+    else if (key === "arguments" && typeof item === "string") next = guardJson(item, masker);
+    else if (level === "top" && (key === "config" || key === "generation_config")) next = guardValue(item, masker, "config");
+    else next = guardValue(item, masker, "inner");
+    if (next !== item) changed = true;
+    out[key] = next;
+  }
+  return changed ? out : value;
+}
+
+/** A provider request with its text masked and stripped of files; the same object when nothing changed. */
+export function guardPayload(payload: unknown, masker: Masker): unknown {
+  return guardValue(payload, masker, "top");
+}
+
+/** The model's stand-ins in a tool call's params back to the real values Core stores and sends. */
+export function unmaskDeep(value: unknown, masker: Masker): unknown {
+  if (typeof value === "string") return masker.unmask(value);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const next = unmaskDeep(item, masker);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  if (!isPlain(value)) return value;
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const next = unmaskDeep(item, masker);
+    if (next !== item) changed = true;
+    out[key] = next;
+  }
+  return changed ? out : value;
+}
+
+const WITNESS_KEEP = 1000;
+
+/** The guard's proof of life: api.on only warns for a hook the config does not allow, and OpenClaw then sends the
+ *  request untouched. Each guarded request marks its run (or session, for compaction); a provider call that ended
+ *  for a run never marked is a miss, after the fact, and the heartbeat stops listing the guard. */
+export class Witness {
+  private readonly keys = new Set<string>();
+  onMiss: () => void = () => {};
+  missed = false;
+
+  mark(key: string): void {
+    this.keys.delete(key);
+    this.keys.add(key);
+    for (const oldest of this.keys) {
+      if (this.keys.size <= WITNESS_KEEP) break;
+      this.keys.delete(oldest);
+    }
+  }
+
+  saw(key: string): boolean {
+    return this.keys.has(key);
+  }
+
+  miss(): void {
+    this.missed = true;
+    this.onMiss();
+  }
+}
+
+/** Whether a provider call's end shows its request reached the provider: one that ended before its payload was built
+ *  (an abort, a cancelled wait, an auth failure) never passed the guard, and is no miss. */
+export function reachedProvider(event: HookFacts | undefined): boolean {
+  if (event?.outcome === "completed") return true;
+  const some = (value: unknown) => typeof value === "number" && value > 0;
+  return some(event?.requestPayloadBytes) || some(event?.responseStreamBytes) || typeof event?.timeToFirstByteMs === "number";
+}
+
+const WITNESS = Symbol.for("klepa-adapter.witness");
+
+export function processWitness(): Witness {
+  const store = globalThis as unknown as Record<symbol, Witness | undefined>;
+  store[WITNESS] ??= new Witness();
+  return store[WITNESS];
 }
 
 // ---- the allow-list (1b-6): what OpenClaw may send a person ------------------------------------------------------
@@ -1479,6 +1633,7 @@ export interface Keeping {
   approvals?: Approvals; // what OpenClaw may send a person (channel mode)
   masker?: Masker; // what the model provider never sees (channel mode)
   render?: Render | null; // OpenClaw's renderer, the last check of a reply's defused text (channel mode)
+  witness?: Witness; // the model-request guard's proof of life (channel mode)
 }
 
 export function hookHandlers(
@@ -1492,6 +1647,7 @@ export function hookHandlers(
   const spool = keeping.spool ?? new Spool(undefined);
   const approvals = keeping.approvals ?? sharedApprovals();
   const masker = keeping.masker ?? processMasker();
+  const witness = keeping.witness ?? processWitness();
   const render = keeping.render; // register() gives it in channel mode; the unit tests' own reading without it
   // a send this plugin stopped: Core hears its kind and chat, never its text
   // OpenClaw sends a blocked turn's message back wrapped, with no run: only the ones given here may leave
@@ -1574,8 +1730,12 @@ export function hookHandlers(
           }
         }
         const tools = Array.isArray(answer.tools_allow) ? answer.tools_allow.filter((t) => typeof t === "string") : [];
-        if (typeof facts.run_id === "string") remember(instructedRuns(), facts.run_id);
-        // OpenClaw transforms its own system prompt, never one a hook gives (final review, finding 1)
+        if (typeof facts.run_id === "string") {
+          remember(instructedRuns(), facts.run_id);
+          runTools().set(facts.run_id, new Set(tools));
+          if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
+        }
+        // masked when handed over, and again by the model-request guard (#485): masking is idempotent
         const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
         return { systemPrompt, toolsAllow: tools };
       } catch (error) {
@@ -1628,7 +1788,11 @@ export function hookHandlers(
       if (runId === undefined || toolCallId === undefined || toolCallId.startsWith("http-")) {
         return { block: true, blockReason: UNSIGNED }; // a direct call through /tools/invoke has no turn
       }
-      const params: Record<string, unknown> = isRecord(event?.params) ? { ...event.params } : {};
+      const allowed = runTools().get(runId);
+      if (allowed !== undefined && !allowed.has(name)) return { block: true, blockReason: TOOLS_ONLY };
+      // channel mode: the model wrote stand-ins (#485); Core stores, sends and signs the real values
+      const raw = channel && isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
+      const params: Record<string, unknown> = isRecord(raw) ? { ...raw } : {};
       delete params._klepa;
       try {
         const forwarded = channel && forwardedRuns().has(runId);
@@ -1643,13 +1807,21 @@ export function hookHandlers(
     // A second layer behind the gatekeeper, which takes no files: a MEDIA line would make OpenClaw drop the whole
     // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
     message_sending(event: { content?: unknown; to?: unknown } | undefined, ctx: HookFacts | undefined) {
-      const content = typeof event?.content === "string" ? event.content.trim() : undefined;
-      if (!channel) return content !== undefined && RECOVERY_NOTICES.includes(content) ? { cancel: true } : undefined;
+      const written = typeof event?.content === "string" ? event.content : undefined;
+      if (!channel) {
+        const content = written?.trim();
+        return content !== undefined && RECOVERY_NOTICES.includes(content) ? { cancel: true } : undefined;
+      }
+      // a backstop behind reply_payload_sending (#485): the model's stand-ins never reach a person; unmasked text is
+      // unchanged by it, so an approval's text still matches
+      const real = written === undefined ? undefined : masker.unmask(written);
+      const content = real?.trim();
+      const passing = real !== written ? { content: real } : undefined;
       // channel mode (1b-6): OpenClaw's notices first, then only what an admitted run or Core wrote
       const chat = bare(event?.to) ?? chatOf(ctx);
       if (content !== undefined && NOTICES.some((shape) => shape.test(content))) return cancelled("notice", chat);
-      if (chat !== undefined && content !== undefined && approvals.take(chat, content)) return undefined;
-      if (chat !== undefined && approvals.open(chat)) return undefined;
+      if (chat !== undefined && content !== undefined && approvals.take(chat, content)) return passing;
+      if (chat !== undefined && approvals.open(chat)) return passing;
       // an admitted run's reply that still did not leave: Core opens its message again, and its replay answers it
       const lost = content === undefined || approvals.spent(content) ? undefined : replyByHash(chat, content);
       if (lost !== undefined) {
@@ -1658,8 +1830,13 @@ export function hookHandlers(
       return cancelled("unapproved", chat);
     },
     reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const payload = event?.payload;
-      if (!isRecord(payload)) return undefined;
+      const incoming = event?.payload;
+      if (!isRecord(incoming)) return undefined;
+      // channel mode (#485): the model's stand-ins back to real values first, before the reply is defused, kept for
+      // a lost send and approved, so all of them see what the person reads
+      const unmasked = channel && typeof incoming.text === "string" ? masker.unmask(incoming.text) : incoming.text;
+      const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
+      let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);
       // its own run's text (#334: the owner's differs); the last one given only for a run whose answer was lost
       const failure = (runId !== undefined ? runFailures().get(runId) : undefined) ?? failureStore()[FAILURE];
@@ -1671,7 +1848,7 @@ export function hookHandlers(
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
         const forwarded = channel && forwardedRuns().has(runId) ? true : undefined; // later runs see it too
-        const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text) : undefined, forwarded };
+        const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text, payload.failure) : undefined, forwarded };
         void retries.send(link, "turn_reply", fields);
       }
       const failed = payload.isError === true && failure !== undefined && passed;
@@ -1693,7 +1870,6 @@ export function hookHandlers(
       const telegram = isRecord(payload.channelData) && isRecord(payload.channelData.telegram);
       const drawn = "buttons" in payload || "interactive" in payload || "presentation" in payload || telegram;
       const controls = channel && drawn;
-      let result: { payload: Record<string, unknown> } | undefined;
       if (failed || blocked !== null || media || controls) {
         const { mediaUrl: _url, mediaUrls: _urls, ...kept } = payload;
         const rest = controls ? withoutControls(kept) : kept;
@@ -1721,7 +1897,32 @@ export function hookHandlers(
       }
       return cancelled(payload.isError === true ? "error" : "no_run", chat);
     },
-    // Channel mode only (register() arms these hooks only then).
+    // Channel mode only (register() arms these hooks only then, under the guard's registration).
+    // #485: every provider request's text masked and stripped of files; no table yet, no request at all
+    async before_model_request(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      // first: a request refused below still passed the guard. A compaction's gate names no run, only its session
+      const run = text(ctx?.runId);
+      if (run !== undefined) witness.mark(run);
+      else for (const key of [text(ctx?.sessionId), text(ctx?.sessionKey)]) if (key !== undefined) witness.mark(key);
+      if (!masker.hasTable()) throw new Error("no mask table from Core yet");
+      const payload = event?.payload;
+      const next = guardPayload(payload, masker);
+      return next === payload ? undefined : { payload: next };
+    },
+    model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+      if (!reachedProvider(event)) return undefined;
+      // a compaction's call ends as `${runId ?? sessionId}:compaction:<id>` (OpenClaw 2026.12): its run, or its session
+      const run = text(event?.runId ?? ctx?.runId);
+      const [head, compaction] = run === undefined ? [undefined, false] : [run.split(":compaction:")[0], run.includes(":compaction:")];
+      const sessions = [event?.sessionId, ctx?.sessionId, event?.sessionKey, ctx?.sessionKey].map(text);
+      const keys = run === undefined || compaction ? [head, ...sessions] : [run];
+      const named = keys.filter((key): key is string => key !== undefined);
+      if (named.length > 0 && !named.some((key) => witness.saw(key))) {
+        warn("a model request reached the provider without the guard: the heartbeat stops listing it");
+        witness.miss();
+      }
+      return undefined;
+    },
     message_received(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const messageId = text(event?.messageId ?? ctx?.messageId);
       if (messageId === undefined) return undefined;
@@ -1898,13 +2099,18 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
         }
       }, RENDER_WARM_MS).unref();
     } else warn("OpenClaw's Telegram renderer could not be found: replies go out unformatted");
+    // #485: the model-request guard; listed while proven live (a miss takes it off, until the gateway restarts)
     try {
-      if (typeof api.registerTextTransforms !== "function") throw new Error("no text transforms");
-      const masks = maskRules(processMasker());
-      api.registerTextTransforms({ input: [...FILE_STRIP, masks.input], output: [masks.output] });
-      registrations.push(STRIP_REGISTRATION);
+      const witness = processWitness();
+      api.on("before_model_request", handlers.before_model_request as (event: never, ctx: never) => unknown);
+      api.on("model_call_ended", handlers.model_call_ended as (event: never, ctx: never) => unknown);
+      if (!witness.missed) registrations.push(STRIP_REGISTRATION);
+      witness.onMiss = () => {
+        const at = registrations.indexOf(STRIP_REGISTRATION);
+        if (at >= 0) registrations.splice(at, 1);
+      };
     } catch (error) {
-      warn(`the file strip was not registered: ${why(error)}`);
+      warn(`the model-request guard was not registered: ${why(error)}`);
     }
   }
   const sha256 = fileSha256(source);

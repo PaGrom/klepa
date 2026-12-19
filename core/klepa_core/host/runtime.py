@@ -32,12 +32,12 @@ from pathlib import Path
 
 from .reference import HostLayout, model_profile
 
-NODE_VERSION = "24.22.3"
+NODE_VERSION = "24.24.0"
 NODE_ARCHIVE = f"node-v{NODE_VERSION}-darwin-arm64.tar.xz"
 NODE_URL = f"https://nodejs.org/dist/v{NODE_VERSION}/{NODE_ARCHIVE}"
-NODE_SHA256 = "1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5"
+NODE_SHA256 = "b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960"
 NODE_MAX_BYTES = 100 * 1024 * 1024
-OPENCLAW_VERSION = "2026.10.33"
+OPENCLAW_VERSION = "2026.12.16"
 OFFLINE_OWNERSHIP = "exclusive offline state ownership"  # OpenClaw's refusal while a gateway owns its state
 PROFILE = "klepa"
 OWNERSHIP_MANAGER = "klepa-core"

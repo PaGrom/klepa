@@ -5,9 +5,6 @@
  "agents": {
   "defaults": {
    "contextInjection": "never",
-   "heartbeat": {
-    "every": "0m"
-   },
    "imageMaxDimensionPx": 1568,
    "model": {
     "primary": "anthropic/claude-sonnet-5"
@@ -97,9 +94,9 @@
   "auth": {
    "mode": "token",
    "token": {
-    "id": "value",
+    "source": "file",
     "provider": "klepa-gateway-token",
-    "source": "file"
+    "id": "value"
    }
   },
   "bind": "loopback",
@@ -177,10 +174,10 @@
  "mcp": {
   "servers": {
    "klepa": {
+    "command": "/runtime/node-v24.24.0/bin/node",
     "args": [
      "/runtime/adapter/mcp.ts"
     ],
-    "command": "/runtime/node-v24.22.3/bin/node",
     "env": {
      "KLEPA_SOCKET": "/data/run/adapter.sock"
     }
@@ -212,11 +209,11 @@
   "entries": {
    "klepa-adapter": {
     "config": {
+     "socket": "/data/run/adapter.sock",
      "keyFile": "/data/keys/adapter.key",
      "policy": [
       "acp.enabled",
       "agents.defaults.contextInjection",
-      "agents.defaults.heartbeat.every",
       "agents.defaults.imageMaxDimensionPx",
       "agents.defaults.model.primary",
       "agents.defaults.modelPolicy.allow",
@@ -286,6 +283,8 @@
       "plugins.allow",
       "plugins.entries.klepa-adapter.enabled",
       "plugins.entries.klepa-adapter.hooks.allowConversationAccess",
+      "plugins.entries.klepa-adapter.hooks.allowModelRequest",
+      "plugins.entries.klepa-adapter.hooks.allowPromptModification",
       "plugins.entries.memory-core.config.dreaming.enabled",
       "plugins.load.paths",
       "plugins.slots.memory",
@@ -295,7 +294,6 @@
       "session.dmScope",
       "session.reset.atHour",
       "session.reset.mode",
-      "skills.workshop.autonomous.mode",
       "telemetry.enabled",
       "tools.alsoAllow",
       "tools.codeMode",
@@ -309,12 +307,13 @@
       "tools.toolSearch",
       "update.auto.enabled",
       "update.checkOnStart"
-     ],
-     "socket": "/data/run/adapter.sock"
+     ]
     },
     "enabled": true,
     "hooks": {
-     "allowConversationAccess": true
+     "allowConversationAccess": true,
+     "allowModelRequest": true,
+     "allowPromptModification": true
     }
    },
    "memory-core": {
@@ -342,9 +341,9 @@
  "secrets": {
   "providers": {
    "klepa-gateway-token": {
-    "mode": "singleValue",
+    "source": "file",
     "path": "/data/host/gateway.token",
-    "source": "file"
+    "mode": "singleValue"
    }
   }
  },
@@ -353,13 +352,6 @@
   "reset": {
    "atHour": 4,
    "mode": "daily"
-  }
- },
- "skills": {
-  "workshop": {
-   "autonomous": {
-    "mode": "off"
-   }
   }
  },
  "telemetry": {
@@ -396,7 +388,10 @@
   ],
   "codeMode": false,
   "deny": [
-   "session_status"
+   "session_status",
+   "gateway",
+   "message",
+   "presence"
   ],
   "fs": {
    "workspaceOnly": true

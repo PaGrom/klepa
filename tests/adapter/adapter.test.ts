@@ -50,6 +50,9 @@ import {
   sign,
   signedBy,
   stripFiles,
+  guardPayload,
+  unmaskDeep,
+  Witness,
 } from "../../core/klepa_core/host/openclaw/adapter/index.ts";
 
 const KEY = Buffer.alloc(32, 7);
@@ -346,7 +349,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
       agents: { defaults: { model: { primary: "anthropic/m" }, models: { "anthropic/m": { agentRuntime: { id: "openclaw" } } } } },
     },
     logger: { warn() {} },
-    runtime: { version: "2026.10.33" },
+    runtime: { version: "2026.12.16" },
     on() {},
     registerService() {},
   };
@@ -357,7 +360,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
     policy: { "tools.profile": "minimal" },
     model: "anthropic/m",
     runtime: "openclaw",
-    version: "2026.10.33",
+    version: "2026.12.16",
   });
 });
 
@@ -519,11 +522,11 @@ test("before_tool_call signs Core's tools, replaces the model's _klepa and block
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    const ctx = { runId: "run-1", toolCallId: "call-1" };
+    const ctx = { runId: "run-sign", toolCallId: "call-1" };
     const forged = { toolName: "klepa__search", params: { query: "x", _klepa: { sig: "forged" } } };
-    const sig = toolSignature(KEY, "run-1", "call-1", "search", { query: "x" });
+    const sig = toolSignature(KEY, "run-sign", "call-1", "search", { query: "x" });
     assert.deepEqual(hooks.before_tool_call(forged, ctx), {
-      params: { query: "x", _klepa: { run_id: "run-1", tool_call_id: "call-1", sig } },
+      params: { query: "x", _klepa: { run_id: "run-sign", tool_call_id: "call-1", sig } },
     });
     assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx).block, true);
     assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" }).block, true);
@@ -860,7 +863,7 @@ test("channel mode registers the channel hooks too; fake_api mode does not", () 
   try {
     for (const [mode, expected] of [
       ["fake_api", [...HOOKS]],
-      ["channel", [...HOOKS, ...CHANNEL_HOOKS]],
+      ["channel", [...HOOKS, ...CHANNEL_HOOKS, "before_model_request", "model_call_ended"]],
     ] as const) {
       const hooks: string[] = [];
       const api = {
@@ -1456,40 +1459,37 @@ test("OpenClaw's note for a file it could not read is stripped alone", () => {
   assert.ok(out.endsWith("\nnext"));
 });
 
-test("channel mode registers the file strip; fake_api mode does not", () => {
+test("channel mode guards model requests (#485); fake_api mode does not", () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
   writeFileSync(source, "x");
   try {
     for (const [mode, expected] of [
-      ["fake_api", 0],
-      ["channel", 1],
+      ["fake_api", false],
+      ["channel", true],
     ] as const) {
-      const registered: unknown[] = [];
+      const on: string[] = [];
       const core = fakeCore(() => ({ ok: true }));
       let service: { start(): void; stop(): void } | undefined;
       const api = {
         config: {},
         pluginConfig: { socket: "/s", keyFile: path, policy: [], mode },
         logger: { warn() {} },
-        on() {},
+        on(name: string) {
+          on.push(name);
+        },
         registerService(s: { start(): void; stop(): void }) {
           service = s;
         },
         registerInteractiveHandler() {},
-        registerTextTransforms(t: { input?: unknown[]; output?: unknown[] }) {
-          registered.push(t);
-          assert.deepEqual(t.input?.slice(0, FILE_STRIP.length), [...FILE_STRIP]);
-          assert.equal(t.input?.length, FILE_STRIP.length + 1); // and the masks (1b-6)
-          assert.equal(t.output?.length, 1);
-        },
       };
       register(api, core.post, source);
       service?.start();
       service?.stop();
-      assert.equal(registered.length, expected);
+      assert.equal(on.includes("before_model_request"), expected);
+      assert.equal(on.includes("model_call_ended"), expected);
       const beat = core.seen.find((m) => m.type === "heartbeat");
-      assert.equal((beat?.registrations as string[]).includes("transforms:files"), expected === 1);
+      assert.equal((beat?.registrations as string[]).includes("transforms:files"), expected);
     }
   } finally {
     rmSync(dir, { recursive: true });
@@ -1499,7 +1499,7 @@ test("channel mode registers the file strip; fake_api mode does not", () => {
 // ---- the allow-list (v3 phase 1b-6) -------------------------------------------------------------------------------
 
 /** A channel-mode plugin whose Core passes every turn, or blocks it with `blocked`, on a clock the test moves. */
-function sending(blocked?: string) {
+function sending(blocked?: string, table: unknown[] = []) {
   const clock = { now: 1_000_000 };
   const core = fakeCore((message) => {
     if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [], failure: "Sorry." };
@@ -1509,7 +1509,7 @@ function sending(blocked?: string) {
   const { link: one, cleanup } = link(core.post);
   const approvals = new Approvals(() => clock.now);
   const masker = new Masker();
-  masker.setTable([]);
+  masker.setTable(table);
   const keeping = { retries: new Retries(() => {}, Date.now, false), approvals, masker };
   const hooks = hookHandlers(one, () => {}, "channel", keeping);
   const admit = async (runId: string, chat: string) => {
@@ -1561,11 +1561,9 @@ test("channel mode: OpenClaw's notices are cancelled first, even while the chat 
     await admit("ok-3", "333003");
     const samples = [
       ...RECOVERY_NOTICES,
-      "I couldn't continue this session after a gateway restart: boom. Your transcript is safe.",
-      "This interrupted turn could not resume after the Gateway restarted: x. Your session and transcript are preserved.",
-      "I generated a reply but could not deliver it to this chat. Please try again.",
+      "The Gateway restarted, but this run could not resume. boom Resolve this error, then send a new message to continue.",
+      "I couldn\u2019t deliver my reply. Please ask again.",
       "Follow-up completed, but OpenClaw could not deliver it to the originating channel.",
-      "Message delivered before gateway restart.",
     ];
     for (const notice of samples) {
       assert.ok(NOTICES.some((shape) => shape.test(notice.trim())), notice);
@@ -1743,35 +1741,44 @@ test("channel mode: message_received teaches the masks a member's name and usern
   assert.equal(masker.mask("Zorka Newlast (@newnick)"), "Member (@user1)");
 });
 
-test("the heartbeat answer's table reaches the masks the transforms use, which apply as OpenClaw applies them", async () => {
+test("the heartbeat answer's table reaches the masks the model-request guard uses; a miss drops the registration", async () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
   writeFileSync(source, "x");
   try {
-    let transforms: { input?: { from: RegExp; to: unknown }[]; output?: { from: RegExp; to: unknown }[] } = {};
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
     let service: { start(): void; stop(): void } | undefined;
     const core = fakeCore((m) => (m.type === "heartbeat" ? { ok: true, problems: [], mask: [ROW] } : { ok: true }));
     const api = {
       config: {},
       pluginConfig: { socket: "/s", keyFile: path, policy: [], mode: "channel" },
       logger: { warn() {} },
-      on() {},
+      on(name: string, handler: (event: never, ctx: never) => unknown) {
+        handlers.set(name, handler as (event: unknown, ctx: unknown) => unknown);
+      },
       registerService(s: { start(): void; stop(): void }) {
         service = s;
       },
       registerInteractiveHandler() {},
-      registerTextTransforms(t: typeof transforms) {
-        transforms = t;
-      },
     };
     register(api, core.post, source);
     service?.start();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    service?.stop();
     assert.ok(processMasker().hasTable());
-    assert.equal(applied(transforms.input ?? [], "id 222222, Quaxley"), "id member1, Surname1");
-    assert.equal(applied(transforms.output ?? [], "member1"), "222222");
-    assert.equal(applied(transforms.input ?? [], ""), "");
+    const guarded = (await handlers.get("before_model_request")?.(
+      { runtime: "embedded", requestKind: "turn", payload: { input: "id 222222, Quaxley" } },
+      { runId: "reg-1" },
+    )) as { payload: unknown };
+    assert.deepEqual(guarded.payload, { input: "id member1, Surname1" });
+    // a request that reached the provider for a run the guard never saw: the guard is not live
+    handlers.get("model_call_ended")?.({ runId: "reg-2", outcome: "completed", requestPayloadBytes: 10 }, {});
+    service?.stop();
+    service?.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    service?.stop();
+    const beats = core.seen.filter((m) => m.type === "heartbeat");
+    assert.ok((beats[0]?.registrations as string[]).includes("transforms:files"));
+    assert.ok(!(beats.at(-1)?.registrations as string[]).includes("transforms:files"));
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -2383,4 +2390,227 @@ test("channel mode: two messages spooled in one session each tell their own turn
     cleanup();
     rmSync(dir, { recursive: true });
   }
+});
+
+// ---- the model-request guard (#485: OpenClaw 2026.12 removed the text transforms) --------------------------------
+
+function tableMasker(): Masker {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  return masker;
+}
+
+const INLINED =
+  '<file name="a.txt">\n<<<EXTERNAL_UNTRUSTED_CONTENT id="f1">>>\nSECRETWORD\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="f1">>>\n</file>';
+
+test("guard: a Responses-shaped request is masked and stripped in its text, and nowhere else", () => {
+  const tools = [{ type: "function", name: "klepa__remember", description: "for 222222" }];
+  const image = "data:image/png;base64,MjIyMjIyUXVheGxleQ==";
+  const reasoning = { type: "reasoning", encrypted_content: "gAAA222222Quaxley" };
+  const payload = {
+    model: "gpt-x-222222",
+    tools,
+    tool_choice: "auto",
+    instructions: "Last sent to 222222",
+    input: [
+      { role: "user", content: [{ type: "input_text", text: `Quaxley wrote ${INLINED}` }, { type: "input_image", image_url: image }] },
+      reasoning,
+      { type: "function_call", call_id: "c1", name: "klepa__remember", arguments: JSON.stringify({ text: `to @wombat ${INLINED}` }) },
+      { role: "user", content: [{ type: "input_text", text: "data: 222222 is mine" }] },
+    ],
+  };
+  const out = guardPayload(payload, tableMasker()) as typeof payload;
+  assert.equal(out.model, payload.model);
+  assert.equal(out.tools, tools); // untouched, the same object
+  assert.equal(out.instructions, "Last sent to member1");
+  const first = out.input[0] as { content: { text?: string; image_url?: string }[] };
+  assert.ok(first.content[0]?.text?.startsWith("Surname1 wrote "));
+  assert.ok(!first.content[0]?.text?.includes("SECRETWORD"));
+  assert.equal(first.content[1]?.image_url, image);
+  assert.equal(out.input[1], reasoning);
+  const call = JSON.parse((out.input[2] as { arguments: string }).arguments) as { text: string };
+  assert.ok(call.text.startsWith("to @user1 ") && !call.text.includes("SECRETWORD"), call.text);
+  assert.equal((out.input[3] as { content: { text: string }[] }).content[0]?.text, "data: member1 is mine");
+});
+
+test("guard: an Anthropic-shaped request keeps its signatures, redacted thinking and image data", () => {
+  const thinking = { type: "thinking", thinking: "about 222222", signature: "sig222222" };
+  const redacted = { type: "redacted_thinking", data: "222222Quaxley" };
+  const source = { type: "base64", media_type: "image/png", data: "MjIyMjIy" };
+  const payload = {
+    system: [{ type: "text", text: "Quaxley's family" }],
+    messages: [{ role: "assistant", content: [thinking, redacted, { type: "image", source }, { type: "text", text: "222222" }] }],
+  };
+  const out = guardPayload(payload, tableMasker()) as typeof payload;
+  assert.equal(out.system[0]?.text, "Surname1's family");
+  const content = out.messages[0]?.content as Record<string, unknown>[];
+  assert.equal(content[0], thinking); // signed: left whole (#485 review)
+  assert.equal(content[1], redacted);
+  assert.equal(content[2]?.source, source);
+  assert.equal(content[3]?.text, "member1");
+});
+
+test("guard: a request with nothing to mask comes back as the same object", () => {
+  const payload = { input: [{ role: "user", content: "hello" }], tools: [] };
+  assert.equal(guardPayload(payload, tableMasker()), payload);
+});
+
+test("guard: tool-call arguments that are not JSON are masked but not stripped", () => {
+  const out = guardPayload({ arguments: `{"broken": 222222 ${INLINED}` }, tableMasker()) as { arguments: string };
+  assert.ok(out.arguments.startsWith('{"broken": member1 '));
+  assert.ok(out.arguments.includes("SECRETWORD"));
+});
+
+test("guard: before_model_request fails closed without a table, after marking its run", async () => {
+  const masker = new Masker();
+  const witness = new Witness();
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", { masker, witness });
+  await assert.rejects(async () => await hooks.before_model_request({ payload: { input: "x" } }, { runId: "g-1" }));
+  assert.ok(witness.saw("g-1"));
+  masker.setTable([ROW]);
+  assert.equal(await hooks.before_model_request({ payload: { input: "x" } }, { runId: "g-2" }), undefined);
+  assert.deepEqual(await hooks.before_model_request({ payload: { input: "222222" } }, { sessionId: "s-1" }), {
+    payload: { input: "member1" },
+  });
+  assert.ok(witness.saw("s-1")); // compaction has no run
+});
+
+test("guard: model_call_ended counts a miss only for a request that reached the provider", () => {
+  const witness = new Witness();
+  let misses = 0;
+  witness.onMiss = () => misses++;
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", {
+    masker: tableMasker(),
+    witness,
+  });
+  hooks.model_call_ended({ runId: "w-1", outcome: "error" }, {}); // aborted before its payload
+  hooks.model_call_ended({ runId: "w-1", outcome: "error", requestPayloadBytes: 0 }, {}); // an auth failure
+  assert.equal(misses, 0);
+  witness.mark("w-2");
+  hooks.model_call_ended({ runId: "w-2", outcome: "completed", requestPayloadBytes: 9 }, {});
+  assert.equal(misses, 0);
+  hooks.model_call_ended({ runId: "w-3", outcome: "error", requestPayloadBytes: 9 }, {});
+  hooks.model_call_ended({ runId: "w-4", outcome: "completed" }, {});
+  assert.equal(misses, 2);
+});
+
+test("unmaskDeep: stand-ins in nested tool params get their real values back", () => {
+  const params = { text: "call member1", tags: ["Surname1", 3], nested: { who: "@user1" }, none: null };
+  assert.deepEqual(unmaskDeep(params, tableMasker()), {
+    text: "call 222222",
+    tags: ["Quaxley", 3],
+    nested: { who: "@wombat" },
+    none: null,
+  });
+  const plain = { text: "nothing" };
+  assert.equal(unmaskDeep(plain, tableMasker()), plain);
+});
+
+test("channel mode: a tool call is signed over its real values, as the model's stand-ins are unmasked first", () => {
+  const core = fakeCore(() => ({}));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel", { masker: tableMasker() });
+    const ctx = { runId: "run-sign", toolCallId: "call-1" };
+    const out = hooks.before_tool_call({ toolName: "klepa__remember", params: { text: "Surname1's form" } }, ctx) as unknown as {
+      params: { text: string; _klepa: { sig: string } };
+    };
+    assert.equal(out.params.text, "Quaxley's form");
+    assert.equal(out.params._klepa.sig, toolSignature(KEY, "run-sign", "call-1", "remember", { text: "Quaxley's form" }));
+  } finally {
+    cleanup();
+  }
+});
+
+test("channel mode: a reply's stand-ins are unmasked before it is approved, and message_sending agrees", async () => {
+  const { hooks, admit, cleanup } = sending(undefined, [ROW]);
+  try {
+    await admit("um-1", "333011");
+    const ctx = { runId: "um-1", conversationId: "telegram:333011" };
+    const out = hooks.reply_payload_sending({ payload: { text: "Done, Surname1." }, runId: "um-1" }, ctx) as {
+      payload: { text: string };
+    };
+    assert.equal(out.payload.text, "Done, Quaxley.");
+    await hooks.agent_end({ runId: "um-1", success: true }, { runId: "um-1", sessionKey: "agent:main:telegram:direct:333011" });
+    // a send OpenClaw made from the model's own text: the backstop unmasks it, and the approval matches
+    assert.deepEqual(hooks.message_sending({ content: "Done, Surname1.", to: "telegram:333011" }, {}), {
+      content: "Done, Quaxley.",
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 2026.12 shows every tool every turn", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__search"], failure: "" } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    for (const mode of ["channel", "fake_api"] as const) {
+      const hooks = hookHandlers(one, () => {}, mode, { masker: tableMasker() });
+      const runId = `ta-${mode}`;
+      await hooks.before_prompt_build({}, { runId });
+      const ctx = { runId, toolCallId: "call-1" };
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx).block, true);
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx).block, undefined);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("failureKind takes OpenClaw 2026.12's own failover reason first, and its new sign-in copy (#485)", () => {
+  const failure = (reason: string) => ({ provider: "p", failoverReason: reason, model: "m" });
+  assert.equal(failureKind("> OpenClaw couldn’t sign in to the model provider.", failure("auth")), "auth");
+  assert.equal(failureKind("> OpenClaw couldn’t sign in to the model provider."), "auth");
+  for (const [reason, kind] of [
+    ["auth_permanent", "auth"],
+    ["session_expired", "auth"],
+    ["billing", "billing"],
+    ["rate_limit", "rate_limit"],
+    ["overloaded", "provider"],
+    ["server_error", "provider"],
+    ["route_unavailable", "provider"],
+    ["timeout", "timeout"],
+    ["context_overflow", "context"],
+    ["model_not_found", "model"],
+  ] as const) {
+    assert.equal(failureKind("whatever", failure(reason)), kind, reason);
+  }
+  assert.equal(failureKind("HTTP 429", failure("unknown")), "rate_limit"); // no reason of use: the text decides
+  assert.equal(failureKind("HTTP 429", "auth"), "rate_limit"); // not OpenClaw's shape
+});
+
+test("guard: a compaction's request marks its session, and its model_call_ended is no miss (#485 review)", async () => {
+  const witness = new Witness();
+  let misses = 0;
+  witness.onMiss = () => misses++;
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", {
+    masker: tableMasker(),
+    witness,
+  });
+  // OpenClaw 2026.12's compaction: the gate's ctx has no run; the call's end names `${runId ?? sessionId}:compaction:…`
+  await hooks.before_model_request({ payload: { input: "x" } }, { sessionId: "s-9", sessionKey: "k-9" });
+  hooks.model_call_ended({ runId: "s-9:compaction:d1", sessionId: "s-9", outcome: "completed" }, { sessionKey: "k-9" });
+  // inside a run: the run was marked by its own turn's request
+  await hooks.before_model_request({ payload: { input: "x" } }, { runId: "r-9", sessionId: "s-8" });
+  hooks.model_call_ended({ runId: "r-9:compaction:d2", outcome: "completed" }, {});
+  assert.equal(misses, 0);
+  // a turn's call is still checked by its own run, not by its session
+  hooks.model_call_ended({ runId: "r-10", sessionId: "s-8", outcome: "completed" }, {});
+  assert.equal(misses, 1);
+});
+
+test("guard: signed thinking stays as it is; a data URL with spaces is text", () => {
+  const thinking = { type: "thinking", thinking: "about 222222", signature: "sig" };
+  const out = guardPayload({ content: [thinking, { type: "text", text: "data:a/b;base64,call 222222" }] }, tableMasker()) as {
+    content: Record<string, unknown>[];
+  };
+  assert.equal(out.content[0], thinking);
+  assert.equal(out.content[1]?.text, "data:a/b;base64,call member1");
+});
+
+test("failureKind reads OpenClaw's sign-in copy with a curly apostrophe too", () => {
+  assert.equal(failureKind("This assistant couldn’t sign in to the AI service."), "auth");
 });

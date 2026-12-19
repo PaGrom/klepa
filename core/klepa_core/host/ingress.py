@@ -3,7 +3,7 @@
 OpenClaw handles a Telegram update only once its media is downloaded, and with the own Bot API server a file of a
 gigabyte or two takes minutes; Core hears of the message only then. v2 told the person at once that a big file was
 downloading (`big_file_downloading`). OpenClaw admits each raw update into its state database before it downloads
-anything (`channel_ingress_events`, OpenClaw 2026.10.33) and completes the row after. Core reads that table, read-only,
+anything (`channel_ingress_events`, OpenClaw 2026.12.16) and completes the row after. Core reads that table, read-only,
 every few seconds: for a member's own message whose file is over the cloud's 20 MB, it sends v2's line once, as a
 reply in the message's topic.
 

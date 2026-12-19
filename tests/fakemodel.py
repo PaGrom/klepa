@@ -19,6 +19,7 @@ PROVIDER = "klepatest"
 MODEL = f"{PROVIDER}/scripted"
 INTERNAL = "OPENCLAW_INTERNAL_CONTEXT"  # OpenClaw's own context messages are not the person's
 CARRIER = "OpenClaw runtime context:"  # since 2026.10 OpenClaw's context comes as a user message starting so
+SYSTEM_UPDATE = "System prompt update."  # since 2026.12: a changed instruction's sections, after the person's message
 
 
 def text_of(content: Any) -> str:
@@ -36,14 +37,22 @@ class Request:
 
     @property
     def system(self) -> str:
-        return "\n".join(text_of(m.get("content")) for m in self.messages if m.get("role") in ("system", "developer"))
+        """The instruction as the model has it: since OpenClaw 2026.12 a changed system prompt keeps its first version
+        (the prompt cache) and the changed sections follow as a user message of their own (#485)."""
+        return "\n".join(
+            text_of(m.get("content"))
+            for m in self.messages
+            if m.get("role") in ("system", "developer")
+            or (m.get("role") == "user" and text_of(m.get("content")).startswith(SYSTEM_UPDATE))
+        )
 
     @property
     def human_index(self) -> int:
         for index in range(len(self.messages) - 1, -1, -1):
             message = self.messages[index]
             text = text_of(message.get("content"))
-            if message.get("role") == "user" and INTERNAL not in text and not text.lstrip().startswith(CARRIER):
+            person = not text.lstrip().startswith(CARRIER) and not text.startswith(SYSTEM_UPDATE)
+            if message.get("role") == "user" and INTERNAL not in text and person:
                 return index
         return -1
 
