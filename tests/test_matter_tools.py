@@ -136,3 +136,104 @@ def test_the_list_shows_how_each_reminder_comes_again(box):  # noqa: F811
         "dog pill": {"every": "day", "times": None},
         "call grandma": None,
     }
+
+
+def _loose_repeat(tools, rule, start, text="a repeat"):
+    return tools.reminders.create(
+        creator="owner", recipients=["owner"], text=text, rule=rule, start=start, at=time(9), exact=True,
+        night_ok=True, private=False, run_id=None,
+    )  # fmt: skip
+
+
+def test_a_repeat_anchored_in_the_past_shows_no_stale_date_but_its_rule_in_words_and_next_day(box):  # noqa: F811
+    tools = box[0]
+    owner(box)
+    _loose_repeat(tools, Rule.parse({"kind": "yearly", "day": 3, "month": 9}), date(2026, 12, 19), "a birthday")
+    item = call(box, "matters", {})["loose"][0]
+    assert "date" not in item
+    assert "since" not in item
+    assert item["repeat"]["kind"] == "yearly"  # the bare rule, as plan takes it back
+    assert item["repeats"] == "yearly on 3 September"
+    assert item["next"] == "2027-09-03"
+    assert item["reminders"][0]["next"]["date"] == "2027-09-03"
+
+
+def test_a_repeat_anchored_in_the_future_says_since_when_and_its_next_day_is_that_one(box):  # noqa: F811
+    tools = box[0]
+    owner(box)
+    _loose_repeat(tools, Rule.parse({"kind": "days", "every": 60}), date(2027, 2, 15))
+    item = call(box, "matters", {})["loose"][0]
+    assert (item["since"], item["next"], item["repeats"]) == ("2027-02-15", "2027-02-15", "every 60 days")
+    assert "date" not in item
+
+
+def test_a_repeat_with_an_end_keeps_its_start_beside_it(box):  # noqa: F811
+    tools = box[0]
+    owner(box)
+    _loose_repeat(tools, Rule("daily"), date(2027, 1, 1))
+    tools.conn.execute("UPDATE item SET end_date = '2027-01-31'")
+    item = call(box, "matters", {})["loose"][0]
+    assert (item["since"], item["until"]) == ("2027-01-01", "2027-01-31")
+
+
+def test_matters_says_how_many_items_and_loose_ones_it_left_out(box, monkeypatch):  # noqa: F811
+    from klepa_core import matters as kept
+    from klepa_core.host import matter_tools
+
+    conn = box[0].conn
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    for number in range(4):
+        item = kept.new_item(conn, space_id="shared", created_by="owner", text=f"to do {number}",
+                             on_date=None, rule=None, todo=True, now=1.0)  # fmt: skip
+        if number < 3:
+            kept.update_item(conn, item, 1.0, matter_id=1)
+    monkeypatch.setattr(matter_tools, "ITEMS_PER_MATTER", 2)
+    monkeypatch.setattr(matter_tools, "LOOSE_SHOWN", 0)
+    listed = call(box, "matters", {})
+    assert (len(listed["matters"][0]["items"]), listed["matters"][0]["more"]) == (2, 1)
+    assert (listed["loose"], listed["more_loose"]) == ([], 1)
+    whole = call(box, "matters", {"id": "m1"})["matter"]
+    assert len(whole["items"]) == 3
+    assert "more" not in whole
+
+
+def test_matters_and_week_say_where_klepas_reminders_are():
+    from klepa_core.host.instruction import MATTERS
+    from klepa_core.host.matter_tools import MATTERS_TOOL
+    from klepa_core.host.tools import TOOLS
+
+    assert "asked what is set, call it without query and list every one" in MATTERS_TOOL.description
+    assert "a reminder a record or note mentions is history" in MATTERS_TOOL.description
+    week = next(tool for tool in TOOLS if tool.name == "week")
+    assert "this week only" in week.description
+    assert MATTERS in week.description
+
+
+def test_matters_says_how_many_things_it_left_out_and_a_query_gives_no_count(box, monkeypatch):  # noqa: F811
+    from klepa_core.host import matter_tools
+
+    owner(box)
+    for title in ("House", "Car", "Vet"):
+        call(box, "matter", {"title": title})
+    monkeypatch.setattr(matter_tools, "MATTERS_SHOWN", 1)
+    listed = call(box, "matters", {})
+    assert (len(listed["matters"]), listed["more_matters"]) == (1, 2)
+    assert "more_matters" not in call(box, "matters", {"query": "House"})
+
+
+@pytest.mark.parametrize(
+    ("spec", "start", "repeats", "following"),
+    [
+        ({"kind": "monthly", "day": 11}, date(2026, 12, 19), "monthly on day 11", "2027-02-11"),
+        ({"kind": "days", "every": 3}, date(2026, 12, 22), "every 3 days", "2027-01-15"),
+        ({"kind": "daily"}, date(2026, 12, 19), "daily", "2027-01-15"),
+    ],
+)
+def test_a_moved_repeat_anchored_in_the_past_carries_its_words_and_next_day(box, spec, start, repeats, following):  # noqa: F811
+    tools = box[0]
+    owner(box)
+    _loose_repeat(tools, Rule.parse(spec), start)
+    item = call(box, "matters", {})["loose"][0]
+    assert "date" not in item
+    assert (item["repeats"], item["next"]) == (repeats, following)
