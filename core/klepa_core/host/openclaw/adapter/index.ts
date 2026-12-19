@@ -951,7 +951,7 @@ export function failureKind(error: unknown, failure?: unknown): string {
   if (status !== undefined && status.startsWith("5")) return "provider";
   // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
-  const access = /doesn't have the access OpenClaw needs|Your AI session expired|couldn[’']t sign in to the model provider/i;
+  const access = /doesn't have the access OpenClaw needs|Your AI session expired|couldn[’']t sign in to the (?:model provider|AI service)/i;
   if (auth.test(text) || access.test(text)) return "auth";
   // kinds that tell the owner what to do (the final review of 2a): the account, the conversation, the disk, the model
   if (/reported a billing problem|HTTP 402/i.test(text)) return "billing";
@@ -1396,7 +1396,7 @@ export function processMasker(): Masker {
 
 const PROTECTED = new Set(["tools", "tool_choice", "toolChoice", "toolConfig", "functions", "function_call", "model", "access_programs"]);
 const OPAQUE = new Set(["encrypted_content", "signature"]);
-const DATA_URL = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=\s]*$/;
+const DATA_URL = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=\r\n]*$/;
 
 type Level = "top" | "config" | "inner";
 
@@ -1436,6 +1436,8 @@ function guardValue(value: unknown, masker: Masker, level: Level): unknown {
     if (level !== "inner" && PROTECTED.has(key)) next = item;
     else if (OPAQUE.has(key)) next = item;
     else if (key === "data" && (value.type === "redacted_thinking" || value.type === "base64")) next = item;
+    // the model's own signed thinking, from masked input: a stem's chance match would break its signature
+    else if (key === "thinking" && typeof value.signature === "string") next = item;
     else if (key === "arguments" && typeof item === "string") next = guardJson(item, masker);
     else if (level === "top" && (key === "config" || key === "generation_config")) next = guardValue(item, masker, "config");
     else next = guardValue(item, masker, "inner");
@@ -1733,7 +1735,7 @@ export function hookHandlers(
           runTools().set(facts.run_id, new Set(tools));
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
         }
-        // OpenClaw transforms its own system prompt, never one a hook gives (final review, finding 1)
+        // masked when handed over, and again by the model-request guard (#485): masking is idempotent
         const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
         return { systemPrompt, toolsAllow: tools };
       } catch (error) {
@@ -1898,8 +1900,10 @@ export function hookHandlers(
     // Channel mode only (register() arms these hooks only then, under the guard's registration).
     // #485: every provider request's text masked and stripped of files; no table yet, no request at all
     async before_model_request(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const key = text(ctx?.runId) ?? text(ctx?.sessionId) ?? text(ctx?.sessionKey); // compaction has no run
-      if (key !== undefined) witness.mark(key); // first: a request refused below still passed the guard
+      // first: a request refused below still passed the guard. A compaction's gate names no run, only its session
+      const run = text(ctx?.runId);
+      if (run !== undefined) witness.mark(run);
+      else for (const key of [text(ctx?.sessionId), text(ctx?.sessionKey)]) if (key !== undefined) witness.mark(key);
       if (!masker.hasTable()) throw new Error("no mask table from Core yet");
       const payload = event?.payload;
       const next = guardPayload(payload, masker);
@@ -1907,8 +1911,13 @@ export function hookHandlers(
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       if (!reachedProvider(event)) return undefined;
-      const key = text(event?.runId ?? ctx?.runId) ?? text(event?.sessionId ?? ctx?.sessionId);
-      if (key !== undefined && !witness.saw(key)) {
+      // a compaction's call ends as `${runId ?? sessionId}:compaction:<id>` (OpenClaw 2026.12): its run, or its session
+      const run = text(event?.runId ?? ctx?.runId);
+      const [head, compaction] = run === undefined ? [undefined, false] : [run.split(":compaction:")[0], run.includes(":compaction:")];
+      const sessions = [event?.sessionId, ctx?.sessionId, event?.sessionKey, ctx?.sessionKey].map(text);
+      const keys = run === undefined || compaction ? [head, ...sessions] : [run];
+      const named = keys.filter((key): key is string => key !== undefined);
+      if (named.length > 0 && !named.some((key) => witness.saw(key))) {
         warn("a model request reached the provider without the guard: the heartbeat stops listing it");
         witness.miss();
       }

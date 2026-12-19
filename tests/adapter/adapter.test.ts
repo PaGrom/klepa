@@ -2444,8 +2444,7 @@ test("guard: an Anthropic-shaped request keeps its signatures, redacted thinking
   const out = guardPayload(payload, tableMasker()) as typeof payload;
   assert.equal(out.system[0]?.text, "Surname1's family");
   const content = out.messages[0]?.content as Record<string, unknown>[];
-  assert.equal(content[0]?.thinking, "about member1");
-  assert.equal(content[0]?.signature, "sig222222");
+  assert.equal(content[0], thinking); // signed: left whole (#485 review)
   assert.equal(content[1], redacted);
   assert.equal(content[2]?.source, source);
   assert.equal(content[3]?.text, "member1");
@@ -2581,4 +2580,37 @@ test("failureKind takes OpenClaw 2026.12's own failover reason first, and its ne
   }
   assert.equal(failureKind("HTTP 429", failure("unknown")), "rate_limit"); // no reason of use: the text decides
   assert.equal(failureKind("HTTP 429", "auth"), "rate_limit"); // not OpenClaw's shape
+});
+
+test("guard: a compaction's request marks its session, and its model_call_ended is no miss (#485 review)", async () => {
+  const witness = new Witness();
+  let misses = 0;
+  witness.onMiss = () => misses++;
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", {
+    masker: tableMasker(),
+    witness,
+  });
+  // OpenClaw 2026.12's compaction: the gate's ctx has no run; the call's end names `${runId ?? sessionId}:compaction:…`
+  await hooks.before_model_request({ payload: { input: "x" } }, { sessionId: "s-9", sessionKey: "k-9" });
+  hooks.model_call_ended({ runId: "s-9:compaction:d1", sessionId: "s-9", outcome: "completed" }, { sessionKey: "k-9" });
+  // inside a run: the run was marked by its own turn's request
+  await hooks.before_model_request({ payload: { input: "x" } }, { runId: "r-9", sessionId: "s-8" });
+  hooks.model_call_ended({ runId: "r-9:compaction:d2", outcome: "completed" }, {});
+  assert.equal(misses, 0);
+  // a turn's call is still checked by its own run, not by its session
+  hooks.model_call_ended({ runId: "r-10", sessionId: "s-8", outcome: "completed" }, {});
+  assert.equal(misses, 1);
+});
+
+test("guard: signed thinking stays as it is; a data URL with spaces is text", () => {
+  const thinking = { type: "thinking", thinking: "about 222222", signature: "sig" };
+  const out = guardPayload({ content: [thinking, { type: "text", text: "data:a/b;base64,call 222222" }] }, tableMasker()) as {
+    content: Record<string, unknown>[];
+  };
+  assert.equal(out.content[0], thinking);
+  assert.equal(out.content[1]?.text, "data:a/b;base64,call member1");
+});
+
+test("failureKind reads OpenClaw's sign-in copy with a curly apostrophe too", () => {
+  assert.equal(failureKind("This assistant couldn’t sign in to the AI service."), "auth");
 });
