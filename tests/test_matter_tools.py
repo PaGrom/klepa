@@ -199,11 +199,41 @@ def test_matters_says_how_many_items_and_loose_ones_it_left_out(box, monkeypatch
 
 
 def test_matters_and_week_say_where_klepas_reminders_are():
+    from klepa_core.host.instruction import MATTERS
     from klepa_core.host.matter_tools import MATTERS_TOOL
     from klepa_core.host.tools import TOOLS
 
-    assert "This is where Klepa's reminders are: asked what is set, list every one here" in MATTERS_TOOL.description
+    assert "asked what is set, call it without query and list every one" in MATTERS_TOOL.description
     assert "a reminder a record or note mentions is history" in MATTERS_TOOL.description
     week = next(tool for tool in TOOLS if tool.name == "week")
     assert "this week only" in week.description
-    assert "klepa__matters" in week.description
+    assert MATTERS in week.description
+
+
+def test_matters_says_how_many_things_it_left_out_and_a_query_gives_no_count(box, monkeypatch):  # noqa: F811
+    from klepa_core.host import matter_tools
+
+    owner(box)
+    for title in ("House", "Car", "Vet"):
+        call(box, "matter", {"title": title})
+    monkeypatch.setattr(matter_tools, "MATTERS_SHOWN", 1)
+    listed = call(box, "matters", {})
+    assert (len(listed["matters"]), listed["more_matters"]) == (1, 2)
+    assert "more_matters" not in call(box, "matters", {"query": "House"})
+
+
+@pytest.mark.parametrize(
+    ("spec", "start", "repeats", "following"),
+    [
+        ({"kind": "monthly", "day": 11}, date(2026, 12, 19), "monthly on day 11", "2027-02-11"),
+        ({"kind": "days", "every": 3}, date(2026, 12, 22), "every 3 days", "2027-01-15"),
+        ({"kind": "daily"}, date(2026, 12, 19), "daily", "2027-01-15"),
+    ],
+)
+def test_a_moved_repeat_anchored_in_the_past_carries_its_words_and_next_day(box, spec, start, repeats, following):  # noqa: F811
+    tools = box[0]
+    owner(box)
+    _loose_repeat(tools, Rule.parse(spec), start)
+    item = call(box, "matters", {})["loose"][0]
+    assert "date" not in item
+    assert (item["repeats"], item["next"]) == (repeats, following)

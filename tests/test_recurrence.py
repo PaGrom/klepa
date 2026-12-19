@@ -167,6 +167,8 @@ def test_smallest_gap(rule, start, gap):
         ({"kind": "monthly", "day": 11}, date(2027, 3, 1), "monthly on day 11"),
         ({"kind": "months", "every": 3}, date(2027, 3, 15), "every 3 months on day 15"),
         ({"kind": "yearly", "day": 3, "month": 9}, date(2027, 3, 1), "yearly on 3 September"),
+        ({"kind": "weeks", "every": 1}, date(2027, 3, 1), "weekly on Monday"),
+        ({"kind": "months", "every": 1}, date(2027, 3, 15), "monthly on day 15"),
     ],
 )
 def test_a_rule_says_itself_in_words(spec, start, words):

@@ -89,11 +89,13 @@ class Rule:
         if self.kind == "weekly":
             return f"weekly on {days}" if self.every == 1 else f"every {self.every} weeks on {days}"
         if self.kind == "weeks":
-            return f"every {self.every} weeks on {_WEEKDAYS[start.weekday()]}"
+            prefix = "weekly" if self.every == 1 else f"every {self.every} weeks"
+            return f"{prefix} on {_WEEKDAYS[start.weekday()]}"
         if self.kind == "monthly":
             return f"monthly on day {self.day}"
         if self.kind == "months":
-            return f"every {self.every} months on day {start.day}"
+            prefix = "monthly" if self.every == 1 else f"every {self.every} months"
+            return f"{prefix} on day {start.day}"
         return f"yearly on {self.day} {_MONTHS[(self.month or 1) - 1]}"
 
     @staticmethod

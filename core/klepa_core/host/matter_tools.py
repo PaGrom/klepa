@@ -930,7 +930,8 @@ DROP_TOOL = Tool(
 MATTERS_TOOL = Tool(
     "matters",
     "What Klepa keeps: things (a trip, a bill, a policy) with their dates, to-dos and reminders, and loose items. "
-    "This is where Klepa's reminders are: asked what is set, list every one here, for whom and when it comes next; "
+    "This is where Klepa's reminders are: asked what is set, call it without query and list every one, for whom and "
+    "when it comes next; "
     "a reminder a record or note mentions is history, not Klepa's. query finds "
     "things by words; id shows one whole; more counts what a list left out. Look here before making a thing: use "
     "one that fits.",
