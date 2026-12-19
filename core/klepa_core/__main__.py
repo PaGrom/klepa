@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import faulthandler
 import getpass
 import os
 import select
@@ -138,8 +139,15 @@ def _parser() -> argparse.ArgumentParser:
 EXIT_RESTART = 75  # EX_TEMPFAIL: launchd's KeepAlive starts Core again after an exit that is not clean
 
 
+def stack_on_signal() -> None:
+    """SIGUSR1 writes every thread's stack to stderr (launchd's core.err.log): the watchdog sends it before it restarts
+    a hung Core, so what blocked the loop is on record (#491). The C-level handler runs even while the loop is stuck."""
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+
 def _serve(cfg: Config) -> int:
     """Core's run; one that ended in order is noted for the watchdog, so restarts are no crash loop (#161)."""
+    stack_on_signal()
     code = asyncio.run(_run_with_signals(cfg))
     with contextlib.suppress(OSError):  # unnoted, the watchdog may count it: a false loop alert, never a lost one
         note_planned_restart(cfg.data_dir)

@@ -1180,8 +1180,10 @@ cannot start.
 
 **A round.** The watchdog reads the brief, its own `watchdog_state.json` and `launchctl print gui/<uid>/klepa.core`
 (the pid and launchd's `runs` counter). Then:
-- **No heartbeat for 10 minutes, and Core's process is alive:** Core hung. The watchdog restarts it once
-  (`launchctl kickstart -k`) and says so.
+- **No heartbeat for 10 minutes, and Core's process is alive:** Core hung. The watchdog first sends it SIGUSR1
+  (`launchctl kill SIGUSR1`). Core's `faulthandler` then writes every thread's stack to `logs/core.err.log`, so what
+  blocked the loop is on record (#491). Two seconds later the watchdog restarts Core once (`launchctl kickstart -k`)
+  and says so.
 - **Still no heartbeat 10 minutes after that, or no process at all:** "Klepa is not working". This repeats every six
   hours while it lasts. No more restarts happen until Core is back.
 - **launchd's `runs` grew by three or more within 30 minutes:** "Klepa keeps restarting", at most once an hour.
@@ -1211,6 +1213,7 @@ sequenceDiagram
         W->>S: read the last round, alerts, restart
         W->>L: launchctl print klepa.core (pid, runs)
         alt no heartbeat for 10 min and Core's process alive, first time this outage
+            W->>L: launchctl kill SIGUSR1 klepa.core (stacks to core.err.log)
             W->>L: launchctl kickstart -k klepa.core
             W->>T: sendMessage "hung, restarted"
         else still down 10 min later, or no process

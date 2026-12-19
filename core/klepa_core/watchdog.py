@@ -231,7 +231,18 @@ def write_private_json(path: Path, data: object) -> None:
         raise
 
 
-def _round(brief_path: Path, state_path: Path, run: Runner, send: Sender, now: float, core: str = CORE_LABEL) -> None:
+STACK_WAIT = 2.0  # seconds for a hung Core to write its threads' stacks (#491) before it is restarted
+
+
+def _round(
+    brief_path: Path,
+    state_path: Path,
+    run: Runner,
+    send: Sender,
+    now: float,
+    core: str = CORE_LABEL,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     loaded = _read_json(state_path)
     state: dict[str, Any] = loaded if isinstance(loaded, dict) else {}
     brief = _brief(brief_path)
@@ -248,6 +259,8 @@ def _round(brief_path: Path, state_path: Path, run: Runner, send: Sender, now: f
     decision = decide(brief, state, parse_agent(printed.returncode, printed.stdout), now, planned=planned)
     if decision.restart:
         note_planned_restart(brief_path.parent, now)
+        run(["launchctl", "kill", "SIGUSR1", target])  # Core's faulthandler: what blocked it goes to its error log
+        sleep(STACK_WAIT)
         result = run(["launchctl", "kickstart", "-k", target])
         _log(f"Core hung: restarted it (launchctl exit {result.returncode})")
     sent: set[str] = set()
@@ -283,6 +296,7 @@ def main(
     run: Runner = _run,
     send: Sender = _send,
     clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     parser = argparse.ArgumentParser(prog="watchdog")
     parser.add_argument("--brief", type=Path, required=True)
@@ -291,7 +305,7 @@ def main(
     parser.add_argument("--label", default=CORE_LABEL)
     args = parser.parse_args(argv)
     try:
-        _round(args.brief, args.state, run, send, clock(), args.label)
+        _round(args.brief, args.state, run, send, clock(), args.label, sleep)
     except Exception as exc:  # a round that fails is logged; launchd runs the next one anyway
         _log(f"round failed: {type(exc).__name__}")
     return 0
