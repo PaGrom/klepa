@@ -283,6 +283,8 @@
       "plugins.allow",
       "plugins.entries.klepa-adapter.enabled",
       "plugins.entries.klepa-adapter.hooks.allowConversationAccess",
+      "plugins.entries.klepa-adapter.hooks.allowModelRequest",
+      "plugins.entries.klepa-adapter.hooks.allowPromptModification",
       "plugins.entries.memory-core.config.dreaming.enabled",
       "plugins.load.paths",
       "plugins.slots.memory",
@@ -309,7 +311,9 @@
     },
     "enabled": true,
     "hooks": {
-     "allowConversationAccess": true
+     "allowConversationAccess": true,
+     "allowModelRequest": true,
+     "allowPromptModification": true
     }
    },
    "memory-core": {
@@ -384,7 +388,8 @@
   ],
   "codeMode": false,
   "deny": [
-   "session_status"
+   "session_status",
+   "gateway"
   ],
   "fs": {
    "workspaceOnly": true

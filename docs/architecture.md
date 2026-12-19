@@ -1404,7 +1404,7 @@ flowchart LR
 
 **Core's own gateway** (`host/runtime.py`, `host/reference.py`, `host/gateway.py`, `host/install.py`, D30):
 - **Runtime.** A pinned Node from nodejs.org, checked against the SHA-256 in the code before it is unpacked, and OpenClaw 2026.12.16 (its stable line in December 2026, #485; Node 24.24.0, the line's December security release) from npm with the lockfile that ships with Core; npm runs no install scripts. Both live in Klepa's program folder (`host.runtime_dir`), each version and each lockfile in a folder of its own, so a new one never rebuilds what a running gateway uses; Node is for Macs with Apple silicon. The `klepa-openclaw` wrapper there runs OpenClaw as the engine does, from an empty environment and with the gateway's own HOME.
-- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin; Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates; every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
+- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin; Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 no `gateway` tool, which would update, restart and clean up OpenClaw behind Core's back: how to adopt it is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
 - **Upgrade.** A new pinned OpenClaw goes into a folder of its own beside the old one, but the gateway's state is shared, and OpenClaw migrates some of it only through its Doctor, and only while no gateway owns it; a gateway on a state it has not migrated never becomes ready (found when 2026.9.4 gave way to 2026.10.33: the agent database's schema 19 needed 27). Since 2026.12 the background learning is a plugin of its own and heartbeat turns are an automation job, so Core's table dropped `agents.defaults.heartbeat` and `skills.workshop` (#485); Doctor refuses while a live process still holds the gateway's owner lease. `host/state.version` names the OpenClaw the state was last made ready for. `host install` gives a new state the current version; for an older one it needs Core stopped, unloads the gateway, runs `openclaw doctor --fix --non-interactive` in the engine's environment, keeps what Doctor said in `host/logs/doctor-<version>.log`, and writes the marker only when Doctor succeeded. Doctor keeps backups beside the state; an older OpenClaw refuses what it wrote, so there is no way back without them. Core starts no gateway on a state that is neither new nor marked for the pinned version: the owner gets the commands instead of a gateway that never answers.
 
 ```mermaid
@@ -2110,7 +2110,8 @@ sequenceDiagram
 - **Sweeping.** Settle removes Core's copies that no `new` update needs, and orphans after 24 hours. The own Bot API
   server's copies, which OpenClaw read, go an hour after they came. That happens at settle and on every file
   message.
-- **A second guard.** The plugin's input transform (`registerTextTransforms`, registration `transforms:files`)
+- **A second guard.** The plugin's model-request guard (a `before_model_request` hook since OpenClaw 2026.12,
+  registration `transforms:files`; see [What the model provider never sees](#what-the-model-provider-never-sees))
   strips any `<file name=…>` block from every model request. It strips to the end marker that carries the opening
   marker's own id, which a document cannot know. It does the same in the block's one-line repeat in later turns.
   OpenClaw's opening with no end marker is stripped to the end of the text. A person's own words that only look like
@@ -2352,16 +2353,31 @@ the provider. First names go through, as the owner chose (spec §13):
   (a member who never wrote the bot) is read as one with no names.
 - **What the plugin learns itself.** `message_received` names the sender's Telegram name (first and last joined) and
   username. A member's name of two words or more maps to their name in Klepa, and their username to their stand-in.
-- **The transforms.** One input rule and one output rule, each a function OpenClaw hands every text to (the input
-  after the file strip). Going in: the member's Telegram name; each last name, matched by its stem (one letter less,
-  for names of 5 letters or more) and up to 3 more letters, so its declined forms go too, as `Surname<k>`; each
-  username as `user<k>` (below); each id, not inside a longer number, as `member<k>`. Coming out:
-  `member<k>` back to the id and `Surname<k>` back to the last name.
+- **Going in: the model-request guard** (#485). OpenClaw 2026.12 removed the text transforms, so the plugin's
+  `before_model_request` hook takes every provider request (each turn's call, each call of a tool loop, each retry,
+  a compaction's summary and a side question) as the provider's own body, before it is sent. It walks the body's
+  text: each string gets the file strip, then the masks. What it masks: the member's Telegram name; each last name,
+  matched by its stem (one letter less, for names of 5 letters or more) and up to 3 more letters, so its declined
+  forms go too, as `Surname<k>`; each username as `user<k>` (below); each id, not inside a longer number, as
+  `member<k>`. What it leaves alone: the fields OpenClaw forbids a hook to change (`tools`, `tool_choice`, `model`…),
+  replayed reasoning (`encrypted_content`) and signatures, and base64 data (a `data:…;base64,` URL, an image
+  block's `source.data`). A tool call's `arguments` are JSON in a string: parsed, walked and written back whole.
+  The hook is off unless the config allows it (`plugins.entries.klepa-adapter.hooks.allowModelRequest`, a key the
+  heartbeat checks). A hook that throws or times out stops the request; with no table yet it throws.
+- **Proof it runs.** OpenClaw only warns about a hook its config does not allow (`typed hook "before_model_request"
+  ignored`), and then sends requests untouched. The start's log check catches that warning, as for every hook. While
+  it runs, each guarded request marks its run (a compaction its session), and `model_call_ended` checks the mark for every
+  call that reached the provider (one that ended before its body was built is no miss). A miss is found after the
+  fact: the heartbeat stops listing `transforms:files`, and Core's gate stops the host and tells the owner.
+- **Coming out.** The model writes stand-ins; the person and Core get the real values. `before_tool_call` unmasks
+  a tool call's params before it signs them, so Core stores and sends real names. `reply_payload_sending` unmasks a
+  reply first, before it is defused, kept and approved; `message_sending` unmasks again as a backstop (unmasked text
+  is unchanged by it, so an approval still matches). OpenClaw's own transcript keeps the stand-ins.
 - **Usernames.** A username has a stand-in of its own, `user<k>`, which comes back as the username. A username can be
   an everyday word, so it is masked after an `@`, and bare only as the value of a `username` field (OpenClaw's
   sender header, escaped or not).
-- **Core's own prompt.** OpenClaw's transforms never touch a system prompt a hook gives, so the plugin masks Core's
-  instruction (the habits, what Klepa itself sent) itself.
+- **Core's own prompt.** The plugin masks Core's instruction (the habits, what Klepa itself sent) when it hands it
+  over, and the guard masks it again in the request (masking is idempotent).
 - **The gate.** Until a table came, `before_agent_run` blocks every turn. The heartbeat comes before the channel
   opens, so a table is there before any message.
 
@@ -2370,11 +2386,14 @@ flowchart LR
     B[Bot API getChat] -->|last name, username| M[Core: Masks, hourly]
     M -->|heartbeat answer: table| K[plugin: Masker]
     R[message_received: sender name, username] --> K
-    K --> I[input transform:<br/>name, Surname k, member k]
+    K --> I[before_model_request:<br/>strip files, then name, Surname k, member k]
     C[Core's instruction] --> K
     I --> P[model provider]
-    P --> O[output transform:<br/>member k, Surname k back]
-    O --> T[the person's reply]
+    I -. marks the run .-> W[model_call_ended:<br/>a call never marked drops transforms:files]
+    P --> O1[before_tool_call:<br/>params back, then signed]
+    P --> O2[reply_payload_sending, message_sending:<br/>member k, Surname k, user k back]
+    O1 --> CT[Core's tools: real values]
+    O2 --> T[the person's reply]
 ```
 
 #### What Klepa itself sent

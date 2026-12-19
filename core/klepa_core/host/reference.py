@@ -60,6 +60,10 @@ FIXED: dict[str, Any] = {
     "plugins.entries.memory-core.config.dreaming.enabled": False,
     f"plugins.entries.{PLUGIN_ID}.enabled": True,
     f"plugins.entries.{PLUGIN_ID}.hooks.allowConversationAccess": True,
+    # #485: the model-request guard (the file strip and the masks) is a before_model_request hook since OpenClaw
+    # 2026.12, off unless allowed; it also needs prompt modification, allowed by default and pinned here
+    f"plugins.entries.{PLUGIN_ID}.hooks.allowModelRequest": True,
+    f"plugins.entries.{PLUGIN_ID}.hooks.allowPromptModification": True,
     # Tools: Core's own only, by exact name (spike report, point 25), through the adapter's MCP server.
     "tools.profile": "minimal",
     # The model sees each tool by name: OpenClaw 2026.10 would hide them behind tool_search, tool_describe and
@@ -123,7 +127,9 @@ FIXED: dict[str, Any] = {
         "klepa__workflows",
         "klepa__write_week",
     ],
-    "tools.deny": ["session_status"],
+    # OpenClaw 2026.12's minimal profile holds session_status and gateway. gateway updates, restarts and cleans up
+    # OpenClaw itself, and Core owns the pinned version, its restarts and the rollback copies; how to adopt it is #494.
+    "tools.deny": ["session_status", "gateway"],
     "tools.sessions.visibility": "self",
     "tools.fs.workspaceOnly": True,
     "tools.media.image.enabled": False,

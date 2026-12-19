@@ -161,7 +161,12 @@ def test_render_nests_the_dotted_keys():
     config = ref.render(ref.table(SETTINGS, LAYOUT))
     assert config["gateway"]["reload"]["mode"] == "off"
     assert config["agents"]["defaults"]["models"]["anthropic/claude-sonnet-5"] == {"agentRuntime": {"id": "openclaw"}}
-    assert config["plugins"]["entries"]["klepa-adapter"]["hooks"] == {"allowConversationAccess": True}
+    assert config["plugins"]["entries"]["klepa-adapter"]["hooks"] == {
+        "allowConversationAccess": True,
+        "allowModelRequest": True,  # the model-request guard (#485)
+        "allowPromptModification": True,
+    }
+    assert config["tools"]["deny"] == ["session_status", "gateway"]
     assert config["commands"]["allowFrom"] == {"*": []}
 
 
