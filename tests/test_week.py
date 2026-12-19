@@ -701,6 +701,7 @@ def test_write_week_only_in_a_week_turn(tbox):
 
 def test_week_tool_lists_today_to_sunday(tbox):
     from helpers import OWNER
+    from klepa_core.host.instruction import MATTERS
     from test_tools import issue, signed
 
     reminder(tbox.conn, rule={"kind": "daily"}, start="2027-01-10")
@@ -711,6 +712,25 @@ def test_week_tool_lists_today_to_sunday(tbox):
     assert answer["today"] == "2027-01-15"
     assert [item["id"] for item in answer["items"]] == ["r1@2027-01-15", "r1@2027-01-16", "r1@2027-01-17"]
     assert answer["summary"] == "on"
+    assert answer["other_reminders"] == 1  # pay rent's next time is not this week's; #484
+    assert f"do not answer from this, call {MATTERS} and list every one" in answer["say"]
+
+
+def test_week_tool_counts_the_persons_reminders_that_come_after_this_week(tbox):
+    """#484: asked what reminders were set, the model answered from week alone and named 2 of 9."""
+    from helpers import OWNER
+    from test_tools import issue, signed
+
+    reminder(tbox.conn, rule={"kind": "daily"}, start="2027-01-10")
+    reminder(tbox.conn, "birthday", rule={"kind": "yearly", "day": 3, "month": 9}, start="2026-12-19")
+    reminder(tbox.conn, "dog's pill", rule={"kind": "monthly", "day": 11}, start="2027-02-11")
+    reminder(tbox.conn, "not mine", recipients=("member",), rule={"kind": "monthly", "day": 11}, start="2027-02-11")
+    reminder(tbox.conn, "cancelled", rule={"kind": "monthly", "day": 11}, start="2027-02-11", state="cancelled")
+    done = reminder(tbox.conn, "done early", start="2027-02-01")
+    tbox.conn.execute("UPDATE item SET state = 'done' WHERE id = (SELECT item_id FROM reminder WHERE id = ?)", (done,))
+    issue(tbox.conn, OWNER, "talk-1")
+    answer = tbox.call("week", signed("week", {}, "talk-1", "c1"))
+    assert answer["other_reminders"] == 2
 
 
 def test_week_summary_sets_only_the_callers_mode(tbox):
