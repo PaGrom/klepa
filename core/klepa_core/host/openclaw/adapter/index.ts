@@ -694,6 +694,16 @@ function takeSpooled(sessionKey: unknown): boolean {
 }
 
 /** #334: the failure text Core gave each run, by run id: the owner's differs from a member's. */
+const RUN_TOOLS = Symbol.for("klepa-adapter.run-tools");
+
+/** Per run, the tools Core allowed it (#485): OpenClaw 2026.12 shows the model every tool every turn, to keep its
+ *  prompt cache, and only refuses a call outside the turn's list itself; the plugin refuses it too. */
+function runTools(): Map<string, ReadonlySet<string>> {
+  const store = globalThis as unknown as Record<symbol, Map<string, ReadonlySet<string>> | undefined>;
+  store[RUN_TOOLS] ??= new Map();
+  return store[RUN_TOOLS];
+}
+
 function runFailures(): Map<string, string> {
   const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
   store[RUN_FAILURES] ??= new Map();
@@ -1700,7 +1710,11 @@ export function hookHandlers(
           }
         }
         const tools = Array.isArray(answer.tools_allow) ? answer.tools_allow.filter((t) => typeof t === "string") : [];
-        if (typeof facts.run_id === "string") remember(instructedRuns(), facts.run_id);
+        if (typeof facts.run_id === "string") {
+          remember(instructedRuns(), facts.run_id);
+          runTools().set(facts.run_id, new Set(tools));
+          if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
+        }
         // OpenClaw transforms its own system prompt, never one a hook gives (final review, finding 1)
         const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
         return { systemPrompt, toolsAllow: tools };
@@ -1754,6 +1768,8 @@ export function hookHandlers(
       if (runId === undefined || toolCallId === undefined || toolCallId.startsWith("http-")) {
         return { block: true, blockReason: UNSIGNED }; // a direct call through /tools/invoke has no turn
       }
+      const allowed = runTools().get(runId);
+      if (allowed !== undefined && !allowed.has(name)) return { block: true, blockReason: TOOLS_ONLY };
       // channel mode: the model wrote stand-ins (#485); Core stores, sends and signs the real values
       const raw = channel && isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
       const params: Record<string, unknown> = isRecord(raw) ? { ...raw } : {};

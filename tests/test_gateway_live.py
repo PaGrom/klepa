@@ -349,15 +349,19 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         answer = next(text for text in live.sent() if "STUB:" in text)
         assert answer == "STUB: hello there"
         assert "You are Klepa" in fake_model.requests[-1].system
-        # Core's tools by their exact names and nothing else: no search, describe or dispatch in front of them
-        assert sorted(fake_model.requests[-1].tools) == sorted(TOOLS if mode == "fake_api" else CHANNEL_TOOLS)
+        # Core's tools by their exact names and nothing else: no search, describe or dispatch in front of them. Since
+        # OpenClaw 2026.12 every turn shows all of them, to keep the prompt cache (#485); a call outside the turn's
+        # list is refused, by OpenClaw and by the plugin
+        offered = set(fake_model.requests[-1].tools)
+        assert set(TOOLS if mode == "fake_api" else CHANNEL_TOOLS) <= offered
+        assert not [name for name in offered if not name.startswith("klepa__")]
         # OpenClaw's runtime context, where Core's instruction says it is: if anywhere, a message of its own between
-        # the header and the footer, after the person's message
+        # the header and the footer, next to the person's message (after it until 2026.12, before it since)
         messages = fake_model.requests[-1].messages
         carriers = [i for i, m in enumerate(messages) if fakemodel.text_of(m.get("content")).startswith(CARRIER[0])]
         for index in carriers:
             assert fakemodel.text_of(messages[index].get("content")).rstrip().endswith(CARRIER[1])
-            assert index > fake_model.requests[-1].human_index
+            assert abs(index - fake_model.requests[-1].human_index) == 1
 
 
 @BOTH
@@ -2519,16 +2523,27 @@ async def test_channel_hostile_file_names_stay_in_the_space_folder(stand_args, f
 # ---- channel mode (v3 phase 1b-6): what the provider never sees, and what a person never gets ----------------------
 async def test_channel_no_model_request_holds_a_members_id_last_name_or_username(stand_args, fake_model):
     """Core reads the member's last name and username from the Bot API; the plugin masks them, and the member's id,
-    in every request, and maps them back in the reply."""
-    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    in every request as it leaves the gateway (#485: a before_model_request hook), and maps them back in the reply and
+    in a tool call's arguments."""
+
+    def script(request):
+        quoted = re.search(r"Surname\d+ wants answers short", request.human)
+        if quoted and not request.tool_results:
+            return fakemodel.Call("klepa__learn_habit", {"kind": "length", "value": "short", "quote": quoted.group(0)})
+        return fakemodel.Say(f"ANSWER to {request.human} " + (request.tool_results[-1] if request.tool_results else ""))
+
+    fake_model.script = script
     who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
     stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
-        asked = len(fake_model.requests)
+        asked = len(fake_model.raw)
         live.telegram.add_text(MEMBER, "a note from Quaxley", **{"from": who})
         await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=60)
-        bodies = [json.dumps({"system": r.system, "messages": r.messages}) for r in fake_model.requests[asked:]]
+        # the tool's arguments name the member by stand-in; Core checks the quote against the real words
+        live.telegram.add_text(MEMBER, "Quaxley wants answers short from now on", **{"from": who})
+        await wait_until(lambda: any('"learned"' in text for text in live.sent()), timeout=60)
+        bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw[asked:]]
         assert bodies
         for secret in (str(MEMBER), "Quaxley", "wombatuser"):
             assert not [body for body in bodies if secret in body], secret

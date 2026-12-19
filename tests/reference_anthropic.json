@@ -389,7 +389,9 @@
   "codeMode": false,
   "deny": [
    "session_status",
-   "gateway"
+   "gateway",
+   "message",
+   "presence"
   ],
   "fs": {
    "workspaceOnly": true

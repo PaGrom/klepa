@@ -522,11 +522,11 @@ test("before_tool_call signs Core's tools, replaces the model's _klepa and block
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
-    const ctx = { runId: "run-1", toolCallId: "call-1" };
+    const ctx = { runId: "run-sign", toolCallId: "call-1" };
     const forged = { toolName: "klepa__search", params: { query: "x", _klepa: { sig: "forged" } } };
-    const sig = toolSignature(KEY, "run-1", "call-1", "search", { query: "x" });
+    const sig = toolSignature(KEY, "run-sign", "call-1", "search", { query: "x" });
     assert.deepEqual(hooks.before_tool_call(forged, ctx), {
-      params: { query: "x", _klepa: { run_id: "run-1", tool_call_id: "call-1", sig } },
+      params: { query: "x", _klepa: { run_id: "run-sign", tool_call_id: "call-1", sig } },
     });
     assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx).block, true);
     assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" }).block, true);
@@ -2512,12 +2512,12 @@ test("channel mode: a tool call is signed over its real values, as the model's s
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, "channel", { masker: tableMasker() });
-    const ctx = { runId: "run-1", toolCallId: "call-1" };
+    const ctx = { runId: "run-sign", toolCallId: "call-1" };
     const out = hooks.before_tool_call({ toolName: "klepa__remember", params: { text: "Surname1's form" } }, ctx) as unknown as {
       params: { text: string; _klepa: { sig: string } };
     };
     assert.equal(out.params.text, "Quaxley's form");
-    assert.equal(out.params._klepa.sig, toolSignature(KEY, "run-1", "call-1", "remember", { text: "Quaxley's form" }));
+    assert.equal(out.params._klepa.sig, toolSignature(KEY, "run-sign", "call-1", "remember", { text: "Quaxley's form" }));
   } finally {
     cleanup();
   }
@@ -2537,6 +2537,25 @@ test("channel mode: a reply's stand-ins are unmasked before it is approved, and 
     assert.deepEqual(hooks.message_sending({ content: "Done, Surname1.", to: "telegram:333011" }, {}), {
       content: "Done, Quaxley.",
     });
+  } finally {
+    cleanup();
+  }
+});
+
+test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 2026.12 shows every tool every turn", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__search"], failure: "" } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    for (const mode of ["channel", "fake_api"] as const) {
+      const hooks = hookHandlers(one, () => {}, mode, { masker: tableMasker() });
+      const runId = `ta-${mode}`;
+      await hooks.before_prompt_build({}, { runId });
+      const ctx = { runId, toolCallId: "call-1" };
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx).block, true);
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx).block, undefined);
+    }
   } finally {
     cleanup();
   }

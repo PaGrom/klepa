@@ -34,12 +34,17 @@ _DONE = "done"
 _BRACKETS = str.maketrans({OPEN: "[", CLOSE: "]", "\u301a": "[", "\u301b": "]"})
 # The delimiters of the runtime-context block that OpenClaw adds to a person's message. Core's instruction tells the
 # model what the block is, so no text may hold them either; they become OpenClaw's own escaped forms (#60).
-# Until 2026.9 they wrapped the block inside the person's message; since 2026.10 the block is a message of its own after
-# the person's, between a header and a footer (OpenClaw's RUNTIME_CONTEXT_HEADER and _FOOTER).
+# Until 2026.9 they wrapped the block inside the person's message; since 2026.10 the block is a message of its own next
+# to the person's (after it until 2026.12, before it since), between a header and a footer (OpenClaw's
+# RUNTIME_CONTEXT_HEADER and _FOOTER).
 RUNTIME_CONTEXT = ("<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>", "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>")
 _RUNTIME_CONTEXT_ESCAPED = ("[[OPENCLAW_INTERNAL_CONTEXT_BEGIN]]", "[[OPENCLAW_INTERNAL_CONTEXT_END]]")
 RUNTIME_CARRIER = ("OpenClaw runtime context:", "End OpenClaw runtime context.")
 _RUNTIME_CARRIER_ESCAPED = ("[[RUNTIME_CONTEXT_HEADER_ESCAPED]]", "[[RUNTIME_CONTEXT_FOOTER_ESCAPED]]")
+# Since 2026.12 (#485) a changed system prompt keeps its first version, for the prompt cache, and its changed sections
+# follow as a message that starts so; Core's instruction tells the model to follow it, so no text may hold its opening.
+SYSTEM_UPDATE = "System prompt update."
+_SYSTEM_UPDATE_ESCAPED = "[[SYSTEM_PROMPT_UPDATE_ESCAPED]]"
 _MIME = re.compile(r"[\w.+-]{1,64}/[\w.+-]{1,128}")
 
 
@@ -79,7 +84,9 @@ def clean(text: str) -> str:
     """No text a file or a person wrote can open or close a mark, nor the gateway's runtime-context block."""
     text = text.translate(_BRACKETS)
     for delimiter, escaped in zip(
-        (*RUNTIME_CONTEXT, *RUNTIME_CARRIER), (*_RUNTIME_CONTEXT_ESCAPED, *_RUNTIME_CARRIER_ESCAPED), strict=True
+        (*RUNTIME_CONTEXT, *RUNTIME_CARRIER, SYSTEM_UPDATE),
+        (*_RUNTIME_CONTEXT_ESCAPED, *_RUNTIME_CARRIER_ESCAPED, _SYSTEM_UPDATE_ESCAPED),
+        strict=True,
     ):
         text = text.replace(delimiter, escaped)
     return text

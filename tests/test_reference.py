@@ -166,7 +166,7 @@ def test_render_nests_the_dotted_keys():
         "allowModelRequest": True,  # the model-request guard (#485)
         "allowPromptModification": True,
     }
-    assert config["tools"]["deny"] == ["session_status", "gateway"]
+    assert config["tools"]["deny"] == ["session_status", "gateway", "message", "presence"]
     assert config["commands"]["allowFrom"] == {"*": []}
 
 

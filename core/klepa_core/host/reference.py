@@ -127,9 +127,11 @@ FIXED: dict[str, Any] = {
         "klepa__workflows",
         "klepa__write_week",
     ],
-    # OpenClaw 2026.12's minimal profile holds session_status and gateway. gateway updates, restarts and cleans up
-    # OpenClaw itself, and Core owns the pinned version, its restarts and the rollback copies; how to adopt it is #494.
-    "tools.deny": ["session_status", "gateway"],
+    # OpenClaw 2026.12's minimal profile holds session_status and gateway, and a channel turn adds message and
+    # presence. gateway updates, restarts and cleans up OpenClaw itself, and Core owns the pinned version, its restarts
+    # and the rollback copies; message sends and acts in chats past Core, which decides who is sent what; presence
+    # tells which paired device is in use, and Klepa pairs none. How to adopt them is #494.
+    "tools.deny": ["session_status", "gateway", "message", "presence"],
     "tools.sessions.visibility": "self",
     "tools.fs.workspaceOnly": True,
     "tools.media.image.enabled": False,
