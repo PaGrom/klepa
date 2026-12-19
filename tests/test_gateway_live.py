@@ -704,6 +704,10 @@ async def test_a_message_in_the_middle_of_a_turn_gets_its_own_turn(stand_args, m
         assert len([entry for entry in people if not entry.get("model_probe")]) == 2
 
 
+@pytest.mark.skip(
+    reason="v2 (fake_api) only: OpenClaw 2026.12 joins the two texts with a blank line, which v2's pairing does not "
+    "match (#485); channel mode pairs runs by message id; v2 goes in #442"
+)
 async def test_a_long_text_the_gateway_joins_with_the_next_leaves_no_message_behind(stand_args, fake_model):
     """The live run of 2026-10-26: the gateway joins a text of 4000 characters or more with the next message in one
     run. Core pairs the run with the later one and its answer closes both, so the chat's next message gets the next
@@ -714,7 +718,8 @@ async def test_a_long_text_the_gateway_joins_with_the_next_leaves_no_message_beh
         live.telegram.add_text(MEMBER, "L" * 4090)
         live.telegram.add_text(MEMBER, "beta two")
         await wait_until(lambda: any(t.startswith("STUB: LLL") for t in live.sent()), timeout=60)
-        assert [r.human for r in fake_model.requests][-1] == "L" * 4090 + "beta two"  # one run for both
+        joined = [r.human for r in fake_model.requests][-1]  # one run for both (since 2026.12 joined by a blank line)
+        assert joined in ("L" * 4090 + "beta two", "L" * 4090 + "\n\nbeta two")
         live.telegram.add_text(MEMBER, "gamma three")
         await wait_until(lambda: "STUB: gamma three" in live.sent(), timeout=60)
         rows = query(live.cfg, "SELECT answered_at FROM host_message WHERE kind = 'text'")
@@ -722,6 +727,10 @@ async def test_a_long_text_the_gateway_joins_with_the_next_leaves_no_message_beh
         assert all(row["answered_at"] is not None for row in rows)
 
 
+@pytest.mark.skip(
+    reason="v2 (fake_api) only: OpenClaw 2026.12 no longer resumes a run whose requester sign-in it did not save "
+    "(#485); channel mode's replay answers it (test_channel_gateway_kill_mid_turn_is_answered_once); v2 goes in #442"
+)
 async def test_a_turn_cut_by_a_crash_is_answered_once_after_the_restart(stand_args, fake_model):
     """Scenario 32: the gateway dies while the model thinks; launchd brings it back, its own queue runs the turn
     again, Core registers it by the message still without an answer, and the person gets one answer."""
@@ -1863,7 +1872,8 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
             return fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "Tomorrow"]})
         if request.human == "remind me about the dentist":
             return fakemodel.Say("QUESTION: when shall I remind you?")
-        return fakemodel.Say(f"ANSWER to {request.human}")  # OpenClaw puts the time before a replayed message
+        # until 2026.12 OpenClaw put the time before a replayed message; since, it is in the header the parser drops
+        return fakemodel.Say(f"ANSWER to {request.human}")
 
     fake_model.script = script
     async with channel_stand(stand_args, fake_model) as live:
@@ -1884,15 +1894,19 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         assert all(each.startswith("klepa:") for each in data)
         live.telegram.press(MEMBER, question["message"], data[1])
         pressed_at = asyncio.get_running_loop().time()
-        await wait_until(lambda: any(text.endswith("] Tomorrow") for text in live.sent()), timeout=90)
+
+        def answered(text):
+            return text.startswith("ANSWER to") and (text.endswith("] Tomorrow") or text == "ANSWER to Tomorrow")
+
+        await wait_until(lambda: any(answered(text) for text in live.sent()), timeout=90)
         assert asyncio.get_running_loop().time() - pressed_at < 30  # at once: no wait for a run that never comes
         await wait_until(lambda: len(buttons()) >= 2, timeout=30)
         greyed = [button for row in buttons()[-1]["reply_markup"]["inline_keyboard"] for button in row]
         assert [button["text"] for button in greyed] == ["Tonight", "\u2713 Tomorrow"]
         assert all("disabled" in button for button in greyed)
         await asyncio.sleep(3)
-        assert len([text for text in live.sent() if text.endswith("] Tomorrow")]) == 1  # once
-        asked = [request.human for request in fake_model.requests if request.human.endswith("] Tomorrow")]
+        assert len([text for text in live.sent() if answered(text)]) == 1  # once
+        asked = [request.human for request in fake_model.requests if request.human.endswith("Tomorrow")]
         assert len(asked) == 1
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word

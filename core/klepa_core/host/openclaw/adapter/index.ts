@@ -923,7 +923,25 @@ export function assistantError(messages: unknown): string | undefined {
   return undefined;
 }
 
-export function failureKind(error: unknown): string {
+// OpenClaw 2026.12's own reason for a failed reply (payload.failure.failoverReason, #485), as Core's kinds
+const FAILOVER_KINDS: Record<string, string> = {
+  auth: "auth",
+  auth_permanent: "auth",
+  session_expired: "auth",
+  billing: "billing",
+  rate_limit: "rate_limit",
+  overloaded: "provider",
+  server_error: "provider",
+  route_unavailable: "provider",
+  timeout: "timeout",
+  context_overflow: "context",
+  model_not_found: "model",
+};
+
+export function failureKind(error: unknown, failure?: unknown): string {
+  const reason = isRecord(failure) && typeof failure.failoverReason === "string" ? failure.failoverReason : undefined;
+  const known = reason !== undefined && Object.hasOwn(FAILOVER_KINDS, reason) ? FAILOVER_KINDS[reason] : undefined;
+  if (known !== undefined) return known;
   const text = typeof error === "string" ? error : "";
   // a provider's raw error, as a failed job's last assistant message holds it, starts with its HTTP status (1b-4)
   const status = /^(?:HTTP )?([1-5]\d\d)\b/.exec(text.trim())?.[1];
@@ -933,7 +951,7 @@ export function failureKind(error: unknown): string {
   if (status !== undefined && status.startsWith("5")) return "provider";
   // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
-  const access = /doesn't have the access OpenClaw needs|Your AI session expired/i;
+  const access = /doesn't have the access OpenClaw needs|Your AI session expired|couldn[’']t sign in to the model provider/i;
   if (auth.test(text) || access.test(text)) return "auth";
   // kinds that tell the owner what to do (the final review of 2a): the account, the conversation, the disk, the model
   if (/reported a billing problem|HTTP 402/i.test(text)) return "billing";
@@ -1828,7 +1846,7 @@ export function hookHandlers(
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
         const forwarded = channel && forwardedRuns().has(runId) ? true : undefined; // later runs see it too
-        const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text) : undefined, forwarded };
+        const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text, payload.failure) : undefined, forwarded };
         void retries.send(link, "turn_reply", fields);
       }
       const failed = payload.isError === true && failure !== undefined && passed;

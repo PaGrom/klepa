@@ -2560,3 +2560,25 @@ test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 20
     cleanup();
   }
 });
+
+test("failureKind takes OpenClaw 2026.12's own failover reason first, and its new sign-in copy (#485)", () => {
+  const failure = (reason: string) => ({ provider: "p", failoverReason: reason, model: "m" });
+  assert.equal(failureKind("> OpenClaw couldn’t sign in to the model provider.", failure("auth")), "auth");
+  assert.equal(failureKind("> OpenClaw couldn’t sign in to the model provider."), "auth");
+  for (const [reason, kind] of [
+    ["auth_permanent", "auth"],
+    ["session_expired", "auth"],
+    ["billing", "billing"],
+    ["rate_limit", "rate_limit"],
+    ["overloaded", "provider"],
+    ["server_error", "provider"],
+    ["route_unavailable", "provider"],
+    ["timeout", "timeout"],
+    ["context_overflow", "context"],
+    ["model_not_found", "model"],
+  ] as const) {
+    assert.equal(failureKind("whatever", failure(reason)), kind, reason);
+  }
+  assert.equal(failureKind("HTTP 429", failure("unknown")), "rate_limit"); // no reason of use: the text decides
+  assert.equal(failureKind("HTTP 429", "auth"), "rate_limit"); // not OpenClaw's shape
+});
