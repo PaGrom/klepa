@@ -332,11 +332,14 @@ def _until_free(attempt: Callable[[], subprocess.CompletedProcess[str]]) -> subp
     return result
 
 
-def available_models(cfg: Config, *, run: rt.Runner = rt._run, reached: bool = False) -> list[tuple[str, str]]:
+def available_models(
+    cfg: Config, *, run: rt.Runner = rt._run, reached: bool = False, unasked: Callable[[str], None] | None = None
+) -> list[tuple[str, str]]:
     """The models the signed-in account offers for the config's provider, as OpenClaw's catalog lists them: (the
     config's `provider/id`, OpenClaw's name for it). Empty when OpenClaw cannot tell (its state busy, no sign-in).
     With `reached`, only a list the account gave now: when its refresh fails short of a refused sign-in, OpenClaw
-    prints the list it stored, `available: true`, and only the provider's outcome says the account answered (#436)."""
+    prints the list it stored, `available: true`, and only the provider's outcome says the account answered (#436).
+    An account that cannot be asked with the gateway down is not refused, and `unasked` is told why (#482)."""
     assert cfg.host is not None
     runtime, layout = _parts(cfg)
     argv = rt.openclaw_argv(runtime, "models", "list", "--provider", cfg.host.provider, "--json", "--refresh")
@@ -345,8 +348,14 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run, reached: bool = F
         listing = json.loads(result.stdout) if result.returncode == 0 else {}
     except (subprocess.TimeoutExpired, ValueError):
         return []
-    if reached and not _reached(listing, cfg.host.provider) and not _only_a_gateway_asks(cfg, run):
-        return []
+    if reached and not _reached(listing, cfg.host.provider):
+        if not (_outcomes(listing, cfg.host.provider) == {"unavailable"} and _only_a_gateway_asks(cfg, run)):
+            return []
+        if unasked is not None:
+            unasked(
+                f"the {cfg.host.provider} account cannot be asked with the gateway down (OpenClaw's codex harness runs "
+                "only in a gateway); its sign-in is stored with no failed refresh recorded. The start asks the account"
+            )
     rows = listing.get("models", []) if isinstance(listing, dict) else listing
     found = []
     for row in rows if isinstance(rows, list) else []:
@@ -356,6 +365,15 @@ def available_models(cfg: Config, *, run: rt.Runner = rt._run, reached: bool = F
         if isinstance(key, str) and MODEL_ID.fullmatch(key):
             found.append((key, name if isinstance(name, str) and name.strip() else key))
     return found
+
+
+def _outcomes(listing: object, provider: str) -> set[str]:
+    outcomes = listing.get("providerOutcomes") if isinstance(listing, dict) else None
+    return {
+        str(outcome.get("status"))
+        for outcome in (outcomes if isinstance(outcomes, list) else [])
+        if isinstance(outcome, dict) and str(outcome.get("provider", "")).lower() == provider.lower()
+    }
 
 
 def _reached(listing: object, provider: str) -> bool:
@@ -372,11 +390,12 @@ def _reached(listing: object, provider: str) -> bool:
 
 
 def _only_a_gateway_asks(cfg: Config, run: rt.Runner) -> bool:
-    """Whether the account cannot be asked now only because the gateway is down, with a usable, unexpired sign-in
-    (#482). OpenClaw asks a ChatGPT account through its codex harness, which only a running gateway activates; its CLI
-    says `owner-plugin-not-activatable`, and its refresh never says ready. A move's preflight runs with the new
-    gateway down by design. The sign-in's own state still tells: OpenClaw counts a failed refresh as expired (#436).
-    The start gate's model probe asks the account itself."""
+    """Whether a ChatGPT account cannot be asked by OpenClaw's CLI, with its sign-in stored (#482). OpenClaw asks it
+    through its codex harness, which no plugin in Klepa's config owns (`owner-plugin-not-activatable`): its CLI refresh
+    says unavailable, and a move's preflight runs with the new gateway down by design. `models status` asks no
+    account: it says only that the sign-in is stored with no failed refresh recorded (a failed one reads as expired).
+    So this is "cannot tell", not "the account answers": a revoked token passes here, and the start's model probe
+    finds it, with `move --back` to the old Klepa (review of #498)."""
     assert cfg.host is not None
     runtime, layout = _parts(cfg)
     try:

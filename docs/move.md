@@ -113,7 +113,7 @@ sequenceDiagram
     participant N as new Klepa
     O->>M: move
     M->>N: sign in, pick the model (the old Klepa still answers, #406)
-    M->>N: preflight: the account answers now (models list --refresh, outcome ready;<br/>ChatGPT with the gateway down: models status, sign-in usable, #482),<br/>else sign in again; its model still offered, else chosen again (#436)
+    M->>N: preflight: the account answers now (models list --refresh, outcome ready,<br/>or for ChatGPT, unasked: unavailable, sign-in stored, #482),<br/>else sign in again; its model still offered, else chosen again (#436)
     M->>M: preflight: move file checked, this install stopped,<br/>Bot API built, members = allow list, same bot
     M->>OK: wait until nothing is being sent (2 min at most)
     M->>OK: launchctl bootout + disable
@@ -135,10 +135,12 @@ written through the config's own check and kept in setup's answers, so a rerun o
 offers it, matched by its id (`openai-codex/<id>` is `openai/<id>`). The preflight then asks the account itself for
 its models, and counts only a list the account gave now: OpenClaw prints the list it stored at the sign-in when its
 refresh fails short of a refused sign-in, so the provider's outcome must be `ready` (a provider OpenClaw gives no
-outcome for is not refused). A ChatGPT account is asked through OpenClaw's codex harness, which only a running
-gateway activates, and the new gateway is down at the preflight by design; there OpenClaw's `models status` must
-show the sign-in usable and not expired, as it counts a failed refresh as expired, and the start gate's model probe
-then asks the account itself (#482). It asks twice, ten seconds
+outcome for is not refused). A ChatGPT account cannot be asked there: OpenClaw asks it through its codex harness,
+which its CLI cannot run, and the new gateway is down at the preflight by design, so the refresh says `unavailable`.
+Then the preflight says that it could not ask, and goes on only if `models status` shows the sign-in stored with no
+failed refresh recorded; a refusal (`auth-rejected`) still stops it. That does not prove the account answers (a
+revoked token still looks stored): the start's model probe asks it, and a failure there says how to go back with
+`move --back` (#482). It asks twice, ten seconds
 apart. A stored sign-in whose refresh token was retired since is signed in again there, before anything stops; if
 the account still does not answer, the move stops with the old Klepa running (#436). A model the account no longer
 offers is chosen again from its list. A failed step says what to do; the

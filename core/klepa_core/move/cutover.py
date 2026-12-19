@@ -118,7 +118,7 @@ def _wait_running(cfg: Config, seconds: float) -> bool:
 
 
 def _account_models(cfg: Config) -> list[tuple[str, str]]:
-    return host.available_models(cfg, reached=True)
+    return host.available_models(cfg, reached=True, unasked=lambda why: print(f"move: {why}", flush=True))
 
 
 @dataclass

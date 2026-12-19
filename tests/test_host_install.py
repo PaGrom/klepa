@@ -780,9 +780,9 @@ def _status(auth_status="usable", reason="owner-plugin-not-activatable", oauth="
     ],
 )
 def test_a_signin_only_a_running_gateway_could_ask_is_not_refused(openai_cfg, status, listed):
-    """#482: with the new install's gateway down, as in every move, OpenClaw's CLI cannot activate the codex harness
-    that asks a ChatGPT account, so its refresh never says ready. Its status still tells a usable, unexpired sign-in
-    from a refused or expired one."""
+    """#482: with the new install's gateway down, as in every move, OpenClaw's CLI has no plugin for the codex harness
+    that asks a ChatGPT account, so its refresh says unavailable. The account cannot be asked then; a stored sign-in
+    with no failed refresh recorded is not refused, and the caller is told it went unasked."""
     listing = {
         "models": [{"key": "openai/gpt-5.6-sol", "name": "Sol", "available": True}],
         "providerOutcomes": [{"provider": "openai", "profileId": "openai:klepa", "status": "unavailable"}],
@@ -792,5 +792,23 @@ def test_a_signin_only_a_running_gateway_could_ask_is_not_refused(openai_cfg, st
         answer = status if "status" in argv else listing
         return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
 
+    unasked: list[str] = []
     expected = [("openai/gpt-5.6-sol", "Sol")] if listed else []
-    assert host.available_models(openai_cfg, run=run, reached=True) == expected
+    assert host.available_models(openai_cfg, run=run, reached=True, unasked=unasked.append) == expected
+    assert len(unasked) == (1 if listed else 0)
+
+
+@pytest.mark.parametrize("outcome", ["auth-rejected", "refreshFailed"])
+def test_a_refusal_is_a_refusal_even_with_a_stored_signin(openai_cfg, outcome):
+    """Review of #498: `models status` asks no account, so a revoked token still shows `ok` there; only an
+    `unavailable` refresh, the account not asked at all, may fall back to it."""
+    listing = {
+        "models": [{"key": "openai/gpt-5.6-sol", "name": "Sol", "available": True}],
+        "providerOutcomes": [{"provider": "openai", "profileId": "openai:klepa", "status": outcome}],
+    }
+
+    def run(argv, **kwargs):
+        answer = _status() if "status" in argv else listing
+        return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
+
+    assert host.available_models(openai_cfg, run=run, reached=True) == []
