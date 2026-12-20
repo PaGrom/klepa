@@ -619,6 +619,33 @@ def test_the_night_is_set_only_after_the_persons_answer(box):
     assert tuple(box[0].conn.execute("SELECT at_time, night_ok FROM reminder").fetchone()) == ("23:30", 1)
 
 
+def test_one_yes_sets_every_night_time_asked_in_one_question(box):
+    """#571 (the family, 2026-12-20): several night times asked in one turn; the person's one yes sets each of them,
+    whatever order the model calls them in, and a call it got wrong on the way does not undo the others."""
+    turn(box, OWNER, "run-1", "remind me tonight at 23:00 and every morning at 07:00", 10)
+    times = (("2027-01-15", "23:00"), ("2027-01-15", "23:30"), ("2027-01-16", "06:00"))
+    for day, at in times:
+        assert remind(box, {"text": f"pill {at}", "date": day, "time": at})["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes, all of them", 11)
+    with pytest.raises(ToolRefused, match="ask the person"):  # never asked about: no yes for it
+        remind(box, {"text": "pill", "date": "2027-01-16", "time": "02:00", "night": True}, run_id="run-2")
+    for day, at in reversed(times):
+        answer = remind(box, {"text": f"pill {at}", "date": day, "time": at, "night": True}, run_id="run-2")
+        assert answer["status"] == "set", at
+    rows = box[0].conn.execute("SELECT at_time, night_ok FROM reminder ORDER BY at_time").fetchall()
+    assert [tuple(row) for row in rows] == [("06:00", 1), ("23:00", 1), ("23:30", 1)]
+
+
+def test_a_yes_allows_each_night_time_once(box):
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    asked = {"text": "tea", "date": "2027-01-15", "time": "23:30", "night": True}
+    assert remind(box, asked, run_id="run-2")["status"] == "set"
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, asked | {"text": "coffee"}, run_id="run-2")
+
+
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     with pytest.raises(ToolRefused, match="ask the person"):

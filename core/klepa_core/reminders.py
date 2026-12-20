@@ -124,7 +124,8 @@ class Reminders:
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
         # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
-        self._night_asked: dict[tuple[str, int], tuple[str, int]] = {}  # (person, chat) -> (moment, message id)
+        # (person, chat) -> each night moment Core asked about, with the message whose turn asked it (#571)
+        self._night_asked: dict[tuple[str, int], dict[str, int]] = {}
         self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None, str]]] = {}
 
     # ---- setting --------------------------------------------------------------------------------------------------
@@ -674,19 +675,23 @@ class Reminders:
 
     def night_question(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> None:
         """The model was told to ask the person about a time in their quiet hours, in the turn for this message."""
-        if message_id is not None:
-            self._night_asked[(person, chat_id)] = (moment.isoformat(), message_id)
+        if message_id is not None:  # every moment asked is kept: one question may be about several (#571)
+            self._night_asked.setdefault((person, chat_id), {}).setdefault(moment.isoformat(), message_id)
 
     def night_answered(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> bool:
         """The person's own later message answers the question about this very moment, or one up to a few minutes
         after it (the model counts "in a minute" again in each turn): only then is the night allowed, and once."""
-        asked = self._night_asked.get((person, chat_id))
-        if asked is None or message_id is None or message_id <= asked[1]:
+        asked = self._night_asked.get((person, chat_id), {})
+        if message_id is None:
             return False
-        if not 0 <= (moment - datetime.fromisoformat(asked[0])).total_seconds() <= NIGHT_DRIFT_SECONDS:
-            return False
-        del self._night_asked[(person, chat_id)]
-        return True
+        for when, question in asked.items():
+            if (
+                question < message_id
+                and 0 <= (moment - datetime.fromisoformat(when)).total_seconds() <= NIGHT_DRIFT_SECONDS
+            ):
+                del asked[when]
+                return True
+        return False
 
     def tell(
         self,
