@@ -221,7 +221,8 @@ async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_
         # channel mode: the new gateway gets messages only once the gate passed and Core opened its channel again
         await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=60)
         kinds = events(live.cfg)
-        assert "channel_closed" in kinds[kinds.index("channel_opened") + 1 :]
+        opened = [i for i, kind in enumerate(kinds) if kind == "channel_opened"]
+        assert "channel_closed" in kinds[opened[0] + 1 : opened[1]]  # closed before it opened again
         await wait_until(lambda: "STUB: while it restarts" in live.sent(), timeout=90)  # the channel reopens first
         assert live.sent().count("STUB: while it restarts") == 1
 

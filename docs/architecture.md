@@ -3370,11 +3370,11 @@ flowchart LR
 - **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
   suite's feature tests of the fake_api era ran in both host modes until #442. Since then the suite runs channel mode
   only: a test of v2 behaviour with a channel twin was deleted, a v2-only test was deleted (v2's transport itself goes
-  later in #442), and the gate,
-  restart, token and probe tests were ported to the channel stand. A test says where channel mode differs from v2 by
-  design: the tool list, OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking,
-  OpenClaw's own Telegram calls (#354). A single file's name is the one the person sent since #353; an album's parts
-  keep OpenClaw's saved names. The first run in channel mode found four gaps; each was fixed with a failing test first.
+  later in #442), and the gate, restart, token and probe tests were ported to the channel stand. A test says where
+  channel mode differs from v2 by design: the tool list, OpenClaw's time stamp, chat ids as strings, a probe's
+  session, the declared set under masking, OpenClaw's own Telegram calls (#354). A single file's name is the one the
+  person sent since #353; an album's parts keep OpenClaw's saved names. The first run in channel mode found four gaps;
+  each was fixed with a failing test first.
 
 ```mermaid
 flowchart LR
