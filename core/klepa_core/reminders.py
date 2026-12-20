@@ -687,8 +687,8 @@ class Reminders:
 
     def night_match(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> str | None:
         """The asked moment the person's own later message answers for this moment: the latest asked up to a few
-        minutes before it, so the same one when it was asked (the model counts "in a minute" again in each turn). Nothing is used up
-        here: `night_use` does that once the whole call stands."""
+        minutes before it, so the same one when it was asked (the model counts "in a minute" again in each turn).
+        Nothing is used up here: `night_use` does that once the whole call stands."""
         if message_id is None:
             return None
         asked = self._night_asked.get((person, chat_id), {})
