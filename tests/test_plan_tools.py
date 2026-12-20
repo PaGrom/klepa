@@ -721,6 +721,31 @@ def test_the_same_thing_moved_to_two_night_times_is_asked_about_both(box):
     assert call(box, "plan", moved, run_id="run-2")["status"] == "changed"
 
 
+def test_two_reminders_at_the_same_night_time_are_allowed_by_one_yes(box):
+    """Re-review of #572: two entries at one asked moment (for two people) share its answer; never a loop."""
+    turn(box, OWNER, "run-1", "remind us both at 23:30", 10)
+    both = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30", "for": "me"},
+                                                              {"time": "23:30", "for": "member"}]}  # fmt: skip
+    assert call(box, "plan", both)["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes", 11)
+    night = both | {"remind": [entry | {"night": True} for entry in both["remind"]]}
+    assert call(box, "plan", night, run_id="run-2")["status"] == "planned"
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder WHERE night_ok = 1").fetchone()[0] == 2
+
+
+def test_a_thing_moved_to_the_night_with_a_new_reminder_at_that_time_takes_one_yes(box):
+    """Re-review of #572: a moved reminder and a new one at the same night time share one answer."""
+    turn(box, OWNER, "run-1", "remind me of the pill at noon and one", 10)
+    day = {"text": "pill", "date": "2027-01-15", "time": "12:00", "remind": [{"time": "12:00"}, {"time": "13:00"}]}
+    item = call(box, "plan", day)["id"]
+    turn(box, OWNER, "run-2", "move it to 23:30, and remind me at 23:30 and 23:50", 11)
+    moved = {"id": item, "time": "23:30", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
+    assert call(box, "plan", moved, run_id="run-2")["status"] == "not_set"
+    turn(box, OWNER, "run-3", "yes", 12)
+    night = moved | {"night": True, "remind": [{"time": "23:30", "night": True}, {"time": "23:50", "night": True}]}
+    assert call(box, "plan", night, run_id="run-3")["status"] == "changed"
+
+
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     with pytest.raises(ToolRefused, match="ask the person"):

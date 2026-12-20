@@ -205,12 +205,12 @@ def _nights_settled(reminders: Reminders, caller: Caller, entries: Iterable[_Ent
     owner's re-check, 2026-12-04: no button to explain). One unanswered asks about every one of them in one question
     and sets none; all answered, each answer is used up. None: nothing stops the call."""
     entries = list(entries)
-    claimed: set[str] = set()
-    for entry in entries:  # one answered moment allows one time of the call, never two (re-review of #572, N2)
-        if entry.night_key is not None and entry.night_key in claimed:
+    claimed: dict[str, datetime | None] = {}
+    for entry in entries:  # one answered moment allows one time of the call (N2); entries at that time share it
+        if entry.night_key is None:
+            continue
+        if claimed.setdefault(entry.night_key, entry.first) != entry.first:
             entry.night_key, entry.night_ok = None, False
-        elif entry.night_key is not None:
-            claimed.add(entry.night_key)
     unanswered = [entry for entry in entries if entry.quiet and entry.night_key is None]
     if not unanswered:
         for entry in entries:
