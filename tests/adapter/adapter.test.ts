@@ -1792,6 +1792,23 @@ test("a person's message is stored with stand-ins; its role, ids and order are k
   }
 });
 
+test("the model's own message is stored as it came: a signed thinking block replays unchanged (review of PR C)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    // the model wrote it from masked input; a word that chance-matches a name must not change what the provider signed
+    const message = {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Quaxley is a word here", thinkingSignature: "c2lnUXVheGxleQ==" },
+        { type: "text", text: "Quaxley" },
+      ],
+    };
+    assert.equal(hooks.before_message_write({ message }, {}), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
 test("Core's tool result is stored with stand-ins", () => {
   const { hooks, cleanup } = persisting([ROW]);
   try {
