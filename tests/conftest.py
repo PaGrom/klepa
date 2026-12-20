@@ -210,3 +210,12 @@ def pytest_sessionfinish(session, exitstatus):
     if left:
         session.config.get_terminal_writer().line(f"live tests left these agents loaded: {', '.join(left)}", red=True)
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture
+def channel_feed(core_db, tmp_path, fake_tg, api):
+    """#442 PR 2: a channel intake fed the plugin's facts (tests/channelfeed.py)."""
+    from channelfeed import build_feed
+
+    cfg, conn, journal = core_db
+    return build_feed(cfg, conn, journal, tmp_path, fake_tg, api)
