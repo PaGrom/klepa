@@ -252,13 +252,9 @@ async def test_the_model_has_only_cores_tools(stand_args, mode):
 
         session = f"agent:main:telegram:direct:{probe_peer(key)}"  # the probe's session exists after the gate
         if mode == "channel":  # the probes run as agent-RPC jobs: the member's own chat session, once a text made it
-            from klepa_core.host import standins
-
             live.telegram.add_text(MEMBER, "hello")
             await wait_until(lambda: live.sent(), timeout=60)
-            person = next(m.person_id for m in cfg.members if m.telegram_id == MEMBER)
-            agent = standins.agent_id(standins.stored(cfg.core_db_path)[person])  # #494: the member's own agent
-            session = f"agent:{agent}:telegram:direct:{MEMBER}"
+            session = member_session(cfg, MEMBER)  # #494: the member's own agent
             main = json.dumps({"sessionKey": f"agent:main:telegram:direct:{MEMBER}"})
             with pytest.raises(rt.HostRuntimeError, match="unknown session key"):  # nothing of theirs on main
                 rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", main)
@@ -408,7 +404,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
             answer = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.reset", "--params", params)
             assert answer.get("ok", True) is not False, answer
         else:  # Core's own forget of a person's chat, as its nightly prune and a restore run it (1b-7a, F5)
-            assert await core_app._forget_people(cfg)(f"agent:main:telegram:direct:{MEMBER}")
+            assert await core_app._forget_people(cfg)(member_session(cfg, MEMBER))
         live.telegram.add_text(MEMBER, "the second message, after the reset")
         await wait_until(lambda: any("STUB: the second" in text for text in live.sent()), timeout=60)
         carried = json.dumps(fake_model.requests[-1].messages)
@@ -1119,16 +1115,26 @@ async def test_readings_save_what_the_model_read_and_never_carry_an_earlier_one(
         assert not [text for text in live.sent() if "words on" in text]  # a reader's turn reaches nobody
 
 
+def member_session(cfg, telegram_id):
+    """A member's chat session in channel mode: on their own agent since #494."""
+    from klepa_core.host import standins
+
+    person = next(m.person_id for m in cfg.members if m.telegram_id == telegram_id)
+    return f"agent:{standins.agent_id(standins.stored(cfg.core_db_path)[person])}:telegram:direct:{telegram_id}"
+
+
 def gateway_rows(cfg, name):
     """Every row of one of the gateway's SQLite stores, as text: what is in it, not its file's free pages."""
     import sqlite3
 
-    path = next((reference.layout_of(cfg).host_dir / "state").rglob(name))
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        return "\n".join(conn.iterdump())
-    finally:
-        conn.close()
+    dumps = []
+    for path in sorted((reference.layout_of(cfg).host_dir / "state").rglob(name)):  # each agent has its own (#494)
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            dumps.append("\n".join(conn.iterdump()))
+        finally:
+            conn.close()
+    return "\n".join(dumps)
 
 
 @BOTH
@@ -1155,9 +1161,10 @@ async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stan
         rows = gateway_rows(live.cfg, "openclaw-agent.sqlite")
         assert "CONTROL-MARK" in rows  # the look sees what a session keeps
         assert f"Read record {record}" not in rows
-        sessions = reference.layout_of(live.cfg).host_dir / "state" / "agents" / "main" / "sessions"
-        assert sessions.is_dir()
-        assert [path.name for path in sessions.iterdir() if ".jsonl." in path.name] == []  # no archive of any kind
+        agents = reference.layout_of(live.cfg).host_dir / "state" / "agents"
+        assert (agents / "main" / "sessions").is_dir()
+        archives = [path.name for path in agents.glob("*/sessions/*") if ".jsonl." in path.name]
+        assert archives == []  # no archive of any kind, on any agent
 
 
 @BOTH
