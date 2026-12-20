@@ -523,6 +523,14 @@ def test_the_v2_mode_is_refused_with_what_to_set(make_config):
         make_config(text=LOCAL + HOST + 'mode = "fake_api"\n')
 
 
+def test_the_v2_refusal_names_the_last_version_that_moves_it_and_the_by_hand_way(make_config):
+    """Review of #570, I1: the upgrade past it rolls back, so the way out runs under the last version that loads it."""
+    with pytest.raises(ConfigError) as refused:
+        make_config(text=LOCAL + HOST)
+    assert "under 0.3.65" in str(refused.value)
+    assert "docs/configuration.md" in str(refused.value)
+
+
 def test_a_gateway_core_does_not_run_is_refused(make_config):
     with pytest.raises(ConfigError, match=r'host\.gateway = "external" is no longer supported'):
         make_config(text=LOCAL + HOST + 'mode = "channel"\ngateway = "external"\n')

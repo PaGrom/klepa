@@ -540,7 +540,7 @@ def _host(
         return None
     if cfg.host.mode == "channel" and botapi.mode(conn) != "local":  # review of 1b-1, I3
         raise ConfigError(
-            "host.mode = 'channel': the family bot is on the cloud after a fallback; move it back with klepa botapi use"
+            "host.mode = 'channel': the family bot is on the cloud; move it onto the own server with klepa botapi use"
         )
     if cfg.host.mode != "channel":
         cfg.channel_token_path.unlink(missing_ok=True)  # left by an earlier channel mode: nobody else removes it

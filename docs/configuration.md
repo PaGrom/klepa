@@ -55,7 +55,7 @@ flowchart LR
 |---|---|---|
 | `token_file` | yes | Absolute path to a file that holds only the bot token. The file must be mode 0600. |
 | `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: a separate service bot always uses it; with one bot the service part goes wherever the family bot goes. |
-| `bot_api` | yes | `"local"`: the family bot lives on Klepa's own Telegram Bot API server (below). Any other value is refused. Where the bot is now is Core's own state: setup and `botapi use` move it there. |
+| `bot_api` | yes | `"local"`: the family bot lives on Klepa's own Telegram Bot API server (below). With `[host]`, any other value is refused; a config without `[host]` is refused when Core runs as a service. Where the bot is now is Core's own state: setup and `botapi use` move it there. |
 | `bot_api_port` | no | The own server's port on 127.0.0.1. Default 8081. |
 
 **The own Bot API server** (required). Klepa runs only on it: OpenClaw polls the family bot there in channel mode, and the bot gets files up to 2 GB instead of the cloud's 20 MB, which Core stores and backs them up like any other. `klepa setup` sets it up (its `botapi` step); by hand:

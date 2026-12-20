@@ -70,6 +70,8 @@ flowchart TD
 - **An install set up before channel mode only** (a `[host]` with no `mode`, or `mode = "fake_api"`): Core refuses to
   start until `klepa setup --instance <name> --from botapi` runs. That one command writes channel mode, builds the own
   server if needed, moves the family bot onto it and starts Core again.
+  Run it under 0.3.65: the versions after it refuse such a config, so an upgrade straight past 0.3.65 rolls back
+  ([the README](../README.md#upgrading) has the two steps).
 - The botapi step is required. It asks for the `api_id` and `api_hash` from my.telegram.org (hidden; kept in
   `keys/`), builds Telegram's server and starts its launchd agent, then moves the family bot: the cloud lets it go
   (`logOut`) only once the own server answers, and the own server must take it (`getMe`). Telegram gives a bot back

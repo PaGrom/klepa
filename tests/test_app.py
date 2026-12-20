@@ -504,8 +504,13 @@ def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, sho
     journal = InboundJournal(tmp_path / "journal.db")
     try:
         alerts = Alerts(conn, None, events, cfg.locale)
-        with pytest.raises(ConfigError, match="cloud"):
+        with pytest.raises(ConfigError) as refused:
             app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset)
+        said = str(refused.value)  # review of #570, M6: a fresh hand install never fell back, and v2 is gone
+        assert "the family bot is on the cloud" in said
+        assert "klepa botapi use" in said
+        assert "fake_api" not in said
+        assert "fallback" not in said
     finally:
         journal.close()
         conn.close()

@@ -449,7 +449,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
             print(f"klepa: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
         print(f"klepa: built {program} and installed {path}")
-        print('Then: set bot_api = "local" under [telegram] in the config, and run klepa botapi use')
+        print("Then: run klepa botapi use")
         return 0
     if action == "status":
         print(f"klepa: the family bot is on the {botapi.status(cfg)}")

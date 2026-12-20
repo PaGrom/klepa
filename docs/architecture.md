@@ -1626,8 +1626,8 @@ The service bot's line names the state. Resume passes the start gate again.
 ### Channel mode (v3)
 
 In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
-to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above, and goes once the family has
-moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
+to Core. The switch was `[host] mode`; since #442 `"channel"` is the only mode, and the config must say so (the v2
+`"fake_api"`, everything above, is refused and its code goes in #442's later PRs). `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
 (no preview flag since 1b-6). The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
 
 - **Who polls.** Core never polls the family bot while OpenClaw may, since two pollers on one token conflict. The one

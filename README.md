@@ -104,6 +104,23 @@ What it does:
 5. If it does not pass, puts the old version and the copies back.
 
 The service bot tells you how it went, and every step is in `logs/upgrade.log` in the data folder.
+
+**An install set up before channel mode only** (its `[host]` has no `mode`, or `mode = "fake_api"`, or it has no
+`[host]`): from 0.3.66 on, Klepa refuses that config, so an upgrade past 0.3.65 rolls back and says why in
+`logs/upgrade.log`. Upgrade in two steps: first to 0.3.65, which still runs it and can move it, then on.
+
+```bash
+"$HOME/Library/Application Support/Klepa/family/klepa" upgrade --instance family --to 0.3.65
+```
+
+```bash
+"$HOME/Library/Application Support/Klepa/family/klepa" setup --instance family --from botapi
+```
+
+The second writes channel mode, builds the own Bot API server if needed, moves the family bot onto it and starts Klepa
+again. Then upgrade as usual. An install made by hand, with no setup behind it, follows
+[the by-hand steps](docs/configuration.md#telegram) under 0.3.65 instead: set `bot_api = "local"` and
+`mode = "channel"`, then `botapi keys`, `botapi install` and `botapi use`.
 [docs/architecture.md](docs/architecture.md#upgrade) has the details.
 
 ## Restoring from a snapshot
@@ -116,8 +133,8 @@ alone is enough to bring Klepa back on another Mac:
 
 A hand-made install has no `klepa` command (install.sh writes it), so these steps run Core's Python itself.
 
-1. On a new Mac, install by hand up to the service ([manual install](docs/manual-install.md), steps 1–3 of
-   «Running as a service»), with the same config and tokens. Type the signing
+1. On a new Mac, install by hand up to the service ([manual install](docs/manual-install.md), steps 1–8 of
+   «The steps»), with the same config and tokens. Type the signing
    key back in from paper: `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys restore --config <config>`.
 2. Stop Core if it runs: `"$KLEPA_HOME/venv/bin/python" -m klepa_core service uninstall`.
 3. Open the latest daily line, in the service bot or, with one bot, in the System tab of your chat with the family bot: you will type its snapshot number and privacy journal.
