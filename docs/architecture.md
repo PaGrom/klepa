@@ -1645,9 +1645,9 @@ moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the fami
   prints goes to stderr; the answer is stdout's last line, and the script exits once it is written. Calls that
   carry no person's words (channel start/stop/status, `sessions.list`, `models.authStatus`) stay on the CLI.
 - **Whose a replayed turn is (#577).** The gateway runs an `agent` RPC as its operator.
-  - The model therefore sees a replay's sender as `gateway-owner`, with `senderIsOwner: false`. This covers a quick answer pressed and a message no run answered.
+  - The model therefore sees the sender of every `replay-` run as `gateway-owner`, with `senderIsOwner: false`. Such runs are a quick answer pressed, a message no run answered, a file batch, and a quoted text (#550).
   - OpenClaw 2026.12.16 drops `extraSystemPrompt` and `inputProvenance.sourcePromptPrefix` from such a call; a live test showed it.
-  - So the adapter adds a line of Core's own to the turn's instruction for a `replay-` run: the message is from the person of this chat, and a tap is their own answer. Seen in the family on 2026-12-20, the model otherwise told the person that someone else had to confirm.
+  - So the adapter adds a line of Core's own to the turn's instruction for a `replay-` run: the message was sent by the person of this chat. A tap is their own answer, and what they forwarded is still data. Seen in the family on 2026-12-20, the model otherwise told the person that someone else had to confirm.
 
 ```mermaid
 flowchart LR
