@@ -243,8 +243,7 @@ def test_downloads_are_https_only(tmp_path):
 def test_a_new_lockfile_installs_into_a_folder_of_its_own(tmp_path):
     runtime = rt.Runtime(tmp_path / "runtime")
     digest = hashlib.sha256(rt.packaged("runtime", "package-lock.json").read_bytes()).hexdigest()
-    assert rt.lock_tag() == digest[:12]
-    assert runtime.openclaw_dir.name == f"openclaw-2026.12.16-{digest[:12]}"
+    assert runtime.openclaw_dir.name == f"openclaw-2026.12.16-{digest[:12]}"  # the upgrade's key: the test below
 
 
 def test_private_files_are_replaced_whole_or_not_at_all(tmp_path, monkeypatch):
@@ -426,3 +425,21 @@ def test_the_gateway_call_script_fails_when_the_sdk_throws(tmp_path):
 
     with pytest.raises(rt.HostRuntimeError, match="gateway closed"):
         rt.gateway_call(runtime, layout, "agent", {}, timeout_ms=1, run=real, timeout=10)
+
+
+def test_the_upgrades_key_changes_with_the_memory_assets_pins_and_the_openclaw_folder_does_not(monkeypatch, tmp_path):
+    """0.3.58 on the test install: an upgrade runs `host install`, which fetches the local search's files, only when
+    the runtime's key changes, and the old version's upgrade reads the key from the new python (runtime_pins). So the
+    key covers the assets' pins; the OpenClaw folder keeps its lockfile's tag, so no install of it is redone."""
+    import dataclasses
+
+    from klepa_core.host import memoryassets
+
+    folder = rt.Runtime(tmp_path).openclaw_dir
+    lockfile = hashlib.sha256(rt.packaged("runtime", "package-lock.json").read_bytes()).hexdigest()[:12]
+    assert folder.name == f"openclaw-{rt.OPENCLAW_VERSION}-{lockfile}"
+    key = rt.lock_tag()
+    assert key != lockfile  # 0.3.57's key was the lockfile's alone: an upgrade from it runs host install
+    monkeypatch.setattr(memoryassets, "PINS", dataclasses.replace(memoryassets.PINS, model_sha256="0" * 64))
+    assert rt.lock_tag() != key
+    assert rt.Runtime(tmp_path).openclaw_dir == folder

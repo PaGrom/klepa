@@ -121,7 +121,7 @@ class Runtime:
     @property
     def openclaw_dir(self) -> Path:
         """A folder per lockfile: a new lockfile never rebuilds the packages a running gateway uses."""
-        return self.root / f"openclaw-{OPENCLAW_VERSION}-{lock_tag()}"
+        return self.root / f"openclaw-{OPENCLAW_VERSION}-{_lockfile_tag()}"
 
     @property
     def openclaw_entry(self) -> Path:
@@ -137,8 +137,19 @@ class Runtime:
 
 
 @functools.cache
-def lock_tag() -> str:
+def _lockfile_tag() -> str:
+    """The OpenClaw folder's key: the lockfile that ships with Core."""
     return sha256_of(packaged("runtime", "package-lock.json"))[:12]
+
+
+def lock_tag() -> str:
+    """What an upgrade compares, old version's python against the new one's (upgrade.runtime_pins), to run `host
+    install`: the lockfile and the local search's pinned files, so a release that brings or changes those fetches them
+    (0.3.58: the test install upgraded with no fetch). The OpenClaw folder keeps the lockfile's tag alone."""
+    from .memoryassets import PINS  # reference imports memoryassets, and this module imports reference
+
+    pins = f"{PINS.server_sha256}:{PINS.model_sha256}"
+    return hashlib.sha256(f"{_lockfile_tag()}:{pins}".encode()).hexdigest()[:12]
 
 
 def gateway_env(runtime: Runtime, layout: HostLayout) -> dict[str, str]:
