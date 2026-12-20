@@ -21,7 +21,7 @@ cd tests/adapter && npm ci --ignore-scripts && npx tsc -p tsconfig.json && node 
 ```
 
 CI runs the same checks, with tests on macOS and Linux. `uv run pytest` runs the tests on four workers, idle ones
-taking queued tests from busy ones (`-n 4 --dist worksteal`). The live suites need a runtime (see the README): the
+taking queued tests from busy ones (`-n 4 --dist worksteal`). A debugger needs one process: `uv run pytest -n 0 --pdb`. The live suites need a runtime (see the README): the
 gateway suite runs on four workers at most, the readers suite alone (`-n 0`):
 - a change to the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs
   `tests/test_gateway_live.py` before its pull request;

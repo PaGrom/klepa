@@ -3335,15 +3335,15 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    change[a change] --> suite["uv run pytest<br/>(every core)"]
+    change[a change] --> suite["uv run pytest<br/>(four workers)"]
     suite --> host{touches the host?}
-    host -- yes --> gw["test_gateway_live.py -n 0:<br/>its own live tests + -m smoke"]
+    host -- yes --> gw["test_gateway_live.py, up to -n 4:<br/>its own live tests + -m smoke"]
     host -- no --> readers{touches the readers?}
     readers -- yes --> rr["test_readers_real.py<br/>-n 0, before the PR"]
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~10 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~35 min"]
 ```
 
 - **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
