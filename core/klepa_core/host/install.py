@@ -28,6 +28,7 @@ from ..events import EventLog
 from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
 from . import gateway, memoryassets, reference, standins
 from . import runtime as rt
+from .agents import MAIN
 from .egress import EgressProxy
 from .supervisor import GatewayUnknown
 
@@ -152,8 +153,8 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     if not layout.config_path.exists():
         raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
     argv = rt.openclaw_argv(
-        runtime, "models", "auth", "paste-token", "--provider", "anthropic", "--profile-id", PROFILE_ID
-    )
+        runtime, "models", "auth", "paste-token", "--agent", MAIN, "--provider", "anthropic", "--profile-id", PROFILE_ID
+    )  # #539: with member agents (#494) OpenClaw stores a token only for a named agent; members read main's
     with gateway.login_lock(layout) as mark:
         result = run(argv, env=rt.gateway_env(runtime, layout), input=token + "\n", timeout=120)
         if result.returncode != 0 and rt.OFFLINE_OWNERSHIP in result.stdout + result.stderr:
@@ -280,8 +281,18 @@ def login_device(
     env = rt.gateway_env(runtime, layout)
     listing = rt.openclaw_argv(runtime, "models", "auth", "list", "--provider", "openai", "--json")
     argv = rt.openclaw_argv(
-        runtime, "models", "auth", "login", "--provider", "openai", "--device-code", "--profile-id", profile
-    )
+        runtime,
+        "models",
+        "auth",
+        "login",
+        "--agent",
+        MAIN,
+        "--provider",
+        "openai",
+        "--device-code",
+        "--profile-id",
+        profile,
+    )  # #539, as for paste-token
     with gateway.login_lock(layout) as mark:
         free = run(listing, env=env, timeout=60)
         if free.returncode != 0 and rt.OFFLINE_OWNERSHIP in free.stdout + free.stderr:
