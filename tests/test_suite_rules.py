@@ -32,7 +32,7 @@ def test_agents_a_live_run_left_behind_fail_the_run():
 
 def test_the_live_smoke_set_is_the_gateways_basics():
     """The owner, 2026-12-05: a host change runs its own live tests and this set (`-m smoke`, a few minutes); the whole
-    live suite, some 25 minutes, runs at a stage's end."""
+    live suite, some 27 minutes, runs at a stage's end."""
     import ast
     from pathlib import Path
 
@@ -51,4 +51,6 @@ def test_the_live_smoke_set_is_the_gateways_basics():
         "test_the_model_finds_a_stored_file_through_cores_signed_tool",
         # #494 part C: a member's flush, their recall, another member's isolation and what OpenClaw stored
         "test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not",
+        # #442: a model refusal at the gate, in channel mode like the rest
+        "test_a_model_that_refuses_the_token_stops_the_host_with_an_alert",
     }
