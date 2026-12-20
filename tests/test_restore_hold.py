@@ -4,13 +4,15 @@ that button lets Core go on, serving what was journalled meanwhile. Core has a c
 never holds; OpenClaw's side is stubbed (tests/channelcore.py) and the hold's own poller reads the fake Telegram."""
 
 import asyncio
+import contextlib
 import sqlite3
 from contextlib import closing
 
-from channelcore import ChannelCore, channel_run_until
+from channelcore import ChannelCore, channel_kill_at, channel_run_until
 from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, evidence_rows, pdf, query, sent_texts, with_service_bot
 from klepa_core import db
 from klepa_core.app import init_layout
+from klepa_core.journal import InboundJournal
 from klepa_core.restore import Report
 
 
@@ -30,6 +32,14 @@ def held_cfg(channel_config, install, service_tg, *, bound=True):
     db.migrate(conn)
     if bound:
         conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
+    conn.close()
+    return enter_hold(cfg)
+
+
+def enter_hold(cfg):
+    """A restore's marker in core.db: the next start of Core holds until the owner leaves it."""
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
     report = Report(
         epoch=1,
         generation=3,
@@ -125,6 +135,33 @@ async def test_a_file_sent_during_the_hold_is_fetched_after_it(
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(evidence_rows(cfg)) == 1)
     assert "getFile" in fake_tg.calls  # Core's own download, of the update the hold journalled
     assert not journal_rows(cfg, "SELECT 1 FROM inbound_update WHERE state='new'")
+
+
+class Crash(Exception):
+    """Stands in for power loss or kill -9 at the journal write."""
+
+
+async def test_a_crash_before_the_holds_journal_write_leaves_the_update_with_telegram(
+    fake_tg, service_tg, channel_config, install, monkeypatch
+):
+    """The hold's poller journals a batch before the next getUpdates offset acknowledges it (spec 6.1): Core dying at
+    the journal write leaves the update with Telegram, and the next held Core journals it and answers it once."""
+    cfg = held_cfg(channel_config, install, service_tg)
+    fake_tg.add_text(MEMBER, "hello")
+    crashes: list[int] = []
+
+    def failing_append(self, updates, received_at):
+        crashes.append(1)
+        raise Crash("died at the journal write")
+
+    real_append = InboundJournal.append_batch
+    monkeypatch.setattr(InboundJournal, "append_batch", failing_append)
+    with contextlib.suppress(Crash):  # Core dies there, whether the kill or the raise ends it first
+        await channel_kill_at(cfg, monkeypatch, fake_tg, lambda: bool(crashes))
+    monkeypatch.setattr(InboundJournal, "append_batch", real_append)
+    assert hold_replies(fake_tg, MEMBER) == []
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(hold_replies(fake_tg, MEMBER)) == 1)
+    assert len(journal_rows(cfg, "SELECT update_id FROM inbound_update")) == 1
 
 
 async def test_only_the_owner_leaves_the_hold(fake_tg, service_tg, channel_config, install, monkeypatch):

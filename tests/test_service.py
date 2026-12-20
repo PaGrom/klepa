@@ -9,6 +9,7 @@ from helpers import OWNER, STRANGER, copied_count, evidence_rows, query, receipt
 from klepa_core.__main__ import main
 from klepa_core.app import AlreadyRunning, run_service
 from klepa_core.locale import load_locale
+from test_restore_hold import enter_hold
 
 EN = load_locale("en")
 
@@ -69,9 +70,16 @@ async def test_second_instance_refuses_to_start(fake_tg, make_config):
 
 async def test_token_never_lands_on_disk(fake_tg, channel_config, monkeypatch):
     cfg = channel_config()
-    fake_tg.fail("getUpdates", status=500)
     fake_tg.add_document(OWNER, "a.pdf", b"%PDF")
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: copied_count(cfg) == 1)
+    # A failing request of Core's own whose URL carries the token: in channel mode Core polls only in a restore's
+    # hold (review I2), so a held Core meets a getUpdates that fails, logs it and goes on.
+    held = enter_hold(cfg)
+    fake_tg.fail("getUpdates", status=500)
+    fake_tg.add_text(OWNER, "hello")
+    await channel_run_until(
+        held, monkeypatch, fake_tg, lambda: bool(query(held, "SELECT 1 FROM event_log WHERE kind = 'poll_error'"))
+    )
     for path in list(cfg.data_dir.rglob("*")) + list(cfg.documents_dir.rglob("*")):
         if path.is_file() and path.name != "family-bot.token":
             assert b"TEST-TOKEN" not in path.read_bytes(), path

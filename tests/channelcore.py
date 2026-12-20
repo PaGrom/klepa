@@ -99,6 +99,9 @@ class ChannelCore:
         relay: bool = True,
     ) -> None:
         self.cfg, self.monkeypatch, self.tg = cfg, monkeypatch, fake_tg
+        # a channel host, always: a host-less Core is v2's own poll, which this seam must not hide (review I3)
+        if cfg.host is None or cfg.host.mode != "channel":
+            raise ValueError("ChannelCore needs a channel [host]")
         self.timing = timing or HostTiming(tick=0.05, channel_status=0.2, process_check=0.1)
         self.start_running = start_running
         self.agent = agent  # answers the agent RPC's params (a replay or a job); default: accepted, no text
@@ -121,6 +124,7 @@ class ChannelCore:
     # ---- the stubs ----------------------------------------------------------------------------------------------
     def _patch(self) -> None:
         mp = self.monkeypatch
+        # no expectations: the gate holds v2's hooks only, not channel mode's reference table (#564)
         mp.setattr(app, "_gateway", lambda cfg, key, indexes=None: (None, self.control))
         mp.setattr(app, "_channel", self._channel)
         mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))

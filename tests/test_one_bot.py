@@ -218,7 +218,7 @@ async def test_after_one_bot_mode_the_system_tab_is_no_conversation(
     cfg = one_bot_cfg(channel_config)
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(lines(fake_tg)))
     tab = system_tab(fake_tg)
-    plain = make_config(api_root=fake_tg.url)
+    plain = channel_config()
     fake_tg.add_text(OWNER, "hello", message_thread_id=tab, is_topic_message=True)
     await channel_run_until(plain, monkeypatch, fake_tg, lambda: "unknown_topic" in journal_notes(plain))
     assert journal_notes(plain)[-1] == "unknown_topic"
