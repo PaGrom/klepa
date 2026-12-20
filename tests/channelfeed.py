@@ -77,10 +77,26 @@ def facts_of(
     # OpenClaw's own name: `<stem>---<uuid><ext>`, the stem a document's own name (host/intake.py, _SAVED_NAME)
     own = meta.get("file_name") if isinstance(meta.get("file_name"), str) else None
     stem, ext = (own.rsplit(".", 1)[0], "." + own.rsplit(".", 1)[1]) if own and "." in own else (own or sent, "")
+    stem = "".join("_" if ch in "/\\\0" else ch for ch in stem)[:60] or sent  # OpenClaw's name is one safe file
+    ext = ext if 1 < len(ext) <= 11 and "/" not in ext else ""
     path = inbound / f"{stem}---{uuid.uuid4()}{ext or _EXT.get(sent, '')}"
     path.write_bytes(files[meta["file_id"]]["data"])
     path.chmod(0o644)
     facts["files"] = [{"path": str(path), "content_type": content_type, "kind": kind}]
+    return facts
+
+
+def album_facts(
+    parts: list[Mapping[str, Any]], *, inbound: Path | None = None, files: Mapping[str, Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
+    """OpenClaw's dispatch of an album: one, under its last part's ids, with every part's files in order and the
+    caption one of them carries (docs/architecture.md, "What OpenClaw keeps")."""
+    each = [facts_of(part, inbound=inbound, files=files) for part in parts]
+    facts = dict(each[-1])
+    facts["text"] = next((item["text"] for item in each if item["text"]), "")
+    facts["files"] = [file for item in each for file in item.get("files", [])]
+    if not facts["files"]:
+        del facts["files"]
     return facts
 
 

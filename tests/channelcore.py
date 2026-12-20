@@ -12,15 +12,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import secrets
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-import aiohttp
-
-from channelfeed import facts_of, press_of
+from channelfeed import album_facts, facts_of, press_of
 from fakeadapter import FakeAdapter
 from faketg import FakeTelegram
 from helpers import query, wait_until
@@ -117,6 +116,7 @@ class ChannelCore:
         self.relayed: list[dict[str, Any]] = []
         self._relay: asyncio.Task[None] | None = None
         self._attaching: asyncio.Task[None] | None = None
+        self._dispatched: set[tuple[Any, Any]] = set()
 
     # ---- the stubs ----------------------------------------------------------------------------------------------
     def _patch(self) -> None:
@@ -239,10 +239,52 @@ class ChannelCore:
                 fresh = [update for update in self.tg.updates if update["update_id"] not in seen]
                 for update in [*forced, *fresh]:
                     seen.add(update["update_id"])
-                    self.relayed.append(update)
-                    with contextlib.suppress(OSError, aiohttp.ClientError):
-                        await self.send(update)
+                for parts in self._dispatches([*forced, *fresh]):
+                    self.relayed.extend(parts)
+                    try:
+                        await (self.send(parts[0]) if len(parts) == 1 else self.send_album(parts))
+                    except Exception:  # Core refused or died mid-dispatch: OpenClaw goes on with the next
+                        logging.getLogger(__name__).debug("dispatch failed", exc_info=True)
             await asyncio.sleep(0.02)
+
+    def _dispatches(self, updates: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """What of a poll OpenClaw hands the plugin: a member's private message or press (dmPolicy allowlist,
+        groupPolicy disabled; nothing else reaches the plugin), an album's parts in a row as one dispatch."""
+        members = {member.telegram_id for member in self.cfg.members}
+        out: list[list[dict[str, Any]]] = []
+        for update in updates:
+            message = update.get("message")
+            if isinstance(message, dict):  # OpenClaw's inbound dedupe: a message it dispatched goes once a run
+                key = ((message.get("chat") or {}).get("id"), message.get("message_id"))
+                if key in self._dispatched:
+                    continue
+                self._dispatched.add(key)
+            if "callback_query" in update:
+                if update["callback_query"]["from"]["id"] in members:
+                    out.append([update])
+                continue
+            message = update.get("message")
+            if not isinstance(message, dict) or message.get("chat", {}).get("type") != "private":
+                continue
+            if (message.get("from") or {}).get("id") not in members:
+                continue
+            group = message.get("media_group_id")
+            last = out[-1][-1].get("message") if out else None
+            if group is not None and isinstance(last, dict) and last.get("media_group_id") == group:
+                out[-1].append(update)
+            else:
+                out.append([update])
+        return out
+
+    async def send_album(self, parts: list[dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+        """The plugin's hand-over of an album: one dispatch under its last part's ids."""
+        assert self.plugin is not None
+        for part in parts:
+            self.raw[int(part["update_id"])] = dict(part["message"])
+        last = parts[-1]["message"]
+        facts = album_facts(parts, inbound=self._inbound(), files=self.tg.files)
+        facts["session_key"] = self.session_key(int(last["chat"]["id"]), last.get("message_thread_id"))
+        return await self.plugin.send("dispatch", **facts)
 
     # ---- what a test asks ---------------------------------------------------------------------------------------
     def state(self) -> str | None:

@@ -51,7 +51,9 @@ async def test_stranger_is_ignored_silently(fake_tg, channel_config, monkeypatch
     assert sent_texts(fake_tg) == []
     assert "getFile" not in fake_tg.calls
     assert evidence_rows(cfg) == []
-    assert query(cfg, "SELECT kind FROM event_log WHERE kind='update_rejected'")
+    # channel mode: OpenClaw's allowlist drops a stranger before the plugin; Core's own refusal of one that got past
+    # is test_channel_intake's test_a_strangers_message_is_handled_and_makes_no_row
+    assert not query(cfg, "SELECT kind FROM event_log WHERE kind='update_rejected'")
 
 
 async def test_second_instance_refuses_to_start(fake_tg, make_config):
