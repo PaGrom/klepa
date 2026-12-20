@@ -73,6 +73,154 @@ def ready(tmp_path, short_dir, monkeypatch):
     return make, calls
 
 
+KEYS = {"botapi_api_id": "12345", "botapi_api_hash": "0123456789abcdef0123456789abcdef"}
+
+
+def channel(ctx):
+    """What a fresh install's bot step answers (#536)."""
+    ctx.progress.set_answer("host_mode", "channel")
+    ctx.progress.set_answer("bot_api", "local")
+    return ctx
+
+
+async def test_a_fresh_setups_config_is_channel_mode_on_the_own_server(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "x"})
+    steps.model(channel(ctx))
+    cfg = load_config(Path(ctx.answers["config"]))
+    assert cfg.host is not None
+    assert (cfg.host.mode, cfg.host.gateway, cfg.bot_api) == ("channel", "launchd", "local")
+
+
+async def test_the_botapi_step_takes_the_keys_builds_the_server_and_moves_the_bot_onto_it(ready) -> None:
+    make, calls = ready
+    ctx, asker = make({}, KEYS)
+    ctx.botapi_install = lambda cfg, path: calls.append(("botapi_install", path))
+    ctx.botapi_take = lambda cfg, **kw: calls.append(("botapi_take", cfg.bot_api))
+    steps.own_botapi(channel(ctx))
+    assert ctx.answers.get("botapi_left_cloud") is None
+    assert [call[0] for call in calls] == ["botapi_install", "botapi_take"]
+    assert calls[-1] == ("botapi_take", "local")
+    assert not any(KEYS["botapi_api_hash"] in line for line in asker.said)
+    assert not any("later" in line.lower() for line in asker.said)  # a step of its own now, never commands to run
+
+
+async def test_the_botapi_step_is_not_offered_as_optional(ready) -> None:
+    make, calls = ready
+    ctx, _ = make({"own_botapi": False}, KEYS)  # an answer the old question took: never asked now
+    ctx.botapi_install = lambda cfg, path: calls.append(("botapi_install", path))
+    ctx.botapi_take = lambda cfg, **kw: calls.append(("botapi_take",))
+    steps.own_botapi(channel(ctx))
+    assert ("botapi_take",) in calls
+
+
+async def test_a_server_that_does_not_take_the_bot_fails_the_step(ready) -> None:
+    from klepa_core import botapi
+
+    make, _ = ready
+    ctx, _ = make({}, KEYS)
+    ctx.botapi_install = lambda cfg, path: None
+
+    def refused(cfg, **kw):
+        raise botapi.BotApiError("the own Bot API server does not answer")
+
+    ctx.botapi_take = refused
+    with pytest.raises(steps.StepFailed, match="does not answer"):
+        steps.own_botapi(channel(ctx))
+
+
+async def test_a_bot_the_own_server_refused_asks_the_keys_again_and_not_the_cloud(ready) -> None:
+    """Review of #567, I1: wrong keys let the bot leave the cloud and the own server refuse it. The next run asks the
+    keys anew (read_keys would pass them) and tells the take the cloud let the bot go already."""
+    from klepa_core import botapi
+
+    make, _ = ready
+    ctx, asker = make({}, KEYS)
+    ctx.botapi_install = lambda cfg, path: None
+    takes: list[dict] = []
+
+    def refused(cfg, **kw):
+        takes.append(kw)
+        raise botapi.BotRefused("the own Bot API server did not take the bot: its api_id and api_hash")
+
+    ctx.botapi_take = refused
+    with pytest.raises(steps.StepFailed, match="api_id and api_hash"):
+        steps.own_botapi(channel(ctx))
+    asked = asker.said.count(ctx.texts.get("move_botapi_keys"))
+    ctx.botapi_take = lambda cfg, **kw: takes.append(kw)
+    steps.own_botapi(ctx)
+    assert takes == [{"left_cloud": False}, {"left_cloud": True}]
+    assert asker.said.count(ctx.texts.get("move_botapi_keys")) == asked + 1  # the keys, asked anew
+    assert ctx.answers["botapi_left_cloud"] is None
+
+
+async def test_the_botapi_step_writes_channel_mode_for_an_install_set_up_before_it(ready) -> None:
+    """Review of #567, I4: setup --from botapi on an install set up before #536: no bot_api in its config yet."""
+    make, calls = ready
+    ctx, _ = make({}, KEYS)
+    ctx.botapi_install = lambda cfg, path: None
+    ctx.botapi_take = lambda cfg, **kw: calls.append(("botapi_take", cfg.bot_api))
+    steps.own_botapi(ctx)
+    assert calls[-1] == ("botapi_take", "local")
+
+
+async def test_from_any_step_redoes_botapi_while_the_bot_is_not_on_the_own_server(ready) -> None:
+    """Review of #567, I4: an install set up before #536 has botapi done the old way; any --from moves its bot."""
+    make, _ = ready
+    ctx, _ = make()
+    ran: list[str] = []
+    every = [steps.Step(name, lambda c, name=name: ran.append(name)) for name in ("members", "model", "botapi")]
+    for step in every:
+        ctx.progress.mark(step.name)
+    assert setup.run_steps(ctx, every, from_step="members") == 0
+    assert ran == ["members", "botapi"]
+
+
+async def test_from_a_step_leaves_botapi_alone_once_the_bot_is_on_the_own_server(ready) -> None:
+    from klepa_core import botapi, db
+
+    make, _ = ready
+    ctx, _ = make()
+    cfg = channel(ctx).config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")
+    conn.close()
+    ran: list[str] = []
+    every = [steps.Step(name, lambda c, name=name: ran.append(name)) for name in ("bot", "members", "botapi")]
+    for step in every:
+        ctx.progress.mark(step.name)
+    assert setup.run_steps(ctx, every, from_step="members") == 0
+    assert ran == ["members"]
+    ran.clear()
+    assert setup.run_steps(ctx, every, from_step="bot") == 0  # a new bot may come: botapi moves it
+    assert ran == ["bot", "botapi"]
+
+
+async def test_from_start_on_an_older_install_stops_core_before_its_bot_moves(ready) -> None:
+    """Re-review of #567, N2: --from start redoes botapi on an install whose bot is on the cloud; Core polls the cloud
+    meanwhile, so it is stopped first, as any other --from does."""
+    make, _ = ready
+    ctx, _ = make()
+    stopped: list[int] = []
+    ctx.stop_core = lambda: stopped.append(1)
+    every = [steps.Step(name, lambda c: None) for name in ("botapi", "start")]
+    for step in every:
+        ctx.progress.mark(step.name)
+    assert setup.run_steps(ctx, every, from_step="start") == 0
+    assert stopped == [1]
+
+
+async def test_a_cloud_call_for_the_family_bot_forgets_that_it_left_the_cloud(ready) -> None:
+    """Re-review of #567, N3: once setup asks the cloud about the bot again, the cloud has it back: the botapi step's
+    next take asks the cloud to let it go."""
+    make, _ = ready
+    ctx, _ = make()
+    channel(ctx).progress.set_answer("botapi_left_cloud", 1)
+    assert steps._family_root(ctx) == ctx.api_root
+    assert ctx.answers["botapi_left_cloud"] is None
+
+
 async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> None:
     make, calls = ready
     ctx, asker = make({"model": "chatgpt", "chatgpt_when": "later"})

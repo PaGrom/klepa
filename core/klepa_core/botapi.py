@@ -525,6 +525,78 @@ def switch(
     raise BotApiError(f"no such action: {action}")
 
 
+class BotRefused(BotApiError):
+    """The own server would not take the bot after the cloud let it go: most likely its api_id and api_hash."""
+
+
+def on_own_server(cfg: Config) -> bool:
+    """Core's own word on where the family bot is: the config allows the own server and core.db says it is on it."""
+    return cfg.bot_api == "local" and moved(cfg.core_db_path)
+
+
+def moved(core_db: Path) -> bool:
+    """core.db says the family bot is on the own server; a core.db not there yet, or older than its schema, does not."""
+    from . import db
+
+    if not core_db.exists():
+        return False
+    conn = db.connect(core_db)
+    try:
+        return mode(conn) == "local"
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        conn.close()
+
+
+def take(cfg: Config, *, http: Http = _http, wait: float = LISTEN_SECONDS, left_cloud: bool = False) -> None:
+    """A fresh install's family bot onto its own server (setup's botapi step, #536): no Core runs yet, so none is
+    stopped. The cloud lets the bot go only once the own server answers; Core's state then says it is on it. Run
+    again it changes nothing for a bot already there; `left_cloud`: a run before let the bot go and the own server
+    refused it, so the cloud is not asked again (it would refuse for ten minutes, then take the bot back)."""
+    from . import db
+    from .config import read_token
+
+    if cfg.bot_api != "local":
+        raise BotApiError('set bot_api = "local" under [telegram] in the config first')
+    token = read_token(cfg)
+    local = local_root(cfg)
+    deadline = time.monotonic() + wait
+    while not _answers(http, local + "/"):  # setup restarted its agent just before: it may not listen yet
+        if time.monotonic() >= deadline:
+            raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
+        time.sleep(2.0)
+    # a bot Core's state puts on the own server is never sent to the cloud's logOut again: within ten minutes it is
+    # refused, after them the cloud would take the bot back only to let it go (re-review of #567, N1)
+    left_cloud = left_cloud or on_own_server(cfg)
+    if not left_cloud and not _ok(http, f"{cfg.api_root}/bot{token}/logOut", "POST"):
+        raise BotApiError("the cloud did not let the bot go; nothing changed: check the internet and run setup again")
+    if not _ok(http, f"{local}/bot{token}/getMe"):
+        raise BotRefused(
+            "the own Bot API server did not take the bot: its api_id and api_hash are most likely wrong. Run setup "
+            "again: it asks for them anew and finishes the move"
+        )
+    conn = db.connect(cfg.core_db_path)
+    try:
+        db.migrate(conn)
+        set_mode(conn, "local", "use")
+    finally:
+        conn.close()
+
+
+def give_back(cfg: Config, token: str, *, http: Http = _http) -> None:
+    """The family bot's token changes while the bot is on the own server (setup --from bot): the old bot leaves the
+    own server, and Core's state says cloud, so the new bot is moved there from the cloud as a fresh one is."""
+    from . import db
+
+    _ok(http, f"{local_root(cfg)}/bot{token}/logOut", "POST")  # a server that is down has nothing to give back
+    conn = db.connect(cfg.core_db_path)
+    try:
+        set_mode(conn, "cloud", "leave")
+    finally:
+        conn.close()
+
+
 # ---- Core's probes ------------------------------------------------------------------------------------------------
 async def probe(session: aiohttp.ClientSession, cfg: Config, token: str) -> str:
     """ "up" when the own server answers getMe. "down" when nothing listens, it drops the request without an answer

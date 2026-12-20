@@ -48,13 +48,13 @@ flowchart TD
     I["Name of this Klepa<br/>(default family; a name another Klepa uses is refused)"] --> C
     C["checks<br/>macOS, other Klepas on this Mac, free ports, time zone"] --> F
     F["folders<br/>data (~/Klepa/&lt;name&gt;, never iCloud), documents"] --> B
-    B["bot<br/>family bot token (hidden), its @name confirmed,<br/>a token another program uses needs a typed yes"] --> M
+    B["bot<br/>family bot token (hidden), its @name confirmed,<br/>a token another program uses needs a typed yes;<br/>channel mode on the own Bot API server written now"] --> M
     M["members<br/>owner first, then anyone else:<br/>each sends the bot a 4-digit code within 15 minutes"] --> S
     S{"service-bot<br/>one bot or two?<br/>(the price of one is said)"} -->|one bot, the default| SF["the owner's System tab<br/>in the family bot's chat"] --> MO
     S -->|two bots| ST2["the second bot's token,<br/>then the owner connects its chat"] --> MO
     MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later),<br/>then one of the models the account offers"] --> R
     R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
-    BA["botapi<br/>an own Bot API server for big files: prints the commands, default no"] --> P
+    BA["botapi (required)<br/>api_id and api_hash from my.telegram.org (hidden),<br/>the server built (10 to 20 minutes) and started,<br/>the family bot moved onto it from the cloud"] --> P
     P["paper<br/>the signing key's lines, to write on paper"] --> ST
     ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
 ```
@@ -64,7 +64,21 @@ flowchart TD
   owner's chat gets tabs ("Klepa" and "System"); every other member's chat stays a plain chat. Its price:
   a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot
   from @BotFather carries them, and the owner connects its chat with a code.
-- Secrets (bot tokens, the setup-token) are typed hidden or piped in; they are never a flag, never shown and never
+- Channel mode only (#442, #536). OpenClaw talks to Telegram for the family bot, on Klepa's own Telegram Bot API
+  server: the config's `[host]` says `mode = "channel"` and `[telegram]` says `bot_api = "local"`. The bot step writes
+  both, before the model step loads the config, since channel mode needs the own server in the same file.
+- The botapi step is required. It asks for the `api_id` and `api_hash` from my.telegram.org (hidden; kept in
+  `keys/`), builds Telegram's server and starts its launchd agent, then moves the family bot: the cloud lets it go
+  (`logOut`) only once the own server answers, and the own server must take it (`getMe`). Telegram gives a bot back
+  to the cloud only ten minutes after it left, so from then on setup asks the own server about the family bot, never
+  the cloud (`--from bot`, `--from members`).
+- The build needs Homebrew's `cmake`, `gperf` and `openssl@3` and Xcode's command line tools; a Mac that lacks one
+  fails the step with what to install, and setup goes on at that step when run again. Run again, the step changes
+  nothing for a bot already on the own server. If the own server refuses the bot after the cloud let it go (most
+  likely a mistyped `api_id` or `api_hash`), the next run asks the keys again and does not ask the cloud: it would
+  refuse for ten minutes. `--from bot` with another bot's token lets the old bot leave the own server and moves the
+  new one; any other `--from` on an install set up before this moves the bot first.
+- Secrets (bot tokens, the setup-token, the server's keys) are typed hidden or piped in; they are never a flag, never shown and never
   written anywhere but their 0600 key files.
 - Pairing: the setup run reads the family bot's messages itself while Core is not running. Only the code, from a
   private chat, counts; another sender and a wrong code are passed over, and nobody's id is guessed.
@@ -129,6 +143,7 @@ flowchart TD
 `--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`,
 `--service-bot family|separate`, required with `--yes`; with `--move-from` also `--move-owner <Telegram id>`, required, and
 `--locale en|ru|uk|sr`) and secrets from stdin, one per line in the order asked: the
-family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token. A missing
+family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token, then the
+own Bot API server's `api_id` and `api_hash` (#536; asked again only after the server refused the bot). A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.
