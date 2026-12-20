@@ -2351,10 +2351,19 @@ the chat as `telegram:<id>`; a forward names its sender. A member's Telegram id,
 the provider. First names go through, as the owner chose (spec §13):
 
 - **Core's table.** Core reads each member's last name and username from the Bot API (`getChat`) at start and every
-  hour, and gives every heartbeat answer the table: id, stand-in `member<k>` (k by Telegram id), name in Klepa, last
-  name, username. A member whose chat cannot be read keeps what was read before (`names_unread`). There is no table
-  until every member was read once, and an unread member is asked again every 30 s. A chat Telegram does not know
-  (a member who never wrote the bot) is read as one with no names.
+  hour, and gives every heartbeat answer the table: id, stand-in `member<k>`, name in Klepa, last name, username, and
+  the last names and usernames the member was read with before. A member whose chat cannot be read keeps what was
+  read before (`names_unread`). There is no table until every member was read once, and an unread member is asked
+  again every 30 s. A chat Telegram does not know (a member who never wrote the bot) is read as one with no names.
+- **Stable stand-ins** (#494, `host/standins.py`). OpenClaw keeps text written with stand-ins (sessions, and with
+  #494 each member's memory and learned skills), so a member's `k` is stored in `core.db` (`member_mask`) and never
+  moves to another person. The first assignment followed Telegram id order, as the masks numbered members before.
+  Each later `k` is greater than any assigned before and than any `m<k>` agent folder or workspace on disk; a core.db
+  with no table beside such folders (a snapshot from before it) is not numbered by order either. An index is never
+  reused, and a member who returns gets theirs back. Every form a member was read with is kept (`member_mask_form`):
+  an old last name or username still masks to the same stand-in, unless it is another member's current one (a
+  daughter's maiden name may be her mother's name), and a stand-in whose name was cleared unmasks to the last form
+  read. Core works the table out at each refresh; the heartbeat serves it from memory.
 - **What the plugin learns itself.** `message_received` names the sender's Telegram name (first and last joined) and
   username. A member's name of two words or more maps to their name in Klepa, and their username to their stand-in.
 - **Going in: the model-request guard** (#485). OpenClaw 2026.12 removed the text transforms, so the plugin's
@@ -2385,7 +2394,9 @@ the provider. First names go through, as the owner chose (spec §13):
     to the model);
   - Dreaming (#502, upstream openclaw/openclaw#228463);
   - plugins that call `llm.complete` (deep-research, llm-task, logbook, reef) stay out of `plugins.allow`.
-- **Coming out.** The model writes stand-ins; the person and Core get the real values. `before_tool_call` unmasks
+- **Coming out.** The model writes stand-ins; the person and Core get the real values. A member's `member<k>` comes
+  back as their Telegram id in a tool call (Core acts on ids), and as their name in Klepa in the model's reply (#494).
+  `before_tool_call` unmasks
   a tool call's params before it signs them, so Core stores and sends real names. `reply_payload_sending` unmasks a
   reply first, before it is defused, kept and approved; `message_sending` unmasks again as a backstop (unmasked text
   is unchanged by it, so an approval still matches). OpenClaw's own transcript keeps the stand-ins.
@@ -2410,6 +2421,17 @@ flowchart LR
     P --> O2[reply_payload_sending, message_sending:<br/>member k, Surname k, user k back]
     O1 --> CT[Core's tools: real values]
     O2 --> T[the person's reply]
+```
+
+```mermaid
+flowchart LR
+  Bot[getChat each hour] --> Masks
+  DB[(core.db: member_mask,<br/>member_mask_form)] <--> Masks
+  Disk[m&lt;k&gt; folders on disk] -->|taken| Masks
+  Masks -->|heartbeat answer: table| Plugin[plugin Masker]
+  Plugin -->|mask| Provider[model provider]
+  Plugin -->|unmask: id| Core[Core's tools]
+  Plugin -->|unmask: name| Person[the person's reply]
 ```
 
 #### What Klepa itself sent

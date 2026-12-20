@@ -977,6 +977,10 @@ export interface MaskRow {
   name: string;
   last_name: string;
   username: string;
+  // #494: the last names and usernames the member was read with before, newest first: text stored under one of them
+  // (OpenClaw's memory, learned skills) still masks and unmasks
+  last_names?: string[];
+  usernames?: string[];
 }
 
 const MASKER = Symbol.for("klepa-adapter.mask");
@@ -998,6 +1002,31 @@ function isMaskRow(row: unknown): row is MaskRow {
   );
 }
 
+/** A row with any malformed list of past forms dropped: the member is still masked by what is well formed. */
+function withPastForms(row: MaskRow): MaskRow {
+  const { last_names, usernames, ...rest } = row;
+  return {
+    ...rest,
+    ...(isStrings(last_names) ? { last_names } : {}),
+    ...(isStrings(usernames) ? { usernames } : {}),
+  };
+}
+
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/** A member's last names: the current one, then each one read before. */
+function lastNames(row: MaskRow): string[] {
+  return [row.last_name, ...(row.last_names ?? [])].map((name) => name.trim()).filter((name) => name !== "");
+}
+
+/** A last name's pattern: its stem and a declined ending when it is long enough, else the whole name. */
+function lastNamePattern(last: string): RegExp {
+  const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
+  return new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu");
+}
+
 /** Masks members' Telegram ids, usernames and last names in every model request, and maps them back on the way out
  * (spec §6, §13: first names go through). Core's table comes with each heartbeat answer; message_received adds the
  * name and username a member has in Telegram right now. Until a table came, no turn runs (the gate). */
@@ -1008,7 +1037,7 @@ export class Masker {
 
   setTable(rows: unknown): void {
     if (!Array.isArray(rows)) return;
-    this.rows = rows.filter(isMaskRow);
+    this.rows = rows.filter(isMaskRow).map(withPastForms);
   }
 
   hasTable(): boolean {
@@ -1037,13 +1066,27 @@ export class Masker {
     for (const [name, klepa] of [...this.names].sort((a, b) => b[0].length - a[0].length)) {
       next = next.replace(new RegExp(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
     }
+    // every member's current last name first, then the ones read before; a past one that would take another
+    // member's current name is left out (review of #507: a daughter's maiden name is her mother's name)
+    const current = rows.map((row) => row.last_name.trim()).filter((last) => last !== "");
+    for (const row of rows) if (row.last_name.trim() !== "") next = next.replace(lastNamePattern(row.last_name.trim()), surnameOf(row));
     for (const row of rows) {
-      const last = row.last_name.trim();
-      if (last === "") continue;
-      const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
-      next = next.replace(new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu"), surnameOf(row));
+      for (const last of (row.last_names ?? []).map((name) => name.trim())) {
+        const pattern = lastNamePattern(last);
+        if (last === "" || current.some((name) => name.match(pattern) !== null)) continue;
+        next = next.replace(pattern, surnameOf(row));
+      }
     }
+    // usernames: what message_received saw, then past ones, then current ones, each later one winning
     const usernames = new Map(this.usernames);
+    const currentUsernames = new Set(rows.map((row) => row.username.trim().toLowerCase()).filter((name) => name !== ""));
+    for (const row of rows) {
+      for (const username of (row.usernames ?? []).map((name) => name.trim().toLowerCase())) {
+        const live = this.usernames.get(username);
+        if (username === "" || currentUsernames.has(username) || (live !== undefined && live !== userOf(row))) continue;
+        usernames.set(username, userOf(row));
+      }
+    }
     for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), userOf(row));
     for (const [username, standIn] of usernames) {
       // after an @ anywhere; bare only as a username field (OpenClaw's sender JSON, escaped or not): a username may
@@ -1057,15 +1100,27 @@ export class Masker {
     return next;
   }
 
+  /** The real values back, for what Core stores and acts on: a member's stand-in becomes their Telegram id. */
   unmask(value: string): string {
+    return this.unmasked(value, false);
+  }
+
+  /** The real values back, for what a person reads (#494): a member's stand-in becomes their name, never their id. */
+  unmaskReply(value: string): string {
+    return this.unmasked(value, true);
+  }
+
+  private unmasked(value: string, reply: boolean): string {
     let next = value;
     for (const row of this.rows ?? []) {
-      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), row.id);
-      if (row.last_name.trim() !== "") {
-        next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), row.last_name.trim());
-      }
-      const username = row.username.trim() || this.liveUsername(row);
-      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), username);
+      // replaced by functions: a name holding `$&` or `$1` comes back as written
+      const standIn = reply ? row.name : row.id;
+      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), () => standIn);
+      const last = lastNames(row)[0];
+      if (last !== undefined) next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), () => last);
+      const username =
+        row.username.trim() || this.liveUsername(row) || (row.usernames ?? []).find((name) => name.trim() !== "")?.trim() || "";
+      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), () => username);
     }
     return next;
   }
@@ -1814,7 +1869,7 @@ export function hookHandlers(
       }
       // a backstop behind reply_payload_sending (#485): the model's stand-ins never reach a person; unmasked text is
       // unchanged by it, so an approval's text still matches
-      const real = written === undefined ? undefined : masker.unmask(written);
+      const real = written === undefined ? undefined : masker.unmaskReply(written);
       const content = real?.trim();
       const passing = real !== written ? { content: real } : undefined;
       // channel mode (1b-6): OpenClaw's notices first, then only what an admitted run or Core wrote
@@ -1834,7 +1889,7 @@ export function hookHandlers(
       if (!isRecord(incoming)) return undefined;
       // channel mode (#485): the model's stand-ins back to real values first, before the reply is defused, kept for
       // a lost send and approved, so all of them see what the person reads
-      const unmasked = channel && typeof incoming.text === "string" ? masker.unmask(incoming.text) : incoming.text;
+      const unmasked = channel && typeof incoming.text === "string" ? masker.unmaskReply(incoming.text) : incoming.text;
       const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
       let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);

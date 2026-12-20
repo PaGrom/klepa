@@ -1,9 +1,15 @@
 """Channel mode (v3 1b-6): the table the plugin masks members' Telegram ids, usernames and last names with."""
 
 import asyncio
+import sqlite3
+from pathlib import Path
 from typing import Any
 
+import pytest
+
+from klepa_core import db
 from klepa_core.config import Member
+from klepa_core.host import standins
 from klepa_core.host.masks import REFRESH_SECONDS, RETRY_SECONDS, Masks
 from klepa_core.telegram.client import BadRequest, NotSent
 
@@ -46,8 +52,24 @@ def test_the_table_lists_members_by_telegram_id_with_their_stand_ins_and_names()
     masks = Masks([OWNER, MEMBER], Api(chats()), Events())
     asyncio.run(masks.refresh())
     assert masks.table() == [
-        {"id": "22222", "stand_in": "member1", "name": "Member", "last_name": "", "username": ""},
-        {"id": "111111", "stand_in": "member2", "name": "Owner", "last_name": "Quaxley", "username": "annq"},
+        {
+            "id": "22222",
+            "stand_in": "member1",
+            "name": "Member",
+            "last_name": "",
+            "username": "",
+            "last_names": [],
+            "usernames": [],
+        },
+        {
+            "id": "111111",
+            "stand_in": "member2",
+            "name": "Owner",
+            "last_name": "Quaxley",
+            "username": "annq",
+            "last_names": [],
+            "usernames": [],
+        },
     ]
 
 
@@ -131,3 +153,69 @@ def test_a_refused_get_chat_keeps_names_read_before():
     asyncio.run(masks.refresh())
     rows = {row["id"]: row for row in masks.table() or []}
     assert (rows["111111"]["last_name"], rows["111111"]["username"]) == ("Quaxley", "annq")
+
+
+def _db() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    db.migrate(conn)
+    return conn
+
+
+def test_stand_ins_come_from_the_stored_index(tmp_path: Path):
+    """#494: an index is the member's own, whatever their Telegram id's order among the members."""
+    conn = _db()
+    standins.assign(conn, [OWNER])  # the owner came first: member1
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    assert {row["id"]: row["stand_in"] for row in masks.table() or []} == {"111111": "member1", "22222": "member2"}
+
+
+def test_a_new_member_skips_an_index_an_agent_folder_holds(tmp_path: Path):
+    conn = _db()
+    standins.assign(conn, [OWNER])
+    (tmp_path / "agents" / "m2").mkdir(parents=True)  # e.g. restored state of someone who left
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    assert {row["id"]: row["stand_in"] for row in masks.table() or []}["22222"] == "member3"
+
+
+def test_a_read_name_is_remembered_as_a_form(tmp_path: Path):
+    conn = _db()
+    asyncio.run(Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,)).refresh())
+    assert standins.forms(conn)["p-owner"] == {"last_name": ["Quaxley"], "username": ["annq"]}
+
+
+def test_past_forms_travel_in_the_table(tmp_path: Path):
+    """A last name changed or cleared: text stored under the old one still masks and unmasks (#494)."""
+    conn = _db()
+    standins.see(conn, "p-owner", "Oldname", "oldnick", 1.0)
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    owner = next(row for row in masks.table() or [] if row["id"] == "111111")
+    assert (owner["last_name"], owner["last_names"]) == ("Quaxley", ["Oldname"])
+    assert (owner["username"], owner["usernames"]) == ("annq", ["oldnick"])
+
+
+def test_the_table_is_built_by_the_refresh_not_by_each_heartbeat(tmp_path: Path):
+    """table() runs every heartbeat: it serves what the last refresh worked out, without touching core.db."""
+    conn = _db()
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    first = masks.table()
+    conn.close()  # any use of the database now raises
+    assert masks.table() == first
+
+
+def test_no_table_until_core_db_gave_the_indexes(tmp_path: Path, monkeypatch):
+    """With core.db, a table numbered by order could name the wrong person: none until assign() succeeded (re-review
+    of #507)."""
+    conn = _db()
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+
+    def locked(*args: Any, **kwargs: Any) -> dict[str, int]:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(standins, "assign", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        asyncio.run(masks.refresh())
+    assert masks.table() is None
