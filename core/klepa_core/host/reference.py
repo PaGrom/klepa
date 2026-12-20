@@ -191,6 +191,10 @@ FIXED: dict[str, Any] = {
     "session.dmScope": "per-channel-peer",
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
+    # #517: OpenClaw 2026.12.16's cold-storage worker builds its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
+    # ownership every pass fails; off until OpenClaw passes it on (#534; transcripts stay in the agents' stores). Do not
+    # set session.maintenance.resetArchiveRetention: it re-arms the same job.
+    "session.maintenance.coldStorage.enabled": False,
     # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
     # setting but a disabled automation job (automations are off with cron.enabled), and background learning is the
     # skill-workshop plugin's, which plugins.allow leaves unloaded.
