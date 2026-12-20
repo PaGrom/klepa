@@ -4,6 +4,7 @@ import os
 import socket
 import stat
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -1465,3 +1466,71 @@ async def test_a_fake_api_turn_gets_no_memory_tool(server):
     built = (await adapter.send("prompt_built", run_id="run-1", chat_id=str(H_MEMBER), sender_id=str(H_MEMBER),
                                 session_key=f"agent:m1:telegram:direct:{H_MEMBER}"))[1]  # fmt: skip
     assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+
+
+FLUSH_IDS = {"session_key": "agent:m1:internal-session-effects:3f2a9c1e-77aa-ab12cd", "trigger": "memory"}
+REVIEW_RUN = "skill-workshop-review:9a8b7c6d-0000-4000-8000-000000000000"
+REVIEW_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER),
+              "session_key": "agent:m1:internal-session-effects:skill-workshop-review_9a8b7c6d"}  # fmt: skip
+
+
+def events_of(conn, kind):
+    return [
+        json.loads(row[0]) for row in conn.execute("SELECT data FROM event_log WHERE kind = ? ORDER BY id", (kind,))
+    ]
+
+
+async def test_a_flush_gets_cores_internal_instruction_and_may_write_notes_only(channel):
+    """#494 part C (spec 5.3, 5.6; V7): OpenClaw's task is in the flush's user message, so its system prompt is Core's
+    short internal instruction alone; it is admitted, registers no person's turn, and its end is logged."""
+    from klepa_core.host.instruction import FLUSH_TOOLS, internal_instruction
+
+    _, adapter, conn, _ = channel
+    built = (await adapter.send("prompt_built", run_id="flush-1", **FLUSH_IDS))[1]
+    assert (built["instruction"], built["tools_allow"]) == (internal_instruction("flush", "m1"), list(FLUSH_TOOLS))
+    assert not any(tool.startswith("klepa__") for tool in built["tools_allow"])
+    turn = (await adapter.send("turn_start", run_id="flush-1", **FLUSH_IDS))[1]
+    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+    await adapter.send("turn_end", run_id="flush-1", session_key=FLUSH_IDS["session_key"], success=True)
+    assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]
+    assert events_of(conn, "internal_run_ended") == [{"kind": "flush", "agent": "m1", "ok": True}]
+
+
+async def test_a_review_inherits_a_chat_but_is_no_persons_turn(channel):
+    from klepa_core.host.instruction import REVIEW_TOOLS, internal_instruction
+
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")  # a person's message waits in that chat
+    built = (await adapter.send("prompt_built", run_id=REVIEW_RUN, **REVIEW_IDS))[1]
+    assert (built["instruction"], built["tools_allow"]) == (
+        internal_instruction("workshop_review", "m1"),
+        list(REVIEW_TOOLS),
+    )
+    turn = (await adapter.send("turn_start", run_id=REVIEW_RUN, **REVIEW_IDS))[1]
+    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0  # the person's row is not claimed
+    assert events_of(conn, "internal_run") == [{"kind": "workshop_review", "agent": "m1"}]
+
+
+async def test_an_internal_run_on_main_is_refused_without_an_alert(channel):
+    adapter_server, adapter, conn, _ = channel
+    raised = []
+    adapter_server.alerts = SimpleNamespace(raise_=lambda kind, **fields: raised.append(kind))
+    ids = {**FLUSH_IDS, "session_key": FLUSH_IDS["session_key"].replace("agent:m1:", "agent:main:")}
+    built = (await adapter.send("prompt_built", run_id="flush-2", **ids))[1]
+    assert built["tools_allow"] == []
+    turn = (await adapter.send("turn_start", run_id="flush-2", **ids))[1]
+    assert turn["outcome"] == "block"
+    assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "main"}]
+    assert raised == []
+
+
+def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
+    from klepa_core.host.instruction import internal_instruction
+
+    for kind in ("flush", "workshop_review"):
+        text = internal_instruction(kind, "m3")
+        assert "member3" in text
+        assert len(text) < 600
+        assert "no person" in text.lower()

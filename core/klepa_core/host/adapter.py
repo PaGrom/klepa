@@ -36,25 +36,29 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from .agents import MAIN
 from .instruction import (
     ARRANGE_TOOLS,
     CHANNEL_TOOLS,
     DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
+    FLUSH_TOOLS,
     MEMBER_EXTRA,
     READER_TOOLS,
     REMINDER_TOOLS,
+    REVIEW_TOOLS,
     TOOLS,
     WEEK_TOOLS,
     arrange_instruction,
     digest_instruction,
     extractor_instruction,
+    internal_instruction,
     reader_instruction,
     reminder_instruction,
     week_instruction,
 )
 from .queue import HostQueue
-from .runkind import RunKind, run_kind
+from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
@@ -67,6 +71,7 @@ SEQ_WINDOW = 256
 HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 3a)
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
 log = logging.getLogger("klepa_core")
 
 
@@ -165,6 +170,7 @@ class AdapterServer:
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
         self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
+        self._internal_runs: dict[str, tuple[str, str]] = {}  # #494 part C: a flush's or review's kind and agent
         self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
         self.answer_sent: Callable[[int, int, int], object] | None = None
@@ -373,6 +379,14 @@ class AdapterServer:
             return {"ok": False}
         if self._gate_probe(message) is not None:  # channel mode: the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
+        run = self._kind(run_id, message)
+        if run in INTERNAL_KINDS:  # #494 part C: OpenClaw's flush or review, no person's turn whatever it inherits
+            agent = agent_of(message.get("session_key"))
+            if agent is None or agent == MAIN:  # refused at its start: main has no memory and no Workshop
+                return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
+            tools = FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS
+            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
+                    "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         resumed = self.channel and message.get("resumed") is True
         if sender_id is None or chat_id is None:  # Core's own replay: the agent RPC's hooks name no sender (nor chat)
@@ -383,7 +397,7 @@ class AdapterServer:
                 chat_id, sender_id = person
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
-        extra = list(MEMBER_EXTRA) if self._kind(run_id, message) is RunKind.MEMBER else []
+        extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
             return {"ok": True, "instruction": reminder_instruction(self.locale.code),
@@ -456,6 +470,11 @@ class AdapterServer:
         its row; a run that failed or was blocked does not end with success, and its row waits for recovery."""
         run_id = message.get("run_id")
         if not self.channel or not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+            return {"ok": True}
+        internal = self._internal_runs.pop(run_id, None)
+        if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
+            kind, agent = internal
+            self.events.log("internal_run_ended", {"kind": kind, "agent": agent, "ok": message.get("success") is True})
             return {"ok": True}
         if message.get("forwarded") is True:
             self.turns.mark_forwarded(run_id)
@@ -546,6 +565,10 @@ class AdapterServer:
             self._model_probe_runs = {run_id: current}  # only the current probe's run
             self.events.log("turn_registered", {"reason": "model_probe", "chat_id": None, "model_probe": True})
             return {"outcome": "pass"}
+        if isinstance(run_id, str) and _RUN_ID.match(run_id):
+            run = self._kind(run_id, message)
+            if run in INTERNAL_KINDS:
+                return self._internal_start(run_id, run, message)
         chat_id, sender_id = self._member(message.get("chat_id")), self._member(message.get("sender_id"))
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             turn = Turn(False, "no_run_id")
@@ -576,6 +599,20 @@ class AdapterServer:
             if self.channel and chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
                 self.alerts.raise_("host_turn_refused", reason=turn.reason)
         return {"outcome": "block", "message": text}
+
+    def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
+        """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;
+        one on main, or on no agent Core knows, is refused quietly (nothing a person waits for)."""
+        agent = agent_of(message.get("session_key"))
+        fields = {"kind": kind.value, "agent": agent}
+        if agent is None or agent == MAIN:
+            self.events.log("internal_run_refused", fields)
+            return {"outcome": "block", "message": ""}
+        self._internal_runs[run_id] = (kind.value, agent)
+        while len(self._internal_runs) > INTERNAL_KEEP:
+            self._internal_runs.pop(next(iter(self._internal_runs)))
+        self.events.log("internal_run", fields)
+        return {"outcome": "pass", "internal": True}
 
     def _failure_text(self, sender_id: int | None) -> str:
         """turn_failed says the owner knows: the owner's own reads what broke without naming them (#334)."""

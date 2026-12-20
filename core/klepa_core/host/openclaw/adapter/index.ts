@@ -757,6 +757,12 @@ function forwardedRuns(): Set<string> {
 }
 
 const FORWARDED = Symbol.for("klepa-adapter.forwarded");
+const INTERNAL_RUNS = Symbol.for("klepa-adapter.internal");
+
+/** #494 part C: OpenClaw's memory flushes and Workshop reviews Core admitted. They run, and never send. */
+function internalRuns(): Set<string> {
+  return runSet(INTERNAL_RUNS);
+}
 const SEEN = Symbol.for("klepa-adapter.seen");
 const REPLIES = Symbol.for("klepa-adapter.replies");
 const KEEP_SEEN = 200;
@@ -1873,6 +1879,10 @@ export function hookHandlers(
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), spooled: spooled ? true : undefined });
+        if (answer.outcome === "pass" && answer.internal === true) {
+          remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
+          return { outcome: "pass" };
+        }
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));
@@ -1957,6 +1967,7 @@ export function hookHandlers(
       const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
       let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);
+      if (runId !== undefined && internalRuns().has(runId)) return { cancel: true }; // #494: an internal run sends nothing
       // its own run's text (#334: the owner's differs); the last one given only for a run whose answer was lost
       const failure = (runId !== undefined ? runFailures().get(runId) : undefined) ?? failureStore()[FAILURE];
       // OpenClaw sends its English error whatever errorPolicy says; for a turn that reached the model the person

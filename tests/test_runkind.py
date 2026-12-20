@@ -37,9 +37,12 @@ def test_internal_session_effects_without_the_trigger_is_no_flush():
     assert kind(FLUSH_KEY) is RunKind.MEMBER
 
 
-def test_internal_runs_on_main_are_core_runs():
-    assert kind(FLUSH_KEY.replace("agent:m1:", "agent:main:"), trigger="memory") is RunKind.CORE
-    assert kind(REVIEW_KEY.replace("agent:m2:", "agent:main:")) is RunKind.CORE
+def test_internal_runs_on_main_are_still_internal_for_core_to_refuse():
+    assert kind(FLUSH_KEY.replace("agent:m1:", "agent:main:"), trigger="memory") is RunKind.FLUSH
+    assert kind(REVIEW_KEY.replace("agent:m2:", "agent:main:")) is RunKind.REVIEW
+
+
+def test_everything_else_on_main_is_cores():
     assert kind("agent:main:klepa-job:7") is RunKind.CORE
     assert kind("agent:main:telegram:direct:222222") is RunKind.CORE
 

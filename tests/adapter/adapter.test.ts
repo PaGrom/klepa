@@ -1631,6 +1631,31 @@ test("channel mode: a chat stays open for its run's parts until 5 s after agent_
   }
 });
 
+test("an internal run passes but opens no chat for sends, and its reply is cancelled (#494)", async () => {
+  const clock = { now: 1_000_000 };
+  const core = fakeCore((message) =>
+    message.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["skill_workshop:draft"] } : { outcome: "pass", internal: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([]);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(() => clock.now), masker };
+  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  try {
+    // a Workshop review inherits the parent's chat and sender (spike round 3, V5)
+    const ctx = { runId: "skill-workshop-review:1", senderId: "333010", chatId: "333010", sessionKey: "agent:m1:internal-session-effects:skill-workshop-review_1" };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" });
+    assert.deepEqual(hooks.message_sending({ content: "I drafted a skill", to: "telegram:333010" }, {}), { cancel: true });
+    const payload = { payload: { text: "I drafted a skill" }, runId: "skill-workshop-review:1" };
+    assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333010" }), { cancel: true });
+    await settle();
+    assert.equal(core.seen.filter((m) => m.type === "turn_reply").length, 0); // no person's turn to report
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: OpenClaw's notices are cancelled first, even while the chat is open", async () => {
   const { hooks, admit, cleanup } = sending();
   try {

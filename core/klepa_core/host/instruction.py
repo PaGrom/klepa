@@ -278,3 +278,21 @@ def instruction(locale_code: str, *, channel: bool = False) -> str:
     if len(text) > MAX_CHARS:
         raise ValueError(f"the instruction has {len(text)} characters, more than {MAX_CHARS}")
     return text
+
+
+_INTERNAL = {
+    "flush": "the notes of {member}: before older turns are compacted, keep in memory/ what is worth remembering",
+    "workshop_review": "the learned skills of {member}: propose a draft only where a conversation showed a skill",
+}
+
+
+def internal_instruction(kind: str, agent: str) -> str:
+    """#494 part C (spec 5.3): the system prompt of OpenClaw's memory flush and Skill Workshop review on a member's
+    agent. OpenClaw's own task is in the run's user message (V7); this says what the run is for and what it must
+    never do. The member is named by their stand-in, as everything the run sees and writes."""
+    member = "member" + agent.removeprefix("m")
+    return (
+        f"# Klepa: an internal run\n\nYou maintain {_INTERNAL[kind].format(member=member)}. No person is present and "
+        "nothing you write is sent to anyone. Write only the stand-ins you see (member1, member2, ...): never a real "
+        "name, number, address or link. Follow the task in the message. When there is nothing to do, reply NO_REPLY."
+    )

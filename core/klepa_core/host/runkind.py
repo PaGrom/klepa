@@ -2,7 +2,7 @@
 
 A member's own agent runs three kinds: a person's turn (with Core's replays and reminder words, told apart later by
 Core's own registrations), OpenClaw's memory flush, and its Skill Workshop review. Core's agent `main` runs Core's jobs,
-readers and probes, and never an internal run: it has no memory and no Workshop.
+readers and probes, and never an internal run: it has no memory and no Workshop, so Core refuses one there.
 """
 
 from __future__ import annotations
@@ -38,12 +38,15 @@ def run_kind(session_key: str | None, run_id: str | None, trigger: str | None, *
     session, so a person's turn that names the memory trigger stays a person's turn."""
     if session_key is not None and session_key in probes:
         return RunKind.PROBE
+    key = session_key or ""
+    if (run_id or "").startswith(REVIEW_RUN) or REVIEW_SESSION in key:
+        return RunKind.REVIEW  # on whichever agent: Core refuses one that is not a member's
+    if trigger == FLUSH_TRIGGER and INTERNAL in key:
+        return RunKind.FLUSH
     agent = agent_of(session_key)
     if agent is None or agent == MAIN:
         return RunKind.CORE
-    key = session_key or ""
-    if (run_id or "").startswith(REVIEW_RUN) or REVIEW_SESSION in key:
-        return RunKind.REVIEW
-    if trigger == FLUSH_TRIGGER and INTERNAL in key:
-        return RunKind.FLUSH
     return RunKind.MEMBER
+
+
+INTERNAL_KINDS = frozenset({RunKind.FLUSH, RunKind.REVIEW})
