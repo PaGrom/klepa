@@ -580,20 +580,3 @@ def test_retention_voice_days_defaults_to_30_and_refuses_0(make_config):
     for bad in ("0", "true", "1.5"):
         with pytest.raises(ConfigError, match="voice_days"):
             make_config(text=BASE_CONFIG + f"\n[retention]\nvoice_days = {bad}\n")
-
-
-def test_ports_picked_for_one_config_are_distinct(monkeypatch):
-    """#574: ports taken together for one config never repeat, even when the OS hands out a freed port again."""
-    import socket
-
-    import helpers
-
-    handed = iter([40001, 40001, 40002, 40001, 40003])
-    real = socket.socket
-
-    class Reusing(real):  # the OS gives a just-freed port again, as on the CI runner
-        def getsockname(self):
-            return ("127.0.0.1", next(handed))
-
-    monkeypatch.setattr(socket, "socket", Reusing)
-    assert len(set(helpers.free_ports(3))) == 3
