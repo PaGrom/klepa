@@ -1011,6 +1011,30 @@ def _v43(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (43)")
 
 
+# #494: each member's stand-in index, stored once and never reused (host/standins.py), and every last name and username
+# a member was ever read with, so text stored under an old one still masks and unmasks
+SCHEMA_V44: tuple[str, ...] = (
+    """CREATE TABLE member_mask (
+        person_id TEXT PRIMARY KEY,
+        k INTEGER NOT NULL UNIQUE,
+        assigned_at REAL NOT NULL,
+        retired_at REAL)""",
+    """CREATE TABLE member_mask_form (
+        person_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('last_name', 'username')),
+        form TEXT NOT NULL,
+        seen_at REAL NOT NULL,
+        PRIMARY KEY (person_id, kind, form))""",
+)
+
+
+def _v44(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V44:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (44)")
+
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1291,6 +1315,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 43:
         _v43(conn)
         current = 43
+    if current < 44:
+        _v44(conn)
+        current = 44
     return current
 
 

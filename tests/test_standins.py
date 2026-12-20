@@ -1,0 +1,67 @@
+"""#494: each member's stand-in index is stored once and never reused, so memory stored with stand-ins keeps naming
+the same person."""
+
+import sqlite3
+from pathlib import Path
+
+from klepa_core import db
+from klepa_core.config import Member
+from klepa_core.host import standins
+
+A = Member("p-a", 30, "A", "member")
+B = Member("p-b", 10, "B", "member")
+C = Member("p-c", 20, "C", "member")
+
+
+def conn() -> sqlite3.Connection:
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    db.migrate(c)
+    return c
+
+
+def test_the_first_assignment_follows_telegram_id_order():
+    assert standins.assign(conn(), [A, B, C]) == {"p-b": 1, "p-c": 2, "p-a": 3}
+
+
+def test_an_index_is_kept_when_members_change():
+    c = conn()
+    first = standins.assign(c, [A, B])
+    second = standins.assign(c, [B, C])
+    assert second == {"p-b": first["p-b"], "p-c": 3}
+
+
+def test_a_retired_index_is_never_reused():
+    c = conn()
+    standins.assign(c, [A, B])  # B 1, A 2
+    standins.retire(c, "p-b", 5.0)
+    assert standins.assign(c, [A, C]) == {"p-a": 2, "p-c": 3}
+
+
+def test_a_new_member_never_takes_an_index_whose_folder_exists():
+    c = conn()
+    standins.assign(c, [A])
+    assert standins.assign(c, [A, C], taken={5}) == {"p-a": 1, "p-c": 6}
+
+
+def test_a_returning_member_gets_their_old_index_back():
+    c = conn()
+    standins.assign(c, [A, B])
+    standins.retire(c, "p-a", 5.0)
+    assert standins.assign(c, [A, B])["p-a"] == 2
+
+
+def test_forms_keep_every_last_name_newest_first():
+    c = conn()
+    standins.see(c, "p-a", "Old", "", 1.0)
+    standins.see(c, "p-a", "New", "newname", 2.0)
+    standins.see(c, "p-a", "New", "", 3.0)
+    assert standins.forms(c) == {"p-a": {"last_name": ["New", "Old"], "username": ["newname"]}}
+
+
+def test_agent_ids_are_opaque(tmp_path: Path):
+    assert standins.agent_id(3) == "m3"
+    for name in ("agents/m3", "agents/main", "agents/m3x", "workspace-m7", "workspace"):
+        (tmp_path / name).mkdir(parents=True)
+    assert standins.taken_on_disk(tmp_path) == {3, 7}
+    assert standins.taken_on_disk(tmp_path / "missing") == set()
