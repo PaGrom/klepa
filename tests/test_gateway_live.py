@@ -199,8 +199,8 @@ async def ready(live, mode):
 
 @pytest.mark.smoke
 async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stand_args):
-    async with live_stand(*stand_args) as live:
-        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+    async with stand(stand_args, None, "channel") as live:
+        await ready(live, "channel")
         assert live.agent().process is not None
         live.telegram.add_text(MEMBER, "hello")
         await wait_until(lambda: "STUB: hello" in live.sent(), timeout=40)
@@ -210,8 +210,8 @@ async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stan
 
 async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_args):
     """Scenario 41: launchd brings a killed gateway back; Core sees a new process and gates it again."""
-    async with live_stand(*stand_args) as live:
-        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+    async with stand(stand_args, None, "channel") as live:
+        await ready(live, "channel")
         before = live.agent().process
         os.kill(before.pid, signal.SIGKILL)
         await wait_until(lambda: live.state() == "STARTING", timeout=20)
@@ -219,13 +219,13 @@ async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_
         live.telegram.add_text(MEMBER, "while it restarts")
         await wait_until(lambda: live.state() == "RUNNING", timeout=180)  # OpenClaw 2026.10: the dead lease, ~1 min
         assert live.agent().process.pid != before.pid
-        await wait_until(lambda: "STUB: while it restarts" in live.sent(), timeout=40)
+        await wait_until(lambda: "STUB: while it restarts" in live.sent(), timeout=90)  # the channel reopens first
         assert live.sent().count("STUB: while it restarts") == 1
 
 
 async def test_a_gateway_unloaded_behind_cores_back_comes_back_with_an_alert(stand_args):
-    async with live_stand(*stand_args) as live:
-        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+    async with stand(stand_args, None, "channel") as live:
+        await ready(live, "channel")
         rt._run(["launchctl", "bootout", f"gui/{os.getuid()}/{live.label}"])
         await wait_until(lambda: any("stopped by itself" in a["params"]["text"] for a in live.alerts.sent), timeout=30)
         await wait_until(lambda: live.state() == "RUNNING" and live.agent().process is not None, timeout=90)
@@ -235,7 +235,7 @@ async def test_without_conversation_access_the_gateway_never_gets_messages(stand
     """Scenario 16, a plugin loaded without allowConversationAccess: OpenClaw drops the turn hooks, Core sees it in
     the gateway's log and stops the gateway."""
     change = {"plugins.entries.klepa-adapter.hooks.allowConversationAccess": False}
-    async with live_stand(*stand_args, table_change=change) as live:
+    async with stand(stand_args, None, "channel", table_change=change) as live:
         await wait_until(lambda: live.state() == "STOPPED", timeout=120)
         reason = live.states()[-1]["reason"]
         assert "blocked" in reason or reason in (
@@ -284,8 +284,8 @@ async def test_the_model_has_only_cores_tools(stand_args, mode):
 async def test_core_restarts_while_its_gateway_runs(stand_args):
     """Core goes away for a minute and comes back. Its gateway kept running, polling a gatekeeper that was gone; it
     passes the start gate again within the gate's budget, without a restart of its own, and answers."""
-    async with live_stand(*stand_args) as live:
-        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+    async with stand(stand_args, None, "channel") as live:
+        await ready(live, "channel")
         process = live.agent().process
         live.stop.set()
         await asyncio.wait_for(live.core, 30)
@@ -336,7 +336,7 @@ async def test_a_new_token_reaches_the_running_gateway(stand_args):
 async def test_an_unmarked_openclaw_cannot_write_the_gateways_state(stand_args):
     """The ownership claim (spec 4.6): another OpenClaw process pointed at the engine's state, without the external
     supervision mark, is refused before it writes; the engine's own wrapper is not."""
-    async with live_stand(*stand_args) as live:
+    async with stand(stand_args, None, "channel") as live:
         cfg = live.cfg
         runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
         env = rt.gateway_env(runtime, layout)
@@ -461,8 +461,9 @@ async def test_a_provider_busy_at_the_start_lets_the_host_run_without_an_alert(s
 
     fake_model.script = script
     fake_model.answer_probes = False
-    async with live_stand(*stand_args, model=fake_model) as live:
+    async with stand(stand_args, fake_model, "channel") as live:
         await wait_until(lambda: live.state() == "RUNNING", timeout=300)
+        await channel_open(live)
         assert len(calls) > 2, calls  # OpenClaw's own retries, then the gate's second probe
         assert "STOPPED" not in [state["state"] for state in live.states()]
         assert not [alert for alert in live.alerts.sent if "model" in alert["params"]["text"]]
