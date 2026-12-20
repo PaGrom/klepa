@@ -42,8 +42,8 @@ Run Klepa against a **separate test bot**, never against a bot that is already i
 6. **The own Bot API server:** `klepa botapi keys --config …` (the `api_id` and `api_hash` from my.telegram.org,
    not shown), then `klepa botapi install --config …` (10–20 minutes). See
    [configuration](configuration.md#telegram).
-7. **The agent host** ([configuration](configuration.md#host)): `[host]` already names `provider = "anthropic"` and
-   `egress_allow = ["api.anthropic.com:443"]`.
+7. **The agent host** ([configuration](configuration.md#host)): `[host]` already names an Anthropic model and
+   `egress_allow = ["api.anthropic.com:443"]`; change the model in step 7.3 if the account offers another.
    1. **Install the runtime:** `"$KLEPA_HOME/venv/bin/python" -m klepa_core host install --config ~/KlepaData-test/config.toml`.
       It downloads a pinned Node from nodejs.org (about 27 MB, checked against its SHA-256) and OpenClaw from npm with a
       pinned lockfile (about 640 MB), then writes the gateway's config, which OpenClaw itself may not change.
@@ -59,7 +59,7 @@ Run Klepa against a **separate test bot**, never against a bot that is already i
       without a token: it shows a link and a code; sign in to ChatGPT in any browser and enter the code. OpenClaw keeps
       and refreshes the sign-in itself. A new sign-in may sign out another program on the same ChatGPT account.
    3. **Pick the model.** `"$KLEPA_HOME/venv/bin/python" -m klepa_core host models --config ~/KlepaData-test/config.toml`
-      lists the models the account offers; put one under `[host]` as `model = "<provider/id>"`. Klepa picks none itself.
+      lists the models the account offers; put the one you want under `[host]` as `model = "<provider/id>"`.
 8. **The service bot.** One bot is enough: add `[service_bot]` with `in_family = true`. Alerts and the daily line then
    come to a "System" tab in the owner's chat with the family bot, but a broken family bot cannot report itself. For
    two bots, create a second bot with [@BotFather](https://t.me/BotFather), turn off `/setjoingroups`, put its token

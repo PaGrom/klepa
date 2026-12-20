@@ -106,7 +106,7 @@ What it does:
 The service bot tells you how it went, and every step is in `logs/upgrade.log` in the data folder.
 
 **An install set up before channel mode only** (its `[host]` has no `mode`, or `mode = "fake_api"`, or it has no
-`[host]`): from 0.3.66 on, Klepa refuses that config, so an upgrade past 0.3.65 rolls back and says why in
+`[host]`): the versions after 0.3.65 refuse that config, so an upgrade past 0.3.65 rolls back and says why in
 `logs/upgrade.log`. Upgrade in two steps: first to 0.3.65, which still runs it and can move it, then on.
 
 ```bash
