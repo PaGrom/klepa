@@ -137,6 +137,12 @@ class WorkflowButtons:
             return Addendum(text)
         return Addendum(text, markup=self._markup(buttons), placed=lambda key: self._register(key, chat_id, buttons))
 
+    def say_now(self, chat_id: int, reply_to: int, sent_message_id: int) -> None:
+        """Channel mode (#541): OpenClaw sent the model's answer to this message, which takes no addendum; Core's lines
+        and cards for it go alone at once, under the person's message."""
+        for _, text, buttons in self._unsaid.pop((chat_id, reply_to), []):
+            self._alone(chat_id, text, buttons, reply_to)
+
     def say_unsaid(self, older_than: float = SAY_WAIT_SECONDS) -> int:
         said = 0
         for (chat_id, reply_to), items in list(self._unsaid.items()):

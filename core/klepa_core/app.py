@@ -831,6 +831,17 @@ def _ledger_parts(
     return (lambda: adapter.boots.boot_id), reset
 
 
+def _each(*calls: Callable[[int, int, int], object]) -> Callable[[int, int, int], None]:
+    """Channel mode: what goes once OpenClaw sent the model's answer to a person's message, in order: the quick answers'
+    buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541)."""
+
+    def sent(chat_id: int, reply_to: int, sent_message_id: int) -> None:
+        for call in calls:
+            call(chat_id, reply_to, sent_message_id)
+
+    return sent
+
+
 def _agent_probes(
     cfg: Config,
 ) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
@@ -1410,6 +1421,8 @@ async def run_service(
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     if host.outbox is not None:
                         host.outbox.addenda = joined(reminders.addendum, workflow_buttons.addendum, answers.addendum)
+                    if host.adapter is not None and host.adapter.channel:  # #541: OpenClaw's answer takes no addendum
+                        host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
                     if attachments is not None:
                         attachments.answers = answers
                         attachments.workflow_buttons = workflow_buttons

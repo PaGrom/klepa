@@ -344,3 +344,26 @@ def test_a_press_that_found_the_workflow_changed_greys_without_a_tick(wf):
     [edit] = [json.loads(row[0]) for row in box.conn.execute(
         "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'")]  # fmt: skip
     assert edit["reply_markup"] == {"inline_keyboard": [[{"text": button["text"], "disabled": {}}]]}
+
+
+def test_channel_the_card_goes_as_soon_as_openclaw_sent_the_answer(wf):
+    """#541: in channel mode OpenClaw sends the model's answer, which takes no addendum: once it is sent, the asker's
+    card goes alone at once, under the person's message, not two minutes later."""
+    box = wf[0]
+    propose(wf, message_id=10)
+    assert buttons_of(box.conn, OWNER) == {}  # it waits for the answer
+    box.workflow_buttons.say_now(OWNER, 10, 501)
+    assert set(buttons_of(box.conn, OWNER)) == {"✅ Turn on", "✖️ No"}
+    payload = json.loads(box.conn.execute("SELECT payload FROM outbound ORDER BY id DESC").fetchone()[0])
+    assert payload["reply_to"] == 10
+    assert box.workflow_buttons.addendum(OWNER, 10) is None  # said once
+    on = buttons_of(box.conn, OWNER)["✅ Turn on"]
+    assert press(wf, on, "owner") is True
+
+
+def test_channel_another_turns_card_still_waits(wf):
+    box = wf[0]
+    propose(wf, message_id=10)
+    box.workflow_buttons.say_now(OWNER, 11, 501)
+    assert buttons_of(box.conn, OWNER) == {}
+    assert placed(wf, OWNER, 10) is not None
