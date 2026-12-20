@@ -1441,7 +1441,7 @@ flowchart TD
 - **Model access.** `klepa host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin, for the `main` agent; the gateway keeps it in its own state. Members' agents (#494) read `main`'s, and with more than one agent OpenClaw stores a token only for a named one (#539). OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
 - **ChatGPT instead of Claude.** With `host.model = "openai/<id>"` the gateway uses OpenClaw's `openai` provider on its
   own runtime, signed in to a ChatGPT account (OpenClaw's Codex login) as the profile `openai:klepa`. `host login`
-  then runs OpenClaw's `models auth login --provider openai --device-code` in the gateway's state, with the person's
+  then runs OpenClaw's `models auth login --agent main --provider openai --device-code` in the gateway's state, with the person's
   terminal attached: OpenClaw shows a link and a code, the person signs in in any browser, and OpenClaw keeps the
   tokens and refreshes them itself, through the egress proxy (`auth.openai.com:443`); the model is called at
   `chatgpt.com:443`. Core never sees the tokens. The same lock and mark as for a setup-token apply. A refresh that
@@ -1469,7 +1469,7 @@ sequenceDiagram
     participant X as Egress proxy
     C->>O: stop Core's gateway if it owns the state (login lock, mark)
     C->>X: Core stopped: serve host.proxy_port for the sign-in
-    C->>O: models auth login --provider openai --device-code
+    C->>O: models auth login --agent main --provider openai --device-code
     O->>X: device code request (auth.openai.com:443)
     X->>A: tunnel
     O-->>P: link and code (terminal)
