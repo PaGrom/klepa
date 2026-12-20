@@ -157,6 +157,9 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         ("agents.defaults.contextInjection", "never"),
         ("hooks.internal.enabled", False),
         ("acp.enabled", False),
+        # #517: OpenClaw's cold-storage worker drops OPENCLAW_SUPERVISOR_MODE and fails every pass under Core's
+        # ownership; transcripts stay in the agents' stores
+        ("session.maintenance.coldStorage.enabled", False),
     ],
 )
 def test_the_spec_values_are_in_the_table(key, value):

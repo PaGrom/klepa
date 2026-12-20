@@ -311,7 +311,8 @@
       "update.auto.enabled",
       "update.checkOnStart",
       "channels.telegram.autoTopicLabel",
-      "agents.defaults.utilityModel"
+      "agents.defaults.utilityModel",
+      "session.maintenance.coldStorage.enabled"
      ]
     },
     "enabled": true,
@@ -357,6 +358,11 @@
   "reset": {
    "atHour": 4,
    "mode": "daily"
+  },
+  "maintenance": {
+   "coldStorage": {
+    "enabled": false
+   }
   }
  },
  "telemetry": {
