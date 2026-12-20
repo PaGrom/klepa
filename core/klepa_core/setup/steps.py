@@ -332,6 +332,8 @@ def _family_root(ctx: Context) -> str:
     """The family bot's API: its own server once the botapi step moved it there (#536). A call to the cloud after that
     would take the bot back from the own server ten minutes on."""
     if not _on_own_server(ctx):
+        if ctx.answers.get("botapi_left_cloud") is not None:  # the cloud has the bot back once it is asked (N3)
+            ctx.progress.set_answer("botapi_left_cloud", None)
         return ctx.api_root
     return f"http://127.0.0.1:{int(ctx.answers['ports']['bot_api_port'])}"  # botapi.local_root, before a config
 

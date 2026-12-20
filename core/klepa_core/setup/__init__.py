@@ -52,12 +52,14 @@ def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None = None)
     from .ui import Missing
 
     if from_step is not None:
-        if ctx.progress.done("start") and from_step != "start":
+        # #536: channel mode needs the bot on the own server (review of #567, I4)
+        moving = any(step.name == "botapi" for step in steps) and botapi_due(ctx, from_step)
+        if ctx.progress.done("start") and (from_step != "start" or moving):
             ctx.stop_running_core()  # one poller per bot; the start step brings Core back with what changed
             ctx.progress.redo("start")
         ctx.progress.redo(from_step)
-        if any(step.name == "botapi" for step in steps) and botapi_due(ctx, from_step):
-            ctx.progress.redo("botapi")  # #536: channel mode needs the bot on the own server (review of #567, I4)
+        if moving:
+            ctx.progress.redo("botapi")
     pending = [step for step in steps if not ctx.progress.done(step.name)]
     if not pending:
         ctx.say("already_done", instance=ctx.instance)

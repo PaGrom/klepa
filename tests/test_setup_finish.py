@@ -197,6 +197,30 @@ async def test_from_a_step_leaves_botapi_alone_once_the_bot_is_on_the_own_server
     assert ran == ["bot", "botapi"]
 
 
+async def test_from_start_on_an_older_install_stops_core_before_its_bot_moves(ready) -> None:
+    """Re-review of #567, N2: --from start redoes botapi on an install whose bot is on the cloud; Core polls the cloud
+    meanwhile, so it is stopped first, as any other --from does."""
+    make, _ = ready
+    ctx, _ = make()
+    stopped: list[int] = []
+    ctx.stop_core = lambda: stopped.append(1)
+    every = [steps.Step(name, lambda c: None) for name in ("botapi", "start")]
+    for step in every:
+        ctx.progress.mark(step.name)
+    assert setup.run_steps(ctx, every, from_step="start") == 0
+    assert stopped == [1]
+
+
+async def test_a_cloud_call_for_the_family_bot_forgets_that_it_left_the_cloud(ready) -> None:
+    """Re-review of #567, N3: once setup asks the cloud about the bot again, the cloud has it back: the botapi step's
+    next take asks the cloud to let it go."""
+    make, _ = ready
+    ctx, _ = make()
+    channel(ctx).progress.set_answer("botapi_left_cloud", 1)
+    assert steps._family_root(ctx) == ctx.api_root
+    assert ctx.answers["botapi_left_cloud"] is None
+
+
 async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> None:
     make, calls = ready
     ctx, asker = make({"model": "chatgpt", "chatgpt_when": "later"})

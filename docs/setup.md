@@ -144,6 +144,6 @@ flowchart TD
 `--service-bot family|separate`, required with `--yes`; with `--move-from` also `--move-owner <Telegram id>`, required, and
 `--locale en|ru|uk|sr`) and secrets from stdin, one per line in the order asked: the
 family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token, then the
-own Bot API server's `api_id` and `api_hash` (#536; not asked again once its keys file is there). A missing
+own Bot API server's `api_id` and `api_hash` (#536; asked again only after the server refused the bot). A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.

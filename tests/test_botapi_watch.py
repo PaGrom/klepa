@@ -243,7 +243,31 @@ def test_take_again_changes_nothing_for_a_bot_already_on_the_own_server(make_con
         return 200, '{"ok": true, "result": {}}'
 
     botapi.take(cfg, http=http, wait=0)
-    assert calls == ["getMe"]
+    assert "logOut" not in calls
+    assert calls[-1] == "getMe"
+
+
+def test_a_bot_already_on_the_own_server_waits_for_it_after_a_restart_and_never_asks_the_cloud(make_config):
+    """Re-review of #567, N1: setup's botapi step restarts the server's agent just before the take; a server that
+    does not listen yet must not send a bot that core.db says is on it back to the cloud's logOut."""
+    cfg = _local_cfg(make_config)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")
+    conn.close()
+    calls = []
+    refused = {"left": 1}
+
+    def http(url, *, method="GET", timeout=10.0):
+        calls.append(url.rsplit("/", 1)[-1] if "/bot" in url else "listening")
+        if "127.0.0.1" in url and refused["left"]:
+            refused["left"] -= 1
+            raise OSError("refused: the agent is starting")
+        return 200, '{"ok": true, "result": {}}'
+
+    botapi.take(cfg, http=http, wait=5)
+    assert "logOut" not in calls
+    assert calls[-1] == "getMe"
 
 
 def test_after_the_own_server_refused_the_bot_the_cloud_is_not_asked_again(make_config):

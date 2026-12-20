@@ -561,13 +561,14 @@ def take(cfg: Config, *, http: Http = _http, wait: float = LISTEN_SECONDS, left_
         raise BotApiError('set bot_api = "local" under [telegram] in the config first')
     token = read_token(cfg)
     local = local_root(cfg)
-    if on_own_server(cfg) and _ok(http, f"{local}/bot{token}/getMe"):
-        return
     deadline = time.monotonic() + wait
-    while not _answers(http, local + "/"):
+    while not _answers(http, local + "/"):  # setup restarted its agent just before: it may not listen yet
         if time.monotonic() >= deadline:
             raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
         time.sleep(2.0)
+    # a bot Core's state puts on the own server is never sent to the cloud's logOut again: within ten minutes it is
+    # refused, after them the cloud would take the bot back only to let it go (re-review of #567, N1)
+    left_cloud = left_cloud or on_own_server(cfg)
     if not left_cloud and not _ok(http, f"{cfg.api_root}/bot{token}/logOut", "POST"):
         raise BotApiError("the cloud did not let the bot go; nothing changed: check the internet and run setup again")
     if not _ok(http, f"{local}/bot{token}/getMe"):
