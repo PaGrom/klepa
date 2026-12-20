@@ -746,6 +746,20 @@ def test_a_thing_moved_to_the_night_with_a_new_reminder_at_that_time_takes_one_y
     assert call(box, "plan", night, run_id="run-3")["status"] == "changed"
 
 
+def test_a_night_time_listed_before_the_one_asked_is_asked_then_set_by_the_next_yes(box):
+    """Third re-review of #572: only 23:30 asked; a call listing 23:33 before 23:30 asks about 23:33, and the next
+    yes sets both; never a loop."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "pill", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes, and at 23:33 too", 11)
+    both = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:33", "night": True},
+                                                              {"time": "23:30", "night": True}]}  # fmt: skip
+    with pytest.raises(ToolRefused, match="ask the person"):
+        call(box, "plan", both, run_id="run-2")
+    turn(box, OWNER, "run-3", "yes", 12)
+    assert call(box, "plan", both, run_id="run-3")["status"] == "planned"
+
+
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     with pytest.raises(ToolRefused, match="ask the person"):
