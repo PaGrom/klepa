@@ -27,6 +27,7 @@
    "skills": [],
    "skipBootstrap": true,
    "userTimezone": "UTC",
+   "utilityModel": "",
    "workspace": "/data/host/workspace"
   }
  },
@@ -51,6 +52,7 @@
     "2251799813685253"
    ],
    "apiRoot": "http://127.0.0.1:19201",
+   "autoTopicLabel": false,
    "capabilities": {
     "inlineButtons": "off"
    },
@@ -306,7 +308,9 @@
       "tools.sessions.visibility",
       "tools.toolSearch",
       "update.auto.enabled",
-      "update.checkOnStart"
+      "update.checkOnStart",
+      "channels.telegram.autoTopicLabel",
+      "agents.defaults.utilityModel"
      ]
     },
     "enabled": true,
