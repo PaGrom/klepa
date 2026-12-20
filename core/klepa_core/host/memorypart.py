@@ -10,6 +10,9 @@ from pathlib import Path
 
 BUDGET = 2000  # characters, apart from Core's instruction's own MAX_CHARS
 HINT = (
+    "Before a practical answer that may touch what this member told Klepa earlier (where a thing is, a code, a plan, "
+    "who someone is), look first: klepa__recall for what Klepa knows, memory_search for the notes, and answer from "
+    "what they return. "  # #525: a locked-out question got no look at memory
     "Earlier notes of this member are found with memory_search; read one with memory_get. A message that asks for a "
     "pre-compaction memory flush is OpenClaw's, not the person's: write what is worth keeping to the memory/ file it "
     "names, in stand-ins only; nothing of that run is sent."

@@ -41,3 +41,12 @@ def test_the_hint_says_what_openclaws_flush_is():
     assert "flush" in HINT
     assert "memory/" in HINT
     assert "nothing" in HINT.lower()
+
+
+def test_the_hint_asks_to_look_in_memory_before_a_practical_answer(tmp_path):
+    """#525: asked how to get into a locked garage, Klepa answered without a look at memory, though the person had told
+    it where the spare key was. The member's part asks for Klepa's memory and the notes before such an answer."""
+    part = memory_part(tmp_path)
+    assert "klepa__recall" in part
+    assert "before" in part.lower()
+    assert "memory_search" in part
