@@ -681,7 +681,8 @@ class Reminders:
             return
         asked = self._night_asked.setdefault((person, chat_id), {})
         now = datetime.fromtimestamp(self.clock(), moment.tzinfo)
-        for when in [when for when in asked if datetime.fromisoformat(when) < now]:
+        drift = timedelta(seconds=NIGHT_DRIFT_SECONDS)  # an answer may still use it a few minutes on
+        for when in [when for when in asked if datetime.fromisoformat(when) + drift < now]:
             del asked[when]
         asked[moment.isoformat()] = message_id
 

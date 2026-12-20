@@ -2,7 +2,7 @@
 remind, move_reminder, cancel_reminder, comes_again and mark_done made (their tests are ported here)."""
 
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -661,7 +661,7 @@ def test_a_night_asked_again_later_needs_an_answer_after_the_new_question(box):
 
 def test_one_yes_sets_several_night_times_of_one_call(box):
     """Review of #572, I2: one plan call with two night times asks about both; one yes sets both."""
-    turn(box, OWNER, "run-1", "remind me at 23:30 and at 06:00", 10)
+    turn(box, OWNER, "run-1", "remind me at 23:30 and at 23:50", 10)
     two = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
     answer = call(box, "plan", two)
     assert answer["status"] == "not_set"
@@ -681,6 +681,44 @@ def test_two_night_times_minutes_apart_are_each_allowed_in_any_order(box):
     for at in ("23:03", "23:00"):
         answer = remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at, "night": True}, run_id="run-2")
         assert answer["status"] == "set", at
+
+
+def test_one_asked_night_time_allows_one_time_in_a_call(box):
+    """Re-review of #572, N2: only 23:30 was asked; a call with 23:30 and 23:33 does not let one answer allow both."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "pill", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    both = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30", "night": True},
+                                                              {"time": "23:33", "night": True}]}  # fmt: skip
+    with pytest.raises(ToolRefused, match="ask the person"):
+        call(box, "plan", both, run_id="run-2")
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+
+
+def test_a_night_asked_a_minute_ahead_still_holds_after_its_moment(box):
+    """Re-review of #572, N3: "in a minute" asked; the answer comes once that minute has passed, and another night
+    question asked first in that turn does not drop the asked moment while its few minutes last."""
+    reminders = box[0].reminders
+    clock = [NOW]
+    reminders.clock = lambda: clock[0]
+    asked = datetime.fromtimestamp(NOW + 60, ZONE)
+    reminders.night_question(OWNER, 1, asked, 10)
+    clock[0] = NOW + 120
+    reminders.night_question(OWNER, 1, asked + timedelta(hours=14), 11)  # another question first in the yes turn
+    assert reminders.night_match(OWNER, 1, asked + timedelta(minutes=2), 12) == asked.isoformat()
+
+
+def test_the_same_thing_moved_to_two_night_times_is_asked_about_both(box):
+    """Re-review of #572, N1: a thing already there, planned again at two night times: one question about both, and
+    one yes changes it."""
+    turn(box, OWNER, "run-1", "remind me of the pill at noon and one", 10)
+    day = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "12:00"}, {"time": "13:00"}]}
+    item = call(box, "plan", day)["id"]
+    night = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
+    assert call(box, "plan", night)["quiet_hours"] is True
+    turn(box, OWNER, "run-2", "yes, at night", 11)
+    moved = {"id": item, "remind": [{"time": "23:30", "night": True}, {"time": "23:50", "night": True}]}
+    assert call(box, "plan", moved, run_id="run-2")["status"] == "changed"
 
 
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
