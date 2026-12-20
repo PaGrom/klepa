@@ -15,8 +15,9 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
-from klepa_core.host.queue import HostQueue
+from klepa_core.host.queue import FORWARDED_MARK, HostQueue
 from klepa_core.host.replay import HOLD_AFTER_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.replies import CLOSING, OPENING, ReplyChain
 from klepa_core.host.turns import TurnRegistry
 
 NOW = 1_800_000_000.0
@@ -358,6 +359,34 @@ async def test_a_quick_answer_press_is_replayed_at_once_as_the_persons_own_word(
     session = SESSION if thread is None else f"{SESSION}:thread:{MEMBER}:{thread}"
     assert [(call["message"], call["sessionKey"]) for call in stand.calls] == [("At 22:00", session)]
     assert stand.row(900)["forwarded"] == 0
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_a_text_core_took_from_its_quotes_files_runs_at_once_with_what_it_replied_to(stand, forwarded):
+    """#550: Core runs the turn of a text whose only files were its quote's. The model gets it as a served text: the
+    chain it replies to first, and the forwarded mark from the raw message, which the replay keeps as read."""
+    stand.queue.replies = ReplyChain(stand.conn, stand.journal, stand.queue.members)
+    quoted = {"message_id": 9, "from": {"id": 2**40, "is_bot": True}, "text": "Saved the contact."}
+    message = {
+        "message_id": 10,
+        "date": int(NOW),
+        "chat": {"id": MEMBER, "type": "private"},
+        "from": {"id": MEMBER, "is_bot": False},
+        "text": "a wrong nickname",
+        "reply_to_message": quoted,
+        "core_turn": True,
+    } | ({"forward_origin": {"type": "hidden_user", "date": 1}} if forwarded else {})
+    stand.journal.append_batch([{"update_id": 5010, "message": message}], "t")  # fmt: skip
+    stand.queue.enqueue(5010, MEMBER, 10, MEMBER, int(NOW), forwarded=forwarded)
+    stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE source_update_id = 5010", (NOW,))
+    await stand.replay.press(5010)
+    await stand.replay.press(5010)  # once
+    (call,) = stand.calls
+    block, _, text = call["message"].rpartition(f"{CLOSING}\n")
+    assert block.startswith(OPENING)
+    assert "Saved the contact." in block
+    assert text == (f"{FORWARDED_MARK}\na wrong nickname" if forwarded else "a wrong nickname")
+    assert stand.row()["forwarded"] == int(forwarded)
 
 
 def a_press(stand, update_id=77, message_id=900):

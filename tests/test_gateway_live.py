@@ -2386,6 +2386,38 @@ async def test_channel_a_photo_is_read_then_answered_by_cores_turn(stand_args, f
         no_failure_texts(live)
 
 
+async def test_channel_a_text_in_reply_to_a_photo_is_a_text_turn(stand_args, fake_model, tmp_path):
+    """#550, seen live: OpenClaw 2026.12 gives a reply its quoted message's media. A text in reply to the person's
+    photo is a text: Core runs its turn with what it replies to, the photo is not stored again, no "unsupported"
+    comes, and the model never gets the quoted picture."""
+    turns = []
+    script = file_turns_script(turns)
+
+    def answer(request):
+        if "a wrong nickname" in request.human:
+            return fakemodel.Say("TEXT TURN")
+        return script(request)
+
+    fake_model.script = answer
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        photo = live.telegram.add_photo(MEMBER, page_photo("meter 4512", "olive"), caption="the gas meter")["message"]
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
+        live.telegram.add_text(MEMBER, "a wrong nickname", reply_to_message=photo)
+        await wait_until(lambda: "TEXT TURN" in live.sent(), timeout=120)
+        unsupported = live.cfg.locale.text("unsupported")
+        assert not [text for text in live.sent() if unsupported in text]
+        assert len(query(live.cfg, "SELECT 1 FROM evidence WHERE kind = 'photo'")) == 1
+        (request,) = [r for r in fake_model.requests if "a wrong nickname" in r.human]
+        assert request.images == []  # Core's turn: OpenClaw staged nothing of the quoted photo
+        (record,) = [row["id"] for row in query(live.cfg, "SELECT id FROM evidence WHERE kind = 'photo'")]
+        assert f"record {record}" in request.human  # the reply chain names what it replies to
+        assert "the gas meter" in request.human
+        assert "channel_file_refused" not in events(live.cfg)
+        assert "channel_quote_dropped" in events(live.cfg)
+        await wait_until(lambda: media_left(live) == [], timeout=30)
+
+
 async def test_channel_an_album_is_one_turn_and_a_text_file_never_reaches_the_model_raw(
     stand_args, fake_model, tmp_path
 ):

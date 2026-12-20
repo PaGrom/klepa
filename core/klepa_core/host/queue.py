@@ -789,6 +789,11 @@ class HostQueue:
             "text": text,
         }
 
+    def served_text(self, row: sqlite3.Row) -> str | None:
+        """#550: one text as a turn of its own gets it, its chain first; a sender Core does not know gets none."""
+        member = self.members.get(int(row["sender_id"]))
+        return self._text(row, member) if member is not None else None
+
     def _text(self, row: sqlite3.Row, member: Member, closed: bool = False) -> str | None:
         """One text as the model gets it: marked when forwarded (between Core's marks within a burst), after the
         chain it replies to."""

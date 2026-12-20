@@ -271,12 +271,15 @@ class Replay:
         else:
             message = update.get("message") or {}
             text = message.get("text")
+            if message.get("core_turn") is True:  # #550: a text Core took from its quote's files, served whole
+                text = self.intake.queue.served_text(row)
         row_id = int(row["id"])
         self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))
         if boot is None or not isinstance(text, str) or not text:
             return  # nothing Core can say again: the ledger tells it lost
         run_id = f"{REPLAY_PREFIX}{row_id}"
-        if not isinstance(press, dict) and not self._model_saw(row_id):  # whether it was forwarded is lost: never
+        known = message.get("core_turn") is True  # #550: forwarded or not was read from the raw message at intake
+        if not isinstance(press, dict) and not known and not self._model_saw(row_id):  # forwarded or not is lost: never
             # the person's own words (a press is: their own tap)
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)

@@ -788,7 +788,8 @@ interface Seen {
   files?: FileFact[];
 }
 
-/** Channel mode: the message came with a file, a photo, a voice note or a sticker. */
+/** Channel mode: the message came with a file, a photo, a voice note or a sticker. OpenClaw 2026.12 also gives a
+ * reply its quote's media, with no mark a hook sees: Core tells them apart by the raw message (#550). */
 function withMedia(event: HookFacts | undefined): boolean {
   const some = (value: unknown) => Array.isArray(value) && value.length > 0;
   return some(event?.media) || some(event?.originalMedia) || event?.mediaStagingPending === true;
@@ -1378,10 +1379,28 @@ function defusedPart(part: string): string {
   // an address split by emphasis (leak.**invalid**/x, _evil.example_) is joined first, or Telegram would see it whole
   const joined = defined.replace(/\S+/g, (token) => {
     if (!/[*_~|]/.test(token)) return token;
-    const bare = token.replace(/[.,;:!?)»"']+$/u, "");
-    ADDRESS.lastIndex = 0;
-    const whole = ADDRESS.exec(bare);
-    if (whole !== null && whole.index === 0 && whole[0].length === bare.length) return token; // __init__.py as written
+    const isAddress = (word: string) => {
+      ADDRESS.lastIndex = 0;
+      const whole = ADDRESS.exec(word);
+      return whole !== null && whole.index === 0 && whole[0].length === word.length;
+    };
+    // the word without the punctuation around it: (@user_name), "evil.example".
+    const lead = /^[(\["'«“]+/u.exec(token)?.[0] ?? "";
+    const rest = token.slice(lead.length);
+    const bare = rest.replace(/[.,;:!?)\]»"'”]+$/u, "");
+    if (isAddress(bare)) return token; // __init__.py, @user_name as written
+    // emphasis around an address goes, and what is inside stays: **@user_name** keeps its underscore (#550)
+    const unwrapped = bare.replace(/^(?:\*\*|__|~~|\|\||\*|_)+|(?:\*\*|__|~~|\|\||\*|_)+$/g, "");
+    const word = unwrapped.replace(/[.,;:!?)\]»"'”]+$/u, "");
+    // an address whole inside, with a marker character of its own (@user_name): it stays as written, and is coded
+    // where it stands; one with none joins as before, so the emphasis around it goes
+    EMPHASIS.lastIndex = 0;
+    if (unwrapped !== bare && isAddress(word) && EMPHASIS.test(word)) {
+      // an underscore next to it is part of the address to Telegram, so no code span would hold it there: that
+      // emphasis goes, and the address is coded whole (#550 review I3)
+      const edges = bare.slice(0, bare.indexOf(unwrapped)) + bare.slice(bare.indexOf(unwrapped) + unwrapped.length);
+      return edges.includes("_") ? lead + unwrapped + rest.slice(bare.length) : token;
+    }
     const plain = token.replace(EMPHASIS, "");
     ADDRESS.lastIndex = 0;
     return ADDRESS.test(plain) ? plain : token;
