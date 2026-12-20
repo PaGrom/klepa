@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo
 
 from .. import instance
 from ..config import Config
-from . import standins
+from . import memoryassets, standins
+from .memoryassets import MemoryAssets
 from .peers import probe_peer, reader_peer, stand_in
 from .supervisor import (
     CHANNEL_HOOKS,
@@ -304,6 +305,8 @@ class HostSettings:
     botapi_dir: Path | None = None  # channel mode: the local Bot API server's files, which OpenClaw reads itself
     # channel mode, #494: (Telegram id, agent id) of each member with a stored stand-in index (host/standins.py)
     member_agents: tuple[tuple[int, str], ...] = ()
+    # channel mode, #494 part C: llama-server and the embedding model, when both check out (host/memoryassets.py)
+    memory_assets: MemoryAssets | None = None
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -362,12 +365,52 @@ def settings_of(cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = 
             for member in cfg.members
             if member.person_id in indexes
         ),
+        memory_assets=memoryassets.ready(cfg.host.runtime_dir) if cfg.host.mode == "channel" else None,
     )
 
 
 def reader_spaces(cfg: Config) -> tuple[str, ...]:
     """The spaces whose photos and scans a reader reads (stage 2c-2): the shared one, then each member's own."""
     return ("shared", *(f"personal:{member.person_id}" for member in cfg.members))
+
+
+# #494 part C: what a member's agent may call besides Core's tools; the adapter narrows it per run (instruction.py)
+MEMBER_TOOLS = ("read", "write", "edit", "apply_patch", "memory_search", "memory_get", "skill_workshop")
+LLAMA_PLUGIN = "llama-cpp"
+
+
+def _memory(settings: HostSettings) -> dict[str, Any]:
+    """#494 part C (spec 5.4): memory-core on the members' agents. Its search is local on a loopback llama-server
+    when the pinned assets check out, else keyword-only: never unset, which would send notes to OpenAI's
+    embeddings."""
+    values: dict[str, Any] = {
+        "plugins.slots.memory": "memory-core",
+        "agents.defaults.compaction.memoryFlush.enabled": True,  # notes are written before a session is compacted
+        "memory.search.provider": "none",
+    }
+    assets = settings.memory_assets
+    if assets is None:
+        return values
+    port = settings.gateway_port + memoryassets.PORT_OFFSET
+    context = "2048"  # OpenClaw's own embedding context and batch (its managed preset)
+    values |= {
+        "memory.search.provider": "local",
+        "memory.search.local.modelPath": str(assets.model),
+        f"models.providers.{LLAMA_PLUGIN}": {
+            "baseUrl": f"http://127.0.0.1:{port}/v1",
+            "api": "openai-completions",
+            "models": [],  # no chat model: it serves the memory search's embeddings only
+            "localService": {
+                "command": str(assets.server),
+                "args": [
+                    "--host", "127.0.0.1", "--port", str(port), "--model", str(assets.model), "--embeddings",
+                    "--ctx-size", context, "--batch-size", context, "--ubatch-size", context, "--parallel", "1",
+                ],
+                "healthUrl": f"http://127.0.0.1:{port}/health",
+            },
+        },
+    }  # fmt: skip
+    return values
 
 
 def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
@@ -426,8 +469,14 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             "agents.defaults.systemAgent": {"agentId": "main"},
             "agents.defaults.authInheritance": {"agentId": "main"},
             "agents.entries": {
-                agent: {"workspace": str(agent_workspace(layout, agent))}
-                for agent in ("main", *(agent for _, agent in settings.member_agents))
+                "main": {"workspace": str(layout.workspace), "memory": {"search": {"enabled": False}}},
+                **{
+                    agent: {
+                        "workspace": str(agent_workspace(layout, agent)),
+                        "tools": {"alsoAllow": [*FIXED["tools.alsoAllow"], *MEMBER_TOOLS]},
+                    }
+                    for _, agent in settings.member_agents
+                },
             },
             "bindings": [
                 *(
@@ -444,6 +493,9 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
                 {"agentId": "main", "match": {"channel": "telegram", "accountId": "*"}},
             ],
         }
+        values |= _memory(settings)
+        if settings.memory_assets is not None:
+            values["plugins.allow"] = [*values["plugins.allow"], LLAMA_PLUGIN]
     if model is not None:
         values |= {
             "agents.defaults.model.primary": model,

@@ -812,3 +812,53 @@ def test_a_refusal_is_a_refusal_even_with_a_stored_signin(openai_cfg, outcome):
         return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
 
     assert host.available_models(openai_cfg, run=run, reached=True) == []
+
+
+@pytest.fixture
+def channel_cfg(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nmodel = "anthropic/claude-test"\negress_allow = ["api.anthropic.com:443"]\nmode = "channel"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
+    )
+    return make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
+
+
+def test_a_channel_install_fetches_the_local_search_and_the_table_uses_it(channel_cfg, monkeypatch):
+    """#494 part C (spec 5.4): llama-server and the embedding model, fetched and checked like Node."""
+    from klepa_core.host import memoryassets
+
+    runtime = rt.Runtime(channel_cfg.host.runtime_dir)
+    installed_node(runtime)
+    fetched: list[str] = []
+
+    def ensure(root, *, fetch, say):
+        fetched.append(str(root))
+        assert fetch is sentinel
+        return memoryassets.MemoryAssets(server=root / "llama-server", model=root / "e.gguf")
+
+    sentinel = object()
+    monkeypatch.setattr(memoryassets, "ensure", ensure)
+    monkeypatch.setattr(memoryassets, "ready", lambda root: memoryassets.MemoryAssets(root / "s", root / "e.gguf"))
+    host.install(
+        channel_cfg, say=lambda line: None, run=FakeOpenClaw(runtime), exclude=lambda path: None, fetch=sentinel
+    )
+    assert fetched == [str(runtime.root)]
+    config = json.loads((channel_cfg.host_dir / "openclaw.json").read_text())
+    assert config["memory"]["search"]["provider"] == "local"
+
+
+def test_a_failed_fetch_of_the_local_search_warns_and_the_install_goes_on(channel_cfg, monkeypatch):
+    from klepa_core.host import memoryassets
+
+    runtime = rt.Runtime(channel_cfg.host.runtime_dir)
+    installed_node(runtime)
+
+    def ensure(root, *, fetch, say):
+        raise memoryassets.AssetError("e.gguf does not match its pinned SHA-256; nothing was installed")
+
+    monkeypatch.setattr(memoryassets, "ensure", ensure)
+    said: list[str] = []
+    host.install(channel_cfg, say=said.append, run=FakeOpenClaw(runtime), exclude=lambda path: None)
+    assert any(line.startswith("warning: e.gguf does not match") and "keyword" in line for line in said)
+    config = json.loads((channel_cfg.host_dir / "openclaw.json").read_text())
+    assert config["memory"]["search"]["provider"] == "none"
