@@ -1906,6 +1906,12 @@ export function hookHandlers(
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
           return { outcome: "pass" };
         }
+        if (answer.outcome === "block" && answer.internal === true) {
+          // an internal run Core refuses (on main, or of a kind it does not run): no person waits, so no text of it
+          // is issued for the chat it inherits, and anything it would send is cancelled
+          remember(internalRuns(), facts.run_id);
+          return { outcome: "block" as const, reason: "klepa-internal", message: "" };
+        }
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));

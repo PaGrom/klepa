@@ -1664,6 +1664,28 @@ test("an internal run passes but opens no chat for sends, and its reply is cance
   }
 });
 
+test("an internal run Core refuses is blocked with no text let out for its chat (#494, review of PR C)", async () => {
+  const clock = { now: 1_000_000 };
+  const core = fakeCore((message) =>
+    message.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "", internal: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([]);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(() => clock.now), masker };
+  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  try {
+    const ctx = { runId: "run-7", trigger: "user", senderId: "333011", chatId: "333011", sessionKey: "agent:m1:internal-session-effects:y" };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "block", reason: "klepa-internal", message: "" });
+    assert.deepEqual(hooks.message_sending({ content: "", to: "telegram:333011" }, {}), { cancel: true });
+    const payload = { payload: { text: "anything" }, runId: "run-7" };
+    assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333011" }), { cancel: true });
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: OpenClaw's notices are cancelled first, even while the chat is open", async () => {
   const { hooks, admit, cleanup } = sending();
   try {

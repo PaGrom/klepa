@@ -1,6 +1,6 @@
 """#494 part C: which kind of run the gateway started, by its session key, run id and trigger (spike round 3, V5)."""
 
-from klepa_core.host.runkind import RunKind, agent_of, run_kind
+from klepa_core.host.runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 
 FLUSH_KEY = "agent:m1:internal-session-effects:3f2a9c1e-77aa-4c1b-9d1e-0a1b2c3d4e5f-ab12cd"
 REVIEW_KEY = "agent:m2:internal-session-effects:skill-workshop-review_9a8b7c6d"
@@ -66,6 +66,16 @@ def test_a_flushs_prompt_build_names_no_trigger_and_is_still_a_flush():
     assert run_kind(key, "run-1", "memory", probes=frozenset()) is RunKind.FLUSH
 
 
-def test_an_internal_run_with_another_trigger_is_no_flush():
+def test_an_internal_run_with_another_trigger_is_never_a_persons_turn():
+    """The review of PR C: such a run got the person's path at turn_start (it could send, or tell a person "refused");
+    it is an internal run of no kind Core runs, refused quietly."""
     key = "agent:m1:internal-session-effects:0b9e-4f2a"
-    assert run_kind(key, "run-1", "heartbeat", probes=frozenset()) is not RunKind.FLUSH
+    for trigger in ("heartbeat", "user", "cron"):
+        assert run_kind(key, "run-1", trigger, probes=frozenset()) is RunKind.OTHER_INTERNAL
+    assert RunKind.OTHER_INTERNAL in INTERNAL_KINDS
+
+
+def test_internal_is_read_at_the_keys_third_segment_only():
+    """OpenClaw's isInternalSessionEffectsKey reads the third segment; the marker further on is no internal run."""
+    key = "agent:m1:telegram:direct:5:internal-session-effects:x"
+    assert run_kind(key, "run-1", None, probes=frozenset()) is RunKind.MEMBER

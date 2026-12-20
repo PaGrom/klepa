@@ -12,11 +12,12 @@ from enum import StrEnum
 
 from .agents import MAIN
 
-INTERNAL = ":internal-session-effects:"  # OpenClaw's session of a run with no person in it
-REVIEW_SESSION = INTERNAL + "skill-workshop-review_"
 REVIEW_RUN = "skill-workshop-review:"
 FLUSH_TRIGGER = "memory"
 _AGENT = re.compile(r"^agent:([a-z0-9][a-z0-9_-]{0,63}):")
+# OpenClaw's session of a run with no person in it: its third segment, as its isInternalSessionEffectsKey reads it
+_INTERNAL = re.compile(r"^agent:[^:]+:internal-session-effects:")
+_REVIEW_SESSION = re.compile(r"^agent:[^:]+:internal-session-effects:skill-workshop-review_")
 
 
 class RunKind(StrEnum):
@@ -25,6 +26,7 @@ class RunKind(StrEnum):
     REVIEW = "workshop_review"  # the Skill Workshop's background review: proposes drafts, sends nothing
     CORE = "core"  # anything on main: Core's jobs, readers, fake-API turns
     PROBE = "probe"  # the start gate's probes, on whichever agent the supervisor chose
+    OTHER_INTERNAL = "other_internal"  # an internal run of no kind above: never a person's turn, refused quietly
 
 
 def agent_of(session_key: str | None) -> str | None:
@@ -36,18 +38,18 @@ def agent_of(session_key: str | None) -> str | None:
 def run_kind(session_key: str | None, run_id: str | None, trigger: str | None, *, probes: frozenset[str]) -> RunKind:
     """The kind of one run, by what OpenClaw's hooks say of it. A flush is told by its internal session, which no
     person's chat ever has, with the memory trigger or none: OpenClaw names no trigger to before_prompt_build (live,
-    G8). An internal run with another trigger is no flush."""
+    G8). An internal run with another trigger is no flush, and never a person's turn either (the review of PR C)."""
     if session_key is not None and session_key in probes:
         return RunKind.PROBE
     key = session_key or ""
-    if (run_id or "").startswith(REVIEW_RUN) or REVIEW_SESSION in key:
+    if (run_id or "").startswith(REVIEW_RUN) or _REVIEW_SESSION.match(key):
         return RunKind.REVIEW  # on whichever agent: Core refuses one that is not a member's
-    if INTERNAL in key and trigger in (FLUSH_TRIGGER, None):
-        return RunKind.FLUSH
+    if _INTERNAL.match(key):
+        return RunKind.FLUSH if trigger in (FLUSH_TRIGGER, None) else RunKind.OTHER_INTERNAL
     agent = agent_of(session_key)
     if agent is None or agent == MAIN:
         return RunKind.CORE
     return RunKind.MEMBER
 
 
-INTERNAL_KINDS = frozenset({RunKind.FLUSH, RunKind.REVIEW})
+INTERNAL_KINDS = frozenset({RunKind.FLUSH, RunKind.REVIEW, RunKind.OTHER_INTERNAL})

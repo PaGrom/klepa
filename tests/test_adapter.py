@@ -1521,7 +1521,11 @@ async def test_an_internal_run_on_main_is_refused_without_an_alert(channel):
     built = (await adapter.send("prompt_built", run_id="flush-2", **ids))[1]
     assert built["tools_allow"] == []
     turn = (await adapter.send("turn_start", run_id="flush-2", **ids))[1]
-    assert turn["outcome"] == "block"
+    assert (turn["outcome"], turn["message"], turn.get("internal")) == (
+        "block",
+        "",
+        True,
+    )  # the plugin issues no text for it
     assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "main"}]
     assert raised == []
 
@@ -1550,3 +1554,19 @@ async def test_a_members_turn_ends_with_their_memory_part_after_cores_instructio
     assert asked == ["m1"]
     on_main = (await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS))[1]
     assert "PART" not in on_main["instruction"]
+
+
+async def test_an_internal_run_of_another_kind_gets_no_tool_and_is_refused_quietly(channel):
+    """The review of PR C: an internal session with a trigger Core does not run (here "user") is no person's turn: no
+    tool, no ledger row, no text for anyone; Core's answer says internal, so the plugin lets nothing out."""
+    adapter_server, adapter, conn, _ = channel
+    raised = []
+    adapter_server.alerts = SimpleNamespace(raise_=lambda kind, **fields: raised.append(kind))
+    ids = {**FLUSH_IDS, "trigger": "user"}
+    built = (await adapter.send("prompt_built", run_id="other-1", **ids))[1]
+    assert built["tools_allow"] == []
+    turn = (await adapter.send("turn_start", run_id="other-1", **ids))[1]
+    assert (turn["outcome"], turn["message"], turn.get("internal")) == ("block", "", True)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+    assert events_of(conn, "internal_run_refused") == [{"kind": "other_internal", "agent": "m1"}]
+    assert raised == []

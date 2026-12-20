@@ -106,3 +106,15 @@ def test_the_pins_are_openclaws_verified_ones():
     assert ma.PINS.model_sha256 == "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135"
     assert ma.PINS.model_bytes == 309855456
     assert "6ea3e3a309d12a4779cfda98b8c19800d2d5da71" in ma.PINS.model_url
+
+
+def test_no_test_downloads_the_real_assets(tmp_path: Path):
+    """The review of PR C: live stands ran `host install` with the real fetch and pulled 327 MB each. Under the test
+    suite the default fetch is refused, so a stand's search is keyword-only, as without the assets; a test's own
+    fake fetch still runs."""
+    from klepa_core.host import runtime as rt
+
+    for fetch in (None, rt._fetch):
+        with pytest.raises(ma.AssetError, match="tests never download"):
+            ma.ensure(tmp_path, fetch=fetch, say=lambda _: None)
+    assert ma.ready(tmp_path) is None

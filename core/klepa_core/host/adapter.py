@@ -384,8 +384,8 @@ class AdapterServer:
         run = self._kind(run_id, message)
         if run in INTERNAL_KINDS:  # #494 part C: OpenClaw's flush or review, no person's turn whatever it inherits
             agent = agent_of(message.get("session_key"))
-            if agent is None or agent == MAIN:  # refused at its start: main has no memory and no Workshop
-                return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
+            if agent is None or agent == MAIN or run is RunKind.OTHER_INTERNAL:  # refused at its start: main has
+                return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}  # no memory
             tools = FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS
             return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
                     "failure": ""}  # fmt: skip
@@ -613,12 +613,13 @@ class AdapterServer:
 
     def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
         """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;
-        one on main, or on no agent Core knows, is refused quietly (nothing a person waits for)."""
+        one on main, or of a kind Core does not run, is refused quietly: nothing a person waits for, and "internal"
+        tells the plugin to let no text of it out."""
         agent = agent_of(message.get("session_key"))
         fields = {"kind": kind.value, "agent": agent}
-        if agent is None or agent == MAIN:
+        if agent is None or agent == MAIN or kind is RunKind.OTHER_INTERNAL:
             self.events.log("internal_run_refused", fields)
-            return {"outcome": "block", "message": ""}
+            return {"outcome": "block", "message": "", "internal": True}
         self._internal_runs[run_id] = (kind.value, agent)
         while len(self._internal_runs) > INTERNAL_KEEP:
             self._internal_runs.pop(next(iter(self._internal_runs)))
