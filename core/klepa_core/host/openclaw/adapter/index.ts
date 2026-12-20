@@ -45,7 +45,14 @@ export const HOOKS = [
   "message_sending",
 ] as const;
 // Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
-export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "message_sent"] as const;
+export const CHANNEL_HOOKS = [
+  "message_received",
+  "llm_input",
+  "agent_end",
+  "message_sent",
+  "before_message_write", // #494 part C: what OpenClaw stores holds stand-ins (spec 6.4)
+  "tool_result_persist",
+] as const;
 export const MODES = ["fake_api", "channel"] as const;
 const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 export type Mode = (typeof MODES)[number];
@@ -199,6 +206,7 @@ export interface HookFacts {
   messageId?: unknown;
   sessionKey?: unknown;
   runId?: unknown;
+  trigger?: unknown; // what started a run: "user", or "memory" for OpenClaw's memory flush (#494)
   toolCallId?: unknown;
   toolName?: unknown;
   params?: unknown;
@@ -632,6 +640,7 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
     chat_id: text(ctx?.chatId ?? event?.chatId),
     sender_id: text(ctx?.senderId ?? event?.senderId),
     session_key: text(ctx?.sessionKey ?? event?.sessionKey),
+    trigger: text(ctx?.trigger ?? event?.trigger),
     resumed: resumedRun(ctx) || resumedRun(event) ? true : undefined,
   };
 }
@@ -755,6 +764,12 @@ function forwardedRuns(): Set<string> {
 }
 
 const FORWARDED = Symbol.for("klepa-adapter.forwarded");
+const INTERNAL_RUNS = Symbol.for("klepa-adapter.internal");
+
+/** #494 part C: OpenClaw's memory flushes and Workshop reviews Core admitted. They run, and never send. */
+function internalRuns(): Set<string> {
+  return runSet(INTERNAL_RUNS);
+}
 const SEEN = Symbol.for("klepa-adapter.seen");
 const REPLIES = Symbol.for("klepa-adapter.replies");
 const KEEP_SEEN = 200;
@@ -966,6 +981,61 @@ export function failureKind(error: unknown, failure?: unknown): string {
 }
 
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
+
+// #494 part C (spec 5.2): besides Core's tools, a run's list from Core may name OpenClaw's memory tools, its file
+// tools for the memory flush and Skill Workshop actions ("skill_workshop:<action>"). Their paths are held to the
+// member's notes: OpenClaw's own fence is the whole workspace.
+const MEMORY_NOTE = /^(?:\.\/)?memory\/[^/]+\.md$/;
+const MEMORY_FILE = /^(?:\.\/)?(?:MEMORY\.md|memory\/[^/]+\.md)$/;
+const SKILL = "skill_workshop";
+const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.*)$/;
+
+function isNote(path: unknown, shape: RegExp): boolean {
+  return typeof path === "string" && shape.test(path) && !path.split("/").includes("..");
+}
+
+/** Every path a tool call names, under any of the names OpenClaw's file tools use. */
+function pathsOf(params: Record<string, unknown>): unknown[] {
+  return ["path", "file_path", "filePath"].filter((key) => key in params).map((key) => params[key]);
+}
+
+function patchPaths(input: unknown): string[] {
+  if (typeof input !== "string") return [];
+  return input.split(/\r?\n/).flatMap((line) => {
+    const found = PATCH_FILE.exec(line.trim());
+    return found ? [found[1]!.trim()] : [];
+  });
+}
+
+/** Whether a run whose list from Core is `allowed` may call `name` with `params`. */
+export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<string>): boolean {
+  const given = isRecord(params) ? params : {};
+  if (name === SKILL) return typeof given.action === "string" && allowed.has(`${SKILL}:${given.action}`);
+  if (!allowed.has(name)) return false;
+  switch (name) {
+    case "memory_get":
+    case "read": {
+      const paths = pathsOf(given);
+      return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_FILE));
+    }
+    case "write":
+    case "edit": {
+      const paths = pathsOf(given);
+      return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
+    }
+    case "apply_patch": {
+      const paths = patchPaths(given.input);
+      return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
+    }
+    default:
+      return name.startsWith(TOOL_PREFIX) || name === "memory_search";
+  }
+}
+
+/** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. */
+function toolNames(tools: string[]): string[] {
+  return [...new Set(tools.map((tool) => tool.split(":", 1)[0]!))];
+}
 const UNSIGNED = "Klepa could not sign this call.";
 
 // ---- masks (1b-6): what the model provider never sees ------------------------------------------------------------
@@ -1507,6 +1577,24 @@ export function guardPayload(payload: unknown, masker: Masker): unknown {
   return guardValue(payload, masker, "top");
 }
 
+export const HELD = "[held: Klepa had no mask table yet]";
+
+type Stored = Record<string, unknown> & { role: string };
+
+function isStored(value: unknown): value is Stored {
+  return isRecord(value) && typeof value.role === "string";
+}
+
+/** #494 part C (spec 6.4): a message as OpenClaw stores it, its content masked; its role, ids and order as they
+ *  were. The same object when nothing changed. The model's own message is kept as it came: the model wrote it from
+ *  masked input, and its thinking carries the provider's signature, which a changed word would break on replay (the
+ *  review of PR C). Every other role is masked, an unknown one too. */
+export function maskStored(message: Stored, masker: Masker): Stored {
+  if (message.role === "assistant" || !("content" in message)) return message;
+  const content = guardValue(message.content, masker, "inner");
+  return content === message.content ? message : { ...message, content };
+}
+
 /** The model's stand-ins in a tool call's params back to the real values Core stores and sends. */
 export function unmaskDeep(value: unknown, masker: Masker): unknown {
   if (typeof value === "string") return masker.unmask(value);
@@ -1792,7 +1880,7 @@ export function hookHandlers(
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
         const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
-        return { systemPrompt, toolsAllow: tools };
+        return { systemPrompt, toolsAllow: toolNames(tools) };
       } catch (error) {
         warn(`prompt_built: ${why(error)}`);
         return undefined; // without Core's instruction before_agent_run blocks the turn
@@ -1816,6 +1904,16 @@ export function hookHandlers(
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), spooled: spooled ? true : undefined });
+        if (answer.outcome === "pass" && answer.internal === true) {
+          remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
+          return { outcome: "pass" };
+        }
+        if (answer.outcome === "block" && answer.internal === true) {
+          // an internal run Core refuses (on main, or of a kind it does not run): no person waits, so no text of it
+          // is issued for the chat it inherits, and anything it would send is cancelled
+          remember(internalRuns(), facts.run_id);
+          return { outcome: "block" as const, reason: "klepa-internal", message: "" };
+        }
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           if (channel) approvals.begin(facts.run_id, chatOf(ctx));
@@ -1837,8 +1935,15 @@ export function hookHandlers(
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
     before_tool_call(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const name = text(event?.toolName ?? ctx?.toolName) ?? "";
-      if (!name.startsWith(TOOL_PREFIX)) return { block: true, blockReason: TOOLS_ONLY };
       const runId = text(ctx?.runId ?? event?.runId);
+      if (!name.startsWith(TOOL_PREFIX)) {
+        // OpenClaw's own tool: only on a run Core listed it for, with its params as the model wrote them, so what
+        // OpenClaw stores holds stand-ins (#494)
+        const listed = runId === undefined ? undefined : runTools().get(runId);
+        return listed !== undefined && toolAllowed(name, event?.params, listed)
+          ? undefined
+          : { block: true, blockReason: TOOLS_ONLY };
+      }
       const toolCallId = text(ctx?.toolCallId ?? event?.toolCallId);
       if (runId === undefined || toolCallId === undefined || toolCallId.startsWith("http-")) {
         return { block: true, blockReason: UNSIGNED }; // a direct call through /tools/invoke has no turn
@@ -1861,6 +1966,35 @@ export function hookHandlers(
     },
     // A second layer behind the gatekeeper, which takes no files: a MEDIA line would make OpenClaw drop the whole
     // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
+    // #494 part C (spec 6.4): synchronous, as OpenClaw runs them; one that threw would let the raw message be stored,
+    // so neither throws. Without a mask table nothing is stored raw: a write is blocked, a tool result held.
+    before_message_write(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
+      if (!channel) return undefined;
+      try {
+        const message = event?.message;
+        if (!isStored(message)) return undefined;
+        if (!masker.hasTable()) return { block: true };
+        const masked = maskStored(message, masker);
+        return masked === message ? undefined : { message: masked };
+      } catch (error) {
+        warn(`message_write: ${why(error)}`);
+        return { block: true };
+      }
+    },
+    tool_result_persist(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
+      if (!channel) return undefined;
+      const message = event?.message;
+      if (!isStored(message)) return undefined;
+      const held = { message: { ...message, content: [{ type: "text", text: HELD }] } };
+      try {
+        if (!masker.hasTable()) return held;
+        const masked = maskStored(message, masker);
+        return masked === message ? undefined : { message: masked };
+      } catch (error) {
+        warn(`tool_result_persist: ${why(error)}`);
+        return held;
+      }
+    },
     message_sending(event: { content?: unknown; to?: unknown } | undefined, ctx: HookFacts | undefined) {
       const written = typeof event?.content === "string" ? event.content : undefined;
       if (!channel) {
@@ -1893,6 +2027,7 @@ export function hookHandlers(
       const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
       let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);
+      if (runId !== undefined && internalRuns().has(runId)) return { cancel: true }; // #494: an internal run sends nothing
       // its own run's text (#334: the owner's differs); the last one given only for a run whose answer was lost
       const failure = (runId !== undefined ? runFailures().get(runId) : undefined) ?? failureStore()[FAILURE];
       // OpenClaw sends its English error whatever errorPolicy says; for a turn that reached the model the person

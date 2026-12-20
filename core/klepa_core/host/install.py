@@ -26,7 +26,7 @@ from ..app import AlreadyRunning, acquire_lock
 from ..config import MODEL_ID, Config, bot_id, read_token
 from ..events import EventLog
 from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
-from . import gateway, reference, standins
+from . import gateway, memoryassets, reference, standins
 from . import runtime as rt
 from .egress import EgressProxy
 from .supervisor import GatewayUnknown
@@ -65,6 +65,11 @@ def install(
     new = rt.state_is_new(layout)  # before the claim below, which writes OpenClaw's first state
     rt.ensure_node(runtime, fetch=fetch, run=run, say=say)
     rt.ensure_openclaw(runtime, run=run, say=say)
+    if cfg.host.mode == "channel":  # #494 part C: a member's memory search, local; else keyword-only, Core says why
+        try:
+            memoryassets.ensure(runtime.root, fetch=fetch, say=say)
+        except (memoryassets.AssetError, rt.HostRuntimeError, OSError) as exc:
+            say(f"warning: {exc}; the members' memory search stays keyword-only until host install runs again")
     # #494: the agents of the members Core numbered already; Core binds any new one at its start, before the gateway
     table = reference.table(reference.settings_of(cfg, key, indexes=standins.stored(cfg.core_db_path)), layout)
     gateway.prepare_host(runtime, layout, table, exclude=exclude, warn=lambda line: say(f"warning: {line}"))

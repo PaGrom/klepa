@@ -44,8 +44,11 @@ REQUIRED_HOOKS = frozenset(
         "message_sending",  # OpenClaw's own notices after a restart never reach the person
     }
 )
-# Channel mode (v3): what OpenClaw read and how each run ended reach Core through these as well.
-CHANNEL_HOOKS = frozenset({"message_received", "llm_input", "agent_end", "message_sent"})
+# Channel mode (v3): what OpenClaw read and how each run ended reach Core through these as well; and since #494 part C
+# what OpenClaw stores (a person's message, Core's tool results) is masked by the last two.
+CHANNEL_HOOKS = frozenset(
+    {"message_received", "llm_input", "agent_end", "message_sent", "before_message_write", "tool_result_persist"}
+)
 # The plugin lists this once OpenClaw took its press handler for klepa: buttons (1b-3)
 PRESS_REGISTRATION = "interactive:klepa"
 STRIP_REGISTRATION = "transforms:files"  # 1b-5: no raw file content reaches the model

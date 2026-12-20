@@ -698,3 +698,45 @@ async def test_a_probes_session_is_deleted_not_reset(make_config, short_dir, tmp
     _, forget = app._agent_probes(channel_cfg(make_config, short_dir, tmp_path))
     assert await forget("agent:m1:klepa-modelprobe:ab12cd34ef56") is True
     assert calls == [("delete_one", "agent:m1:klepa-modelprobe:ab12cd34ef56")]
+
+
+def test_core_says_once_at_start_when_a_members_search_is_keyword_only(make_config, short_dir, tmp_path, monkeypatch):
+    """#494 part C (spec 5.4): the local search's files missing or changed: the owner hears why and what to run."""
+    from klepa_core.host import memoryassets
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\n'
+    )
+    local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
+    cfg = make_config(text=local + section)
+
+    class Alerts:
+        def __init__(self):
+            self.raised = []
+
+        def raise_(self, name, **fields):
+            self.raised.append((name, fields))
+
+    alerts = Alerts()
+    assert app._memory_search(cfg, alerts) is False
+    assert [name for name, _ in alerts.raised] == ["memory_search_degraded"]
+    assert alerts.raised[0][1]["command"] == cfg.locale.command
+    monkeypatch.setattr(memoryassets, "ready", lambda root: object())
+    alerts.raised.clear()
+    assert app._memory_search(cfg, alerts) is True
+    assert alerts.raised == []
+
+
+def test_a_fake_api_or_outside_gateway_has_no_memory_search_to_check(make_config, short_dir, tmp_path):
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\n'
+    )
+    cfg = make_config(text=BASE_CONFIG + section)
+
+    class Alerts:
+        def raise_(self, name, **fields):
+            raise AssertionError(name)
+
+    assert app._memory_search(cfg, Alerts()) is True

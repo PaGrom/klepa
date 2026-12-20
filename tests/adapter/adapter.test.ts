@@ -28,6 +28,8 @@ import {
   failureKind,
   pressHandler,
   toolSignature,
+  toolAllowed,
+  HELD,
   type Boot,
   type Post,
   type Reply,
@@ -253,6 +255,20 @@ test("the turn hooks report the run and pass on Core's decision", async () => {
       ["prompt_built", "run-1", "222222", "agent:main:telegram:direct:222222"],
     );
     assert.equal(core.seen[1]?.type, "turn_start");
+  } finally {
+    cleanup();
+  }
+});
+
+test("a run's trigger reaches Core, so it tells a memory flush from a person's turn (#494)", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {});
+    const ctx = { runId: "run-9", trigger: "memory", sessionKey: "agent:m1:internal-session-effects:x" };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_prompt_build({ trigger: "user" }, { runId: "run-10", sessionKey: "agent:m1:telegram:direct:1" });
+    assert.deepEqual(core.seen.map((m) => m.trigger), ["memory", "user"]);
   } finally {
     cleanup();
   }
@@ -528,11 +544,72 @@ test("before_tool_call signs Core's tools, replaces the model's _klepa and block
     assert.deepEqual(hooks.before_tool_call(forged, ctx), {
       params: { query: "x", _klepa: { run_id: "run-sign", tool_call_id: "call-1", sig } },
     });
-    assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx).block, true);
-    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" }).block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx)?.block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" })?.block, true);
     const direct = { runId: "r", toolCallId: "http-1" }; // /tools/invoke: no turn behind it
-    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, direct).block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, direct)?.block, true);
     assert.equal(core.seen.length, 0); // signing asks Core nothing
+  } finally {
+    cleanup();
+  }
+});
+
+// #494 part C: what a run's list lets through besides Core's own tools (spec 5.2)
+const PERSON = new Set(["klepa__search", "memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view"]);
+const FLUSH = new Set(["read", "write"]);
+const REVIEW = new Set(["skill_workshop:list", "skill_workshop:view", "skill_workshop:draft"]);
+
+test("a person's turn may search and read the member's notes, and only list and view skills", () => {
+  assert.equal(toolAllowed("memory_search", { query: "member1 permit" }, PERSON), true);
+  assert.equal(toolAllowed("memory_get", { path: "memory/2026-12-20.md" }, PERSON), true);
+  assert.equal(toolAllowed("memory_get", { path: "MEMORY.md" }, PERSON), true);
+  for (const path of ["../MEMORY.md", "/etc/hosts", "AGENTS.md", "memory/../SOUL.md", "memory/a/../../x.md", 5]) {
+    assert.equal(toolAllowed("memory_get", { path }, PERSON), false, String(path));
+  }
+  assert.equal(toolAllowed("skill_workshop", { action: "list" }, PERSON), true);
+  assert.equal(toolAllowed("skill_workshop", { action: "view", name: "x" }, PERSON), true);
+  for (const action of ["create", "patch", "draft", "archive", "write_file", undefined]) {
+    assert.equal(toolAllowed("skill_workshop", { action }, PERSON), false, String(action));
+  }
+  assert.equal(toolAllowed("write", { path: "memory/x.md", content: "n" }, PERSON), false);
+  assert.equal(toolAllowed("exec", { command: "ls" }, PERSON), false);
+});
+
+test("a flush may write only a note under memory/, and a review only draft", () => {
+  assert.equal(toolAllowed("write", { path: "memory/2026-12-20.md", content: "n" }, FLUSH), true);
+  assert.equal(toolAllowed("write", { path: "./memory/2026-12-20.md", content: "n" }, FLUSH), true);
+  assert.equal(toolAllowed("read", { path: "memory/2026-12-20.md" }, FLUSH), true);
+  for (const path of ["AGENTS.md", "memory/sub/x.md", "memory/x.txt", "../memory/x.md", "/tmp/memory/x.md"]) {
+    assert.equal(toolAllowed("write", { path, content: "n" }, FLUSH), false, path);
+  }
+  assert.equal(toolAllowed("write", { path: "memory/x.md", file_path: "SOUL.md" }, FLUSH), false);
+  assert.equal(toolAllowed("memory_search", { query: "x" }, FLUSH), false);
+  assert.equal(toolAllowed("klepa__remember", {}, FLUSH), false);
+  assert.equal(toolAllowed("skill_workshop", { action: "draft", name: "x", content: "c" }, REVIEW), true);
+  assert.equal(toolAllowed("skill_workshop", { action: "create", name: "x", content: "c" }, REVIEW), false);
+  assert.equal(toolAllowed("klepa__search", {}, REVIEW), false);
+});
+
+test("a patch passes only when every file it touches is a note under memory/", () => {
+  const allowed = new Set(["apply_patch"]);
+  const patch = (...lines: string[]) => ({ input: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") });
+  assert.equal(toolAllowed("apply_patch", patch("*** Add File: memory/a.md", "+note"), allowed), true);
+  assert.equal(toolAllowed("apply_patch", patch("*** Update File: memory/a.md", "@@", "+x", "*** Add File: SOUL.md", "+y"), allowed), false);
+  assert.equal(toolAllowed("apply_patch", patch("*** Update File: memory/a.md", "*** Move to: AGENTS.md"), allowed), false);
+  assert.equal(toolAllowed("apply_patch", patch("+no header"), allowed), false);
+});
+
+test("before_tool_call passes a run's memory tool unchanged: no unmasking, no signature (#494)", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [...PERSON] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {});
+    const ctx = { runId: "run-m", toolCallId: "call-m", sessionKey: "agent:m1:telegram:direct:1" };
+    const prompt = await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "memory_search", "memory_get", "skill_workshop"]);
+    assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), undefined);
+    assert.equal(hooks.before_tool_call({ toolName: "memory_get", params: { path: "AGENTS.md" } }, ctx)?.block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: {} }, { toolCallId: "c" })?.block, true);
   } finally {
     cleanup();
   }
@@ -878,7 +955,14 @@ test("channel mode registers the channel hooks too; fake_api mode does not", () 
       register(api, fakeCore(() => ({})).post, source);
       assert.deepEqual(hooks, expected);
     }
-    assert.deepEqual([...CHANNEL_HOOKS], ["message_received", "llm_input", "agent_end", "message_sent"]);
+    assert.deepEqual([...CHANNEL_HOOKS], [
+      "message_received",
+      "llm_input",
+      "agent_end",
+      "message_sent",
+      "before_message_write",
+      "tool_result_persist",
+    ]);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -1555,6 +1639,53 @@ test("channel mode: a chat stays open for its run's parts until 5 s after agent_
   }
 });
 
+test("an internal run passes but opens no chat for sends, and its reply is cancelled (#494)", async () => {
+  const clock = { now: 1_000_000 };
+  const core = fakeCore((message) =>
+    message.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["skill_workshop:draft"] } : { outcome: "pass", internal: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([]);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(() => clock.now), masker };
+  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  try {
+    // a Workshop review inherits the parent's chat and sender (spike round 3, V5)
+    const ctx = { runId: "skill-workshop-review:1", senderId: "333010", chatId: "333010", sessionKey: "agent:m1:internal-session-effects:skill-workshop-review_1" };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" });
+    assert.deepEqual(hooks.message_sending({ content: "I drafted a skill", to: "telegram:333010" }, {}), { cancel: true });
+    const payload = { payload: { text: "I drafted a skill" }, runId: "skill-workshop-review:1" };
+    assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333010" }), { cancel: true });
+    await settle();
+    assert.equal(core.seen.filter((m) => m.type === "turn_reply").length, 0); // no person's turn to report
+  } finally {
+    cleanup();
+  }
+});
+
+test("an internal run Core refuses is blocked with no text let out for its chat (#494, review of PR C)", async () => {
+  const clock = { now: 1_000_000 };
+  const core = fakeCore((message) =>
+    message.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "", internal: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([]);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(() => clock.now), masker };
+  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  try {
+    const ctx = { runId: "run-7", trigger: "user", senderId: "333011", chatId: "333011", sessionKey: "agent:m1:internal-session-effects:y" };
+    await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "block", reason: "klepa-internal", message: "" });
+    assert.deepEqual(hooks.message_sending({ content: "", to: "telegram:333011" }, {}), { cancel: true });
+    const payload = { payload: { text: "anything" }, runId: "run-7" };
+    assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333011" }), { cancel: true });
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: OpenClaw's notices are cancelled first, even while the chat is open", async () => {
   const { hooks, admit, cleanup } = sending();
   try {
@@ -1635,6 +1766,77 @@ const IVAN = "Иван";
 function applied(rules: readonly { from: RegExp; to: unknown }[], value: string): string {
   return rules.reduce((acc, rule) => acc.replace(rule.from, rule.to as (match: string) => string), value);
 }
+
+// #494 part C (spec 6.4): what OpenClaw stores (transcripts, the session corpus, flush notes) holds stand-ins only
+function persisting(table: unknown[] | undefined) {
+  const masker = new Masker();
+  if (table !== undefined) masker.setTable(table);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(), masker };
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  return { hooks: hookHandlers(one, () => {}, "channel", keeping), cleanup };
+}
+
+test("a person's message is stored with stand-ins; its role, ids and order are kept", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    const message = { role: "user", id: "m-222222", content: [{ type: "text", text: "Quaxley here, id 222222" }], timestamp: 5 };
+    const result = hooks.before_message_write({ message }, { sessionKey: "agent:m1:telegram:direct:222222" });
+    assert.deepEqual(result, { message: { ...message, content: [{ type: "text", text: "Surname1 here, id member1" }] } });
+    const plain = { role: "user", content: "@wombat says hi" };
+    assert.deepEqual(hooks.before_message_write({ message: plain }, {})?.message, { role: "user", content: "@user1 says hi" });
+    const masked = { role: "assistant", content: [{ type: "text", text: "Hello member1" }] };
+    assert.equal(hooks.before_message_write({ message: masked }, {}), undefined); // nothing to change
+  } finally {
+    cleanup();
+  }
+});
+
+test("the model's own message is stored as it came: a signed thinking block replays unchanged (review of PR C)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    // the model wrote it from masked input; a word that chance-matches a name must not change what the provider signed
+    const message = {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Quaxley is a word here", thinkingSignature: "c2lnUXVheGxleQ==" },
+        { type: "text", text: "Quaxley" },
+      ],
+    };
+    assert.equal(hooks.before_message_write({ message }, {}), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Core's tool result is stored with stand-ins", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    const message = { role: "toolResult", toolCallId: "call_1", toolName: "klepa__recall", content: [{ type: "text", text: '{"by":"Quaxley"}' }] };
+    assert.deepEqual(hooks.tool_result_persist({ message }, {}), {
+      message: { ...message, content: [{ type: "text", text: '{"by":"Surname1"}' }] },
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("with no mask table yet nothing is stored raw", () => {
+  const { hooks, cleanup } = persisting(undefined);
+  try {
+    const message = { role: "user", content: [{ type: "text", text: "Quaxley here" }] };
+    assert.deepEqual(hooks.before_message_write({ message }, {}), { block: true });
+    const result = { role: "toolResult", toolCallId: "c", content: [{ type: "text", text: "Quaxley" }] };
+    assert.deepEqual(hooks.tool_result_persist({ message: result }, {})?.message, { ...result, content: [{ type: "text", text: HELD }] });
+  } finally {
+    cleanup();
+  }
+});
+
+test("the persistence hooks are channel mode's", () => {
+  assert.ok(CHANNEL_HOOKS.includes("before_message_write"));
+  assert.ok(CHANNEL_HOOKS.includes("tool_result_persist"));
+});
 
 test("masks: the sender header OpenClaw writes, plain and escaped, keeps no id, last name or username", () => {
   const masker = new Masker();
@@ -2625,8 +2827,8 @@ test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 20
       const runId = `ta-${mode}`;
       await hooks.before_prompt_build({}, { runId });
       const ctx = { runId, toolCallId: "call-1" };
-      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx).block, true);
-      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx).block, undefined);
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx)?.block, true);
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx)?.block, undefined);
     }
   } finally {
     cleanup();

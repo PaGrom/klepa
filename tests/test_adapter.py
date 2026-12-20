@@ -4,6 +4,7 @@ import os
 import socket
 import stat
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -1432,3 +1433,140 @@ async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)
     assert voice.ended == [(message, False)]
     assert reader.replies == [(message, False, "other")]  # the reader's own check ignores what is not its unit
+
+
+MEMBER_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f"agent:m1:telegram:direct:{MEMBER}"}
+
+
+async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skills(channel):
+    """#494 part C (spec 5.2): the member's own notes and learned skills, read only; Core's tools as before."""
+    from klepa_core.host.agents import Agents
+    from klepa_core.host.instruction import CHANNEL_TOOLS, MEMBER_EXTRA
+
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*CHANNEL_TOOLS, *MEMBER_EXTRA]
+    assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
+
+
+async def test_a_turn_on_main_gets_no_memory_tool(channel):
+    from klepa_core.host.instruction import MEMBER_EXTRA
+
+    _, adapter, _, _ = channel
+    built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
+    assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+
+
+async def test_a_fake_api_turn_gets_no_memory_tool(server):
+    from klepa_core.host.instruction import MEMBER_EXTRA
+
+    adapter_server, adapter, _, journal = server
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    built = (await adapter.send("prompt_built", run_id="run-1", chat_id=str(H_MEMBER), sender_id=str(H_MEMBER),
+                                session_key=f"agent:m1:telegram:direct:{H_MEMBER}"))[1]  # fmt: skip
+    assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+
+
+FLUSH_IDS = {"session_key": "agent:m1:internal-session-effects:3f2a9c1e-77aa-ab12cd", "trigger": "memory"}
+REVIEW_RUN = "skill-workshop-review:9a8b7c6d-0000-4000-8000-000000000000"
+REVIEW_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER),
+              "session_key": "agent:m1:internal-session-effects:skill-workshop-review_9a8b7c6d"}  # fmt: skip
+
+
+def events_of(conn, kind):
+    return [
+        json.loads(row[0]) for row in conn.execute("SELECT data FROM event_log WHERE kind = ? ORDER BY id", (kind,))
+    ]
+
+
+async def test_a_flush_gets_cores_internal_instruction_and_may_write_notes_only(channel):
+    """#494 part C (spec 5.3, 5.6; V7): OpenClaw's task is in the flush's user message, so its system prompt is Core's
+    short internal instruction alone; it is admitted, registers no person's turn, and its end is logged."""
+    from klepa_core.host.instruction import FLUSH_TOOLS, internal_instruction
+
+    _, adapter, conn, _ = channel
+    built = (await adapter.send("prompt_built", run_id="flush-1", **FLUSH_IDS))[1]
+    assert (built["instruction"], built["tools_allow"]) == (internal_instruction("flush", "m1"), list(FLUSH_TOOLS))
+    assert not any(tool.startswith("klepa__") for tool in built["tools_allow"])
+    turn = (await adapter.send("turn_start", run_id="flush-1", **FLUSH_IDS))[1]
+    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+    await adapter.send("turn_end", run_id="flush-1", session_key=FLUSH_IDS["session_key"], success=True)
+    assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]
+    assert events_of(conn, "internal_run_ended") == [{"kind": "flush", "agent": "m1", "ok": True}]
+
+
+async def test_a_review_inherits_a_chat_but_is_no_persons_turn(channel):
+    from klepa_core.host.instruction import REVIEW_TOOLS, internal_instruction
+
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")  # a person's message waits in that chat
+    built = (await adapter.send("prompt_built", run_id=REVIEW_RUN, **REVIEW_IDS))[1]
+    assert (built["instruction"], built["tools_allow"]) == (
+        internal_instruction("workshop_review", "m1"),
+        list(REVIEW_TOOLS),
+    )
+    turn = (await adapter.send("turn_start", run_id=REVIEW_RUN, **REVIEW_IDS))[1]
+    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0  # the person's row is not claimed
+    assert events_of(conn, "internal_run") == [{"kind": "workshop_review", "agent": "m1"}]
+
+
+async def test_an_internal_run_on_main_is_refused_without_an_alert(channel):
+    adapter_server, adapter, conn, _ = channel
+    raised = []
+    adapter_server.alerts = SimpleNamespace(raise_=lambda kind, **fields: raised.append(kind))
+    ids = {**FLUSH_IDS, "session_key": FLUSH_IDS["session_key"].replace("agent:m1:", "agent:main:")}
+    built = (await adapter.send("prompt_built", run_id="flush-2", **ids))[1]
+    assert built["tools_allow"] == []
+    turn = (await adapter.send("turn_start", run_id="flush-2", **ids))[1]
+    assert (turn["outcome"], turn["message"], turn.get("internal")) == (
+        "block",
+        "",
+        True,
+    )  # the plugin issues no text for it
+    assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "main"}]
+    assert raised == []
+
+
+def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
+    from klepa_core.host.instruction import internal_instruction
+
+    for kind in ("flush", "workshop_review"):
+        text = internal_instruction(kind, "m3")
+        assert "member3" in text
+        assert len(text) < 600
+        assert "no person" in text.lower()
+
+
+async def test_a_members_turn_ends_with_their_memory_part_after_cores_instruction(channel):
+    """#494 part C (spec 5.3): Core's instruction first and unchanged, then the member's own memory part."""
+    from klepa_core.host.agents import Agents
+
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    asked = []
+    adapter_server.memory_part = lambda agent: asked.append(agent) or "# This member's memory\nPART"
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["instruction"].startswith(adapter_server.instruction)
+    assert built["instruction"].endswith("\n\n# This member's memory\nPART")
+    assert asked == ["m1"]
+    on_main = (await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS))[1]
+    assert "PART" not in on_main["instruction"]
+
+
+async def test_an_internal_run_of_another_kind_gets_no_tool_and_is_refused_quietly(channel):
+    """The review of PR C: an internal session with a trigger Core does not run (here "user") is no person's turn: no
+    tool, no ledger row, no text for anyone; Core's answer says internal, so the plugin lets nothing out."""
+    adapter_server, adapter, conn, _ = channel
+    raised = []
+    adapter_server.alerts = SimpleNamespace(raise_=lambda kind, **fields: raised.append(kind))
+    ids = {**FLUSH_IDS, "trigger": "user"}
+    built = (await adapter.send("prompt_built", run_id="other-1", **ids))[1]
+    assert built["tools_allow"] == []
+    turn = (await adapter.send("turn_start", run_id="other-1", **ids))[1]
+    assert (turn["outcome"], turn["message"], turn.get("internal")) == ("block", "", True)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+    assert events_of(conn, "internal_run_refused") == [{"kind": "other_internal", "agent": "m1"}]
+    assert raised == []

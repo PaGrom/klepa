@@ -36,7 +36,7 @@ from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
-from .host import reference, sessions, standins
+from .host import memoryassets, memorypart, reference, sessions, standins
 from .host import runtime as rt
 from .host.adapter import AdapterServer
 from .host.agents import MAIN, Agents
@@ -562,6 +562,7 @@ def _host(
     turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel", topics=journal.conn, agents=agents)
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, key, indexes=indexes)
+    _memory_search(cfg, alerts)
     supervisor = Supervisor(
         conn,
         queue,
@@ -609,6 +610,8 @@ def _host(
     adapter.channel = cfg.host.mode == "channel"  # its intake comes with the gatekeeper
     if adapter.channel:  # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
         adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
+        layout = reference.layout_of(cfg)  # #494 part C: each member's own memory after Core's instruction
+        adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
@@ -846,6 +849,18 @@ def _agent_probes(
         return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
 
     return probe, forget
+
+
+def _memory_search(cfg: Config, alerts: Any) -> bool:
+    """#494 part C (spec 5.4): False, and the owner told, when Core's own channel-mode gateway lacks the local search's
+    files: a member's memory search is then keyword-only. The alert's period keeps restarts from repeating it."""
+    assert cfg.host is not None
+    if cfg.host.mode != "channel" or cfg.host.gateway != "launchd":
+        return True
+    if memoryassets.ready(cfg.host.runtime_dir) is not None:
+        return True
+    alerts.raise_("memory_search_degraded", command=cfg.locale.command, config=str(cfg.locale.config_path))
+    return False
 
 
 def _gateway(

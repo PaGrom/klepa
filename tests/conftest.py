@@ -152,6 +152,24 @@ def migrate_from_a_template(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_asset_download(monkeypatch):
+    """No test downloads the local search's llama-server and model (#494 part C; the owner approves that download):
+    the real fetch is refused, so a live stand's search is keyword-only, as a family's without the assets. A test's
+    own fake fetch still runs."""
+    from klepa_core.host import memoryassets
+    from klepa_core.host import runtime as rt
+
+    real = memoryassets.ensure
+
+    def guarded(root, *, fetch=None, **kw):
+        if fetch is None or fetch is rt._fetch:
+            raise memoryassets.AssetError("tests never download the memory assets")
+        return real(root, fetch=fetch, **kw)
+
+    monkeypatch.setattr(memoryassets, "ensure", guarded)
+
+
+@pytest.fixture(autouse=True)
 def no_launchctl_or_tmutil(monkeypatch, tmp_path_factory):
     """No test ever changes the machine's launchd agents or Time Machine settings, the gateway's included: launchctl
     is faked, and the launch agents folder is a test's own (a CLI test of `service uninstall` once deleted the real

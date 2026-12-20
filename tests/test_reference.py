@@ -5,6 +5,7 @@ import pytest
 
 from helpers import BASE_CONFIG
 from klepa_core.host import reference as ref
+from klepa_core.host.memoryassets import MemoryAssets
 from klepa_core.host.peers import probe_peer, stand_in
 from klepa_core.host.supervisor import REQUIRED_HOOKS, check_heartbeat
 
@@ -392,7 +393,8 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
         "transforms:files",
         "render:telegram",  # 1b-7a: OpenClaw's own renderer checks every reply's defused text
     }
-    assert {"message_received", "llm_input", "agent_end", "message_sent"} == CHANNEL_HOOKS
+    persist = {"before_message_write", "tool_result_persist"}  # #494 part C: what OpenClaw stores is masked
+    assert {"message_received", "llm_input", "agent_end", "message_sent", *persist} == CHANNEL_HOOKS
     fake = ref.table(SETTINGS, LAYOUT)
     assert "mode" not in fake["plugins.entries.klepa-adapter.config"]  # fake_api: the adapter's default
     assert "spoolDir" not in fake["plugins.entries.klepa-adapter.config"]
@@ -432,8 +434,8 @@ def test_each_member_gets_an_agent_and_a_binding():
     """#494: one OpenClaw agent per member, so memory and learned skills never mix; bound by Telegram id."""
     table = ref.table(AGENTS, LAYOUT)
     assert table["agents.ownership"] == "explicit"
-    assert table["agents.entries"]["m1"] == {"workspace": "/data/host/workspace-m1"}
-    assert table["agents.entries"]["m2"] == {"workspace": "/data/host/workspace-m2"}
+    assert table["agents.entries"]["m1"]["workspace"] == "/data/host/workspace-m1"
+    assert table["agents.entries"]["m2"]["workspace"] == "/data/host/workspace-m2"
     assert table["bindings"][:2] == [
         {
             "agentId": "m1",
@@ -451,7 +453,7 @@ def test_unbound_traffic_falls_to_main():
     table = ref.table(AGENTS, LAYOUT)
     assert table["bindings"][-1] == {"agentId": "main", "match": {"channel": "telegram", "accountId": "*"}}
     assert table["agents.defaults.systemAgent"] == {"agentId": "main"}
-    assert table["agents.entries"]["main"] == {"workspace": "/data/host/workspace"}
+    assert table["agents.entries"]["main"]["workspace"] == "/data/host/workspace"
 
 
 def test_members_inherit_mains_sign_in():
@@ -489,3 +491,61 @@ def test_channel_settings_take_the_stored_indexes(make_config, short_dir):
     # a member with no index yet (Core has not run since they joined) has no agent: their messages wait for Core
     assert ref.settings_of(cfg, b"k" * 32, indexes={first.person_id: 7}).member_agents == ((first.telegram_id, "m7"),)
     assert ref.settings_of(cfg, b"k" * 32).member_agents == ()
+
+
+# #494 part C (spec 5.4): memory-core on the members' agents; its search local, or keyword-only, never remote
+ASSETS = MemoryAssets(server=Path("/runtime/memory/llama-b12774/llama-server"), model=Path("/runtime/memory/e.gguf"))
+LOCAL = dataclasses.replace(AGENTS, memory_assets=ASSETS)
+
+
+def test_members_get_memory_core_with_a_flush_before_compaction():
+    table = ref.table(AGENTS, LAYOUT)
+    assert table["plugins.slots.memory"] == "memory-core"
+    assert table["plugins.entries.memory-core.config.dreaming.enabled"] is False
+    assert table["agents.defaults.compaction.memoryFlush.enabled"] is True
+
+
+def test_mains_search_is_off_and_a_members_tools_add_the_memory_ones_to_cores():
+    table = ref.table(AGENTS, LAYOUT)
+    assert table["agents.entries"]["main"]["memory"] == {"search": {"enabled": False}}
+    also = table["agents.entries"]["m1"]["tools"]["alsoAllow"]
+    assert also[: len(table["tools.alsoAllow"])] == table["tools.alsoAllow"]  # Core's tools first, whole
+    extra = {"read", "write", "memory_search", "memory_get"}  # the flush's two and the search; the Workshop with PR D
+    assert set(also[len(table["tools.alsoAllow"]) :]) == extra
+    assert "tools" not in table["agents.entries"]["main"]
+
+
+def test_with_its_assets_the_search_is_local_on_a_loopback_llama_server():
+    table = ref.table(LOCAL, LAYOUT)
+    assert table["memory.search.provider"] == "local"
+    assert table["memory.search.local.modelPath"] == "/runtime/memory/e.gguf"
+    port = LOCAL.gateway_port + 5
+    provider = table["models.providers.llama-cpp"]
+    assert provider["baseUrl"] == f"http://127.0.0.1:{port}/v1"
+    assert provider["models"] == []  # OpenClaw needs the list (config validate); no chat model, embeddings only
+    service = provider["localService"]
+    assert service["command"] == "/runtime/memory/llama-b12774/llama-server"
+    assert service["args"][:4] == ["--host", "127.0.0.1", "--port", str(port)]
+    assert "/runtime/memory/e.gguf" in service["args"]
+    assert "--embeddings" in service["args"]
+    assert service["healthUrl"] == f"http://127.0.0.1:{port}/health"
+    assert "llama-cpp" in table["plugins.allow"]
+
+
+def test_without_its_assets_the_search_is_keyword_only_and_nothing_remote():
+    table = ref.table(AGENTS, LAYOUT)
+    assert table["memory.search.provider"] == "none"  # unset, OpenClaw would embed notes with OpenAI
+    assert "models.providers.llama-cpp" not in table
+    assert "llama-cpp" not in table["plugins.allow"]
+
+
+def test_fake_api_mode_has_no_memory():
+    table = ref.table(dataclasses.replace(SETTINGS, memory_assets=ASSETS), LAYOUT)
+    assert table["plugins.slots.memory"] == "none"
+    assert not any(key.startswith(("memory.", "models.providers.llama-cpp")) for key in table)
+    assert "agents.defaults.compaction.memoryFlush.enabled" not in table
+
+
+def test_the_policy_names_the_memory_keys():
+    policy = set(ref.table(LOCAL, LAYOUT)["plugins.entries.klepa-adapter.config"]["policy"])
+    assert {"memory.search.provider", "memory.search.local.modelPath", "models.providers.llama-cpp"} <= policy

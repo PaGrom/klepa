@@ -151,6 +151,9 @@ class FakeModel:
     def __init__(self) -> None:
         self.script: Callable[[Request], Say | Call | Fail] = echo
         self.answer_probes = True  # the gate's model probe gets "OK" whatever the script says for people
+        # what each answer says its prompt took: a high count puts the session near compaction, so OpenClaw runs the
+        # memory flush before the next turn (#494 part C; the spike's way, as a flush by transcript size aborts)
+        self.prompt_tokens = 10
         self.requests: list[Request] = []
         self.raw: list[bytes] = []  # every request body exactly as it left the gateway
         self.url = ""
@@ -207,7 +210,7 @@ class FakeModel:
             message = {"role": "assistant", "content": decision.text}
             finish = "stop"
         created, model = int(time.time()), body.get("model", "scripted")
-        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        usage = {"prompt_tokens": self.prompt_tokens, "completion_tokens": 5, "total_tokens": self.prompt_tokens + 5}
         if not body.get("stream"):
             choice = {"index": 0, "message": message, "finish_reason": finish}
             return web.json_response(

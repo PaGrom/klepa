@@ -1406,7 +1406,7 @@ flowchart LR
 
 **Core's own gateway** (`host/runtime.py`, `host/reference.py`, `host/gateway.py`, `host/install.py`, D30):
 - **Runtime.** A pinned Node from nodejs.org, checked against the SHA-256 in the code before it is unpacked, and OpenClaw 2026.12.16 (its stable line in December 2026, #485; Node 24.24.0, the line's December security release) from npm with the lockfile that ships with Core; npm runs no install scripts. Both live in Klepa's program folder (`host.runtime_dir`), each version and each lockfile in a folder of its own, so a new one never rebuilds what a running gateway uses; Node is for Macs with Apple silicon. The `klepa-openclaw` wrapper there runs OpenClaw as the engine does, from an empty environment and with the gateway's own HOME.
-- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin; Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
+- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin but, in channel mode, memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
 - **Upgrade.** A new pinned OpenClaw goes into a folder of its own beside the old one, but the gateway's state is shared, and OpenClaw migrates some of it only through its Doctor, and only while no gateway owns it; a gateway on a state it has not migrated never becomes ready (found when 2026.9.4 gave way to 2026.10.33: the agent database's schema 19 needed 27). Since 2026.12 the background learning is a plugin of its own and heartbeat turns are an automation job, so Core's table dropped `agents.defaults.heartbeat` and `skills.workshop` (#485); Doctor refuses while a live process still holds the gateway's owner lease. `host/state.version` names the OpenClaw the state was last made ready for. `host install` gives a new state the current version; for an older one it needs Core stopped, unloads the gateway, runs `openclaw doctor --fix --non-interactive` in the engine's environment, keeps what Doctor said in `host/logs/doctor-<version>.log`, and writes the marker only when Doctor succeeded. Doctor keeps backups beside the state; an older OpenClaw refuses what it wrote, so there is no way back without them. Core starts no gateway on a state that is neither new nor marked for the pinned version: the owner gets the commands instead of a gateway that never answers.
 
 ```mermaid
@@ -1728,6 +1728,78 @@ flowchart LR
   Core -->|model probe| M1
   Main -. sign-in inherited .-> M1
   Main -. sign-in inherited .-> M2
+```
+
+#### Each member's own memory (#494 part C)
+
+Code: `klepa_core/host/runkind.py` (which run is which), `instruction.py` (each kind's tools), `memorypart.py` (what a
+member's turn sees of their memory), `memoryassets.py` (the local search's files), the plugin's `toolAllowed`,
+`before_message_write` and `tool_result_persist`; spec `2026-12-20-klepa-openclaw-memory-design.md`. OpenClaw's
+memory-core runs on the members' agents: before a session is compacted, OpenClaw's memory flush writes what is worth
+keeping into the agent's `memory/YYYY-MM-DD.md`, and a later turn of the same member finds it with `memory_search`.
+Core's own memory (the facts and habits below, under "Memory") stays Core's; this is OpenClaw's, kept per member.
+
+- **Run kinds.** Core tells each run's kind from what OpenClaw's hooks say of it, and gives each its own tools:
+
+| Kind | Told by | Tools beside Core's own | Sends |
+|---|---|---|---|
+| A member's turn (with Core's replays and reminder words) | a session on `m<k>` | `memory_search`, `memory_get`, Workshop `list`/`view` | its reply, as before |
+| The memory flush | `agent:m<k>:internal-session-effects:…`, trigger `memory` or none | `read`, `write`: only `memory/*.md` | nothing |
+| The Workshop review | run id `skill-workshop-review:…` (or its session) | Workshop `list`, `view`, `draft` | nothing |
+| Core's own | anything on `main` | none of these | its jobs' |
+| The gate's probes | the supervisor's keys | none | nothing |
+| Any other internal run | an internal session with another trigger | none: refused quietly | nothing |
+
+- **The flush and the review run with no person.** An internal session is read at the key's third segment, as
+  OpenClaw reads it, and is never a person's turn. Core admits a flush and a review as internal (`internal_run`, `internal_run_ended`):
+  no ledger row, though a review inherits the chat it reviews; the plugin cancels any reply of theirs. One on `main` is
+  refused quietly (`internal_run_refused`): `main` has no memory and no Workshop. OpenClaw runs the flush under the
+  session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
+  is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
+- **The tool gate.** OpenClaw 2026.12 shows every tool on every turn. The plugin's `before_tool_call` refuses any tool
+  outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
+  `memory/*.md`, `edit` also `MEMORY.md`, no `..`.
+- **The memory part.** A member's turn, and their reminder words, get it after Core's instruction, which stays first and
+  unchanged: a hint that earlier notes are found with `memory_search`, the agent's `MEMORY.md` if any (a link is not
+  followed), and their learned skills newest first; at most 2,000 characters, whole lines.
+- **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
+  OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
+  would break the replay), and `tool_result_persist` masks Core's tool results; their role and ids stay. Without the mask
+  table nothing is stored raw: a write is blocked, a tool result held. Neither hook throws (OpenClaw would store the
+  original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
+  stand-ins only.
+- **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
+  and the EmbeddingGemma 2 model (Q8_0, about 310 MB) into the program folder, each checked against the SHA-256
+  OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
+  notes on this Mac (`memory.search.provider: "local"`). Without the two files, or with one changed since, the search
+  is keyword-only (`"none"`) and Core says so once at its start (`memory_search_degraded`). The provider is never left
+  unset: OpenClaw would then embed notes with OpenAI. `main`'s search is off.
+
+```mermaid
+flowchart TB
+  R[a run on agent m&lt;k&gt;] --> K{runkind.run_kind}
+  K -->|member's turn| MT[Core's instruction + memory part<br/>Core's tools + memory_search, memory_get, Workshop list/view]
+  K -->|flush| FL[session's prompt, task as message<br/>read, write: memory/*.md only]
+  K -->|review| RV[Workshop list, view, draft]
+  MT --> G{plugin: before_tool_call}
+  FL --> G
+  RV --> G
+  G -->|in the run's list and path| T[tool runs]
+  G -->|anything else| X[refused]
+  FL -. reply .-> C[cancelled: an internal run sends nothing]
+  RV -. reply .-> C
+```
+
+```mermaid
+flowchart LR
+  M[a message, a tool result] --> W{before_message_write<br/>tool_result_persist}
+  W -->|mask table| S[stand-ins only] --> DB[(the agent's transcript<br/>and session corpus)]
+  W -->|no table yet| B[blocked, or held]
+  DB --> Q[memory_search]
+  N[flush: write memory/*.md<br/>from masked context] --> F[(workspace-m&lt;k&gt;/memory)] --> Q
+  Q --> E{memory.search.provider}
+  E -->|local| L[llama-server on loopback]
+  E -->|none| KW[keyword index]
 ```
 
 #### A person's message in channel mode
@@ -2572,7 +2644,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 
 Code: `klepa_core/knowledge.py`, `klepa_core/host/messages.py`, the memory tools in `klepa_core/host/tools.py`; design `2026-12-02-klepa-stage3-knowledge-design.md` (the owner's answers of 2026-12-02). Stage 3a: Klepa remembers and learns by herself from new messages and files; 3b reads the stored archive for facts, 3c brings over what the old Klepa knew.
 
-Everything Klepa remembers lives in core.db, behind one module (`knowledge.py`), with stable ids, versions, its source and who changed it, so a dashboard can show and manage it later; nothing about memory lives in the gateway or the model.
+Everything Core remembers lives in core.db, behind one module (`knowledge.py`), with stable ids, versions, its source and who changed it, so a dashboard can show and manage it later. OpenClaw's own notes of each member, in stand-ins, live in that member's agent (#494, "Each member's own memory" under the host interface).
 
 - **A fact** (`fact`) has a statement, what it is about (an `entity`: each member is one, seeded from the config; the model names others), an optional field (which one, when a thing has several: a passport's issue date and its expiry are `date:issue` and `date:expiry`, so neither replaces the other) and value (a date as `YYYY-MM-DD`, a number, an id, an address…), and its source: a record's page or a person's message, with a quote of at most 300 characters. Core keeps it only if the quote is word for word in that source (case, whitespace and the folded letters aside) and holds the value: every number of it, or for a date its day and year, so «до 7 ноября 2026» backs `2026-11-07`; a quote such as "remember the passport number" cannot carry a number from elsewhere.
 - **Its status:** from a person's own message `confirmed`, from a record `extracted` (and `derived_under_external`). A person's word outranks a record: a newer version of a fact about the same thing and field, in the same space, replaces an extracted one or comes from a person; a record against a confirmed fact is kept beside it as a conflict, and the model asks the person which is right. The same value again is `same`: nothing is written, and no second "remembered" is said.
@@ -3217,6 +3289,14 @@ flowchart LR
   database (`sqlite3` backup), which cut the plain suite from about 9 minutes to 3.5 on four workers. A database that
   is not empty, or a migration step a test held back (an old schema's fixture patches `SCHEMA_V<n>`, `_v<n>` or
   `matters.migrate_reminders`), takes the real path, so the migration tests still migrate.
+- **A member's memory, live** (#494 part C). The scripted model reports the prompt tokens a test sets
+  (`FakeModel.prompt_tokens`): an answer at 25,000 of its 32,000 puts the session near compaction, so OpenClaw flushes
+  before the next turn, and one past 31,000 compacts. A flush by transcript size (`forceFlushTranscriptBytes`) aborts
+  on Telegram turns (the spike), so the tests never use it. The gates G1 (a turn's and a flush's prompt), G7 (every
+  request of a turn, a flush, a compaction's summary and a search passes the guard) and G8 (a flush's note found by
+  the member's fresh session, not by another member, and nothing real in the agent's stored transcript) are
+  `test_g<n>_…` in `tests/test_gateway_live.py`. No test downloads the local search's files (`no_asset_download` in
+  `tests/conftest.py`): a stand's search is keyword-only, as a family's without them; G5 (#515) waits for them.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.

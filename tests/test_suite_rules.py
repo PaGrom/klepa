@@ -49,4 +49,6 @@ def test_the_live_smoke_set_is_the_gateways_basics():
         "test_core_restarts_while_its_gateway_runs",
         "test_a_persons_text_reaches_the_model_with_cores_instruction",
         "test_the_model_finds_a_stored_file_through_cores_signed_tool",
+        # #494 part C: a member's flush, their recall, another member's isolation and what OpenClaw stored
+        "test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not",
     }
