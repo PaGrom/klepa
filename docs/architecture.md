@@ -3304,7 +3304,7 @@ flowchart LR
 ## Testing
 
 **How the suite runs** (#71):
-- **In parallel.** `uv run pytest` runs on every core (pytest-xdist, `-n auto` in `pyproject.toml`). No test shares a port, a folder or a launchd label with another: each fake server takes a free port, each test has its own `tmp_path`, and `launchctl` and `tmutil` are faked (`tests/conftest.py`). One test at a time: `-n 0`.
+- **In parallel.** `uv run pytest` runs on four workers, and an idle worker takes queued tests from a busy one (pytest-xdist, `-n 4 --dist worksteal` in `pyproject.toml`, #478). More workers are slower on the Mac: the efficiency cores took 189 s against 162 s on four. No test shares a port, a folder or a launchd label with another: each fake server takes a free port, each test has its own `tmp_path`, and `launchctl` and `tmutil` are faked (`tests/conftest.py`). One test at a time: `-n 0`.
 - **One migration per worker** (#478). Migrating a fresh `core.db` through every schema step took 0.6 s, and most
   tests make one. `tests/conftest.py` migrates an in-memory template once per worker and copies it into each fresh
   database (`sqlite3` backup), which cut the plain suite from about 9 minutes to 3.5 on four workers. A database that
@@ -3324,12 +3324,12 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite then takes about ten minutes instead of 25. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; with both transports it grew to about 35 minutes on four workers (2026-12-20, #478), and dropping v2's runs (#442) is the next cut. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, five tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, and that Core restarts under a running gateway.
-  - The whole gateway suite takes some 25 minutes on one worker, nearly all of it spent starting a real gateway for each test, or about ten on four (`-n 4`). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 35 minutes on four workers (`-n 4`) on 2026-12-20. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 

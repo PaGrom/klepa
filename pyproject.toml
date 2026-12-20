@@ -46,8 +46,9 @@ packages = ["core/klepa_core"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-# #71: the suite runs on every core; the live suites refuse it and run with -n 0 (tests/conftest.py)
-addopts = "-n auto"
+# #71: the suite runs in parallel; the live suites take -n 0, the gateway one up to -n 4 (tests/conftest.py). #478: four,
+# not one per core (the Mac's efficiency cores made 8 slower: 189 s against 162 s), and idle workers steal queued tests
+addopts = "-n 4 --dist worksteal"
 pythonpath = ["tests"]
 # the owner, 2026-12-05: a host change runs its own live tests and these; the whole live suite at a stage's end
 markers = ["smoke: the live gateway suite's basics, run with every change to the host"]
