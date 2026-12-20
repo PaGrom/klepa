@@ -335,3 +335,15 @@ def topic_table(conn, *rows):
         "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
     )
     conn.executemany("INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", rows)
+
+
+def issue_waiting(queue):
+    """Every waiting message that is ready, issued one by one as channel mode issues Core's own turns
+    (HostQueue.issue): no burst joining, no offsets — v2's fake Bot API serve goes in #442 PR 3. Returns the
+    messages issued."""
+    rows = queue.conn.execute(
+        "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
+        "WHERE u.update_id IS NULL AND m.answered_at IS NULL AND m.joined_to IS NULL ORDER BY m.id"
+    ).fetchall()
+    issued = [queue.issue(row) for row in rows if queue.ready(row)]
+    return [message for message in issued if message is not None]

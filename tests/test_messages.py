@@ -79,94 +79,52 @@ def test_the_session_starts_when_it_was_last_forgotten(own):
     assert session_start(conn, "owner") == 1_800_000_000.5
 
 
-def burst_of(core_db, parts):
-    """A burst served as one message: its turn names the first part's message id."""
-    from helpers import Clock
+def joined(conn, carrier, *parts):
+    """Channel mode (#342): the texts a person wrote after a file go with the file's turn (host/files.py)."""
+    conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(carrier, part) for part in parts])
+
+
+def row_id(conn, message_id):
+    return conn.execute("SELECT id FROM host_message WHERE message_id = ?", (message_id,)).fetchone()[0]
+
+
+def test_own_words_sent_after_a_forwarded_file_are_theirs(core_db):
+    from helpers import job_of, record
 
     cfg, conn, journal = core_db
-    clock = Clock()
-    queue = HostQueue(
-        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock, burst_seconds=1.0
-    )
-    for update_id, (message_id, text, forwarded) in enumerate(parts, start=1):
-        said(queue, journal, update_id, OWNER, message_id, text, forwarded=forwarded)
-    clock.advance(1.1)
-    [update] = queue.serve(None, 100, lambda *_: True)
-    return OwnMessages(conn, journal), update["message"]["message_id"]
-
-
-def test_a_burst_gives_only_the_persons_own_words(core_db):
-    messages, turn = burst_of(core_db, [(10, "remind me", False), (11, "can I pay there?", True)])
-    assert messages.text(OWNER, turn, OWNER) == "remind me"
-
-
-def test_own_words_joined_after_forwards_are_still_theirs(core_db):
-    messages, turn = burst_of(core_db, [(10, "can I pay there?", True), (11, "remind me", False)])
-    assert turn == 10
-    assert messages.text(OWNER, turn, OWNER) == "remind me"
-
-
-def test_own_words_sent_with_a_file_are_theirs(core_db):
-    from helpers import Clock, job_of, record
-
-    cfg, conn, journal = core_db
-    clock = Clock()
-    queue = HostQueue(
-        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock, burst_seconds=1.0
-    )
-    journal.append_batch(
-        [{"update_id": 1, "message": {"message_id": 10, "chat": {"id": OWNER}, "date": 1_700_000_000, "text": "mine"}}],
-        "t",
-    )
-    queue.enqueue(1, OWNER, 10, OWNER, 1_700_000_000)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
     record(
         conn,
         "ev1",
         chat_id=OWNER,
-        message_id=11,
+        message_id=10,
         kind="file",
         name="r.pdf",
         mime="application/pdf",
         tags=("forwarded",),
     )
     job_of(conn, "ev1", "pdf", "done", "text")
-    queue.enqueue_attachment(OWNER, [(2, 11, "ev1")])
-    clock.advance(1.1)
-    [update] = queue.serve(None, 100, lambda *_: True)
-    assert OwnMessages(conn, journal).text(OWNER, update["message"]["message_id"], OWNER) == "mine"
+    queue.enqueue_attachment(OWNER, [(1, 10, "ev1")])
+    said(queue, journal, 2, OWNER, 11, "mine")
+    joined(conn, row_id(conn, 10), row_id(conn, 11))
+    assert OwnMessages(conn, journal).text(OWNER, 10, OWNER) == "mine"
 
 
 def sent_with(core_db, *, kind, mime, job, page, text_first):
-    """A typed text and the person's own file sent within a second, served as one message (#198)."""
-    from helpers import Clock, job_of
+    """A typed text and the person's own file sent within a second (#198). Channel mode: words typed after the file go
+    with its turn; words typed before it are a message of their own (test_file_turns)."""
+    from helpers import job_of
 
     cfg, conn, journal = core_db
-    clock = Clock()
-    queue = HostQueue(
-        conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock, burst_seconds=1.0
-    )
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
     text_id, file_id = (10, 11) if text_first else (11, 10)
+    record(conn, "ev1", chat_id=OWNER, message_id=file_id, kind=kind, mime=mime)
+    job_of(conn, "ev1", job, "done", page)
+    queue.enqueue_attachment(OWNER, [(2, file_id, "ev1")])
+    said(queue, journal, 1, OWNER, text_id, "mine")
     if not text_first:
-        record(conn, "ev1", chat_id=OWNER, message_id=file_id, kind=kind, mime=mime)
-        job_of(conn, "ev1", job, "done", page)
-        queue.enqueue_attachment(OWNER, [(2, file_id, "ev1")])
-    journal.append_batch(
-        [
-            {
-                "update_id": 1,
-                "message": {"message_id": text_id, "chat": {"id": OWNER}, "date": 1_700_000_000, "text": "mine"},
-            }
-        ],
-        "t",
-    )
-    queue.enqueue(1, OWNER, text_id, OWNER, 1_700_000_000)
-    if text_first:
-        record(conn, "ev1", chat_id=OWNER, message_id=file_id, kind=kind, mime=mime)
-        job_of(conn, "ev1", job, "done", page)
-        queue.enqueue_attachment(OWNER, [(2, file_id, "ev1")])
-    clock.advance(1.1)
-    [update] = queue.serve(None, 100, lambda *_: True)
-    return OwnMessages(conn, journal).text(OWNER, update["message"]["message_id"], OWNER)
+        joined(conn, row_id(conn, file_id), row_id(conn, text_id))
+    return OwnMessages(conn, journal).text(OWNER, min(text_id, file_id), OWNER)
 
 
 def test_own_words_with_the_persons_own_photo_are_theirs(core_db):

@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from helpers import OWNER, SPACES, reader_of
+from helpers import OWNER, SPACES, issue_waiting, reader_of
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolBox, ToolRefused
@@ -872,7 +872,8 @@ def test_the_served_task_names_the_record_and_the_tool(worker):
     reader, conn, _clock, _, _, _, queue = worker
     document(conn)
     asyncio.run(reader.step())
-    [update] = queue.serve(None, 100, lambda *_: True)
+    [message] = issue_waiting(queue)
+    update = {"message": message}
     assert update["message"]["text"] == (
         "Find the facts of record d1 that matter to the family and remember each with klepa__remember, quoting the "
         "record. Write nothing else."

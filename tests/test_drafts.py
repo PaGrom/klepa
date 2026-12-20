@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from helpers import MEMBER, OWNER, Clock, host_peers, wait_until
+from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, wait_until
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.drafts import HOLD_SECONDS, NOTE, REPLY_GRACE_SECONDS, DraftRefused, Drafts
@@ -229,7 +229,7 @@ def state(d, draft):
 
 
 def served(d):
-    return d.queue.serve(None, 100, lambda *_: True)
+    return [{"message": message} for message in issue_waiting(d.queue)]
 
 
 # ---- which batches make a draft -------------------------------------------------------------------------------------
