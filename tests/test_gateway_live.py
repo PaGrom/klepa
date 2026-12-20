@@ -2689,7 +2689,6 @@ def flush_note(request):
     return found.group(0) if found else f"memory/{datetime.now(UTC):%Y-%m-%d}.md"
 
 
-@pytest.mark.smoke
 def stored_events(rows):
     """OpenClaw's transcript events, as JSON or zstd (larger ones): the runtime's Node reads the latter, as Python
     3.13 has no zstd."""
@@ -2704,10 +2703,11 @@ def stored_events(rows):
     return [json.loads(text) for text, _ in rows if text is not None] + [json.loads(text) for text in unpacked]
 
 
+@pytest.mark.smoke
 async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not(
     stand_args, fake_model
 ):
-    flushes = []
+    flushes, standins = [], []
 
     def script(request):
         if FLUSH_TASK in request.human:
@@ -2715,6 +2715,11 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
                 flushes.append(request)
                 return fakemodel.Call("write", {"path": flush_note(request), "content": "- bike lock code ZEBRA42\n"})
             return fakemodel.Say("NO_REPLY")
+        if "turn 0:" in request.human:  # a call of Core's naming a person by stand-in: the plugin gives Core the id
+            if request.tool_results:
+                return fakemodel.Say("OK")
+            standins.append(re.search(r"ask (\S+) for the bike", request.human).group(1))
+            return fakemodel.Call("klepa__search", {"query": f"{standins[0]} bike"})
         if "WHERE-IS-IT" in request.human and not request.tool_results:
             return fakemodel.Call("memory_search", {"query": "bike lock code"})
         if request.tool_results:
@@ -2744,6 +2749,9 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             rows = stored_events(db.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
         stored = [json.dumps(row["message"]["content"]) for row in rows if row.get("type") == "message"]
         assert any("ZEBRA42" in content for content in stored)  # the member's messages are there
+        assert standins
+        assert standins[0] != str(OWNER)
+        assert any(standins[0] in content and "toolCall" in content for content in stored)  # the call, as the model
         assert not [content for content in stored if str(MEMBER) in content or str(OWNER) in content]
         assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
