@@ -62,7 +62,7 @@ from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
-from .turns import JOB_PREFIX, Prompt, Turn, TurnRegistry
+from .turns import JOB_PREFIX, REPLAY_PREFIX, Prompt, Turn, TurnRegistry
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -72,6 +72,13 @@ HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
+# #577: Core's replay of a person's message (a quick answer pressed, or a message no run answered) goes through the
+# gateway's agent RPC, which shows its operator as the sender and drops any prompt it is given; this says whose it is
+REPLAYED_SENDER = (
+    "\n\n# This turn's message\nIt is from the person of this chat, though its sender shows as the gateway's "
+    "operator: Klepa Core gave it to you again, a tap on a quick answer under your question or their message no "
+    "earlier run answered. A tap is their own answer. Never tell them someone else must answer."
+)
 log = logging.getLogger("klepa_core")
 
 
@@ -426,10 +433,11 @@ class AdapterServer:
                 "failure": "",
             }
         recent = self.recent.block(sender_id) if self.channel and self.recent is not None else ""  # 1b-6
+        replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
         person_tools = [*(CHANNEL_TOOLS if self.channel else TOOLS), *extra]
         return {
             "ok": True,
-            "instruction": self.instruction + self._habits(sender_id) + recent + memory,
+            "instruction": self.instruction + self._habits(sender_id) + recent + replayed + memory,
             "tools_allow": [] if sender_id == self.queue.probe_peer else person_tools,
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
