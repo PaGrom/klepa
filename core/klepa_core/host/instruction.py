@@ -51,6 +51,11 @@ WEEK_TOOLS = (WRITE_WEEK,)  # a Monday summary's turn (stage 4b part 3)
 ARRANGE_TOOLS = (MAKE_PDF, VIEW_PAGE)  # an imported group's turn (#412)
 SAY_REMINDER = "klepa__say_reminder"
 REMINDER_TOOLS = (SAY_REMINDER,)  # a reminder message's turn (2026-12-18)
+# #494 part C (spec 5.2): OpenClaw's tools a run on a member's own agent may call; the adapter holds their paths to
+# the member's notes and a Workshop action to the ones named here ("skill_workshop:<action>")
+MEMBER_EXTRA = ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")  # their turns, read only
+FLUSH_TOOLS = ("read", "write")  # the memory flush: OpenClaw gives it these two, the adapter only memory/*.md
+REVIEW_TOOLS = ("skill_workshop:list", "skill_workshop:view", "skill_workshop:draft")  # the Workshop review: drafts
 
 _READER = """\
 # Klepa reader

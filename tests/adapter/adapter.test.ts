@@ -28,6 +28,7 @@ import {
   failureKind,
   pressHandler,
   toolSignature,
+  toolAllowed,
   type Boot,
   type Post,
   type Reply,
@@ -542,11 +543,72 @@ test("before_tool_call signs Core's tools, replaces the model's _klepa and block
     assert.deepEqual(hooks.before_tool_call(forged, ctx), {
       params: { query: "x", _klepa: { run_id: "run-sign", tool_call_id: "call-1", sig } },
     });
-    assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx).block, true);
-    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" }).block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "exec", params: {} }, ctx)?.block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, { toolCallId: "c2" })?.block, true);
     const direct = { runId: "r", toolCallId: "http-1" }; // /tools/invoke: no turn behind it
-    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, direct).block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "klepa__get", params: {} }, direct)?.block, true);
     assert.equal(core.seen.length, 0); // signing asks Core nothing
+  } finally {
+    cleanup();
+  }
+});
+
+// #494 part C: what a run's list lets through besides Core's own tools (spec 5.2)
+const PERSON = new Set(["klepa__search", "memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view"]);
+const FLUSH = new Set(["read", "write"]);
+const REVIEW = new Set(["skill_workshop:list", "skill_workshop:view", "skill_workshop:draft"]);
+
+test("a person's turn may search and read the member's notes, and only list and view skills", () => {
+  assert.equal(toolAllowed("memory_search", { query: "member1 permit" }, PERSON), true);
+  assert.equal(toolAllowed("memory_get", { path: "memory/2026-12-20.md" }, PERSON), true);
+  assert.equal(toolAllowed("memory_get", { path: "MEMORY.md" }, PERSON), true);
+  for (const path of ["../MEMORY.md", "/etc/hosts", "AGENTS.md", "memory/../SOUL.md", "memory/a/../../x.md", 5]) {
+    assert.equal(toolAllowed("memory_get", { path }, PERSON), false, String(path));
+  }
+  assert.equal(toolAllowed("skill_workshop", { action: "list" }, PERSON), true);
+  assert.equal(toolAllowed("skill_workshop", { action: "view", name: "x" }, PERSON), true);
+  for (const action of ["create", "patch", "draft", "archive", "write_file", undefined]) {
+    assert.equal(toolAllowed("skill_workshop", { action }, PERSON), false, String(action));
+  }
+  assert.equal(toolAllowed("write", { path: "memory/x.md", content: "n" }, PERSON), false);
+  assert.equal(toolAllowed("exec", { command: "ls" }, PERSON), false);
+});
+
+test("a flush may write only a note under memory/, and a review only draft", () => {
+  assert.equal(toolAllowed("write", { path: "memory/2026-12-20.md", content: "n" }, FLUSH), true);
+  assert.equal(toolAllowed("write", { path: "./memory/2026-12-20.md", content: "n" }, FLUSH), true);
+  assert.equal(toolAllowed("read", { path: "memory/2026-12-20.md" }, FLUSH), true);
+  for (const path of ["AGENTS.md", "memory/sub/x.md", "memory/x.txt", "../memory/x.md", "/tmp/memory/x.md"]) {
+    assert.equal(toolAllowed("write", { path, content: "n" }, FLUSH), false, path);
+  }
+  assert.equal(toolAllowed("write", { path: "memory/x.md", file_path: "SOUL.md" }, FLUSH), false);
+  assert.equal(toolAllowed("memory_search", { query: "x" }, FLUSH), false);
+  assert.equal(toolAllowed("klepa__remember", {}, FLUSH), false);
+  assert.equal(toolAllowed("skill_workshop", { action: "draft", name: "x", content: "c" }, REVIEW), true);
+  assert.equal(toolAllowed("skill_workshop", { action: "create", name: "x", content: "c" }, REVIEW), false);
+  assert.equal(toolAllowed("klepa__search", {}, REVIEW), false);
+});
+
+test("a patch passes only when every file it touches is a note under memory/", () => {
+  const allowed = new Set(["apply_patch"]);
+  const patch = (...lines: string[]) => ({ input: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") });
+  assert.equal(toolAllowed("apply_patch", patch("*** Add File: memory/a.md", "+note"), allowed), true);
+  assert.equal(toolAllowed("apply_patch", patch("*** Update File: memory/a.md", "@@", "+x", "*** Add File: SOUL.md", "+y"), allowed), false);
+  assert.equal(toolAllowed("apply_patch", patch("*** Update File: memory/a.md", "*** Move to: AGENTS.md"), allowed), false);
+  assert.equal(toolAllowed("apply_patch", patch("+no header"), allowed), false);
+});
+
+test("before_tool_call passes a run's memory tool unchanged: no unmasking, no signature (#494)", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [...PERSON] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {});
+    const ctx = { runId: "run-m", toolCallId: "call-m", sessionKey: "agent:m1:telegram:direct:1" };
+    const prompt = await hooks.before_prompt_build({}, ctx);
+    assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "memory_search", "memory_get", "skill_workshop"]);
+    assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), undefined);
+    assert.equal(hooks.before_tool_call({ toolName: "memory_get", params: { path: "AGENTS.md" } }, ctx)?.block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: {} }, { toolCallId: "c" })?.block, true);
   } finally {
     cleanup();
   }
@@ -2639,8 +2701,8 @@ test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 20
       const runId = `ta-${mode}`;
       await hooks.before_prompt_build({}, { runId });
       const ctx = { runId, toolCallId: "call-1" };
-      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx).block, true);
-      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx).block, undefined);
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx)?.block, true);
+      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx)?.block, undefined);
     }
   } finally {
     cleanup();

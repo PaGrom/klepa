@@ -968,6 +968,61 @@ export function failureKind(error: unknown, failure?: unknown): string {
 }
 
 const TOOLS_ONLY = "Only Klepa's own tools may run.";
+
+// #494 part C (spec 5.2): besides Core's tools, a run's list from Core may name OpenClaw's memory tools, its file
+// tools for the memory flush and Skill Workshop actions ("skill_workshop:<action>"). Their paths are held to the
+// member's notes: OpenClaw's own fence is the whole workspace.
+const MEMORY_NOTE = /^(?:\.\/)?memory\/[^/]+\.md$/;
+const MEMORY_FILE = /^(?:\.\/)?(?:MEMORY\.md|memory\/[^/]+\.md)$/;
+const SKILL = "skill_workshop";
+const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.*)$/;
+
+function isNote(path: unknown, shape: RegExp): boolean {
+  return typeof path === "string" && shape.test(path) && !path.split("/").includes("..");
+}
+
+/** Every path a tool call names, under any of the names OpenClaw's file tools use. */
+function pathsOf(params: Record<string, unknown>): unknown[] {
+  return ["path", "file_path", "filePath"].filter((key) => key in params).map((key) => params[key]);
+}
+
+function patchPaths(input: unknown): string[] {
+  if (typeof input !== "string") return [];
+  return input.split(/\r?\n/).flatMap((line) => {
+    const found = PATCH_FILE.exec(line.trim());
+    return found ? [found[1]!.trim()] : [];
+  });
+}
+
+/** Whether a run whose list from Core is `allowed` may call `name` with `params`. */
+export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<string>): boolean {
+  const given = isRecord(params) ? params : {};
+  if (name === SKILL) return typeof given.action === "string" && allowed.has(`${SKILL}:${given.action}`);
+  if (!allowed.has(name)) return false;
+  switch (name) {
+    case "memory_get":
+    case "read": {
+      const paths = pathsOf(given);
+      return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_FILE));
+    }
+    case "write":
+    case "edit": {
+      const paths = pathsOf(given);
+      return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
+    }
+    case "apply_patch": {
+      const paths = patchPaths(given.input);
+      return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
+    }
+    default:
+      return name.startsWith(TOOL_PREFIX) || name === "memory_search";
+  }
+}
+
+/** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. */
+function toolNames(tools: string[]): string[] {
+  return [...new Set(tools.map((tool) => tool.split(":", 1)[0]!))];
+}
 const UNSIGNED = "Klepa could not sign this call.";
 
 // ---- masks (1b-6): what the model provider never sees ------------------------------------------------------------
@@ -1794,7 +1849,7 @@ export function hookHandlers(
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
         const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
-        return { systemPrompt, toolsAllow: tools };
+        return { systemPrompt, toolsAllow: toolNames(tools) };
       } catch (error) {
         warn(`prompt_built: ${why(error)}`);
         return undefined; // without Core's instruction before_agent_run blocks the turn
@@ -1839,8 +1894,15 @@ export function hookHandlers(
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
     before_tool_call(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const name = text(event?.toolName ?? ctx?.toolName) ?? "";
-      if (!name.startsWith(TOOL_PREFIX)) return { block: true, blockReason: TOOLS_ONLY };
       const runId = text(ctx?.runId ?? event?.runId);
+      if (!name.startsWith(TOOL_PREFIX)) {
+        // OpenClaw's own tool: only on a run Core listed it for, with its params as the model wrote them, so what
+        // OpenClaw stores holds stand-ins (#494)
+        const listed = runId === undefined ? undefined : runTools().get(runId);
+        return listed !== undefined && toolAllowed(name, event?.params, listed)
+          ? undefined
+          : { block: true, blockReason: TOOLS_ONLY };
+      }
       const toolCallId = text(ctx?.toolCallId ?? event?.toolCallId);
       if (runId === undefined || toolCallId === undefined || toolCallId.startsWith("http-")) {
         return { block: true, blockReason: UNSIGNED }; // a direct call through /tools/invoke has no turn

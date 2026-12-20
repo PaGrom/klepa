@@ -1432,3 +1432,36 @@ async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)
     assert voice.ended == [(message, False)]
     assert reader.replies == [(message, False, "other")]  # the reader's own check ignores what is not its unit
+
+
+MEMBER_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f"agent:m1:telegram:direct:{MEMBER}"}
+
+
+async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skills(channel):
+    """#494 part C (spec 5.2): the member's own notes and learned skills, read only; Core's tools as before."""
+    from klepa_core.host.agents import Agents
+    from klepa_core.host.instruction import CHANNEL_TOOLS, MEMBER_EXTRA
+
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*CHANNEL_TOOLS, *MEMBER_EXTRA]
+    assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
+
+
+async def test_a_turn_on_main_gets_no_memory_tool(channel):
+    from klepa_core.host.instruction import MEMBER_EXTRA
+
+    _, adapter, _, _ = channel
+    built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
+    assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+
+
+async def test_a_fake_api_turn_gets_no_memory_tool(server):
+    from klepa_core.host.instruction import MEMBER_EXTRA
+
+    adapter_server, adapter, _, journal = server
+    issue(adapter_server, journal, 1, MEMBER, 10)
+    built = (await adapter.send("prompt_built", run_id="run-1", chat_id=str(H_MEMBER), sender_id=str(H_MEMBER),
+                                session_key=f"agent:m1:telegram:direct:{H_MEMBER}"))[1]  # fmt: skip
+    assert not set(MEMBER_EXTRA) & set(built["tools_allow"])

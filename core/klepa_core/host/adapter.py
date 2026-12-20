@@ -41,6 +41,7 @@ from .instruction import (
     CHANNEL_TOOLS,
     DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
+    MEMBER_EXTRA,
     READER_TOOLS,
     REMINDER_TOOLS,
     TOOLS,
@@ -53,6 +54,7 @@ from .instruction import (
     week_instruction,
 )
 from .queue import HostQueue
+from .runkind import RunKind, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
@@ -380,10 +382,12 @@ class AdapterServer:
             if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
                 chat_id, sender_id = person
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
+        # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
+        extra = list(MEMBER_EXTRA) if self._kind(run_id, message) is RunKind.MEMBER else []
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
             return {"ok": True, "instruction": reminder_instruction(self.locale.code),
-                    "tools_allow": list(REMINDER_TOOLS), "failure": ""}  # fmt: skip
+                    "tools_allow": [*REMINDER_TOOLS, *extra], "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
@@ -405,10 +409,11 @@ class AdapterServer:
                 "failure": "",
             }
         recent = self.recent.block(sender_id) if self.channel and self.recent is not None else ""  # 1b-6
+        person_tools = [*(CHANNEL_TOOLS if self.channel else TOOLS), *extra]
         return {
             "ok": True,
             "instruction": self.instruction + self._habits(sender_id) + recent,
-            "tools_allow": [] if sender_id == self.queue.probe_peer else list(CHANNEL_TOOLS if self.channel else TOOLS),
+            "tools_allow": [] if sender_id == self.queue.probe_peer else person_tools,
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
 
@@ -502,6 +507,19 @@ class AdapterServer:
         first = not self.turns.answered(run_id)
         if self.turns.close(run_id, outcome != "error") is not None and first:
             self.events.log("turn_closed", {"outcome": outcome})
+
+    def _kind(self, run_id: str, message: dict[str, Any]) -> RunKind:
+        """#494 part C: the kind of run, in channel mode; everything in fake-API mode is Core's own agent's."""
+        if not self.channel:
+            return RunKind.CORE
+        key, trigger = message.get("session_key"), message.get("trigger")
+        probes = frozenset(
+            k for k in (getattr(self.supervisor, "probe_key", None), getattr(self.supervisor, "model_probe_key", None))
+            if isinstance(k, str)
+        )  # fmt: skip
+        return run_kind(
+            key if isinstance(key, str) else None, run_id, trigger if isinstance(trigger, str) else None, probes=probes
+        )
 
     def _gate_probe(self, message: dict[str, Any]) -> str | None:
         """Which of the gate's probes in channel mode a run is, by its session: "probe", "model_probe" or None. The
