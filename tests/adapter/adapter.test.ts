@@ -2328,13 +2328,18 @@ test("defuse: entities, escapes and tags are read as Markdown reads them", () =>
   assert.equal(defuse("a &commat;durov"), "a &amp;commat;durov"); // an entity this plugin does not know shows as written
   assert.equal(defuse("_evil.example_"), "`evil.example`");
   // seen live, 2026-12-20: a username in bold kept its underscore (the emphasis around it goes, not inside it)
-  assert.equal(defuse("contact: **@Inga_endo**."), "contact: **`@Inga_endo`**.");
+  assert.equal(defuse("contact: **@user_name**."), "contact: **`@user_name`**.");
   assert.equal(defuse("**leak_x.example**"), "**`leak_x.example`**");
   // the review of #551: the forms around a username the first fix missed
-  assert.equal(defuse("Inga (@Inga_endo)"), "Inga (`@Inga_endo`)");
-  assert.equal(defuse("(**@Inga_endo**)"), "(**`@Inga_endo`**)");
-  assert.equal(defuse("**@Inga_endo.**"), "**`@Inga_endo`.**");
-  assert.equal(defuse("**Inga (@Inga_endo)**"), "**Inga (`@Inga_endo`)**");
+  assert.equal(defuse("Ann (@user_name)"), "Ann (`@user_name`)");
+  assert.equal(defuse("(**@user_name**)"), "(**`@user_name`**)");
+  assert.equal(defuse("**@user_name.**"), "**`@user_name`.**");
+  assert.equal(defuse("**Ann (@user_name)**"), "**Ann (`@user_name`)**");
+  // an underscore next to the address would join it in Telegram's reading: that emphasis goes, the reply keeps the rest
+  assert.equal(defuse("see _@user_name_ and **bold** text"), "see `@user_name` and **bold** text");
+  assert.equal(defuse("__@user_name__"), "`@user_name`");
+  assert.equal(defuse("(_@user_name_)"), "(`@user_name`)");
+  assert.equal(defuse("_a_b.example_ and **bold**"), "`a_b.example` and **bold**");
 });
 
 test("defuse: plain words, the model's code and a file's own name keep their look", () => {

@@ -2265,13 +2265,19 @@ sequenceDiagram
   alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
   joined to a file turn is that turn's: a dispatch of it again is answered handled.
 - **A reply is not its quote** (#550, seen live 2026-12-20). OpenClaw 2026.12 appends the quoted message's media
-  after a reply's own, and the mark it sets (`source: "quote"`) never reaches a hook. Core reads the raw Telegram
-  message at dispatch: it has one file of its own, or none. The quoted copies are removed, so nothing is stored
-  twice and OpenClaw stages nothing of them. A text whose only files were its quote's would show the model the
-  quoted picture in OpenClaw's turn, so Core takes it and runs the person's turn at once, as a pressed quick answer
-  (`Replay.press`): the text, then what it replied to (`[In reply to Klepa's answer: "…"]`, or their own message
-  with its record). Whether it was forwarded comes from the raw message. With no raw message (OpenClaw's table
-  lost it, or an album's part) the message goes on as before.
+  after a reply's own, and the mark it sets (`source: "quote"`) never reaches a hook. For a reply, Core reads the
+  raw Telegram message at dispatch: it has one file of its own, or none. The first file is its own only when the
+  raw message has one that OpenClaw saved (not too large, of its kind). The others are kept out of the turn, and
+  nothing is stored twice. Seen live, OpenClaw names a quoted photo by the earlier message's own saved path,
+  relative, a file Core took already: that is never touched. A copy it saved in its folder is removed. A file of the
+  message's own that OpenClaw could not take is answered as before (too large, or unsupported).
+- **A text with only its quote's files is Core's turn.** OpenClaw's turn would show the model the quoted picture,
+  and `before_dispatch` can take a message but not change its media. So Core journals the text with what it replies
+  to and whether it was forwarded, as Telegram sent them, and runs the turn itself, as a pressed quick answer
+  (`Replay.press`). The model gets it as a served text: the reply chain first (Klepa's answer, or the person's
+  file with its record), then their words. It waits as any text does: for a pause, a restore, or a file of theirs
+  sent before it that is still read (#342), whose turn then takes it. With no raw message (OpenClaw's table lost
+  it, or an album's part) the message goes on as before.
 - **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through v2's
   gatekeeper and cancels the reading as in v2. OpenClaw's hooks carry no forward facts for a single message, so a
   forwarded cancel word is taken as the person's own (#363).
@@ -2340,7 +2346,8 @@ plugin lets out only what an admitted run or Core wrote:
   title, an angle-bracket address, a bracket inside the words, a reference definition), and an address split by
   emphasis (`leak.**invalid**/x`, `_evil.example_`) is joined first. An address that is whole inside the emphasis
   and has a marker character of its own (`**@user_name**`, `(@user_name)`) stays as written and is coded where it
-  stands, so it keeps its underscore (#550). Code the model wrote stays code. A last check
+  stands, so it keeps its underscore (#550); when that emphasis is an underscore (`_@user_name_`), Telegram would
+  read it as part of the address, so it goes and the address is coded whole. Code the model wrote stays code. A last check
   fails closed, and its last word is OpenClaw's own renderer (`markdownToTelegramHtml`, found at the plugin's start in the
   package of `openclaw.mjs` and loaded a minute later or at the first reply, off the gateway's timed startup; it renders
   in every table mode, and a reply over 30,000 characters is not rendered but sent flat): a link in its HTML, or anything outside code that looks live (a scheme, `www.`, a

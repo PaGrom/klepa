@@ -462,43 +462,125 @@ async def test_a_too_large_video_keeps_its_kind_type_and_caption(ch):
 
 
 # ---- #550: OpenClaw 2026.12 appends a quoted message's media to a reply's own, with no mark the plugin sees ----
-async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch):
-    """Seen live, 2026-12-20: the owner's text in reply to a message about a photo came with that photo's file, and
-    was answered as unsupported. The raw message has no file of its own: OpenClaw's turn would show the model the
-    quoted picture, so Core takes the text, removes the quoted copy, and runs the person's turn itself at once, with
-    what they replied to; nothing is stored again, and no "unsupported" comes."""
-    intake, conn, journal, inbound, _ = ch
-    conn.execute(
-        "INSERT INTO evidence (id, space_id, kind, received_at, channel, chat_id, message_id, update_id, "
-        "authenticated_subject, ingest_key, state) SELECT 'ev00000000000000000001', 'shared', 'photo', '2026', "
-        "'telegram', ?, 9, 1, person_id, 'k9', 'stored' FROM member WHERE telegram_id = ?",
-        (MEMBER, MEMBER),
-    )
+QUOTED = {"message_id": 9, "from": {"id": MEMBER, "is_bot": False}, "caption": "the gas meter"}
+
+
+def quoted_photo(inbound):
+    """OpenClaw's copy of the photo the message replies to, appended after the message's own media."""
+    return saved(inbound, "file_4---a1.jpg", b"\xff\xd8 the photo", content_type="image/jpeg", kind="image")
+
+
+def runs_now(intake):
     pressed = []
 
     async def run_now(update_id):
         pressed.append(update_id)
 
     intake.pressed = run_now
-    quoted_message = {"message_id": 9, "from": {"id": MEMBER, "is_bot": False}, "caption": "the gas meter"}
-    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": quoted_message})
-    quoted = saved(inbound, "file_4---a1.jpg", b"\xff\xd8 the photo", content_type="image/jpeg", kind="image")
-    assert await intake.dispatch(facts([quoted], text="a wrong nickname")) is True  # Core's turn, not OpenClaw's
+    return pressed
+
+
+async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch):
+    """Seen live, 2026-12-20: the owner's text in reply to a message about a photo came with that photo's file, and
+    was answered as unsupported. The raw message has no file of its own: OpenClaw's turn would show the model the
+    quoted picture, so Core takes the text, removes the quoted copy, and runs the person's turn itself at once; the
+    journal keeps what it replies to, so the turn gets its reply chain. Nothing is stored again, no "unsupported"."""
+    intake, conn, journal, inbound, _ = ch
+    pressed = runs_now(intake)
+    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED})
+    assert await intake.dispatch(facts([quoted_photo(inbound)], text="a wrong nickname")) is True
     await settled(intake)
-    assert len(evidence(conn)) == 1  # the earlier one only
+    assert evidence(conn) == []
     assert attachment_rows(conn) == [("text", MEMBER, 10)]
     assert not any(inbound.iterdir())
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0  # no "unsupported"
     assert pressed == [5001]
     message = journal.get(5001)["message"]
-    assert message["text"] == "a wrong nickname"
-    assert message["reply_context"] == '[In reply to their own message: "the gas meter", record ev00000000000000000001]'
-    assert message["forwarded_known"] is False
+    assert (message["text"], message["reply_to_message"], message["core_turn"]) == ("a wrong nickname", QUOTED, True)
+    assert tuple(conn.execute("SELECT forwarded, spooled_at IS NOT NULL FROM host_message").fetchone()) == (0, 1)
+
+
+async def test_a_quotes_file_named_by_a_relative_path_is_the_earlier_messages_and_never_touched(ch):
+    """Seen live: OpenClaw names the quoted photo by its saved path, relative, the earlier message's own file. Core
+    took it, or is taking it: it stays."""
+    intake, conn, _, inbound, _ = ch
+    runs_now(intake)
+    earlier = quoted_photo(inbound)
+    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED})
+    relative = {
+        "path": f"{inbound.name}/{os.path.basename(earlier['path'])}",
+        "content_type": "image/jpeg",
+        "kind": "image",
+    }
+    assert await intake.dispatch(facts([relative], text="a wrong nickname")) is True
+    assert os.path.exists(earlier["path"])
+    rows = conn.execute("SELECT data FROM event_log WHERE kind = 'channel_quote_dropped'").fetchall()
+    assert [json.loads(row[0]) for row in rows] == [{"files": 1, "removed": 0}]
+
+
+async def test_a_forwarded_text_core_takes_is_marked_forwarded(ch):
+    intake, conn, _, inbound, _ = ch
+    runs_now(intake)
+    origin = {"type": "user", "date": 1, "sender_user": {"id": 5, "is_bot": False}}
+    intake.updates, _ = raw_updates({"text": "their words", "reply_to_message": QUOTED, "forward_origin": origin})
+    assert await intake.dispatch(facts([quoted_photo(inbound)], text="their words")) is True
+    assert conn.execute("SELECT forwarded FROM host_message").fetchone()[0] == 1
+
+
+async def test_a_text_core_takes_while_a_file_before_it_is_read_waits_for_that_files_turn(ch):
+    """#342: its words go with the file's turn, as any text's do (#550 review I1)."""
+    intake, conn, _, inbound, _ = ch
+    pressed = runs_now(intake)
+    intake.waits_for_files = lambda row: True
+    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED})
+    assert await intake.dispatch(facts([quoted_photo(inbound)], text="a wrong nickname")) is True
+    await settled(intake)
+    assert pressed == []
+    assert conn.execute("SELECT spooled_at IS NOT NULL FROM host_message").fetchone()[0] == 1  # the tick's, if alone
+
+
+async def test_a_file_openclaw_could_not_take_in_reply_to_a_photo_is_never_the_quoted_one(ch):
+    """#550 review I2: the own file is missing (too large), so the one file there is the quote's: it goes, and the
+    too-large answer comes."""
+    intake, conn, _, inbound, _ = ch
+    runs_now(intake)
+    video = {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}
+    intake.updates, _ = raw_updates({"video": video, "reply_to_message": QUOTED})
+    assert await intake.dispatch(facts([quoted_photo(inbound)])) is True
+    await settled(intake)
+    assert not any(inbound.iterdir())
+    texts = [json.loads(row[0])["text"] for row in conn.execute("SELECT payload FROM outbound")]
+    assert texts == [intake.gatekeeper.cfg.locale.text("too_large_local")]
+    assert [(row["original_name"], row["state"]) for row in evidence(conn)] == [("film.mov", "too_large")]
+
+
+async def test_a_file_of_another_kind_than_its_own_is_the_quotes(ch):
+    """#550 review I2: a voice note OpenClaw did not save, in reply to a photo: the image there is not its own."""
+    intake, conn, _, inbound, _ = ch
+    runs_now(intake)
+    intake.updates, _ = raw_updates({"voice": {"file_id": "v", "file_size": 10}, "reply_to_message": QUOTED})
+    await intake.dispatch(facts([quoted_photo(inbound)]))
+    await settled(intake)
+    assert evidence(conn) == []
+    assert not any(inbound.iterdir())
+
+
+async def test_a_reply_with_no_text_and_no_file_of_its_own_is_not_cores_turn(ch):
+    """#550 review M1: a location in reply to a photo has nothing to run a turn with: unsupported, as before 1b-5."""
+    intake, conn, _, inbound, _ = ch
+    pressed = runs_now(intake)
+    intake.updates, _ = raw_updates({"location": {"latitude": 1.0, "longitude": 2.0}, "reply_to_message": QUOTED})
+    assert await intake.dispatch(facts([quoted_photo(inbound)])) is True
+    await settled(intake)
+    assert pressed == []
+    assert evidence(conn) == []
+    assert not any(inbound.iterdir())
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 1  # unsupported
 
 
 async def test_a_photo_in_reply_to_a_photo_keeps_only_its_own(ch):
     intake, conn, _, inbound, _ = ch
-    intake.updates, _ = raw_updates({"photo": [{"file_id": "f"}], "caption": "the new one"})
+    intake.updates, _ = raw_updates({"photo": [{"file_id": "f"}], "caption": "the new one", "reply_to_message": QUOTED})
     own = saved(inbound, "file_7---b2.jpg", b"\xff\xd8 new", content_type="image/jpeg", kind="image")
     quoted = saved(inbound, "file_4---a1.jpg", b"\xff\xd8 old", content_type="image/jpeg", kind="image")
     assert await intake.dispatch(facts([own, quoted], text="the new one")) is True

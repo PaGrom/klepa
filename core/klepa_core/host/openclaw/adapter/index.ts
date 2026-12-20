@@ -1395,7 +1395,12 @@ function defusedPart(part: string): string {
     // an address whole inside, with a marker character of its own (@user_name): it stays as written, and is coded
     // where it stands; one with none joins as before, so the emphasis around it goes
     EMPHASIS.lastIndex = 0;
-    if (unwrapped !== bare && isAddress(word) && EMPHASIS.test(word)) return token;
+    if (unwrapped !== bare && isAddress(word) && EMPHASIS.test(word)) {
+      // an underscore next to it is part of the address to Telegram, so no code span would hold it there: that
+      // emphasis goes, and the address is coded whole (#550 review I3)
+      const edges = bare.slice(0, bare.indexOf(unwrapped)) + bare.slice(bare.indexOf(unwrapped) + unwrapped.length);
+      return edges.includes("_") ? lead + unwrapped + rest.slice(bare.length) : token;
+    }
     const plain = token.replace(EMPHASIS, "");
     ADDRESS.lastIndex = 0;
     return ADDRESS.test(plain) ? plain : token;

@@ -2388,8 +2388,8 @@ async def test_channel_a_photo_is_read_then_answered_by_cores_turn(stand_args, f
 
 async def test_channel_a_text_in_reply_to_a_photo_is_a_text_turn(stand_args, fake_model, tmp_path):
     """#550, seen live: OpenClaw 2026.12 gives a reply its quoted message's media. A text in reply to the person's
-    photo is a text: it reaches the model as their words, the photo is not stored again, no "unsupported" comes,
-    and the model never gets the quoted picture."""
+    photo is a text: Core runs its turn with what it replies to, the photo is not stored again, no "unsupported"
+    comes, and the model never gets the quoted picture."""
     turns = []
     script = file_turns_script(turns)
 
@@ -2404,21 +2404,17 @@ async def test_channel_a_text_in_reply_to_a_photo_is_a_text_turn(stand_args, fak
         photo = live.telegram.add_photo(MEMBER, page_photo("meter 4512", "olive"), caption="the gas meter")["message"]
         await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
         live.telegram.add_text(MEMBER, "a wrong nickname", reply_to_message=photo)
-        try:
-            await wait_until(lambda: "TEXT TURN" in live.sent(), timeout=120)
-        finally:  # DEBUG-550
-            print("DEBUG-550 sent", live.sent())
-            print(
-                "DEBUG-550 events",
-                [tuple(r) for r in query(live.cfg, "SELECT kind, data FROM event_log ORDER BY id DESC LIMIT 25")],
-            )
-            print("DEBUG-550 humans", [r.human[:200] for r in fake_model.requests][-6:])
+        await wait_until(lambda: "TEXT TURN" in live.sent(), timeout=120)
         unsupported = live.cfg.locale.text("unsupported")
         assert not [text for text in live.sent() if unsupported in text]
         assert len(query(live.cfg, "SELECT 1 FROM evidence WHERE kind = 'photo'")) == 1
         (request,) = [r for r in fake_model.requests if "a wrong nickname" in r.human]
-        assert request.images == []
+        assert request.images == []  # Core's turn: OpenClaw staged nothing of the quoted photo
+        (record,) = [row["id"] for row in query(live.cfg, "SELECT id FROM evidence WHERE kind = 'photo'")]
+        assert f"record {record}" in request.human  # the reply chain names what it replies to
+        assert "the gas meter" in request.human
         assert "channel_file_refused" not in events(live.cfg)
+        assert "channel_quote_dropped" in events(live.cfg)
         await wait_until(lambda: media_left(live) == [], timeout=30)
 
 
