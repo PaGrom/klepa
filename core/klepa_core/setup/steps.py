@@ -129,7 +129,7 @@ class Context:
     stop_core: Callable[[], None] | None = None
     move_from: Path | None = None  # stage 6: the old Klepa's root (`~/.openclaw`), read only
     botapi_install: Callable[[Config, Path], object] = lambda cfg, path: _botapi_install(cfg, path)
-    botapi_take: Callable[[Config], object] = lambda cfg: botapi.take(cfg)
+    botapi_take: Callable[..., object] = lambda cfg, **kw: botapi.take(cfg, **kw)
     import_vault: Callable[[Config, Path], object] = lambda cfg, root: _import_vault(cfg, root)
 
     def stop_running_core(self) -> None:
@@ -302,7 +302,12 @@ def _check_bot(ctx: Context, root: str, token: str, *, kind: str) -> str:
 
 def bot(ctx: Context) -> None:
     token = ctx.ask.secret("bot_token").strip()
-    username = _check_bot(ctx, _family_root(ctx), token, kind="family_bot")
+    # a new bot on a Klepa whose bot is on the own server: the new one is checked on the cloud, where it still is, and
+    # the old one leaves the own server; the botapi step then moves the new one (review of #567, I3)
+    new_bot = _on_own_server(ctx) and bot_id(token) != bot_id(_family_token(ctx))
+    username = _check_bot(ctx, ctx.api_root if new_bot else _family_root(ctx), token, kind="family_bot")
+    if new_bot:
+        botapi.give_back(ctx.config(), _family_token(ctx))
     path = Path(ctx.answers["data_dir"]) / "keys" / "family-bot.token"
     _store_secret(path, token)
     ctx.progress.set_answer("token_file", str(path))
@@ -317,12 +322,26 @@ def _channel_mode(ctx: Context) -> None:
     ctx.progress.set_answer("host_mode", "channel")
 
 
+def _on_own_server(ctx: Context) -> bool:
+    """Core's state says the family bot is on the own server (#536): the answers allow it and core.db says so."""
+    data = ctx.answers.get("data_dir")
+    return ctx.answers.get("bot_api") == "local" and data is not None and botapi.moved(Path(data) / "core.db")
+
+
 def _family_root(ctx: Context) -> str:
     """The family bot's API: its own server once the botapi step moved it there (#536). A call to the cloud after that
     would take the bot back from the own server ten minutes on."""
-    if ctx.answers.get("botapi_taken"):
-        return botapi.local_root(ctx.config())
-    return ctx.api_root
+    if not _on_own_server(ctx):
+        return ctx.api_root
+    return f"http://127.0.0.1:{int(ctx.answers['ports']['bot_api_port'])}"  # botapi.local_root, before a config
+
+
+def botapi_due(ctx: Context, from_step: str) -> bool:
+    """setup --from on an ordinary install: the botapi step runs again when the family bot is not on the own server
+    yet (an install set up before #536, or one whose step failed) or when the bot step may give it a new bot."""
+    if ctx.move_from is not None or ctx.answers.get("move_from"):
+        return False  # the move moves the bot at `klepa move`
+    return from_step == "bot" or not _on_own_server(ctx)
 
 
 def _family_token(ctx: Context) -> str:
@@ -498,19 +517,28 @@ def reading(ctx: Context) -> None:
 def own_botapi(ctx: Context) -> None:
     """The own Bot API server, which channel mode needs (#536): its keys, its build, and the family bot moved onto
     it from the cloud before Core first starts."""
+    _channel_mode(ctx)  # an install set up before #536 comes here by --from: its config says so now (review I4)
     cfg = ctx.config()
-    _botapi_server(ctx, cfg)
+    family = bot_id(_family_token(ctx))
+    left = ctx.answers.get("botapi_left_cloud") == family  # a run before let it go; the own server refused it
+    _botapi_server(ctx, cfg, ask_keys=left)
     try:
-        ctx.botapi_take(cfg)
+        ctx.botapi_take(cfg, left_cloud=left)
+    except botapi.BotRefused as exc:
+        ctx.progress.set_answer("botapi_left_cloud", family)  # the next run asks the keys again, not the cloud
+        raise StepFailed(str(exc)) from None
     except botapi.BotApiError as exc:
         raise StepFailed(str(exc)) from None
-    ctx.progress.set_answer("botapi_taken", True)
+    ctx.progress.set_answer("botapi_left_cloud", None)
     ctx.say("botapi_taken")
 
 
-def _botapi_server(ctx: Context, cfg: Config) -> None:
-    """The own server's keys, asked once and never shown, then its build and its agent."""
+def _botapi_server(ctx: Context, cfg: Config, *, ask_keys: bool = False) -> None:
+    """The own server's keys, asked once and never shown (again after the server refused the bot), then its build
+    and its agent."""
     try:
+        if ask_keys:
+            raise botapi.BotApiError("asked anew")
         botapi.read_keys(cfg)
     except botapi.BotApiError:
         ctx.say("move_botapi_keys")

@@ -48,7 +48,7 @@ def choose_instance(ask: Asker, texts: Texts, agents_dir: Path, programs_home: P
 def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None = None) -> int:
     """Each step not done yet, in order; a step is marked done only after it returned. The steps are plain blocking
     code, so the first Ctrl-C stops one at once."""
-    from .steps import StepFailed, StepSkipped
+    from .steps import StepFailed, StepSkipped, botapi_due
     from .ui import Missing
 
     if from_step is not None:
@@ -56,6 +56,8 @@ def run_steps(ctx: Context, steps: Sequence[Step], from_step: str | None = None)
             ctx.stop_running_core()  # one poller per bot; the start step brings Core back with what changed
             ctx.progress.redo("start")
         ctx.progress.redo(from_step)
+        if any(step.name == "botapi" for step in steps) and botapi_due(ctx, from_step):
+            ctx.progress.redo("botapi")  # #536: channel mode needs the bot on the own server (review of #567, I4)
     pending = [step for step in steps if not ctx.progress.done(step.name)]
     if not pending:
         ctx.say("already_done", instance=ctx.instance)

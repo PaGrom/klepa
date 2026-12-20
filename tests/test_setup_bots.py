@@ -76,21 +76,94 @@ async def test_a_fresh_bot_is_in_channel_mode_on_the_own_server(fake_tg, ctx_for
     assert (ctx.progress.answers["host_mode"], ctx.progress.answers["bot_api"]) == ("channel", "local")
 
 
+def _moved(ctx, tmp_path, fake_tg, token=TEST_TOKEN):
+    """An install whose family bot setup moved onto the own server: the fake plays that server, on its port."""
+    from klepa_core import botapi, db
+
+    port = int(fake_tg.url.rsplit(":", 1)[1])
+    ctx.progress.set_answer(
+        "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": port}
+    )
+    ctx.progress.set_answer("members", [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}])
+    keys = tmp_path / "data" / "keys"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    (keys / "family-bot.token").write_text(token)
+    (keys / "family-bot.token").chmod(0o600)
+    ctx.progress.set_answer("token_file", str(keys / "family-bot.token"))
+    ctx.progress.set_answer("bot_username", "test_bot")
+    ctx.progress.set_answer("bot_api", "local")
+    ctx.progress.set_answer("host_mode", "channel")
+    cfg = ctx.config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")
+    conn.close()
+    return cfg
+
+
 async def test_once_the_bot_is_on_the_own_server_setup_never_calls_the_cloud_for_it(fake_tg, ctx_for, tmp_path):
     """#536: setup --from bot after the botapi step moved the bot: a call to the cloud would take the bot back from
     the own server ten minutes on, so the bot step asks the own server."""
     ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root="http://127.0.0.1:9")  # the cloud: nothing listens
     _folders(ctx, tmp_path)
-    port = int(fake_tg.url.rsplit(":", 1)[1])  # the fake plays the own server
-    ctx.progress.set_answer(
-        "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": port}
-    )
-    ctx.progress.set_answer("members", [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}])
-    ctx.progress.set_answer("token_file", str(tmp_path / "data" / "keys" / "family-bot.token"))
-    ctx.progress.set_answer("botapi_taken", True)
+    _moved(ctx, tmp_path, fake_tg)
     await asyncio.to_thread(steps.bot, ctx)
     assert ctx.progress.answers["bot_username"] == "test_bot"
     assert "getMe" in fake_tg.calls
+
+
+async def test_members_are_paired_through_the_own_server_once_the_bot_is_on_it(fake_tg, ctx_for, tmp_path):
+    ctx, _ = ctx_for({"member_name": "Pat", "add_member": True}, api_root="http://127.0.0.1:9")
+    _folders(ctx, tmp_path)
+    _moved(ctx, tmp_path, fake_tg)
+    fake_tg.add_text(42, "/start 1111")
+
+    def one_more_then_stop():  # pair one member, then say no more
+        ctx.ask.answers["add_member"] = False
+
+    ctx.pair_code = lambda: one_more_then_stop() or "1111"
+    await asyncio.to_thread(steps.members, ctx)
+    assert [member["telegram_id"] for member in ctx.progress.answers["members"]] == [1, 42]
+    assert "getUpdates" in fake_tg.calls
+
+
+async def test_a_new_bot_after_the_move_is_checked_on_the_cloud_and_the_old_one_leaves(
+    fake_tg, ctx_for, tmp_path, monkeypatch
+):
+    """Review of #567, I3: setup --from bot with another bot's token, the old bot on the own server. The new bot is
+    still on the cloud; the old one leaves the own server, and Core's state says cloud, so the botapi step moves the
+    new one (run_steps redoes it after --from bot)."""
+    from klepa_core import botapi
+
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)  # the fake is the cloud here
+    _folders(ctx, tmp_path)
+    cfg = _moved(ctx, tmp_path, fake_tg, token="999:OLD-TOKEN")
+    given: list[str] = []
+    real_give_back = botapi.give_back
+    monkeypatch.setattr(
+        botapi,
+        "give_back",
+        lambda cfg, token: given.append(token) or real_give_back(cfg, token, http=lambda *a, **k: (200, "{}")),
+    )
+    await asyncio.to_thread(steps.bot, ctx)
+    assert given == ["999:OLD-TOKEN"]
+    assert not botapi.on_own_server(cfg)
+    assert Path(ctx.progress.answers["token_file"]).read_text() == TEST_TOKEN
+
+
+async def test_the_bot_steps_config_loads_in_channel_mode_on_the_own_server(fake_tg, ctx_for, short_dir) -> None:
+    """#536: the real bot step's answers, then the model's provider: the config PR 3a's rules accept."""
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, short_dir)
+    await asyncio.to_thread(steps.bot, ctx)
+    ctx.progress.set_answer(
+        "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": 8091}
+    )
+    ctx.progress.set_answer("members", [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}])
+    ctx.progress.set_answer("provider", "anthropic")
+    cfg = load_config(ctx.write_config())
+    assert cfg.host is not None
+    assert (cfg.host.mode, cfg.host.gateway, cfg.bot_api) == ("channel", "launchd", "local")
 
 
 async def test_bot_step_stops_when_the_person_says_it_is_the_wrong_bot(fake_tg, ctx_for, tmp_path) -> None:

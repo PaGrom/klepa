@@ -72,6 +72,12 @@ flowchart TD
   (`logOut`) only once the own server answers, and the own server must take it (`getMe`). Telegram gives a bot back
   to the cloud only ten minutes after it left, so from then on setup asks the own server about the family bot, never
   the cloud (`--from bot`, `--from members`).
+- The build needs Homebrew's `cmake`, `gperf` and `openssl@3` and Xcode's command line tools; a Mac that lacks one
+  fails the step with what to install, and setup goes on at that step when run again. Run again, the step changes
+  nothing for a bot already on the own server. If the own server refuses the bot after the cloud let it go (most
+  likely a mistyped `api_id` or `api_hash`), the next run asks the keys again and does not ask the cloud: it would
+  refuse for ten minutes. `--from bot` with another bot's token lets the old bot leave the own server and moves the
+  new one; any other `--from` on an install set up before this moves the bot first.
 - Secrets (bot tokens, the setup-token, the server's keys) are typed hidden or piped in; they are never a flag, never shown and never
   written anywhere but their 0600 key files.
 - Pairing: the setup run reads the family bot's messages itself while Core is not running. Only the code, from a
@@ -137,6 +143,7 @@ flowchart TD
 `--model claude|chatgpt`, `--model-id <provider/id>`, one the account offers and required with `--yes`, `--reading/--no-reading`,
 `--service-bot family|separate`, required with `--yes`; with `--move-from` also `--move-owner <Telegram id>`, required, and
 `--locale en|ru|uk|sr`) and secrets from stdin, one per line in the order asked: the
-family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token. A missing
+family bot's token, then the service bot's with `--service-bot separate` only, then the model's setup-token, then the
+own Bot API server's `api_id` and `api_hash` (#536; not asked again once its keys file is there). A missing
 answer is an error naming its flag; nothing waits for input that cannot come. The signing key's paper lines are
 never printed there (they would land in a log): the `paper` step stays to do at a terminal.
