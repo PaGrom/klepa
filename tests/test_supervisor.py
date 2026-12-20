@@ -1114,11 +1114,8 @@ REFUSED_TOKEN = (
 )
 
 
-@pytest.mark.parametrize(
-    ("error", "reason"),
-    [(REFUSED_TOKEN, "model_auth"), (REFUSED_TOKEN.replace("| 401", "| 403"), "model_auth")],
-)
-async def test_a_token_the_model_refuses_stops_the_channel_gate_with_the_login_alert(make, error, reason):
+@pytest.mark.parametrize("error", [REFUSED_TOKEN, REFUSED_TOKEN.replace("| 401", "| 403")])
+async def test_a_token_the_model_refuses_stops_the_channel_gate_with_the_login_alert(make, error):
     """#540: in channel mode the model probe is an agent RPC that fails with the provider's refusal; the gate reads it
     as a refused token, not as silence, and the owner is told to log in again."""
     supervisor, alerts, _ = make()
@@ -1130,9 +1127,31 @@ async def test_a_token_the_model_refuses_stops_the_channel_gate_with_the_login_a
         supervisor.on_probe_turn(supervisor.probe_id)
         supervisor.on_probe_blocked()
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
-    assert supervisor.reason == reason
+    assert supervisor.reason == "model_auth"
     assert alerts.raised == [("host_model_auth", {"reason": "model_auth"})]
     assert len([key for key in probes.keys if ":klepa-modelprobe:" in key]) == 1  # asking again does not help
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [("401", "auth"), ("403", "auth"), ("410", "auth"), ("404", "model"), ("429", "other"), ("529", "other")],
+)
+def test_the_channel_model_probes_failure_is_read_by_its_status(status, outcome):
+    """The review of #544: as the plugin reads a failed reply's reason (index.ts), a refused token or an expired
+    session is a sign-in, a missing model the model's own, anything else the provider's error."""
+    assert module._model_outcome({"error": REFUSED_TOKEN.replace("| 401", f"| {status}")}) == outcome
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        REFUSED_TOKEN.replace("| 401", "| invalid_api_key"),  # a string code: unknown, so silence as before
+        "openclaw gateway call agent did not run: timed out after 75 seconds",
+        REFUSED_TOKEN.replace("| 401", "| 1006"),
+    ],
+)
+def test_a_channel_model_probes_failure_without_a_status_is_silence(error):
+    assert module._model_outcome({"error": error}) == "silent"
 
 
 async def test_a_model_probe_rpc_that_fails_otherwise_is_asked_again(make):

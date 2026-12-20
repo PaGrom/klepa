@@ -185,20 +185,24 @@ async def _answered(call: Awaitable[Any]) -> Any:
         return {"error": str(exc)}
 
 
-# The provider's status at the end of OpenClaw's error message ("... | 401"), as the plugin reads a failed reply
-# (index.ts); the CLI prints the error as JSON, so the message may end in a quote
+# The code OpenClaw appends to a failed run's message ("... | 401": its failover status for the provider's refusal),
+# which the CLI prints as JSON, so the message may end in a quote. A string code or none reads as silence (#540)
 _STATUS = re.compile(r"\|\s*(\d{3})\s*(?:\"|$)", re.MULTILINE)
+# OpenClaw's failover statuses as Core's kinds, as the plugin maps their reasons (index.ts): auth 401, auth_permanent
+# 403 and session_expired 410 are a sign-in; model_not_found 404 the model's own; the rest the provider's error
+_STATUS_KINDS = {"401": "auth", "403": "auth", "410": "auth", "404": "model"}
 
 
 def _model_outcome(answer: Mapping[str, Any] | None) -> str:
     """The model probe's outcome from the agent RPC's own answer (deliver: false): "ok" for a text that is no error,
-    "auth" for a run the provider refused for its token, "other" for another error, "silent" for no answer. A failed
-    RPC is the provider's answer only with the provider's status in it: a call that timed out stays silence."""
+    "auth" for a run the provider refused for its sign-in, "model" for a missing model, "other" for another error,
+    "silent" for no answer. A failed RPC is the provider's answer only with OpenClaw's status in it: a call that timed
+    out stays silence."""
     if isinstance(answer, Mapping) and isinstance(answer.get("error"), str):
         status = _STATUS.search(answer["error"].rsplit(" failed: ", 1)[-1])
         if status is None:
             return "silent"
-        return "auth" if status.group(1) in ("401", "403") else "other"
+        return _STATUS_KINDS.get(status.group(1), "other")
     if not isinstance(answer, Mapping):
         return "silent"
     result = answer.get("result")
