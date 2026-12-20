@@ -1,15 +1,16 @@
 """Stage 4c part 4B: the HOLD of restore (spec 9.1 steps 1, 7 and 8; acceptance 22). After a restore Core only
 journals what people send and answers them once with a fixed text; the owner gets the report with a button, and only
-that button lets Core go on, serving what was journalled meanwhile."""
+that button lets Core go on, serving what was journalled meanwhile. Core has a channel host (#442): a host-less Core
+never holds; OpenClaw's side is stubbed (tests/channelcore.py) and the hold's own poller reads the fake Telegram."""
 
 import asyncio
-import contextlib
 import sqlite3
 from contextlib import closing
 
-from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, query, run_until, sent_texts, with_service_bot
+from channelcore import ChannelCore, channel_run_until
+from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, evidence_rows, pdf, query, sent_texts, with_service_bot
 from klepa_core import db
-from klepa_core.app import init_layout, run_service
+from klepa_core.app import init_layout
 from klepa_core.restore import Report
 
 
@@ -22,9 +23,8 @@ def journal_rows(cfg, sql):
 HOLD_TEXT = "I'm under maintenance right now. I saved your message and will answer later."
 
 
-def held_cfg(make_config, install, fake_tg, service_tg, *, bound=True):
-    cfg = make_config(api_root=fake_tg.url, text=with_service_bot(BASE_CONFIG, install["service_token_file"],
-                                                                  service_tg.url))  # fmt: skip
+def held_cfg(channel_config, install, service_tg, *, bound=True):
+    cfg = channel_config(base=with_service_bot(BASE_CONFIG, install["service_token_file"], service_tg.url))
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
@@ -77,14 +77,15 @@ async def until(condition, task, timeout=15.0):
         await asyncio.sleep(0.05)
 
 
-async def test_the_hold_answers_once_and_serves_after_the_button(fake_tg, service_tg, make_config, install):
-    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+async def test_the_hold_answers_once_and_serves_after_the_button(
+    fake_tg, service_tg, channel_config, install, monkeypatch
+):
+    cfg = held_cfg(channel_config, install, service_tg)
     fake_tg.add_text(MEMBER, "hello")
     fake_tg.add_text(MEMBER, "are you there?")
     fake_tg.add_text(STRANGER, "hi")
-    stop = asyncio.Event()
-    task = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05, retry_seconds=0.2, documents_grace=0.0))
-    try:
+    async with ChannelCore(cfg, monkeypatch, fake_tg, start_running=False) as core:
+        task = core.core
         await until(lambda: report_message(service_tg) is not None and len(hold_replies(fake_tg, MEMBER)) == 1, task)
         await until(lambda: len(query(cfg, "SELECT 1 FROM event_log WHERE kind='restore_hold_answered'")) == 1, task)
         await asyncio.sleep(0.3)  # the second message is journalled, not answered again
@@ -98,18 +99,36 @@ async def test_the_hold_answers_once_and_serves_after_the_button(fake_tg, servic
         assert "member 2" in text.lower() or "Member: 2" in text
         service_tg.press(OWNER, item["message"], leave_button(item))
         assert await asyncio.wait_for(task, 15) is True  # Core starts again, into its usual run
-    finally:
-        stop.set()
-        if not task.done():
-            await asyncio.wait_for(task, 20)
     assert query(cfg, "SELECT state FROM restore")[0]["state"] == "done"
     assert any(text == "Restore is done; Klepa is working again." for text in sent_texts(service_tg))
-    # the usual run serves what was journalled during the hold
-    await run_until(cfg, lambda: not journal_rows(cfg, "SELECT 1 FROM inbound_update WHERE state='new'"))
+    # the usual run serves what was journalled during the hold (the channel intake's settle)
+    await channel_run_until(
+        cfg, monkeypatch, fake_tg, lambda: not journal_rows(cfg, "SELECT 1 FROM inbound_update WHERE state='new'")
+    )
 
 
-async def test_only_the_owner_leaves_the_hold(fake_tg, service_tg, make_config, install):
-    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+async def test_a_file_sent_during_the_hold_is_fetched_after_it(
+    fake_tg, service_tg, channel_config, install, monkeypatch
+):
+    """The hold journals a member's file and fetches nothing; the usual run after it takes the file from Telegram
+    itself (the channel intake's settle): OpenClaw never saw it."""
+    cfg = held_cfg(channel_config, install, service_tg)
+    fake_tg.add_document(MEMBER, "a.pdf", pdf(1))
+    async with ChannelCore(cfg, monkeypatch, fake_tg, start_running=False) as core:
+        task = core.core
+        await until(lambda: report_message(service_tg) is not None and len(hold_replies(fake_tg, MEMBER)) == 1, task)
+        assert evidence_rows(cfg) == []
+        assert "getFile" not in fake_tg.calls
+        item = report_message(service_tg)
+        service_tg.press(OWNER, item["message"], leave_button(item))
+        assert await asyncio.wait_for(task, 15) is True
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(evidence_rows(cfg)) == 1)
+    assert "getFile" in fake_tg.calls  # Core's own download, of the update the hold journalled
+    assert not journal_rows(cfg, "SELECT 1 FROM inbound_update WHERE state='new'")
+
+
+async def test_only_the_owner_leaves_the_hold(fake_tg, service_tg, channel_config, install, monkeypatch):
+    cfg = held_cfg(channel_config, install, service_tg)
     state = {}
 
     def pressed():
@@ -119,35 +138,37 @@ async def test_only_the_owner_leaves_the_hold(fake_tg, service_tg, make_config, 
             state["pressed"] = True
         return "pressed" in state and len(query(cfg, "SELECT 1 FROM event_log WHERE kind='service_update_rejected'"))
 
-    await run_until(cfg, pressed)
+    await channel_run_until(cfg, monkeypatch, fake_tg, pressed)
     assert query(cfg, "SELECT state FROM restore")[0]["state"] == "hold"
 
 
-async def test_the_report_is_sent_once(fake_tg, service_tg, make_config, install):
-    cfg = held_cfg(make_config, install, fake_tg, service_tg)
-    await run_until(cfg, lambda: report_message(service_tg) is not None)
+async def test_the_report_is_sent_once(fake_tg, service_tg, channel_config, install, monkeypatch):
+    cfg = held_cfg(channel_config, install, service_tg)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: report_message(service_tg) is not None)
     service_tg.add_text(OWNER, "/status")  # the second run is up once its status answer is out
-    await run_until(cfg, lambda: any(text.startswith(("✅", "⚠️")) for text in sent_texts(service_tg)))
+    await channel_run_until(
+        cfg, monkeypatch, fake_tg, lambda: any(text.startswith(("✅", "⚠️")) for text in sent_texts(service_tg))
+    )
     assert sum("Snapshot #3" in text for text in sent_texts(service_tg)) == 1
     assert query(cfg, "SELECT state FROM restore")[0]["state"] == "hold"
 
 
-async def test_without_a_service_bot_the_hold_still_holds(fake_tg, service_tg, make_config, install):
-    cfg = held_cfg(make_config, install, fake_tg, service_tg, bound=False)
+async def test_without_a_service_bot_the_hold_still_holds(fake_tg, service_tg, channel_config, install, monkeypatch):
+    cfg = held_cfg(channel_config, install, service_tg, bound=False)
     fake_tg.add_text(OWNER, "hello")
-    await run_until(cfg, lambda: len(hold_replies(fake_tg, OWNER)) == 1)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(hold_replies(fake_tg, OWNER)) == 1)
     assert query(cfg, "SELECT 1 FROM event_log WHERE kind='restore_report_unsent'")
 
 
 async def test_the_hold_quiets_the_channel_before_its_intake_polls(
-    fake_tg, service_tg, make_config, install, monkeypatch
+    fake_tg, service_tg, channel_config, install, monkeypatch
 ):
     """#279: in channel mode a gateway that outlived Core holds the family bot's token: the hold's own poller would
     share it (409). The channel is quiet first; the usual run after the hold starts the gateway and forgets sessions."""
     from klepa_core import app
     from klepa_core.gatekeeper.service import Gatekeeper
 
-    cfg = held_cfg(make_config, install, fake_tg, service_tg)
+    cfg = held_cfg(channel_config, install, service_tg)
     order = []
 
     async def quiet(cfg, events):
@@ -161,12 +182,6 @@ async def test_the_hold_quiets_the_channel_before_its_intake_polls(
 
     monkeypatch.setattr(app, "_quiet_channel", quiet)
     monkeypatch.setattr(Gatekeeper, "poll_forever", poll)
-    stop = asyncio.Event()
-    task = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05, retry_seconds=0.2, documents_grace=0.0))
-    try:
-        await until(lambda: "poll" in order, task)
-    finally:
-        stop.set()
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(task, 10)
+    async with ChannelCore(cfg, monkeypatch, fake_tg, start_running=False) as core:
+        await until(lambda: "poll" in order, core.core)
     assert order[:2] == ["quiet", "poll"]

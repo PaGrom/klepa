@@ -19,8 +19,6 @@ from helpers import (
     evidence_rows,
     pdf,
     query,
-    receipts,
-    run_until,
     sent_texts,
     with_service_bot,
 )
@@ -32,6 +30,7 @@ from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.keys import load_or_create_key
 from klepa_core.servicebot import ServiceBot
 from klepa_core.snapshot import Snapshotter, verify_snapshot
+from test_restore_hold import held_cfg, hold_replies
 
 
 @pytest.mark.xfail(strict=True, reason="#560: a late part of an album is another album in channel mode")
@@ -62,12 +61,6 @@ async def test_album_caption_arriving_after_the_first_receipt_still_keeps_the_al
 
 class Crash(Exception):
     """Stands in for kill -9."""
-
-
-def service_cfg(make_config, install, fake_tg, service_tg, **schedule):
-    text = with_service_bot(BASE_CONFIG, install["service_token_file"], service_tg.url, **schedule)
-    cfg = make_config(api_root=fake_tg.url, text=text)
-    return _bound(cfg)
 
 
 def channel_service_cfg(channel_config, install, service_tg, **schedule):
@@ -161,10 +154,13 @@ async def test_documents_folder_gone_mid_run_alerts_once_and_intake_goes_on(
     assert "unavailable (FileNotFoundError: ENOENT)" in status
 
 
-async def test_revoked_family_bot_token_alerts_the_owner(fake_tg, service_tg, make_config, install):
-    cfg = service_cfg(make_config, install, fake_tg, service_tg)
+# Channel mode: OpenClaw polls the family bot; Core's own poller is a restore hold's (#442): these run on a held Core
+async def test_revoked_family_bot_token_alerts_the_owner(fake_tg, service_tg, channel_config, install, monkeypatch):
+    cfg = held_cfg(channel_config, install, service_tg)
     fake_tg.token_valid = False
-    await run_until(cfg, lambda: any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg)))
+    await channel_run_until(
+        cfg, monkeypatch, fake_tg, lambda: any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg))
+    )
     assert "Unauthorized" in next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Telegram refuses"))
 
 
@@ -172,29 +168,31 @@ CONFLICT = "Conflict: terminated by other getUpdates request; make sure that onl
 
 
 async def test_a_single_conflict_after_a_lost_poll_alerts_nobody(
-    fake_tg, service_tg, make_config, install, monkeypatch
+    fake_tg, service_tg, channel_config, install, monkeypatch
 ):
     """The owner's alert of 2026-12-02: the network dropped Core's long poll, Telegram still held it, and the next poll
     got one Conflict. Core's own request, gone a moment later: logged, never an alert."""
     from klepa_core.gatekeeper import service as service_module
 
     monkeypatch.setattr(service_module, "CONFLICT_RETRY_SECONDS", 0.05)
-    cfg = service_cfg(make_config, install, fake_tg, service_tg)
+    cfg = held_cfg(channel_config, install, service_tg)
     fake_tg.fail("getUpdates", status=409, description=CONFLICT)
-    fake_tg.add_document(OWNER, "a.pdf", pdf(1))
-    await run_until(cfg, lambda: len(receipts(fake_tg)) == 1)
+    fake_tg.add_text(MEMBER, "hello")
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(hold_replies(fake_tg, MEMBER)) == 1)
     assert not any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg))
     assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'channel_conflict'")[0][0] == 1
 
 
-async def test_a_conflict_that_goes_on_alerts_the_owner(fake_tg, service_tg, make_config, install, monkeypatch):
+async def test_a_conflict_that_goes_on_alerts_the_owner(fake_tg, service_tg, channel_config, install, monkeypatch):
     """Another program polls the family bot: the conflicts go on, and the owner hears of it once."""
     from klepa_core.gatekeeper import service as service_module
 
     monkeypatch.setattr(service_module, "CONFLICT_RETRY_SECONDS", 0.05)
-    cfg = service_cfg(make_config, install, fake_tg, service_tg)
+    cfg = held_cfg(channel_config, install, service_tg)
     fake_tg.fail("getUpdates", status=409, description=CONFLICT, times=service_module.CONFLICT_ALERT_AFTER)
-    await run_until(cfg, lambda: any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg)))
+    await channel_run_until(
+        cfg, monkeypatch, fake_tg, lambda: any(t.startswith("⚠️ Telegram refuses") for t in sent_texts(service_tg))
+    )
     assert "Conflict" in next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Telegram refuses"))
 
 
