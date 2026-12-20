@@ -3345,7 +3345,7 @@ flowchart LR
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
   - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; with both transports it grew to about 35 minutes on four workers (2026-12-20, #478); since #442 it runs channel mode only, about 27 minutes. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
-  - A stand gives its gateway 60 s to the first heartbeat, not Core's 30: four gateways starting at once take a median 20 s and up to about 30 s, and the spec's 30 s cut three tests off in one run (2026-12-20). Whether Core's own 30 s leaves a busy Mac enough margin is #554.
+  - On parallel workers a stand gives its gateway 60 s to the first heartbeat, not Core's 30: four gateways starting at once take a median 20 s and up to about 30 s, and the spec's 30 s cut three tests off in one run (2026-12-20). A test run alone (`-n 0`) keeps Core's 30 s. Whether Core's own 30 s leaves a busy Mac enough margin is #554.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **When the live suites run** (the owner, 2026-12-05):
@@ -3369,7 +3369,8 @@ flowchart LR
 
 - **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
   suite's feature tests of the fake_api era ran in both host modes until #442. Since then the suite runs channel mode
-  only: a test of v2 behaviour with a channel twin was deleted, a v2-only test went with v2's transport, and the gate,
+  only: a test of v2 behaviour with a channel twin was deleted, a v2-only test was deleted (v2's transport itself goes
+  later in #442), and the gate,
   restart, token and probe tests were ported to the channel stand. A test says where channel mode differs from v2 by
   design: the tool list, OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking,
   OpenClaw's own Telegram calls (#354). A single file's name is the one the person sent since #353; an album's parts
@@ -3381,7 +3382,7 @@ flowchart LR
     stand --> hooks["the plugin's hooks,<br/>chat-id sessions"]
     hooks --> asserts[the scenario's asserts]
     asserts --> diff[a difference from v2 by design,<br/>named in the test]
-    v2["a v2-only test"] -. deleted with v2's transport, #442 .-> gone((gone))
+    v2["a v2-only test"] -. deleted, #442 .-> gone((gone))
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:

@@ -84,7 +84,10 @@ def linked_runtime(folder: Path) -> rt.Runtime:
     return runtime
 
 
-STAND_FIRST_HEARTBEAT = 60.0  # seconds; Core's own is 30 (spec 4.6)
+# Core's own first heartbeat is 30 s (spec 4.6). Four stands' gateways starting at once on one Mac take a median 20 s to
+# theirs, at most about 30 s: that cut three tests off in #442's full run (2026-12-20). So a stand under parallel
+# workers gets 60 s; one run alone (`-n 0`) keeps Core's 30 s, so a gateway that got slow alone still fails here (#554).
+STAND_FIRST_HEARTBEAT = 60.0 if os.environ.get("PYTEST_XDIST_WORKER") else HostTiming().first_heartbeat
 
 
 @contextlib.asynccontextmanager
@@ -100,7 +103,6 @@ async def live_stand(
     model=None,
     before_start=None,
     extra="",
-    timing=None,
     base=None,
     one_bot=False,
     memory_assets=False,
@@ -147,10 +149,7 @@ async def live_stand(
     host.login(cfg, DUMMY_TOKEN)
     if before_start is not None:
         before_start(cfg)
-    if timing is None:
-        # Four stands' gateways starting at once on one Mac take a median 20 s to their first heartbeat, at most
-        # about 30 s: the spec's 30 s cut some off (#442's full run, 2026-12-20). The family's starts in 7-13 s.
-        timing = HostTiming(first_heartbeat=STAND_FIRST_HEARTBEAT)
+    timing = HostTiming(first_heartbeat=STAND_FIRST_HEARTBEAT)
     stop = asyncio.Event()
     core = asyncio.create_task(
         run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=timing)
@@ -219,6 +218,10 @@ async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_
         live.telegram.add_text(MEMBER, "while it restarts")
         await wait_until(lambda: live.state() == "RUNNING", timeout=180)  # OpenClaw 2026.10: the dead lease, ~1 min
         assert live.agent().process.pid != before.pid
+        # channel mode: the new gateway gets messages only once the gate passed and Core opened its channel again
+        await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=60)
+        kinds = events(live.cfg)
+        assert "channel_closed" in kinds[kinds.index("channel_opened") + 1 :]
         await wait_until(lambda: "STUB: while it restarts" in live.sent(), timeout=90)  # the channel reopens first
         assert live.sent().count("STUB: while it restarts") == 1
 
@@ -231,12 +234,15 @@ async def test_a_gateway_unloaded_behind_cores_back_comes_back_with_an_alert(sta
         await wait_until(lambda: live.state() == "RUNNING" and live.agent().process is not None, timeout=90)
 
 
-async def test_without_conversation_access_the_gateway_never_gets_messages(stand_args):
+async def test_without_conversation_access_the_gateway_never_gets_messages(stand_args, fake_model):
     """Scenario 16, a plugin loaded without allowConversationAccess: OpenClaw drops the turn hooks, Core sees it in
-    the gateway's log and stops the gateway."""
+    the gateway's log and stops the gateway.
+
+    Channel mode: Core never opens the channel, so nobody polls the family bot and the member's text waits at
+    Telegram, unanswered, until a gateway passes the gate (#557). Nothing reaches the model."""
     change = {"plugins.entries.klepa-adapter.hooks.allowConversationAccess": False}
-    async with stand(stand_args, None, table_change=change) as live:
-        await wait_until(lambda: live.state() == "STOPPED", timeout=120)
+    async with stand(stand_args, fake_model, table_change=change) as live:
+        await wait_until(lambda: live.state() == "STOPPED", timeout=150)  # the policy path waits a first heartbeat
         reason = live.states()[-1]["reason"]
         assert "blocked" in reason or reason in (
             "probe",
@@ -246,6 +252,10 @@ async def test_without_conversation_access_the_gateway_never_gets_messages(stand
         await asyncio.sleep(3)
         assert not [text for text in live.sent() if text.startswith(STUB)]
         assert not live.agent().loaded
+        assert "channel_opened" not in events(live.cfg)
+        assert not live.cfg.channel_token_path.exists()
+        assert "getUpdates" not in live.telegram.calls
+        assert not [r for r in fake_model.requests if "anyone there?" in r.human]
 
 
 @pytest.mark.smoke
@@ -256,10 +266,6 @@ async def test_the_model_has_only_cores_tools(stand_args):
         await ready(live)
         cfg = live.cfg
         runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
-        key = cfg.adapter_key_path.read_bytes()
-        from klepa_core.host.peers import probe_peer
-
-        session = f"agent:main:telegram:direct:{probe_peer(key)}"  # the probe's session exists after the gate
         # the probes run as agent-RPC jobs: the member's own chat session, once a text made it
         live.telegram.add_text(MEMBER, "hello")
         await wait_until(lambda: live.sent(), timeout=60)
@@ -301,7 +307,7 @@ async def test_core_restarts_while_its_gateway_runs(stand_args):
         assert loop.time() - started < 30
         assert live.agent().process == process
         live.telegram.add_text(MEMBER, "after Core came back")
-        await wait_until(lambda: "STUB: after Core came back" in live.sent(), timeout=40)
+        await wait_until(lambda: "STUB: after Core came back" in live.sent(), timeout=90)  # the channel reopens first
 
 
 async def test_a_members_command_never_reaches_the_host(stand_args):
@@ -558,12 +564,14 @@ async def test_a_model_that_refuses_the_token_stops_the_host_with_an_alert(stand
     """The gate's model probe: a token that stopped working is found at the start, not by a person's question."""
     fake_model.script = lambda request: fakemodel.Fail(401)
     fake_model.answer_probes = False
-    async with stand(stand_args, fake_model) as live:  # #540: the probe is an agent RPC there
+    async with stand(stand_args, fake_model) as live:  # #540: the probe is an agent RPC in channel mode
         await wait_until(lambda: live.state() == "STOPPED", timeout=150)
         assert live.states()[-1]["reason"] == "model_auth"
         await wait_until(lambda: any("host login" in alert["params"]["text"] for alert in live.alerts.sent), timeout=20)
         assert fake_model.requests  # the probe did reach the model
         assert len([r for r in fake_model.requests if "Klepa start check" in r.human]) == 1  # never asked again
+        assert "channel_opened" not in events(live.cfg)
+        assert not live.cfg.channel_token_path.exists()
 
 
 async def test_a_turn_the_model_fails_gives_the_person_cores_words_and_the_owner_an_alert(stand_args, fake_model):
@@ -1899,12 +1907,13 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
     deadline = now.date() + timedelta(days=60)
     quote = f"Policy 4512 is valid until {deadline:%d.%m.%Y}."
     quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
-    seen = []
+    seen, extractor = [], []
 
     def script(request):
         extraction = re.search(r"Find the facts of record (ev\w+)", request.human)
         digest = re.search(r"fact:(\w+)", request.human) if "Deadlines found" in request.human else None
         if extraction is not None:
+            extractor.append(request.system)
             if not request.tool_results:
                 return fakemodel.Call(
                     "klepa__remember",
@@ -1937,6 +1946,10 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
         assert (offer["line"], offer["state"]) == ("Policy 4512 ends soon.", "offered")
         assert seen
         assert all("# Klepa deadlines" in system for system in seen)
+        assert extractor
+        assert all("# Klepa extractor" in system for system in extractor)
+        [fact] = query(live.cfg, "SELECT status, derived_under_external, quote FROM fact")
+        assert (fact["status"], fact["derived_under_external"], fact["quote"]) == ("extracted", 1, quote)
         await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)
         assert "done" not in live.sent()  # a job's own reply reaches nobody
         assert {"extraction_done", "digest_done", "job_launched"} <= set(events(live.cfg))
