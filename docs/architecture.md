@@ -3344,12 +3344,13 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; with both transports it grew to about 35 minutes on four workers (2026-12-20, #478), and dropping v2's runs (#442) is the next cut. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; with both transports it grew to about 35 minutes on four workers (2026-12-20, #478); since #442 it runs channel mode only, about 27 minutes. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - On parallel workers a stand gives its gateway 60 s to the first heartbeat, not Core's 30: four gateways starting at once take a median 20 s and up to about 30 s, and the spec's 30 s cut three tests off in one run (2026-12-20). A test run alone (`-n 0`) keeps Core's 30 s. Whether Core's own 30 s leaves a busy Mac enough margin is #554.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **When the live suites run** (the owner, 2026-12-05):
-  - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, five tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, and that Core restarts under a running gateway.
-  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 35 minutes on four workers (`-n 4`) on 2026-12-20. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes, all in channel mode. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
+  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`), channel mode only (2026-12-20, #442). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -3363,25 +3364,25 @@ flowchart LR
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~35 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~27 min"]
 ```
 
 - **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
-  suite's feature tests of the fake_api era run in both host modes (`@BOTH`, `[fake_api]` and `[channel]` in a test's
-  id; `-k "channel] or [channel"` picks the channel half). A test says where a mode differs by design: the tool list,
-  OpenClaw's time stamp, chat ids as strings, a probe's session, the declared set under masking, OpenClaw's own
-  Telegram calls (#354). A single file's name is the one the person sent in both modes since #353; an album's parts
-  keep OpenClaw's saved names. The first run in channel mode found four gaps;
+  suite's feature tests of the fake_api era ran in both host modes until #442. Since then the suite runs channel mode
+  only: a test of v2 behaviour with a channel twin was deleted, a v2-only test was deleted (v2's transport itself goes
+  later in #442), and the gate, restart, token and probe tests were ported to the channel stand. A test says where
+  channel mode differs from v2 by design: the tool list, OpenClaw's time stamp, chat ids as strings, a probe's
+  session, the declared set under masking, OpenClaw's own Telegram calls (#354). A single file's name is the one the
+  person sent since #353; an album's parts keep OpenClaw's saved names. The first run in channel mode found four gaps;
   each was fixed with a failing test first.
 
 ```mermaid
 flowchart LR
-    t[a v2 feature test] --> both{"@BOTH"}
-    both --> fa["[fake_api]: Core's fake Bot API,<br/>stand-in peers"]
-    both --> ch["[channel]: OpenClaw's own channel,<br/>the plugin's hooks, chat-id sessions"]
-    fa --> same[the same scenario and asserts]
-    ch --> same
-    same --> diff[a mode's difference by design,<br/>named in the test]
+    t[a live test] --> stand["the channel stand:<br/>OpenClaw polls the stand's Telegram"]
+    stand --> hooks["the plugin's hooks,<br/>chat-id sessions"]
+    hooks --> asserts[the scenario's asserts]
+    asserts --> diff[a difference from v2 by design,<br/>named in the test]
+    v2["a v2-only test"] -. deleted, #442 .-> gone((gone))
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:
