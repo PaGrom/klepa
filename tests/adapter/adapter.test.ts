@@ -29,6 +29,7 @@ import {
   pressHandler,
   toolSignature,
   toolAllowed,
+  HELD,
   type Boot,
   type Post,
   type Reply,
@@ -954,7 +955,14 @@ test("channel mode registers the channel hooks too; fake_api mode does not", () 
       register(api, fakeCore(() => ({})).post, source);
       assert.deepEqual(hooks, expected);
     }
-    assert.deepEqual([...CHANNEL_HOOKS], ["message_received", "llm_input", "agent_end", "message_sent"]);
+    assert.deepEqual([...CHANNEL_HOOKS], [
+      "message_received",
+      "llm_input",
+      "agent_end",
+      "message_sent",
+      "before_message_write",
+      "tool_result_persist",
+    ]);
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -1736,6 +1744,60 @@ const IVAN = "Иван";
 function applied(rules: readonly { from: RegExp; to: unknown }[], value: string): string {
   return rules.reduce((acc, rule) => acc.replace(rule.from, rule.to as (match: string) => string), value);
 }
+
+// #494 part C (spec 6.4): what OpenClaw stores (transcripts, the session corpus, flush notes) holds stand-ins only
+function persisting(table: unknown[] | undefined) {
+  const masker = new Masker();
+  if (table !== undefined) masker.setTable(table);
+  const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(), masker };
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  return { hooks: hookHandlers(one, () => {}, "channel", keeping), cleanup };
+}
+
+test("a person's message is stored with stand-ins; its role, ids and order are kept", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    const message = { role: "user", id: "m-222222", content: [{ type: "text", text: "Quaxley here, id 222222" }], timestamp: 5 };
+    const result = hooks.before_message_write({ message }, { sessionKey: "agent:m1:telegram:direct:222222" });
+    assert.deepEqual(result, { message: { ...message, content: [{ type: "text", text: "Surname1 here, id member1" }] } });
+    const plain = { role: "user", content: "@wombat says hi" };
+    assert.deepEqual(hooks.before_message_write({ message: plain }, {})?.message, { role: "user", content: "@user1 says hi" });
+    const masked = { role: "assistant", content: [{ type: "text", text: "Hello member1" }] };
+    assert.equal(hooks.before_message_write({ message: masked }, {}), undefined); // nothing to change
+  } finally {
+    cleanup();
+  }
+});
+
+test("Core's tool result is stored with stand-ins", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    const message = { role: "toolResult", toolCallId: "call_1", toolName: "klepa__recall", content: [{ type: "text", text: '{"by":"Quaxley"}' }] };
+    assert.deepEqual(hooks.tool_result_persist({ message }, {}), {
+      message: { ...message, content: [{ type: "text", text: '{"by":"Surname1"}' }] },
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("with no mask table yet nothing is stored raw", () => {
+  const { hooks, cleanup } = persisting(undefined);
+  try {
+    const message = { role: "user", content: [{ type: "text", text: "Quaxley here" }] };
+    assert.deepEqual(hooks.before_message_write({ message }, {}), { block: true });
+    const result = { role: "toolResult", toolCallId: "c", content: [{ type: "text", text: "Quaxley" }] };
+    assert.deepEqual(hooks.tool_result_persist({ message: result }, {})?.message, { ...result, content: [{ type: "text", text: HELD }] });
+  } finally {
+    cleanup();
+  }
+});
+
+test("the persistence hooks are channel mode's", () => {
+  assert.ok(CHANNEL_HOOKS.includes("before_message_write"));
+  assert.ok(CHANNEL_HOOKS.includes("tool_result_persist"));
+});
 
 test("masks: the sender header OpenClaw writes, plain and escaped, keeps no id, last name or username", () => {
   const masker = new Masker();

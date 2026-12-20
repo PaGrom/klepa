@@ -392,7 +392,8 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
         "transforms:files",
         "render:telegram",  # 1b-7a: OpenClaw's own renderer checks every reply's defused text
     }
-    assert {"message_received", "llm_input", "agent_end", "message_sent"} == CHANNEL_HOOKS
+    persist = {"before_message_write", "tool_result_persist"}  # #494 part C: what OpenClaw stores is masked
+    assert {"message_received", "llm_input", "agent_end", "message_sent", *persist} == CHANNEL_HOOKS
     fake = ref.table(SETTINGS, LAYOUT)
     assert "mode" not in fake["plugins.entries.klepa-adapter.config"]  # fake_api: the adapter's default
     assert "spoolDir" not in fake["plugins.entries.klepa-adapter.config"]

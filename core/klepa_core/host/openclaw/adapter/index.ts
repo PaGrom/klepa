@@ -45,7 +45,14 @@ export const HOOKS = [
   "message_sending",
 ] as const;
 // Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
-export const CHANNEL_HOOKS = ["message_received", "llm_input", "agent_end", "message_sent"] as const;
+export const CHANNEL_HOOKS = [
+  "message_received",
+  "llm_input",
+  "agent_end",
+  "message_sent",
+  "before_message_write", // #494 part C: what OpenClaw stores holds stand-ins (spec 6.4)
+  "tool_result_persist",
+] as const;
 export const MODES = ["fake_api", "channel"] as const;
 const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 export type Mode = (typeof MODES)[number];
@@ -1570,6 +1577,22 @@ export function guardPayload(payload: unknown, masker: Masker): unknown {
   return guardValue(payload, masker, "top");
 }
 
+export const HELD = "[held: Klepa had no mask table yet]";
+
+type Stored = Record<string, unknown> & { role: string };
+
+function isStored(value: unknown): value is Stored {
+  return isRecord(value) && typeof value.role === "string";
+}
+
+/** #494 part C (spec 6.4): a message as OpenClaw stores it, its content masked; its role, ids and order as they
+ *  were. The same object when nothing changed. */
+export function maskStored(message: Stored, masker: Masker): Stored {
+  if (!("content" in message)) return message;
+  const content = guardValue(message.content, masker, "inner");
+  return content === message.content ? message : { ...message, content };
+}
+
 /** The model's stand-ins in a tool call's params back to the real values Core stores and sends. */
 export function unmaskDeep(value: unknown, masker: Masker): unknown {
   if (typeof value === "string") return masker.unmask(value);
@@ -1935,6 +1958,35 @@ export function hookHandlers(
     },
     // A second layer behind the gatekeeper, which takes no files: a MEDIA line would make OpenClaw drop the whole
     // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
+    // #494 part C (spec 6.4): synchronous, as OpenClaw runs them; one that threw would let the raw message be stored,
+    // so neither throws. Without a mask table nothing is stored raw: a write is blocked, a tool result held.
+    before_message_write(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
+      if (!channel) return undefined;
+      try {
+        const message = event?.message;
+        if (!isStored(message)) return undefined;
+        if (!masker.hasTable()) return { block: true };
+        const masked = maskStored(message, masker);
+        return masked === message ? undefined : { message: masked };
+      } catch (error) {
+        warn(`message_write: ${why(error)}`);
+        return { block: true };
+      }
+    },
+    tool_result_persist(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
+      if (!channel) return undefined;
+      const message = event?.message;
+      if (!isStored(message)) return undefined;
+      const held = { message: { ...message, content: [{ type: "text", text: HELD }] } };
+      try {
+        if (!masker.hasTable()) return held;
+        const masked = maskStored(message, masker);
+        return masked === message ? undefined : { message: masked };
+      } catch (error) {
+        warn(`tool_result_persist: ${why(error)}`);
+        return held;
+      }
+    },
     message_sending(event: { content?: unknown; to?: unknown } | undefined, ctx: HookFacts | undefined) {
       const written = typeof event?.content === "string" ? event.content : undefined;
       if (!channel) {
