@@ -510,7 +510,7 @@ def test_mains_search_is_off_and_a_members_tools_add_the_memory_ones_to_cores():
     assert table["agents.entries"]["main"]["memory"] == {"search": {"enabled": False}}
     also = table["agents.entries"]["m1"]["tools"]["alsoAllow"]
     assert also[: len(table["tools.alsoAllow"])] == table["tools.alsoAllow"]  # Core's tools first, whole
-    extra = {"read", "write", "edit", "apply_patch", "memory_search", "memory_get", "skill_workshop"}
+    extra = {"read", "write", "memory_search", "memory_get"}  # the flush's two and the search; the Workshop with PR D
     assert set(also[len(table["tools.alsoAllow"]) :]) == extra
     assert "tools" not in table["agents.entries"]["main"]
 

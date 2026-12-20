@@ -358,10 +358,13 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         assert "You are Klepa" in fake_model.requests[-1].system
         # Core's tools by their exact names and nothing else: no search, describe or dispatch in front of them. Since
         # OpenClaw 2026.12 every turn shows all of them, to keep the prompt cache (#485); a call outside the turn's
-        # list is refused, by OpenClaw and by the plugin
+        # list is refused, by OpenClaw and by the plugin. In channel mode the person's turn runs on their own agent
+        # (#494), which also has its memory tools and the flush's read and write; the plugin refuses the two in a turn
         offered = set(fake_model.requests[-1].tools)
         assert set(TOOLS if mode == "fake_api" else CHANNEL_TOOLS) <= offered
-        assert not [name for name in offered if not name.startswith("klepa__")]
+        # OpenClaw adds apply_patch with write, though no list names it: the plugin refuses it in every run
+        own = {*reference.MEMBER_TOOLS, "apply_patch"} if mode == "channel" else set()
+        assert not [name for name in offered if not name.startswith("klepa__") and name not in own]
         # OpenClaw's runtime context, where Core's instruction says it is: if anywhere, a message of its own between
         # the header and the footer, next to the person's message (after it until 2026.12, before it since)
         messages = fake_model.requests[-1].messages

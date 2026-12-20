@@ -375,7 +375,7 @@ def reader_spaces(cfg: Config) -> tuple[str, ...]:
 
 
 # #494 part C: what a member's agent may call besides Core's tools; the adapter narrows it per run (instruction.py)
-MEMBER_TOOLS = ("read", "write", "edit", "apply_patch", "memory_search", "memory_get", "skill_workshop")
+MEMBER_TOOLS = ("read", "write", "memory_search", "memory_get")  # the flush's two (FLUSH_TOOLS) and the search
 LLAMA_PLUGIN = "llama-cpp"
 
 
