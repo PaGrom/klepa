@@ -2734,3 +2734,35 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         for raw in fake_model.raw:
             assert str(MEMBER).encode() not in raw
             assert str(OWNER).encode() not in raw
+
+
+async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
+    """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
+    search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and
+    no request carries a real id."""
+
+    def script(request):
+        if FLUSH_TASK in request.human and not request.tool_results:
+            return fakemodel.Call(
+                "write", {"path": flush_note(request), "content": "- the parcel is at the pharmacy\n"}
+            )
+        if "FIND" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "parcel"})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, "channel") as live:
+        await ready(live, "channel")
+        for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near compaction: a flush; then over it: a compaction
+            fake_model.prompt_tokens = tokens
+            live.telegram.add_text(MEMBER, f"turn {n}: FIND the parcel" if n == 4 else f"turn {n}: the parcel")
+            await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
+        humans = [request.human for request in fake_model.requests]
+        assert any(FLUSH_TASK in human for human in humans)
+        assert any("context checkpoint" in human for human in humans)  # the compaction's summary request
+        assert any(request.tool_results for request in fake_model.requests if "FIND" in request.human)  # the search
+        log = reference.layout_of(live.cfg).gateway_log.read_text(errors="replace")
+        assert "without the guard" not in log  # the witness missed none (adapter: model_call_ended)
+        for raw in fake_model.raw:
+            assert str(MEMBER).encode() not in raw
+            assert str(OWNER).encode() not in raw
