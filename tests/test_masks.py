@@ -5,6 +5,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from klepa_core import db
 from klepa_core.config import Member
 from klepa_core.host import standins
@@ -202,3 +204,18 @@ def test_the_table_is_built_by_the_refresh_not_by_each_heartbeat(tmp_path: Path)
     first = masks.table()
     conn.close()  # any use of the database now raises
     assert masks.table() == first
+
+
+def test_no_table_until_core_db_gave_the_indexes(tmp_path: Path, monkeypatch):
+    """With core.db, a table numbered by order could name the wrong person: none until assign() succeeded (re-review
+    of #507)."""
+    conn = _db()
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+
+    def locked(*args: Any, **kwargs: Any) -> dict[str, int]:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(standins, "assign", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        asyncio.run(masks.refresh())
+    assert masks.table() is None

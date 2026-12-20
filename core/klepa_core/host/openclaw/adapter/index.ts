@@ -1082,7 +1082,9 @@ export class Masker {
     const currentUsernames = new Set(rows.map((row) => row.username.trim().toLowerCase()).filter((name) => name !== ""));
     for (const row of rows) {
       for (const username of (row.usernames ?? []).map((name) => name.trim().toLowerCase())) {
-        if (username !== "" && !currentUsernames.has(username)) usernames.set(username, userOf(row));
+        const live = this.usernames.get(username);
+        if (username === "" || currentUsernames.has(username) || (live !== undefined && live !== userOf(row))) continue;
+        usernames.set(username, userOf(row));
       }
     }
     for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), userOf(row));

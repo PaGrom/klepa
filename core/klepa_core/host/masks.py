@@ -62,7 +62,10 @@ class Masks:
         self.roots = roots
         self.read: dict[int, tuple[str, str]] = {}  # telegram id -> (last name, username)
         # worked out by each refresh, as table() runs every heartbeat: person id -> index, and the forms read before
-        self.indexes: dict[str, int] = {member.person_id: k for k, member in enumerate(self.members, start=1)}
+        # with core.db, none until assign() succeeded: an order could name the wrong person
+        self.indexes: dict[str, int] | None = (
+            None if conn is not None else {member.person_id: k for k, member in enumerate(self.members, start=1)}
+        )
         self.past: dict[str, dict[str, list[str]]] = {}
 
     async def refresh(self) -> None:
@@ -96,7 +99,7 @@ class Masks:
     def table(self) -> list[dict[str, Any]] | None:
         """Each member's id, stand-in (`member<k>`), name in Klepa, last name and username, and the last names and
         usernames they were read with before; None until every member was read once."""
-        if not self.complete():
+        if not self.complete() or self.indexes is None:
             return None
         indexes, past = self.indexes, self.past
         rows = []

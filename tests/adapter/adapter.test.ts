@@ -2552,6 +2552,13 @@ test("masks: one member's past last name never takes another member's current on
   assert.equal(masker.mask("ask @mum"), "ask @user2");
 });
 
+test("masks: a past username never takes one another member is seen with live", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, username: "", usernames: ["shared"] }, { ...ROW, id: "333333", stand_in: "member2", username: "" }]);
+  masker.seen("333333", "Bob", "shared");
+  assert.equal(masker.mask("ask @shared"), "ask @user2");
+});
+
 test("masks: a name with a dollar sign comes back as written", () => {
   const masker = new Masker();
   masker.setTable([{ ...ROW, name: "A$&B", last_name: "Q$1x" }]);
