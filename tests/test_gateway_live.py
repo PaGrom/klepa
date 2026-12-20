@@ -567,7 +567,7 @@ async def test_a_model_that_refuses_the_token_stops_the_host_with_an_alert(stand
     """The gate's model probe: a token that stopped working is found at the start, not by a person's question."""
     fake_model.script = lambda request: fakemodel.Fail(401)
     fake_model.answer_probes = False
-    async with live_stand(*stand_args, model=fake_model) as live:
+    async with stand(stand_args, fake_model, "channel") as live:  # #540: the probe is an agent RPC there
         await wait_until(lambda: live.state() == "STOPPED", timeout=150)
         assert live.states()[-1]["reason"] == "model_auth"
         await wait_until(lambda: any("host login" in alert["params"]["text"] for alert in live.alerts.sent), timeout=20)

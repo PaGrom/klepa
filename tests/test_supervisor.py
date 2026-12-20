@@ -8,6 +8,7 @@ from helpers import Clock, host_peers, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host import supervisor as module
 from klepa_core.host.queue import HostQueue
+from klepa_core.host.runtime import HostRuntimeError
 from klepa_core.host.supervisor import Expectations, GatewayState, HostTiming, Supervisor, check_heartbeat
 
 PEER = 2**51 + 7
@@ -1049,14 +1050,17 @@ async def test_channel_mode_watches_the_channel_instead_of_the_polls(make):
 class AgentProbes:
     """The agent RPC as the channel-mode gate uses it: it records each probe's session and answers as told."""
 
-    def __init__(self, answer=None):
+    def __init__(self, answer=None, model_error=None):
         self.keys = []
         self.forgotten = []
         self.answer = answer
+        self.model_error = model_error  # how `gateway call agent` fails when the model refused the run
         self.hold = asyncio.Event()
 
     async def run(self, key, budget):
         self.keys.append(key)
+        if self.model_error is not None and ":klepa-modelprobe:" in key:
+            raise HostRuntimeError(self.model_error)
         if self.answer is None:
             await self.hold.wait()  # the run lasts until the turn ends
         return self.answer
@@ -1099,6 +1103,66 @@ async def test_the_model_probe_passes_on_the_rpcs_own_answer(make):
         supervisor.on_probe_turn(supervisor.probe_id)
         supervisor.on_probe_blocked()
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+
+
+# OpenClaw 2026.12.16's answer to the agent RPC when the provider refused the token, as a live gateway printed it
+REFUSED_TOKEN = (
+    'openclaw gateway call agent --params {"message": "Klepa start check: answer with one word."} --expect-final '
+    '--timeout 150000 failed: {\n  "ok": false,\n  "error": {\n    "type": "gateway_request_error",\n    '
+    '"code": "UNAVAILABLE",\n    "message": "\u26a0\ufe0f Couldn\'t sign in to the AI service. Sign in again under '
+    'Models in the OpenClaw app or run `openclaw configure`. | 401",\n    "retryable": false\n  }\n}'
+)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(REFUSED_TOKEN, "model_auth"), (REFUSED_TOKEN.replace("| 401", "| 403"), "model_auth")],
+)
+async def test_a_token_the_model_refuses_stops_the_channel_gate_with_the_login_alert(make, error, reason):
+    """#540: in channel mode the model probe is an agent RPC that fails with the provider's refusal; the gate reads it
+    as a refused token, not as silence, and the owner is told to log in again."""
+    supervisor, alerts, _ = make()
+    probes = AgentProbes(model_error=error)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == reason
+    assert alerts.raised == [("host_model_auth", {"reason": "model_auth"})]
+    assert len([key for key in probes.keys if ":klepa-modelprobe:" in key]) == 1  # asking again does not help
+
+
+async def test_a_model_probe_rpc_that_fails_otherwise_is_asked_again(make):
+    """Not every failed run is a refused token: a provider error without one is asked again, and then the host runs
+    with the owner told the provider refuses, as in fake_api mode."""
+    supervisor, alerts, _ = make()
+    probes = AgentProbes(model_error=REFUSED_TOKEN.replace("| 401", "| 529"))
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING, timeout=10)
+    assert alerts.raised == [("host_model_unavailable", {"reason": "other"})]
+    assert len([key for key in probes.keys if ":klepa-modelprobe:" in key]) > 1
+
+
+async def test_a_model_probe_rpc_that_times_out_is_still_silence(make):
+    supervisor, alerts, _ = make()
+    probes = AgentProbes(model_error="openclaw gateway call agent did not run: timed out after 75 seconds")
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=10)
+    assert supervisor.reason == "model_silent"
+    assert alerts.raised == [("host_failed", {"reason": "model_silent"})]  # as before #540: no login advice
 
 
 async def test_a_probe_turn_that_never_comes_fails_the_channel_gate(make):
