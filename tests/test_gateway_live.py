@@ -160,6 +160,11 @@ async def live_stand(
             await model.stop()
 
 
+def host_alerts(live):
+    """The host's alerts, but for the local search's missing files: a stand without the memory assets (#515) has it."""
+    return [a for a in live.alerts.sent if "host" in a["params"]["text"] and "Memory search" not in a["params"]["text"]]
+
+
 @pytest.fixture
 def stand_args(make_config, install, fake_tg, service_tg, short_dir, monkeypatch):
     return make_config, install, fake_tg, service_tg, short_dir, monkeypatch
@@ -200,7 +205,7 @@ async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stan
         live.telegram.add_text(MEMBER, "hello")
         await wait_until(lambda: "STUB: hello" in live.sent(), timeout=40)
         assert not [text for text in live.sent() if "could not be sent" in text]
-        assert [alert for alert in live.alerts.sent if "host" in alert["params"]["text"]] == []
+        assert host_alerts(live) == []
 
 
 async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_args):
@@ -315,8 +320,8 @@ async def test_a_new_token_reaches_the_running_gateway(stand_args):
     """The owner logs in again while Core runs the gateway: OpenClaw 2026.10 stores a token only while no gateway owns
     its state, so login stops it; the token is stored, the config stays Core's, and Core starts the gateway again and
     gates it, without an alert for what the owner did himself."""
-    async with live_stand(*stand_args) as live:
-        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
+    async with stand(stand_args, None, "channel") as live:  # #539: with member agents, as the family runs
+        await ready(live, "channel")
         config = (live.cfg.host_dir / "openclaw.json").read_bytes()
         seen = len(live.states())
         assert await asyncio.to_thread(host.login, live.cfg, DUMMY_TOKEN.replace("x", "y")) == "restarted"
@@ -325,7 +330,7 @@ async def test_a_new_token_reaches_the_running_gateway(stand_args):
         assert live.states()[seen]["reason"] == "login"
         live.telegram.add_text(MEMBER, "after the new token")
         await wait_until(lambda: "STUB: after the new token" in live.sent(), timeout=60)
-        assert [alert for alert in live.alerts.sent if "host" in alert["params"]["text"]] == []
+        assert host_alerts(live) == []
 
 
 async def test_an_unmarked_openclaw_cannot_write_the_gateways_state(stand_args):
@@ -336,7 +341,7 @@ async def test_an_unmarked_openclaw_cannot_write_the_gateways_state(stand_args):
         runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
         env = rt.gateway_env(runtime, layout)
         del env["OPENCLAW_SUPERVISOR_MODE"]
-        argv = rt.openclaw_argv(runtime, "models", "auth", "paste-token", "--provider", "anthropic")
+        argv = rt.openclaw_argv(runtime, "models", "auth", "paste-token", "--agent", "main", "--provider", "anthropic")
         result = rt._run([*argv, "--profile-id", "anthropic:intruder"], env=env, input=DUMMY_TOKEN + "\n")
         assert result.returncode != 0
         listed = rt.openclaw_json(runtime, layout, "models", "auth", "list", "--provider", "anthropic")

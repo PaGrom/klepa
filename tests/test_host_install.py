@@ -32,8 +32,11 @@ def cfg(make_config, short_dir, tmp_path):
 class FakeOpenClaw:
     """node, npm and OpenClaw's commands as the install needs them."""
 
-    def __init__(self, runtime: rt.Runtime, *, profiles=("anthropic:klepa",), gateway_runs=False, paste=None) -> None:
+    def __init__(
+        self, runtime: rt.Runtime, *, profiles=("anthropic:klepa",), gateway_runs=False, paste=None, agents=1
+    ) -> None:
         self.runtime = runtime
+        self.agents = agents  # #539: with more than one agent, OpenClaw's token commands want an owner
         self.profiles = list(profiles)
         self.gateway_runs = gateway_runs
         self.paste = paste
@@ -80,6 +83,9 @@ class FakeOpenClaw:
                 "error": "operation requires exclusive offline state ownership. Inspect openclaw gateway status."
             }
             return subprocess.CompletedProcess(argv, 1, json.dumps(refusal), "")
+        if self.agents > 1 and ("paste-token" in tail or "login" in tail) and "--agent" not in tail:
+            refusal = "Multiple agents are configured, but the model command has no explicit owner. Pass --agent <id>."
+            return subprocess.CompletedProcess(argv, 1, "", refusal)
         if self.busy and ("list" in tail or "paste-token" in tail):
             self.busy -= 1
             return subprocess.CompletedProcess(argv, 1, json.dumps({"error": "OpenClaw state database is busy"}), "")
@@ -175,6 +181,22 @@ def test_login_hands_the_token_over_on_stdin_and_the_config_stays_cores(cfg):
     assert env == rt.gateway_env(runtime, reference.layout_of(cfg))  # the engine's own: the config stays read-only
     assert argv[-2:] == ["--profile-id", "anthropic:klepa"]
     assert (cfg.host_dir / "openclaw.json").read_bytes() == before
+
+
+def test_login_stores_the_token_for_main_once_member_agents_exist(cfg):
+    """#539: Core writes a member's own agent (#494); OpenClaw then stores a token only for a named agent. Members
+    read main's."""
+    _, fake = installed(cfg, profiles=(), agents=3)
+    assert host.login(cfg, TOKEN, run=fake) == "later"
+    argv = next(call[0] for call in fake.calls if "paste-token" in call[0])
+    assert argv[argv.index("--agent") + 1] == "main"
+
+
+def test_device_login_signs_in_for_main_once_member_agents_exist(openai_cfg):
+    _, fake = installed(openai_cfg, profiles=(), agents=3)
+    assert host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None) == "later"
+    argv = next(call[0] for call in fake.calls if "login" in call[0])
+    assert argv[argv.index("--agent") + 1] == "main"
 
 
 def test_a_running_gateway_is_asked_to_take_the_new_token(cfg):
@@ -511,7 +533,9 @@ def test_device_login_runs_openclaw_with_the_profile(openai_cfg):
     _, fake = installed(openai_cfg, profiles=())
     assert host.login_device(openai_cfg, run=fake, attached=fake, say=lambda line: None) == "later"
     argv, env, given = next(call for call in fake.calls if "login" in call[0])
-    assert argv[-7:] == ["auth", "login", "--provider", "openai", "--device-code", "--profile-id", "openai:klepa"]
+    assert argv[-9:] == [
+        "auth", "login", "--agent", "main", "--provider", "openai", "--device-code", "--profile-id", "openai:klepa"
+    ]  # fmt: skip
     assert env == rt.gateway_env(rt.Runtime(openai_cfg.host.runtime_dir), reference.layout_of(openai_cfg))
     assert given is None  # nothing is typed in for the person: they see OpenClaw's link and code themselves
 
