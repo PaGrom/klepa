@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 from . import releases
 from .app import AlreadyRunning, acquire_lock
 from .config import Config, ConfigError, read_service_token
-from .instance import Part, label, program_root
+from .instance import label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
 from .watchdog import BRIEF_NAME, _send, note_planned_restart, send_to
@@ -475,19 +475,27 @@ class _Switch:
 
     def _stop(self) -> bool:
         """The watchdog first (Core's stop is no outage), then Core; with new runtime pins also the gateway, whose
-        state is copied and may be migrated. True once all of them are gone."""
-        parts: list[Part] = ["watchdog", "core", "gateway"] if self.pins_changed else ["watchdog", "core"]
-        for part in parts:
+        state is copied and may be migrated, but only once Core is gone: Core's shutdown with its gateway already
+        gone failed before core_stopped, and the next start told the owner of a crash (#511). True once all of them
+        are gone."""
+        for part in ("watchdog", "core"):
             self.run(["launchctl", "bootout", f"{self.target}/{label(self.cfg.instance, part)}"])
         note_planned_restart(self.cfg.data_dir)
         started = self.clock()
-        while True:
-            gateway_gone = not self.pins_changed or self._unloaded(label(self.cfg.instance, "gateway"))
-            if gateway_gone and _lock_free(self.cfg):
-                return True
+        if not self._wait(started, lambda: _lock_free(self.cfg)):
+            return False
+        if not self.pins_changed:
+            return True
+        gateway = label(self.cfg.instance, "gateway")
+        self.run(["launchctl", "bootout", f"{self.target}/{gateway}"])
+        return self._wait(started, lambda: self._unloaded(gateway))
+
+    def _wait(self, started: float, done: Callable[[], bool]) -> bool:
+        while not done():
             if self.clock() - started >= STOP_SECONDS:
                 return False
             self.sleep(1.0)
+        return True
 
     def _unloaded(self, name: str) -> bool:
         return self.run(["launchctl", "print", f"{self.target}/{name}"]).returncode != 0

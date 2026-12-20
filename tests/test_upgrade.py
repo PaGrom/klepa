@@ -599,3 +599,30 @@ def test_the_owner_is_told_in_the_system_tab_in_one_bot_mode(make_config):
     [(args, kw)] = sent
     assert args[1:] == (7, cfg.locale.service_text("upgrade_starting", version="9.9.9"))
     assert kw == {"thread": 55}
+
+
+def test_with_new_pins_the_gateway_is_booted_out_only_once_core_has_stopped(world):
+    """#511: booted out together, Core's shutdown ran with its gateway gone, failed before core_stopped, and the new
+    Core's start told the owner it had restarted after a crash. The gateway goes only after Core's lock is free."""
+    w = world(own_gateway=True, pins=("24.22.3 2026.10.33 aaaa", "24.22.3 2026.10.33 bbbb"))
+    held = [acquire_lock(w.cfg.data_dir / "core.lock")]  # Core still shutting down
+    order = []
+    real_run, real_sleep = w.__call__, w.sleep
+
+    def run(argv, **kwargs):
+        if [str(a) for a in argv][:2] == ["launchctl", "bootout"] and str(argv[2]).endswith("gateway"):
+            order.append("bootout gateway" if not held else "bootout gateway while Core runs")
+        return real_run(argv, **kwargs)
+
+    def sleep(seconds):
+        if held:  # Core finishes its shutdown during the first wait
+            os.close(held.pop())
+            order.append("core gone")
+        real_sleep(seconds)
+
+    w.go = functools.partial(
+        upgrade.upgrade, w.cfg, w.config_path, run=run, get=w.get, send=w.send, clock=w.clock, sleep=sleep,
+        agents_dir=w.agents, root=w.root, say=lambda line: None,
+    )  # fmt: skip
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert order == ["core gone", "bootout gateway"]

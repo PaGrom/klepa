@@ -1040,8 +1040,10 @@ a newer release (the installer design, section 6).
   1. Core and its watchdog are stopped. Core's lock being free shows it has stopped.
   2. `core.db` and the inbound journal are copied aside with SQLite's backup into `before-upgrade-<from>-<when>/`.
   3. When the runtime pins change, the gateway's state is copied aside too, with `state.version`, and the gateway is
-     stopped before the copy. The pins are Node, OpenClaw and a tag of the lockfile and the local search's pinned
-     files (`lock_tag`); the new version's python reports them, so a release that brings or changes those files runs
+     stopped before the copy, only once Core's lock is free: Core's shutdown with its gateway already gone logged no
+     `core_stopped`, and the next start alerted the owner of a crash (#511). The pins are Node, OpenClaw and a tag of
+     the lockfile and the local search's pinned files (`lock_tag`); the new version's python reports them, so a
+     release that brings or changes those files runs
      `host install`, which fetches them (0.3.58 did not: its tag was the lockfile's alone). The OpenClaw folder is
      keyed by the lockfile's tag only, so a new search file does not reinstall OpenClaw.
      `host install` then runs with the new venv.
