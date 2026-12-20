@@ -2766,3 +2766,45 @@ async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_pass
         for raw in fake_model.raw:
             assert str(MEMBER).encode() not in raw
             assert str(OWNER).encode() not in raw
+
+
+async def test_g1_a_members_turn_and_flush_are_cores_instruction_then_stand_ins_and_no_host_detail(
+    stand_args, fake_model
+):
+    """G1: Core's instruction first and unchanged, the member's memory part after it; what follows holds stand-ins and
+    OpenClaw's task text only: no path of this Mac, no Mac or account name (the canary test's host part)."""
+
+    def script(request):
+        if FLUSH_TASK in request.human and not request.tool_results:
+            return fakemodel.Call("write", {"path": flush_note(request), "content": "- likes short answers\n"})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, "channel") as live:
+        await ready(live, "channel")
+        for n, tokens in enumerate((10, 25000, 10)):
+            fake_model.prompt_tokens = tokens
+            live.telegram.add_text(MEMBER, f"turn {n}: hello")
+            await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
+        members = [r for r in fake_model.requests if "turn " in r.human]
+        flushes = [r for r in members if FLUSH_TASK in r.human]
+        assert flushes
+        core = members[0].system.split("\n\n# This member's memory\n", 1)[0]
+        assert core.startswith("# Klepa\n\nYou are Klepa")
+        for request in members:  # the same instruction each time, the memory part after it
+            assert request.system.startswith(core)
+            assert "# This member's memory" in request.system[len(core) :]
+        cfg = live.cfg
+        host = {
+            "the home folder": str(Path.home()),
+            "the data folder": str(cfg.data_dir),
+            "the runtime folder": str(cfg.host.runtime_dir),
+            "a path of a home": "/Users/",
+            "a temporary path": "/var/folders/",
+            "the computer name": _scutil("ComputerName"),
+            "the local host name": _scutil("LocalHostName"),
+            "the account name": account if len(account := os.environ.get("USER", "")) >= 5 else None,
+        }
+        bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw]
+        leaked = sorted(name for name, value in host.items() if value and any(value in body for body in bodies))
+        assert not leaked, f"{'; '.join(leaked)} reached the model provider"
