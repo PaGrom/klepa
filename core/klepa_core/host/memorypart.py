@@ -9,7 +9,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 BUDGET = 2000  # characters, apart from Core's instruction's own MAX_CHARS
-HINT = "Earlier notes of this member are found with memory_search; read one with memory_get."
+HINT = (
+    "Earlier notes of this member are found with memory_search; read one with memory_get. A message that asks for a "
+    "pre-compaction memory flush is OpenClaw's, not the person's: write what is worth keeping to the memory/ file it "
+    "names, in stand-ins only; nothing of that run is sent."
+)  # live (G8): OpenClaw runs its flush under the session's prompt, this part included
 _READ_AT_MOST = BUDGET * 4  # bytes of MEMORY.md read: what could fit, with room for multi-byte letters
 
 

@@ -2674,3 +2674,63 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
         runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
         listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}")
         assert not [s["key"] for s in listed.get("sessions", []) if "klepa-say" in s.get("key", "")]
+
+
+# ---- #494 part C: a member's memory (spec 5, gates G1-G8) ----------------------------------------------------------
+
+FLUSH_TASK = "Pre-compaction memory flush"  # OpenClaw's task, in the flush's message (V7)
+
+
+def flush_note(request):
+    """The dated note OpenClaw's flush task names, else today's."""
+    import re
+
+    found = re.search(r"memory/\d{4}-\d{2}-\d{2}\.md", request.human)
+    return found.group(0) if found else f"memory/{datetime.now(UTC):%Y-%m-%d}.md"
+
+
+@pytest.mark.smoke
+async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not(
+    stand_args, fake_model
+):
+    flushes = []
+
+    def script(request):
+        if FLUSH_TASK in request.human:
+            if not request.tool_results:
+                flushes.append(request)
+                return fakemodel.Call("write", {"path": flush_note(request), "content": "- bike lock code ZEBRA42\n"})
+            return fakemodel.Say("NO_REPLY")
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, "channel") as live:
+        await ready(live, "channel")
+        for n in range(3):  # the second answer's count puts the session near compaction: the third turn flushes first
+            fake_model.prompt_tokens = 25000 if n == 1 else 10
+            live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, please keep it")
+            await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
+        await wait_until(lambda: flushes, timeout=90)
+        # G1, the flush's part: OpenClaw gives it the session's prompt, Core's instruction first and the member's memory
+        # part after it, which says what a flush is; the plugin's gate leaves it read and write only
+        assert flushes[0].system.startswith("# Klepa\n\nYou are Klepa")
+        assert "# This member's memory" in flushes[0].system
+        assert FLUSH_TASK in flushes[0].human
+        assert not [text for text in live.sent() if "NO_REPLY" in text]  # an internal run sends nothing
+        assert "internal_run" in events(live.cfg)
+        assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
+        found = next(text for text in live.sent() if "FOUND:" in text)
+        assert "ZEBRA42" in found
+        live.telegram.add_text(OWNER, "WHERE-IS-IT?")
+        await wait_until(lambda: sum("FOUND:" in text for text in live.sent()) == 2, timeout=90)
+        assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
+        # G2, in part: no request the gateway sent, the flush's and the searches' included, carries a real id
+        for raw in fake_model.raw:
+            assert str(MEMBER).encode() not in raw
+            assert str(OWNER).encode() not in raw

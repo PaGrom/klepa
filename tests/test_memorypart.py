@@ -34,3 +34,10 @@ def test_a_memory_file_that_is_a_link_is_not_read(tmp_path: Path):
 
 def test_the_budget_is_the_specs():
     assert BUDGET == 2000
+
+
+def test_the_hint_says_what_openclaws_flush_is():
+    """Live (G8): a flush runs under the session's prompt, this part included, with its task as a message."""
+    assert "flush" in HINT
+    assert "memory/" in HINT
+    assert "nothing" in HINT.lower()

@@ -34,14 +34,15 @@ def agent_of(session_key: str | None) -> str | None:
 
 
 def run_kind(session_key: str | None, run_id: str | None, trigger: str | None, *, probes: frozenset[str]) -> RunKind:
-    """The kind of one run, by what OpenClaw's hooks say of it. A flush is told by its trigger *and* its internal
-    session, so a person's turn that names the memory trigger stays a person's turn."""
+    """The kind of one run, by what OpenClaw's hooks say of it. A flush is told by its internal session, which no
+    person's chat ever has, with the memory trigger or none: OpenClaw names no trigger to before_prompt_build (live,
+    G8). An internal run with another trigger is no flush."""
     if session_key is not None and session_key in probes:
         return RunKind.PROBE
     key = session_key or ""
     if (run_id or "").startswith(REVIEW_RUN) or REVIEW_SESSION in key:
         return RunKind.REVIEW  # on whichever agent: Core refuses one that is not a member's
-    if trigger == FLUSH_TRIGGER and INTERNAL in key:
+    if INTERNAL in key and trigger in (FLUSH_TRIGGER, None):
         return RunKind.FLUSH
     agent = agent_of(session_key)
     if agent is None or agent == MAIN:

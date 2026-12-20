@@ -33,10 +33,6 @@ def test_a_trigger_memory_on_a_persons_session_is_not_a_flush():
     assert kind(PERSON_KEY, trigger="memory") is RunKind.MEMBER
 
 
-def test_internal_session_effects_without_the_trigger_is_no_flush():
-    assert kind(FLUSH_KEY) is RunKind.MEMBER
-
-
 def test_internal_runs_on_main_are_still_internal_for_core_to_refuse():
     assert kind(FLUSH_KEY.replace("agent:m1:", "agent:main:"), trigger="memory") is RunKind.FLUSH
     assert kind(REVIEW_KEY.replace("agent:m2:", "agent:main:")) is RunKind.REVIEW
@@ -61,3 +57,15 @@ def test_the_agent_is_read_from_the_key():
     assert agent_of("agent:main:klepa-job:7") == "main"
     assert agent_of("telegram:direct:5") is None
     assert agent_of(None) is None
+
+
+def test_a_flushs_prompt_build_names_no_trigger_and_is_still_a_flush():
+    """Live (G8): OpenClaw gives before_prompt_build no trigger; the internal session alone says it is no person's."""
+    key = "agent:m1:internal-session-effects:0b9e-4f2a"
+    assert run_kind(key, "run-1", None, probes=frozenset()) is RunKind.FLUSH
+    assert run_kind(key, "run-1", "memory", probes=frozenset()) is RunKind.FLUSH
+
+
+def test_an_internal_run_with_another_trigger_is_no_flush():
+    key = "agent:m1:internal-session-effects:0b9e-4f2a"
+    assert run_kind(key, "run-1", "heartbeat", probes=frozenset()) is not RunKind.FLUSH
