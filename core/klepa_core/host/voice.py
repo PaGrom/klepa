@@ -44,8 +44,10 @@ class ReminderVoice:
         events: EventLog,
         *,
         clock: Callable[[], float] = time.time,
+        key: Callable[[int], str] = say_key,  # a message's session: on its recipient's agent (TurnRegistry.say_key)
     ) -> None:
         self.conn = conn
+        self.key = key
         self.queue = queue
         self.reminders = reminders
         self.launch = launch
@@ -130,7 +132,7 @@ class ReminderVoice:
             words = int(row["id"])
             if self._retry.get(words, (0.0, 0.0))[0] > now:
                 continue
-            if await self.delete_session(say_key(int(row["host_message_id"]))):
+            if await self.delete_session(self.key(int(row["host_message_id"]))):
                 self.conn.execute("UPDATE reminder_words SET session_gone = 1 WHERE id = ?", (words,))
                 self.queue.retire(int(row["host_message_id"]))
                 self._retry.pop(words, None)

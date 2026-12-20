@@ -483,6 +483,7 @@ def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_c
     from helpers import host_peers
     from klepa_core import app
     from klepa_core.events import EventLog
+    from klepa_core.host.agents import Agents
 
     chats = []
 
@@ -495,10 +496,16 @@ def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_c
     mark(conn)
     peers = host_peers(cfg, 2**51 + 7)
     queue = SimpleNamespace(peers=peers, held=lambda: False)
-    host = SimpleNamespace(queue=queue, supervisor=SimpleNamespace(may_release=bool))
+    first, *rest = cfg.members
+    agents = Agents({first.telegram_id: "m1"})  # #494: a member with an agent of their own, the rest still on main
+    turns = SimpleNamespace(agents=agents)
+    host = SimpleNamespace(
+        queue=queue, supervisor=SimpleNamespace(may_release=bool), adapter=SimpleNamespace(turns=turns)
+    )
     channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel"))
     forget = app._restore_forget(channel, host, conn, EventLog(conn))
-    expected = [f"agent:main:telegram:direct:{m.telegram_id}" for m in cfg.members]
+    expected = [f"agent:m1:telegram:direct:{first.telegram_id}"]
+    expected += [f"agent:main:telegram:direct:{m.telegram_id}" for m in rest]
     assert [key for _, key in forget.members.values()] == expected
     assert forget.forget is forgets
     jobs = {job.name: job for job in app._daily_jobs(channel, SimpleNamespace(daily=None), None, host, conn)}

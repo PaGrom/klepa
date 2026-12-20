@@ -200,3 +200,22 @@ def test_a_restart_sends_the_template_for_a_turn_it_cut(voice):
     voice_.recover()
     assert len(sent(conn)) == 1
     assert json.loads(conn.execute("SELECT facts FROM reminder_words").fetchone()[0])["to"] == "Owner"
+
+
+def test_a_reminders_words_run_and_end_on_the_recipients_agent(voice):
+    """#494: the voice's turn runs on the recipient's own agent, and that session is the one deleted."""
+    from klepa_core.host.agents import Agents
+    from klepa_core.host.turns import TurnRegistry
+
+    voice_, reminders, conn, clock, _, sessions, _, queue = voice
+    fired(reminders, clock)
+    asyncio.run(voice_.step())
+    row = conn.execute("SELECT id, host_message_id, person_id FROM reminder_words").fetchone()
+    turns = TurnRegistry(conn, queue, clock=clock, channel=True, agents=Agents(by_person={row["person_id"]: "m2"}))
+    voice_.key = turns.say_key
+    assert turns.say_key(row["host_message_id"]) == f"agent:m2:klepa-say:{row['host_message_id']}"
+    reminders.say(row["id"], "Owner, the bill")
+    voice_.on_end(row["host_message_id"], True)
+    asyncio.run(voice_.step())
+    asyncio.run(voice_.step())
+    assert sessions.deleted == [f"agent:m2:klepa-say:{row['host_message_id']}"]

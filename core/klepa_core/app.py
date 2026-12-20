@@ -39,6 +39,7 @@ from .health import Health, check_documents
 from .host import reference, sessions, standins
 from .host import runtime as rt
 from .host.adapter import AdapterServer
+from .host.agents import Agents
 from .host.answers import QuickAnswers
 from .host.api import HostApi
 from .host.channel import ChannelGate
@@ -65,7 +66,7 @@ from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
-from .host.turns import TurnRegistry, say_key
+from .host.turns import TurnRegistry
 from .host.voice import ReminderVoice
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
@@ -550,14 +551,16 @@ def _host(
     probe = probe_peer(key)
     peers = Peers(key, members, probe, reference.reader_spaces(cfg))  # each space's reader too (stage 2c-2)
     queue = HostQueue(conn, journal, members, peers, readable=readable, burst_seconds=BURST_SECONDS)
-    turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel", topics=journal.conn)
-    hold_text = cfg.locale.text("hold")
     indexes: dict[str, int] | None = None
+    agents = Agents()
     if cfg.host.mode == "channel":  # #494: each member's agent, by the index their stand-in keeps for good
         host_layout = reference.layout_of(cfg)
         indexes = standins.assign(
             conn, cfg.members, taken=standins.taken_on_disk(host_layout.state_dir, host_layout.host_dir)
         )
+        agents = Agents.of_members(cfg.members, indexes)
+    turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel", topics=journal.conn, agents=agents)
+    hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, key, indexes=indexes)
     supervisor = Supervisor(
         conn,
@@ -783,8 +786,9 @@ def _voice(
     async def delete(key: str) -> bool:
         return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
 
-    launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=say_key)
-    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, ready, events)
+    key = adapter.turns.say_key  # #494: on the recipient's agent
+    launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)
+    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, ready, events, key=key)
     reminders.words, reminders.words_wake = True, voice.wake.set
     host.queue.reminder_text, adapter.voice = reminders.words_text, voice
     return voice
@@ -1079,8 +1083,9 @@ def _member_blocked(cfg: Config, alerts: Alerts, person_id: str) -> None:
 def _member_sessions(cfg: Config, host: HostParts) -> dict[str, tuple[int, str]]:
     """Each member's Telegram id and the session key of their chat in Core's own gateway: in channel mode OpenClaw keys
     it by the chat's id (1b-7a, F5), in fake_api mode by the member's stand-in."""
-    if _channel_mode(cfg):
-        return {m.person_id: (m.telegram_id, f"agent:main:telegram:direct:{m.telegram_id}") for m in cfg.members}
+    if _channel_mode(cfg):  # on each member's own agent (#494)
+        agents = host.adapter.turns.agents if host.adapter is not None else Agents()
+        return {m.person_id: (m.telegram_id, agents.person_key(m.telegram_id)) for m in cfg.members}
     members = {}
     for member in cfg.members:
         peer = host.queue.peers.host_id(member.telegram_id)
@@ -1409,8 +1414,9 @@ async def run_service(
                         boot, reset_session = _ledger_parts(cfg, host)
                         intake = host.adapter.intake if host is not None and host.adapter is not None else None
                         waits = intake.waits_for_files if intake is not None else (lambda row: False)
+                        agents = host.adapter.turns.agents if host is not None and host.adapter is not None else None
                         ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
-                                        boot=boot, reset=reset_session, waits=waits)  # fmt: skip
+                                        boot=boot, reset=reset_session, waits=waits, agents=agents)  # fmt: skip
                         side_loops.append(("ledger", ledger.run))
                         if host is not None and host.adapter is not None and host.adapter.replay is not None:
                             side_loops.append(("replay", host.adapter.replay.run))

@@ -583,3 +583,14 @@ async def test_a_topic_that_cannot_be_read_still_tells_the_person(stand, monkeyp
         stand.later(HOLD_AFTER_SECONDS)
     await stand.replay.drain()
     assert held == [(MEMBER, 11, None)]
+
+
+async def test_a_replay_after_the_upgrade_runs_on_the_members_agent(stand):
+    from klepa_core.host.agents import Agents
+
+    stand.turns.agents = Agents({MEMBER: "m1"})
+    assert await stand.replay.take(facts("hello")) is True
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    await stand.replay.tick()
+    assert stand.calls[0]["sessionKey"] == f"agent:m1:telegram:direct:{MEMBER}"

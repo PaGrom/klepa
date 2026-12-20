@@ -181,3 +181,26 @@ async def test_a_session_reset_that_fails_is_tried_again(ledger):
     await book.reset_sessions()
     await book.reset_sessions()
     assert resets == [f"agent:main:telegram:direct:{MEMBER}"] * 2
+
+
+async def test_a_died_run_resets_the_members_own_session(ledger):
+    from klepa_core.host.agents import Agents
+
+    book, queue, journal, conn, clocks, _, _ = ledger
+    resets = []
+
+    async def reset(key):
+        resets.append(key)
+        return True
+
+    book.reset, book.agents = reset, Agents({MEMBER: "m1"})
+    row_id = row(queue, journal)
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', 'boot-dead-0', ?, 0)",
+        (row_id,),
+    )
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    assert book.sweep() == 1
+    await book.reset_sessions()
+    assert resets == [f"agent:m1:telegram:direct:{MEMBER}"]

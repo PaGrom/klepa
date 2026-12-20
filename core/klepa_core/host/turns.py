@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from ..db import transaction
 from ..topics import CHAT, topic_purpose
+from .agents import MAIN, Agents
 from .queue import FRAGMENT_CHARS, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
@@ -63,11 +64,12 @@ def session_of(session_key: object, peer: int | None) -> bool:
     )
 
 
-def channel_session_of(session_key: object, sender: int | None) -> bool:
-    """Channel mode (v3): OpenClaw's session of the sender's own private chat, agent:main:telegram:direct:<id>, or of
-    one of its topics, agent:main:telegram:direct:<id>:thread:<id>:<topic> (the phase-1b live capture)."""
+def channel_session_of(session_key: object, sender: int | None, agent: str = MAIN) -> bool:
+    """Channel mode (v3): OpenClaw's session of the sender's own private chat on the sender's agent (#494),
+    agent:<agent>:telegram:direct:<id>, or of one of its topics, agent:<agent>:telegram:direct:<id>:thread:<id>:<topic>
+    (the phase-1b live capture). Once a member has an agent of their own, main's session of their chat is not theirs."""
     parts = session_key.split(":") if isinstance(session_key, str) else []
-    if sender is None or parts[:4] != ["agent", "main", "telegram", "direct"] or parts[4:5] != [str(sender)]:
+    if sender is None or parts[:4] != ["agent", agent, "telegram", "direct"] or parts[4:5] != [str(sender)]:
         return False
     if len(parts) == 5:
         return True
@@ -88,8 +90,10 @@ class TurnRegistry:
         clock: Callable[[], float] = time.time,
         channel: bool = False,
         topics: sqlite3.Connection | None = None,
+        agents: Agents | None = None,
     ) -> None:
         self.conn = conn
+        self.agents = agents or Agents()  # #494: each member's own OpenClaw agent
         self.queue = queue
         self.clock = clock
         self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
@@ -143,7 +147,7 @@ class TurnRegistry:
         if job:  # job_person matched the run to its own job session
             own = True
         elif self.channel:
-            own = channel_session_of(session_key, sender_id)
+            own = channel_session_of(session_key, sender_id, self.agents.of(sender_id))
         else:
             own = session_of(session_key, self.queue.peers.host_id(sender_id))
         if not own:
@@ -299,10 +303,17 @@ class TurnRegistry:
             "JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? AND m.kind = 'reading'",
             (run_id,),
         ).fetchone()
-        keys = (job_key(int(row[2])), say_key(int(row[2]))) if row is not None else ()
+        keys = (job_key(int(row[2])), self.say_key(int(row[2]))) if row is not None else ()
         if row is None or row[0] is None or row[1] is None or session_key not in keys:
             return None
         return int(row[0]), int(row[1])
+
+    def say_key(self, host_message_id: int) -> str:
+        """The session of a reminder message's words, on its recipient's agent (#494)."""
+        row = self.conn.execute(
+            "SELECT person_id FROM reminder_words WHERE host_message_id = ?", (host_message_id,)
+        ).fetchone()
+        return self.agents.say_key(host_message_id, str(row[0]) if row is not None else None)
 
     def preregister(self, run_id: str, boot_id: str, host_message_id: int) -> None:
         """Channel mode: Core's replay of a row, registered before the agent RPC starts it, so nothing else claims the

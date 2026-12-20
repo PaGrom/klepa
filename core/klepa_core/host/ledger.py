@@ -24,6 +24,7 @@ from ..events import EventLog
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..locale import Locale
+from .agents import Agents
 
 MISS_SECONDS = 600.0
 TICK_SECONDS = 30.0
@@ -52,8 +53,10 @@ class Ledger:
         boot: Callable[[], str | None] = lambda: None,
         reset: Callable[[str], Awaitable[bool]] | None = None,
         waits: Callable[[sqlite3.Row], bool] = lambda row: False,
+        agents: Agents | None = None,
     ) -> None:
         self.conn = conn
+        self.agents = agents or Agents()  # #494: a died run's session is on the member's own agent
         self.journal = journal
         self.outbox = outbox
         self.locale = locale
@@ -109,8 +112,7 @@ class Ledger:
         died = self._died(int(row["id"]))
         self.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (now, row["id"]))
         if died:  # its session may be tombstoned: start it afresh before the person writes again
-            base = f"agent:main:telegram:direct:{chat}"
-            self._resets.add(base if thread is None else f"{base}:thread:{chat}:{thread}")
+            self._resets.add(self.agents.person_key(chat, thread))
         self.outbox.enqueue_text(
             f"lost:{chat}:{message_id}",
             chat,
