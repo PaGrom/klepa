@@ -561,6 +561,10 @@ const REVIEW = new Set(["skill_workshop:list", "skill_workshop:view", "skill_wor
 
 test("a person's turn may search and read the member's notes, and only list and view skills", () => {
   assert.equal(toolAllowed("memory_search", { query: "member1 permit" }, PERSON), true);
+  // #518: the member's notes only, never another corpus (sessions, a wiki) should one be turned on
+  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "memory" }, PERSON), true);
+  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "sessions" }, PERSON), false);
+  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "all" }, PERSON), false);
   assert.equal(toolAllowed("memory_get", { path: "memory/2026-12-20.md" }, PERSON), true);
   assert.equal(toolAllowed("memory_get", { path: "MEMORY.md" }, PERSON), true);
   for (const path of ["../MEMORY.md", "/etc/hosts", "AGENTS.md", "memory/../SOUL.md", "memory/a/../../x.md", 5]) {
@@ -1816,6 +1820,36 @@ test("Core's tool result is stored with stand-ins", () => {
     assert.deepEqual(hooks.tool_result_persist({ message }, {}), {
       message: { ...message, content: [{ type: "text", text: '{"by":"Surname1"}' }] },
     });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a tool result's details and error text are stored with stand-ins too (#518)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    const message = {
+      role: "toolResult", toolCallId: "call_2", toolName: "klepa__search", isError: true,
+      content: [{ type: "text", text: "failed" }],
+      details: { error: "no record of Quaxley", query: { who: "222222" } },
+      errorMessage: "Quaxley not found",
+    };
+    const stored = hooks.tool_result_persist({ message }, {})?.message as Record<string, unknown>;
+    assert.deepEqual(stored.details, { error: "no record of Surname1", query: { who: "member1" } });
+    assert.equal(stored.errorMessage, "Surname1 not found");
+    assert.equal(stored.toolCallId, "call_2"); // its ids stay
+  } finally {
+    cleanup();
+  }
+});
+
+test("a message OpenClaw hands over with no role is not stored raw (#518)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    assert.deepEqual(hooks.before_message_write({ message: { content: "Quaxley here" } }, {}), { block: true });
+    assert.equal(hooks.before_message_write({ message: undefined }, {}), undefined); // nothing to store
+    const held = hooks.tool_result_persist({ message: { content: "Quaxley's record" } }, {})?.message as Record<string, unknown>;
+    assert.ok(!JSON.stringify(held).includes("Quaxley"));
   } finally {
     cleanup();
   }

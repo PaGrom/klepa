@@ -1757,13 +1757,16 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
 
 - **The flush and the review run with no person.** An internal session is read at the key's third segment, as
   OpenClaw reads it, and is never a person's turn. Core admits a flush and a review as internal (`internal_run`, `internal_run_ended`):
-  no ledger row, though a review inherits the chat it reviews; the plugin cancels any reply of theirs. One on `main` is
-  refused quietly (`internal_run_refused`): `main` has no memory and no Workshop. OpenClaw runs the flush under the
+  no ledger row, though a review inherits the chat it reviews; the plugin cancels any reply of theirs. One on `main`,
+  or on an agent of no stored member, is refused quietly (`internal_run_refused`): neither has a member's memory or
+  Workshop. While Core holds turns (an upgrade's drain, a pause), a flush or a review is refused too
+  (`internal_run_refused` with `held`), so nothing runs on the gateway then (#518). OpenClaw runs the flush under the
   session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
   is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
 - **The tool gate.** OpenClaw 2026.12 shows every tool on every turn. The plugin's `before_tool_call` refuses any tool
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
-  `memory/*.md`, `edit` also `MEMORY.md`, no `..`.
+  `memory/*.md`, `edit` also `MEMORY.md`, no `..`; `memory_search` only the `memory` corpus, never sessions or a wiki
+  should one be turned on (#518).
 - **The memory part.** A member's turn, and their reminder words, get it after Core's instruction, which stays first and
   unchanged: a hint to look first, with `klepa__recall` and `memory_search`, before a practical answer that may touch
   what the member said earlier (#525: a locked-out question was answered with no look, though the spare key's place
@@ -1772,14 +1775,21 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   characters, whole lines.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
   OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
-  would break the replay), and `tool_result_persist` masks Core's tool results; their role and ids stay. Without the mask
-  table nothing is stored raw: a write is blocked, a tool result held. Neither hook throws (OpenClaw would store the
+  would break the replay), and `tool_result_persist` masks Core's tool results; their `content`, `details` and
+  `errorMessage` are masked, their role and ids stay. Without the mask table, or for a message of no known shape,
+  nothing is stored raw: a write is blocked, a tool result held (#518). Two things stay outside the hooks: the routing
+  fields OpenClaw keeps beside a message (`__openclaw.senderId`, `requesterOrigin`, `idempotencyKey`,
+  `openclawDeliveryMirror`, ruled acceptable on #518: they never reach the model) and the per-turn runtime-context
+  block, which OpenClaw stores past every hook (#524); both stay on this Mac, and requests to the model are masked. Neither hook throws (OpenClaw would store the
   original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
   stand-ins only.
 - **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
   and the EmbeddingGemma 2 model (Q8_0, about 310 MB) into the program folder, each checked against the SHA-256
   OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
-  notes on this Mac (`memory.search.provider: "local"`). Without the two files, or with one changed since, the search
+  notes on this Mac (`memory.search.provider: "local"`). The archive is unpacked into its own folder, links (hard ones
+  too) kept inside it. `ready()` checks the two pinned files, not the libraries unpacked beside `llama-server`: the
+  program folder is the owner's alone (0700), and one who can change files there can change Klepa itself (#518).
+  Without the two files, or with one changed since, the search
   is keyword-only (`"none"`) and Core says so once at its start (`memory_search_degraded`). The provider is never left
   unset: OpenClaw would then embed notes with OpenAI. `main`'s search is off. The gateway reaches `llama-server` on
   loopback directly, past the egress proxy (G5); it takes about 500 MB of memory while it runs.

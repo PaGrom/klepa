@@ -1027,8 +1027,10 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
+    case "memory_search":  // #518: the member's own notes, no other corpus should one be turned on
+      return given.corpus === undefined || given.corpus === "memory";
     default:
-      return name.startsWith(TOOL_PREFIX) || name === "memory_search";
+      return name.startsWith(TOOL_PREFIX);
   }
 }
 
@@ -1590,10 +1592,18 @@ function isStored(value: unknown): value is Stored {
  *  masked input, and its thinking carries the provider's signature, which a changed word would break on replay (the
  *  review of PR C). Every other role is masked, an unknown one too. */
 export function maskStored(message: Stored, masker: Masker): Stored {
-  if (message.role === "assistant" || !("content" in message)) return message;
-  const content = guardValue(message.content, masker, "inner");
-  return content === message.content ? message : { ...message, content };
+  if (message.role === "assistant") return message;
+  let out: Stored = message;
+  for (const field of STORED_TEXT) {  // #518: a tool result's details and error text too, not its ids
+    if (!(field in message)) continue;
+    const value = (message as Record<string, unknown>)[field];
+    const masked = guardValue(value, masker, "inner");
+    if (masked !== value) out = { ...out, [field]: masked };
+  }
+  return out;
 }
+
+const STORED_TEXT = ["content", "details", "errorMessage"] as const;
 
 /** The model's stand-ins in a tool call's params back to the real values Core stores and sends. */
 export function unmaskDeep(value: unknown, masker: Masker): unknown {
@@ -1972,7 +1982,8 @@ export function hookHandlers(
       if (!channel) return undefined;
       try {
         const message = event?.message;
-        if (!isStored(message)) return undefined;
+        if (message === undefined || message === null) return undefined;
+        if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
         if (!masker.hasTable()) return { block: true };
         const masked = maskStored(message, masker);
         return masked === message ? undefined : { message: masked };
@@ -1984,8 +1995,9 @@ export function hookHandlers(
     tool_result_persist(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
       if (!channel) return undefined;
       const message = event?.message;
-      if (!isStored(message)) return undefined;
-      const held = { message: { ...message, content: [{ type: "text", text: HELD }] } };
+      if (message === undefined || message === null) return undefined;
+      const held = { message: { ...(isRecord(message) ? message : {}), content: [{ type: "text", text: HELD }] } };
+      if (!isStored(message)) return held;  // #518: an unknown shape is not stored raw
       try {
         if (!masker.hasTable()) return held;
         const masked = maskStored(message, masker);

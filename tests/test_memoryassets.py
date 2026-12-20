@@ -118,3 +118,24 @@ def test_no_test_downloads_the_real_assets(tmp_path: Path):
         with pytest.raises(ma.AssetError, match="tests never download"):
             ma.ensure(tmp_path, fetch=fetch, say=lambda _: None)
     assert ma.ready(tmp_path) is None
+
+
+def test_a_hard_link_inside_the_archives_folder_unpacks(tmp_path: Path):
+    """#518: a hard link names its target by the archive's path; the top folder is cut from it like from the names."""
+    hard = tarfile.TarInfo("llama-b1/libggml.dylib")
+    hard.type, hard.linkname = tarfile.LNKTYPE, "llama-b1/libllama.1.1.0.dylib"
+    archive = _archive("llama-b1", (hard, b""))
+    pins = _pins(archive)
+    fetch = _fetcher({pins.server_url: archive, pins.model_url: MODEL}, [])
+    assets = ma.ensure(tmp_path, fetch=fetch, say=lambda _: None, pins=pins)
+    assert (assets.server.parent / "libggml.dylib").read_bytes() == b"lib"
+
+
+def test_a_hard_link_to_outside_the_archives_folder_is_refused(tmp_path: Path):
+    hard = tarfile.TarInfo("llama-b1/evil")
+    hard.type, hard.linkname = tarfile.LNKTYPE, "other/secret"
+    archive = _archive("llama-b1", (hard, b""))
+    pins = _pins(archive)
+    fetch = _fetcher({pins.server_url: archive, pins.model_url: MODEL}, [])
+    with pytest.raises(ma.AssetError):
+        ma.ensure(tmp_path, fetch=fetch, say=lambda _: None, pins=pins)

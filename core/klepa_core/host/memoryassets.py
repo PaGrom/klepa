@@ -118,6 +118,11 @@ def _unpack(archive: Path, top: str, target: Path) -> None:
             if parts[:1] != (top,):
                 raise AssetError(f"{archive.name} holds a file outside {top}/")
             member.name = str(Path(*parts[1:])) if len(parts) > 1 else "."
+            if member.islnk():  # #518: a hard link names its target by the archive's path, top folder included
+                linked = Path(member.linkname).parts
+                if linked[:1] != (top,) or len(linked) < 2:
+                    raise AssetError(f"{archive.name} links to a file outside {top}/")
+                member.linkname = str(Path(*linked[1:]))
             members.append(member)
         tar.extractall(target, members=members, filter="data")
 
