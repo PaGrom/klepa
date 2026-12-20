@@ -527,7 +527,8 @@ def _restore_db(
                 "UPDATE sqlite_sequence SET seq = MAX(seq, ?, ?, ?) WHERE name = 'snapshot'",
                 (typed.generation, int(manifest["generation"]), _generations_on_disk(cfg)),
             )
-            # a new epoch: every registration and button of before is void
+            # a new epoch: every registration and button of before is void, and every night question (#576)
+            conn.execute("DELETE FROM night_question")
             conn.execute("UPDATE button_action SET used_at = ? WHERE used_at IS NULL", (utc_now_iso(),))
             conn.execute(
                 "UPDATE host_run SET ended_at = COALESCE(ended_at, ?), succeeded = COALESCE(succeeded, 0), "

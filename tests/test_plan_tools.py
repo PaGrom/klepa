@@ -760,6 +760,40 @@ def test_a_night_time_listed_before_the_one_asked_is_asked_then_set_by_the_next_
     assert call(box, "plan", both, run_id="run-3")["status"] == "planned"
 
 
+def test_a_night_asked_before_core_restarts_is_still_answered_after(box):
+    """#576 (the family, 2026-12-20): Core asked about two night times, an upgrade restarted it, and the person's yes
+    came after; the questions are kept in the database, so the yes sets both."""
+    turn(box, OWNER, "run-1", "remind me at 23:00 and 23:30", 10)
+    for at in ("23:00", "23:30"):
+        remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at})
+    old = box[0].reminders
+    box[0].reminders = Reminders(
+        old.conn, old.outbox, old.locale, old.members, ZONE, (time(23), time(8)), True, EventLog(old.conn),
+        clock=lambda: NOW,
+    )  # fmt: skip
+    turn(box, OWNER, "run-2", "yes", 11)
+    for at in ("23:30", "23:00"):
+        answer = remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at, "night": True}, run_id="run-2")
+        assert answer["status"] == "set", at
+    with pytest.raises(ToolRefused, match="ask the person"):  # each once, after the restart too
+        remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:00", "night": True}, run_id="run-2")
+
+
+def test_a_night_question_nobody_answered_for_a_day_allows_nothing(box):
+    """Review of #579, M3: a question nobody answered (a "no" is never seen) is gone a day later, so a yes months on
+    allows nothing; the model asks again."""
+    reminders = box[0].reminders
+    clock = [NOW]
+    reminders.clock = lambda: clock[0]
+    later = datetime.fromtimestamp(NOW, ZONE).replace(month=3, hour=23, minute=30)
+    reminders.night_question(OWNER, 1, later, 10)
+    clock[0] = NOW + 25 * 3600
+    assert reminders.night_match(OWNER, 1, later, 11) is None
+    reminders.night_question(OWNER, 1, later.replace(month=4), 12)  # the next question clears it (#579 re-review)
+    moments = [row[0] for row in reminders.conn.execute("SELECT moment FROM night_question")]
+    assert moments == [later.replace(month=4).isoformat()]
+
+
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     with pytest.raises(ToolRefused, match="ask the person"):
@@ -791,6 +825,20 @@ def test_a_night_asked_before_core_asks_is_asked_again_and_nothing_failed(box):
 def test_the_plan_tool_says_to_call_before_asking_about_the_night():
     plan = next(tool for tool in TOOLS if tool.name == "plan")
     assert "Quiet hours: ask after not_set" in plan.description
+
+
+def test_every_night_text_asks_all_of_a_turns_night_times_in_one_question():
+    """#578 (the family, 2026-12-20): two night times refused in one turn were asked about one by one, with a second
+    set of buttons after the first yes; each night text says one question for all of them, and a yes for each."""
+    from klepa_core.host.matter_tools import ASK_NIGHT, NIGHT_UNASKED, SAME_AT_NIGHT
+
+    plan = next(tool for tool in TOOLS if tool.name == "plan")
+    for text in (ASK_NIGHT, NIGHT_UNASKED, plan.description, SAME_AT_NIGHT):
+        assert "every night time not set in this turn" in text
+    for text in (ASK_NIGHT, NIGHT_UNASKED):
+        assert "never one after another" in text
+        assert "each call that was not set again as it was" in text  # one call stays one call (review of #579, I1)
+    assert "never that someone else must answer" in NIGHT_UNASKED
 
 
 def test_a_yes_holds_while_the_model_recounts_in_a_minute(box):
