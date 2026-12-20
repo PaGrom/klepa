@@ -199,6 +199,7 @@ export interface HookFacts {
   messageId?: unknown;
   sessionKey?: unknown;
   runId?: unknown;
+  trigger?: unknown; // what started a run: "user", or "memory" for OpenClaw's memory flush (#494)
   toolCallId?: unknown;
   toolName?: unknown;
   params?: unknown;
@@ -632,6 +633,7 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
     chat_id: text(ctx?.chatId ?? event?.chatId),
     sender_id: text(ctx?.senderId ?? event?.senderId),
     session_key: text(ctx?.sessionKey ?? event?.sessionKey),
+    trigger: text(ctx?.trigger ?? event?.trigger),
     resumed: resumedRun(ctx) || resumedRun(event) ? true : undefined,
   };
 }

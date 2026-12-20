@@ -1,0 +1,49 @@
+"""#494 part C: which kind of run the gateway started (spec §5.2, §5.6; spike round 3, V5).
+
+A member's own agent runs three kinds: a person's turn (with Core's replays and reminder words, told apart later by
+Core's own registrations), OpenClaw's memory flush, and its Skill Workshop review. Core's agent `main` runs Core's jobs,
+readers and probes, and never an internal run: it has no memory and no Workshop.
+"""
+
+from __future__ import annotations
+
+import re
+from enum import StrEnum
+
+from .agents import MAIN
+
+INTERNAL = ":internal-session-effects:"  # OpenClaw's session of a run with no person in it
+REVIEW_SESSION = INTERNAL + "skill-workshop-review_"
+REVIEW_RUN = "skill-workshop-review:"
+FLUSH_TRIGGER = "memory"
+_AGENT = re.compile(r"^agent:([a-z0-9][a-z0-9_-]{0,63}):")
+
+
+class RunKind(StrEnum):
+    MEMBER = "member"  # a person's turn, a replay or a reminder's words, on a member's agent
+    FLUSH = "flush"  # the memory flush before a compaction: writes notes, sends nothing
+    REVIEW = "workshop_review"  # the Skill Workshop's background review: proposes drafts, sends nothing
+    CORE = "core"  # anything on main: Core's jobs, readers, fake-API turns
+    PROBE = "probe"  # the start gate's probes, on whichever agent the supervisor chose
+
+
+def agent_of(session_key: str | None) -> str | None:
+    """The agent a session key names, or None for a key of another shape."""
+    found = _AGENT.match(session_key or "")
+    return found.group(1) if found else None
+
+
+def run_kind(session_key: str | None, run_id: str | None, trigger: str | None, *, probes: frozenset[str]) -> RunKind:
+    """The kind of one run, by what OpenClaw's hooks say of it. A flush is told by its trigger *and* its internal
+    session, so a person's turn that names the memory trigger stays a person's turn."""
+    if session_key is not None and session_key in probes:
+        return RunKind.PROBE
+    agent = agent_of(session_key)
+    if agent is None or agent == MAIN:
+        return RunKind.CORE
+    key = session_key or ""
+    if (run_id or "").startswith(REVIEW_RUN) or REVIEW_SESSION in key:
+        return RunKind.REVIEW
+    if trigger == FLUSH_TRIGGER and INTERNAL in key:
+        return RunKind.FLUSH
+    return RunKind.MEMBER

@@ -1,0 +1,60 @@
+"""#494 part C: which kind of run the gateway started, by its session key, run id and trigger (spike round 3, V5)."""
+
+from klepa_core.host.runkind import RunKind, agent_of, run_kind
+
+FLUSH_KEY = "agent:m1:internal-session-effects:3f2a9c1e-77aa-4c1b-9d1e-0a1b2c3d4e5f-ab12cd"
+REVIEW_KEY = "agent:m2:internal-session-effects:skill-workshop-review_9a8b7c6d"
+PERSON_KEY = "agent:m1:telegram:direct:222222"
+PROBES = frozenset({"agent:m1:klepa-modelprobe:00ff00ff00ff", "agent:main:klepa-probe:11aa11aa11aa"})
+
+
+def kind(key, run_id="0b0f6c2e-1d2a-4f5e-9a8b-7c6d5e4f3a2b", trigger=None):
+    return run_kind(key, run_id, trigger, probes=PROBES)
+
+
+def test_a_persons_turn_on_a_member_agent_is_a_member_run():
+    assert kind(PERSON_KEY, trigger="user") is RunKind.MEMBER
+
+
+def test_a_flush_is_told_by_its_trigger_and_session():
+    assert kind(FLUSH_KEY, trigger="memory") is RunKind.FLUSH
+
+
+def test_a_review_is_told_by_its_run_id():
+    review = "skill-workshop-review:9a8b7c6d-0000-4000-8000-000000000000"
+    assert kind("agent:m2:whatever", run_id=review) is RunKind.REVIEW
+
+
+def test_a_review_without_the_run_id_is_told_by_its_session():
+    assert kind(REVIEW_KEY) is RunKind.REVIEW
+
+
+def test_a_trigger_memory_on_a_persons_session_is_not_a_flush():
+    assert kind(PERSON_KEY, trigger="memory") is RunKind.MEMBER
+
+
+def test_internal_session_effects_without_the_trigger_is_no_flush():
+    assert kind(FLUSH_KEY) is RunKind.MEMBER
+
+
+def test_internal_runs_on_main_are_core_runs():
+    assert kind(FLUSH_KEY.replace("agent:m1:", "agent:main:"), trigger="memory") is RunKind.CORE
+    assert kind(REVIEW_KEY.replace("agent:m2:", "agent:main:")) is RunKind.CORE
+    assert kind("agent:main:klepa-job:7") is RunKind.CORE
+    assert kind("agent:main:telegram:direct:222222") is RunKind.CORE
+
+
+def test_the_gates_probes_are_probes_on_any_agent():
+    assert kind("agent:m1:klepa-modelprobe:00ff00ff00ff") is RunKind.PROBE
+    assert kind("agent:main:klepa-probe:11aa11aa11aa") is RunKind.PROBE
+
+
+def test_a_run_with_no_key_is_cores():
+    assert kind(None) is RunKind.CORE
+
+
+def test_the_agent_is_read_from_the_key():
+    assert agent_of(PERSON_KEY) == "m1"
+    assert agent_of("agent:main:klepa-job:7") == "main"
+    assert agent_of("telegram:direct:5") is None
+    assert agent_of(None) is None

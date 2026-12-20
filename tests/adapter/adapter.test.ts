@@ -258,6 +258,20 @@ test("the turn hooks report the run and pass on Core's decision", async () => {
   }
 });
 
+test("a run's trigger reaches Core, so it tells a memory flush from a person's turn (#494)", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {});
+    const ctx = { runId: "run-9", trigger: "memory", sessionKey: "agent:m1:internal-session-effects:x" };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_prompt_build({ trigger: "user" }, { runId: "run-10", sessionKey: "agent:m1:telegram:direct:1" });
+    assert.deepEqual(core.seen.map((m) => m.trigger), ["memory", "user"]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("before_agent_run reports its prompt's digest and length to Core, never its text", async () => {
   const answers: Record<string, unknown>[] = [{ ok: true, instruction: "I", tools_allow: [] }, { outcome: "pass" }];
   const core = fakeCore(() => answers.shift() ?? { outcome: "pass" });
