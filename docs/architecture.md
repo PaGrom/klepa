@@ -2375,6 +2375,11 @@ the provider. First names go through, as the owner chose (spec §13):
   is no miss). A compaction's call ends as `<run or session>:compaction:<id>`, so its run or its session counts; a
   turn's call counts only by its own run. Signed thinking is left whole, as a chance match would break its signature. A miss is found after the
   fact: the heartbeat stops listing `transforms:files`, and Core's gate stops the host and tells the owner.
+- **What the guard cannot see.** By its documented scope, `before_model_request` does not cover isolated completions
+  (a plugin's or the channel's own background model calls), external harnesses or cloud workers, and such calls fire
+  no `model_call_ended` either, so the witness is blind to them. Klepa keeps every feature that makes one off: the
+  Telegram channel's DM topic auto-naming (`autoTopicLabel`, on by default, would send a topic's first message to the
+  model) and Dreaming (#502, upstream openclaw/openclaw#228463).
 - **Coming out.** The model writes stand-ins; the person and Core get the real values. `before_tool_call` unmasks
   a tool call's params before it signs them, so Core stores and sends real names. `reply_payload_sending` unmasks a
   reply first, before it is defused, kept and approved; `message_sending` unmasks again as a backstop (unmasked text

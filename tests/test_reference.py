@@ -132,6 +132,9 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         ("channels.telegram.dmPolicy", "allowlist"),
         ("channels.telegram.groupPolicy", "disabled"),
         ("channels.telegram.linkPreview", False),
+        # OpenClaw names a new DM topic from its first message through an isolated completion, which no plugin hook
+        # sees: the masks would not apply (design review of #494)
+        ("channels.telegram.autoTopicLabel", False),
         (
             "channels.telegram.replyToMode",
             "all",
