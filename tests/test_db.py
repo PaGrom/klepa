@@ -601,3 +601,11 @@ def test_no_core_table_has_a_place_for_a_session_key():
     tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
     columns = {(table, row[1]) for table in tables for row in conn.execute(f"PRAGMA table_info({table})")}
     assert {(t, c) for t, c in columns if "session" in c.lower()} == {("reminder_words", "session_gone")}
+
+
+def test_v45_keeps_the_night_questions_with_when_they_were_asked(tmp_path):
+    """#576: the night questions Core asked live in the database, so a restart forgets none."""
+    conn = db.connect(tmp_path / "core.db")
+    assert db.migrate(conn) == 45
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(night_question)")]
+    assert columns == ["person_id", "chat_id", "moment", "message_id", "asked_at"]

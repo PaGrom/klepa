@@ -1043,6 +1043,7 @@ SCHEMA_V45: tuple[str, ...] = (
         chat_id INTEGER NOT NULL,
         moment TEXT NOT NULL,
         message_id INTEGER NOT NULL,
+        asked_at REAL NOT NULL,
         PRIMARY KEY (person_id, chat_id, moment))""",
 )
 

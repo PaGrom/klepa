@@ -57,6 +57,7 @@ DONE = "reminder_done:"
 LATER = "reminder_later:"
 WORDS_SECONDS = 120.0  # a firing's words wait this long for the model, then Core's template goes (2026-12-18)
 NIGHT_DRIFT_SECONDS = 5 * 60.0  # a yes to a night time holds this much later: "in a minute" counted again (#407)
+NIGHT_ANSWER_SECONDS = 24 * 3600.0  # a night question nobody answered in a day is gone: a "no" is never seen
 
 
 class ReminderRefused(Exception):
@@ -684,14 +685,16 @@ class Reminders:
             if datetime.fromisoformat(when) + drift < now:
                 self.night_use(person, chat_id, when)
         self.conn.execute(
-            "INSERT INTO night_question(person_id, chat_id, moment, message_id) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(person_id, chat_id, moment) DO UPDATE SET message_id = excluded.message_id",
-            (person, chat_id, moment.isoformat(), message_id),
+            "INSERT INTO night_question(person_id, chat_id, moment, message_id, asked_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(person_id, chat_id, moment) DO UPDATE SET message_id = excluded.message_id, "
+            "asked_at = excluded.asked_at",
+            (person, chat_id, moment.isoformat(), message_id, self.clock()),
         )
 
     def _night_asked(self, person: str, chat_id: int) -> dict[str, int]:
         rows = self.conn.execute(
-            "SELECT moment, message_id FROM night_question WHERE person_id = ? AND chat_id = ?", (person, chat_id)
+            "SELECT moment, message_id FROM night_question WHERE person_id = ? AND chat_id = ? AND asked_at >= ?",
+            (person, chat_id, self.clock() - NIGHT_ANSWER_SECONDS),
         ).fetchall()
         return {str(row["moment"]): int(row["message_id"]) for row in rows}
 

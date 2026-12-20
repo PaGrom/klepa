@@ -211,7 +211,12 @@ def test_a_new_epoch_ends_runs_buttons_and_open_messages(scene):
         "VALUES ('r1', 'b', ?, 1, ?, ?)",
         (OWNER, T0, T0 + 10**6),
     )
+    conn.execute(  # review of #579, M4: a night question of before allows nothing after a restore
+        "INSERT INTO night_question(person_id, chat_id, moment, message_id, asked_at) VALUES (?, ?, ?, 5, ?)",
+        (OWNER, OWNER, "2027-01-15T23:30:00+01:00", T0),
+    )
     conn, _ = restore(scene, snapshot(scene))
+    assert conn.execute("SELECT COUNT(*) FROM night_question").fetchone()[0] == 0
     assert conn.execute("SELECT used_at IS NOT NULL FROM button_action").fetchone()[0] == 1
     run = conn.execute("SELECT ended_at, succeeded, expires_at FROM host_run").fetchone()
     assert run["ended_at"] is not None

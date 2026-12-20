@@ -47,20 +47,23 @@ SAID_SET = (
 ASK_NIGHT = (
     "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
     "all the same or at another time: every night time not set in this turn in one question (all of night_times "
-    "too), never one after another; on their one yes, call again for each of them with its date and time from when, "
-    "and night: true"
+    "too), never one after another; on their one yes, make each call that was not set again as it was (the date and "
+    "time from when, and each of night_times), with night: true on every night time in it"
 )
 
 
-SAME_AT_NIGHT = " The new time is in their quiet hours: ask that in the same question; on their yes, night: true"
+SAME_AT_NIGHT = (
+    " The new time is in their quiet hours: ask that in the same question, with every night time not set in this "
+    "turn; on their yes, night: true"
+)
 
 
 NIGHT_UNASKED = (
     "Not set yet, and nothing failed: Core had not asked about this time, so a yes said before allows nothing. The "
     "night needs the person's own yes: ask the person now, in your own words, whether at night all the same or at "
     "another time: every night time not set in this turn in one question, never one after another; on their one "
-    "yes in their next message, call again for each of them with the same date and time, and night: true. Never "
-    "tell them it could not be set, and never that someone else must answer"
+    "yes in their next message, make each call that was not set again as it was, with night: true on every night "
+    "time in it. Never tell them it could not be set, and never that someone else must answer"
 )
 
 

@@ -775,6 +775,20 @@ def test_a_night_asked_before_core_restarts_is_still_answered_after(box):
     for at in ("23:30", "23:00"):
         answer = remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at, "night": True}, run_id="run-2")
         assert answer["status"] == "set", at
+    with pytest.raises(ToolRefused, match="ask the person"):  # each once, after the restart too
+        remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:00", "night": True}, run_id="run-2")
+
+
+def test_a_night_question_nobody_answered_for_a_day_allows_nothing(box):
+    """Review of #579, M3: a question nobody answered (a "no" is never seen) is gone a day later, so a yes months on
+    allows nothing; the model asks again."""
+    reminders = box[0].reminders
+    clock = [NOW]
+    reminders.clock = lambda: clock[0]
+    later = datetime.fromtimestamp(NOW, ZONE).replace(month=3, hour=23, minute=30)
+    reminders.night_question(OWNER, 1, later, 10)
+    clock[0] = NOW + 25 * 3600
+    assert reminders.night_match(OWNER, 1, later, 11) is None
 
 
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
@@ -813,11 +827,15 @@ def test_the_plan_tool_says_to_call_before_asking_about_the_night():
 def test_every_night_text_asks_all_of_a_turns_night_times_in_one_question():
     """#578 (the family, 2026-12-20): two night times refused in one turn were asked about one by one, with a second
     set of buttons after the first yes; each night text says one question for all of them, and a yes for each."""
-    from klepa_core.host.matter_tools import ASK_NIGHT, NIGHT_UNASKED
+    from klepa_core.host.matter_tools import ASK_NIGHT, NIGHT_UNASKED, SAME_AT_NIGHT
 
     plan = next(tool for tool in TOOLS if tool.name == "plan")
-    for text in (ASK_NIGHT, NIGHT_UNASKED, plan.description):
-        assert "every night time not set in this turn in one question" in text
+    for text in (ASK_NIGHT, NIGHT_UNASKED, plan.description, SAME_AT_NIGHT):
+        assert "every night time not set in this turn" in text
+    for text in (ASK_NIGHT, NIGHT_UNASKED):
+        assert "never one after another" in text
+        assert "each call that was not set again as it was" in text  # one call stays one call (review of #579, I1)
+    assert "never that someone else must answer" in NIGHT_UNASKED
 
 
 def test_a_yes_holds_while_the_model_recounts_in_a_minute(box):
