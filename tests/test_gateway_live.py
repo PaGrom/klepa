@@ -252,9 +252,16 @@ async def test_the_model_has_only_cores_tools(stand_args, mode):
 
         session = f"agent:main:telegram:direct:{probe_peer(key)}"  # the probe's session exists after the gate
         if mode == "channel":  # the probes run as agent-RPC jobs: the member's own chat session, once a text made it
+            from klepa_core.host import standins
+
             live.telegram.add_text(MEMBER, "hello")
             await wait_until(lambda: live.sent(), timeout=60)
-            session = f"agent:main:telegram:direct:{MEMBER}"
+            person = next(m.person_id for m in cfg.members if m.telegram_id == MEMBER)
+            agent = standins.agent_id(standins.stored(cfg.core_db_path)[person])  # #494: the member's own agent
+            session = f"agent:{agent}:telegram:direct:{MEMBER}"
+            main = json.dumps({"sessionKey": f"agent:main:telegram:direct:{MEMBER}"})
+            with pytest.raises(rt.HostRuntimeError, match="unknown session key"):  # nothing of theirs on main
+                rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", main)
         params = json.dumps({"sessionKey": session})
         answer = rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", params)
         assert answer["profile"] == "minimal"
