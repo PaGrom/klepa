@@ -2690,6 +2690,20 @@ def flush_note(request):
 
 
 @pytest.mark.smoke
+def stored_events(rows):
+    """OpenClaw's transcript events, as JSON or zstd (larger ones): the runtime's Node reads the latter, as Python
+    3.13 has no zstd."""
+    packed = [blob.hex() for text, blob in rows if text is None]
+    script = (
+        "const z=require('zlib');let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write("
+        "JSON.stringify(JSON.parse(s).map(h=>z.zstdDecompressSync(Buffer.from(h,'hex')).toString('utf8')))))"
+    )
+    node = rt.Runtime(Path(RUNTIME)).node
+    unpacked = json.loads(subprocess.run([str(node), "-e", script], input=json.dumps(packed), capture_output=True,
+                                         text=True, check=True).stdout)  # fmt: skip
+    return [json.loads(text) for text, _ in rows if text is not None] + [json.loads(text) for text in unpacked]
+
+
 async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not(
     stand_args, fake_model
 ):
@@ -2712,7 +2726,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         await ready(live, "channel")
         for n in range(3):  # the second answer's count puts the session near compaction: the third turn flushes first
             fake_model.prompt_tokens = 25000 if n == 1 else 10
-            live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, please keep it")
+            live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, ask {OWNER} for the bike")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
         await wait_until(lambda: flushes, timeout=90)
         # G1, the flush's part: OpenClaw gives it the session's prompt, Core's instruction first and the member's memory
@@ -2722,6 +2736,15 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         assert FLUSH_TASK in flushes[0].human
         assert not [text for text in live.sent() if "NO_REPLY" in text]  # an internal run sends nothing
         assert "internal_run" in events(live.cfg)
+        # what OpenClaw stored of the member's session and of the flush holds stand-ins only (spec 6.4; the review of
+        # PR C): a person's message, Core's results, the flush's call; its session key, a chat's, is no content
+        agent = member_session(live.cfg, MEMBER).split(":")[1]
+        store = reference.layout_of(live.cfg).state_dir / "agents" / agent / "agent" / "openclaw-agent.sqlite"
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as db:
+            rows = stored_events(db.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        stored = [json.dumps(row["message"]["content"]) for row in rows if row.get("type") == "message"]
+        assert any("ZEBRA42" in content for content in stored)  # the member's messages are there
+        assert not [content for content in stored if str(MEMBER) in content or str(OWNER) in content]
         assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)

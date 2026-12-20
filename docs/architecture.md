@@ -1748,8 +1748,10 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
 | The Workshop review | run id `skill-workshop-review:…` (or its session) | Workshop `list`, `view`, `draft` | nothing |
 | Core's own | anything on `main` | none of these | its jobs' |
 | The gate's probes | the supervisor's keys | none | nothing |
+| Any other internal run | an internal session with another trigger | none: refused quietly | nothing |
 
-- **The flush and the review run with no person.** Core admits them as internal (`internal_run`, `internal_run_ended`):
+- **The flush and the review run with no person.** An internal session is read at the key's third segment, as
+  OpenClaw reads it, and is never a person's turn. Core admits a flush and a review as internal (`internal_run`, `internal_run_ended`):
   no ledger row, though a review inherits the chat it reviews; the plugin cancels any reply of theirs. One on `main` is
   refused quietly (`internal_run_refused`): `main` has no memory and no Workshop. OpenClaw runs the flush under the
   session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
@@ -1761,7 +1763,8 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   unchanged: a hint that earlier notes are found with `memory_search`, the agent's `MEMORY.md` if any (a link is not
   followed), and their learned skills newest first; at most 2,000 characters, whole lines.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
-  OpenClaw stores it, and `tool_result_persist` masks Core's tool results; their role and ids stay. Without the mask
+  OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
+  would break the replay), and `tool_result_persist` masks Core's tool results; their role and ids stay. Without the mask
   table nothing is stored raw: a write is blocked, a tool result held. Neither hook throws (OpenClaw would store the
   original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
   stand-ins only.
@@ -3291,7 +3294,9 @@ flowchart LR
   before the next turn, and one past 31,000 compacts. A flush by transcript size (`forceFlushTranscriptBytes`) aborts
   on Telegram turns (the spike), so the tests never use it. The gates G1 (a turn's and a flush's prompt), G7 (every
   request of a turn, a flush, a compaction's summary and a search passes the guard) and G8 (a flush's note found by
-  the member's fresh session, not by another member) are `test_g<n>_…` in `tests/test_gateway_live.py`.
+  the member's fresh session, not by another member, and nothing real in the agent's stored transcript) are
+  `test_g<n>_…` in `tests/test_gateway_live.py`. No test downloads the local search's files (`no_asset_download` in
+  `tests/conftest.py`): a stand's search is keyword-only, as a family's without them; G5 (#515) waits for them.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
