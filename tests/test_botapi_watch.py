@@ -172,6 +172,54 @@ def test_use_logs_out_of_the_cloud_only_after_the_server_answers(make_config):
     assert botapi.mode(conn) == "local"
 
 
+def test_a_fresh_install_takes_the_bot_once_its_server_answers(make_config):
+    """#536: setup's botapi step. No Core runs yet, so none is stopped; the cloud lets the bot go only once the own
+    server answers, and Core's state says it is on the own server."""
+    from helpers import BASE_CONFIG
+
+    cfg = make_config(text=BASE_CONFIG.replace('api_root = "{api_root}"', 'api_root = "{api_root}"\nbot_api = "local"'))
+    calls = []
+
+    def refused(url, *, method="GET", timeout=10.0):
+        calls.append(url)
+        if "127.0.0.1" in url and "getMe" not in url:
+            raise OSError("refused")
+        return 200, '{"ok": true, "result": {}}'
+
+    with pytest.raises(botapi.BotApiError, match="does not answer"):
+        botapi.take(cfg, http=refused, wait=0)
+    assert not any("logOut" in url for url in calls)
+    calls.clear()
+
+    def http(url, *, method="GET", timeout=10.0):
+        calls.append(url.rsplit("/", 1)[-1] if "/bot" in url else "listening")
+        return 200, '{"ok": true, "result": {}}'
+
+    botapi.take(cfg, http=http, wait=0)
+    assert calls == ["listening", "logOut", "getMe"]
+    conn = db.connect(cfg.core_db_path)
+    assert botapi.mode(conn) == "local"
+    conn.close()
+
+
+def test_a_fresh_install_whose_server_refuses_the_bot_stays_off_it(make_config):
+    from helpers import BASE_CONFIG
+
+    cfg = make_config(text=BASE_CONFIG.replace('api_root = "{api_root}"', 'api_root = "{api_root}"\nbot_api = "local"'))
+
+    def http(url, *, method="GET", timeout=10.0):
+        if url.endswith("/getMe"):
+            return 401, '{"ok": false}'
+        return 200, '{"ok": true, "result": {}}'
+
+    with pytest.raises(botapi.BotApiError, match="did not take the bot"):
+        botapi.take(cfg, http=http, wait=0)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    assert botapi.mode(conn) != "local"
+    conn.close()
+
+
 def test_leave_goes_back_to_the_cloud(make_config):
     from helpers import BASE_CONFIG
 

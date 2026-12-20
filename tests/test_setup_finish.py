@@ -73,6 +73,61 @@ def ready(tmp_path, short_dir, monkeypatch):
     return make, calls
 
 
+KEYS = {"botapi_api_id": "12345", "botapi_api_hash": "0123456789abcdef0123456789abcdef"}
+
+
+def channel(ctx):
+    """What a fresh install's bot step answers (#536)."""
+    ctx.progress.set_answer("host_mode", "channel")
+    ctx.progress.set_answer("bot_api", "local")
+    return ctx
+
+
+async def test_a_fresh_setups_config_is_channel_mode_on_the_own_server(ready) -> None:
+    make, _ = ready
+    ctx, _ = make({"model": "claude", "model_id": "anthropic/claude-x-1"}, {"setup_token": "x"})
+    steps.model(channel(ctx))
+    cfg = load_config(Path(ctx.answers["config"]))
+    assert cfg.host is not None
+    assert (cfg.host.mode, cfg.host.gateway, cfg.bot_api) == ("channel", "launchd", "local")
+
+
+async def test_the_botapi_step_takes_the_keys_builds_the_server_and_moves_the_bot_onto_it(ready) -> None:
+    make, calls = ready
+    ctx, asker = make({}, KEYS)
+    ctx.botapi_install = lambda cfg, path: calls.append(("botapi_install", path))
+    ctx.botapi_take = lambda cfg: calls.append(("botapi_take", cfg.bot_api))
+    steps.own_botapi(channel(ctx))
+    assert [call[0] for call in calls] == ["botapi_install", "botapi_take"]
+    assert calls[-1] == ("botapi_take", "local")
+    assert not any(KEYS["botapi_api_hash"] in line for line in asker.said)
+    assert not any("later" in line.lower() for line in asker.said)  # a step of its own now, never commands to run
+
+
+async def test_the_botapi_step_is_not_offered_as_optional(ready) -> None:
+    make, calls = ready
+    ctx, _ = make({"own_botapi": False}, KEYS)  # an answer the old question took: never asked now
+    ctx.botapi_install = lambda cfg, path: calls.append(("botapi_install", path))
+    ctx.botapi_take = lambda cfg: calls.append(("botapi_take",))
+    steps.own_botapi(channel(ctx))
+    assert ("botapi_take",) in calls
+
+
+async def test_a_server_that_does_not_take_the_bot_fails_the_step(ready) -> None:
+    from klepa_core import botapi
+
+    make, _ = ready
+    ctx, _ = make({}, KEYS)
+    ctx.botapi_install = lambda cfg, path: None
+
+    def refused(cfg):
+        raise botapi.BotApiError("the own Bot API server does not answer")
+
+    ctx.botapi_take = refused
+    with pytest.raises(steps.StepFailed, match="does not answer"):
+        steps.own_botapi(channel(ctx))
+
+
 async def test_chatgpt_warns_and_later_leaves_the_model_step_undone(ready) -> None:
     make, calls = ready
     ctx, asker = make({"model": "chatgpt", "chatgpt_when": "later"})

@@ -67,6 +67,32 @@ async def test_bot_step_shows_the_name_and_stores_the_token(fake_tg, ctx_for, tm
     assert TEST_TOKEN not in (tmp_path / "setup.json").read_text()
 
 
+async def test_a_fresh_bot_is_in_channel_mode_on_the_own_server(fake_tg, ctx_for, tmp_path) -> None:
+    """#536: a fresh install writes channel mode, and the own Bot API server with it, before the model step loads the
+    config: channel mode needs bot_api = "local" in the same file."""
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
+    _folders(ctx, tmp_path)
+    await asyncio.to_thread(steps.bot, ctx)
+    assert (ctx.progress.answers["host_mode"], ctx.progress.answers["bot_api"]) == ("channel", "local")
+
+
+async def test_once_the_bot_is_on_the_own_server_setup_never_calls_the_cloud_for_it(fake_tg, ctx_for, tmp_path):
+    """#536: setup --from bot after the botapi step moved the bot: a call to the cloud would take the bot back from
+    the own server ten minutes on, so the bot step asks the own server."""
+    ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root="http://127.0.0.1:9")  # the cloud: nothing listens
+    _folders(ctx, tmp_path)
+    port = int(fake_tg.url.rsplit(":", 1)[1])  # the fake plays the own server
+    ctx.progress.set_answer(
+        "ports", {"api_port": 19211, "proxy_port": 19212, "gateway_port": 19310, "bot_api_port": port}
+    )
+    ctx.progress.set_answer("members", [{"person_id": "owner", "telegram_id": 1, "name": "A", "role": "owner"}])
+    ctx.progress.set_answer("token_file", str(tmp_path / "data" / "keys" / "family-bot.token"))
+    ctx.progress.set_answer("botapi_taken", True)
+    await asyncio.to_thread(steps.bot, ctx)
+    assert ctx.progress.answers["bot_username"] == "test_bot"
+    assert "getMe" in fake_tg.calls
+
+
 async def test_bot_step_stops_when_the_person_says_it_is_the_wrong_bot(fake_tg, ctx_for, tmp_path) -> None:
     ctx, _ = ctx_for({"bot_is_right": False}, {"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
     _folders(ctx, tmp_path)

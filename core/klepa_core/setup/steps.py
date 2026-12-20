@@ -129,6 +129,7 @@ class Context:
     stop_core: Callable[[], None] | None = None
     move_from: Path | None = None  # stage 6: the old Klepa's root (`~/.openclaw`), read only
     botapi_install: Callable[[Config, Path], object] = lambda cfg, path: _botapi_install(cfg, path)
+    botapi_take: Callable[[Config], object] = lambda cfg: botapi.take(cfg)
     import_vault: Callable[[Config, Path], object] = lambda cfg, root: _import_vault(cfg, root)
 
     def stop_running_core(self) -> None:
@@ -301,11 +302,27 @@ def _check_bot(ctx: Context, root: str, token: str, *, kind: str) -> str:
 
 def bot(ctx: Context) -> None:
     token = ctx.ask.secret("bot_token").strip()
-    username = _check_bot(ctx, ctx.api_root, token, kind="family_bot")
+    username = _check_bot(ctx, _family_root(ctx), token, kind="family_bot")
     path = Path(ctx.answers["data_dir"]) / "keys" / "family-bot.token"
     _store_secret(path, token)
     ctx.progress.set_answer("token_file", str(path))
     ctx.progress.set_answer("bot_username", username)
+    _channel_mode(ctx)
+
+
+def _channel_mode(ctx: Context) -> None:
+    """Channel mode, the only one (#442, #536), on the own Bot API server, which it needs in the same file: set before
+    the model step loads the config."""
+    ctx.progress.set_answer("bot_api", "local")
+    ctx.progress.set_answer("host_mode", "channel")
+
+
+def _family_root(ctx: Context) -> str:
+    """The family bot's API: its own server once the botapi step moved it there (#536). A call to the cloud after that
+    would take the bot back from the own server ten minutes on."""
+    if ctx.answers.get("botapi_taken"):
+        return botapi.local_root(ctx.config())
+    return ctx.api_root
 
 
 def _family_token(ctx: Context) -> str:
@@ -315,6 +332,7 @@ def _family_token(ctx: Context) -> str:
 def members(ctx: Context) -> None:
     paired: list[dict[str, Any]] = list(ctx.answers.get("members", []))
     token = _family_token(ctx)
+    root = _family_root(ctx)
     while True:
         owner_missing = not any(member["role"] == "owner" for member in paired)
         if not owner_missing and not ctx.ask.confirm("add_member", False):
@@ -330,7 +348,7 @@ def members(ctx: Context) -> None:
         async def wait_for_code(
             http: aiohttp.ClientSession, code: str = code, taken: set[int] = taken
         ) -> tuple[int, str] | None:
-            api = BotApi(http, ctx.api_root, token)
+            api = BotApi(http, root, token)
             return await pairing.pair(
                 api,
                 code=code,
@@ -478,8 +496,34 @@ def reading(ctx: Context) -> None:
 
 
 def own_botapi(ctx: Context) -> None:
-    if ctx.ask.confirm("own_botapi", False):
-        ctx.say("botapi_commands", config=ctx.write_config())
+    """The own Bot API server, which channel mode needs (#536): its keys, its build, and the family bot moved onto
+    it from the cloud before Core first starts."""
+    cfg = ctx.config()
+    _botapi_server(ctx, cfg)
+    try:
+        ctx.botapi_take(cfg)
+    except botapi.BotApiError as exc:
+        raise StepFailed(str(exc)) from None
+    ctx.progress.set_answer("botapi_taken", True)
+    ctx.say("botapi_taken")
+
+
+def _botapi_server(ctx: Context, cfg: Config) -> None:
+    """The own server's keys, asked once and never shown, then its build and its agent."""
+    try:
+        botapi.read_keys(cfg)
+    except botapi.BotApiError:
+        ctx.say("move_botapi_keys")
+        api_id, api_hash = ctx.ask.secret("botapi_api_id"), ctx.ask.secret("botapi_api_hash")
+        try:
+            botapi.write_keys(cfg, api_id, api_hash)
+        except botapi.BotApiError as exc:
+            raise StepFailed(str(exc)) from None
+    ctx.say("move_botapi_build")
+    try:
+        ctx.botapi_install(cfg, Path(ctx.answers["config"]))
+    except botapi.BotApiError as exc:
+        raise StepFailed(str(exc)) from None
 
 
 def paper(ctx: Context) -> None:
@@ -554,8 +598,7 @@ def old_bot(ctx: Context) -> None:
     ctx.progress.set_answer("bot_username", username)
     ctx.progress.set_answer("move_from", str(ctx.move_from))
     ctx.progress.set_answer("service_in_family", True)  # one bot: the System tab in the owner's chat
-    ctx.progress.set_answer("bot_api", "local")  # channel mode needs the own Bot API server
-    ctx.progress.set_answer("host_mode", "channel")
+    _channel_mode(ctx)
 
 
 def old_members(ctx: Context) -> None:
@@ -589,21 +632,8 @@ def old_members(ctx: Context) -> None:
 
 
 def move_botapi(ctx: Context) -> None:
-    cfg = ctx.config()
-    try:
-        botapi.read_keys(cfg)
-    except botapi.BotApiError:
-        ctx.say("move_botapi_keys")
-        api_id, api_hash = ctx.ask.secret("botapi_api_id"), ctx.ask.secret("botapi_api_hash")
-        try:
-            botapi.write_keys(cfg, api_id, api_hash)
-        except botapi.BotApiError as exc:
-            raise StepFailed(str(exc)) from None
-    ctx.say("move_botapi_build")
-    try:
-        ctx.botapi_install(cfg, Path(ctx.answers["config"]))
-    except botapi.BotApiError as exc:
-        raise StepFailed(str(exc)) from None
+    """The move's own server: built now, the bot moved onto it at the move itself, once the old Klepa has stopped."""
+    _botapi_server(ctx, ctx.config())
 
 
 def prepare(ctx: Context) -> None:

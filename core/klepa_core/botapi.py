@@ -525,6 +525,35 @@ def switch(
     raise BotApiError(f"no such action: {action}")
 
 
+def take(cfg: Config, *, http: Http = _http, wait: float = LISTEN_SECONDS) -> None:
+    """A fresh install's family bot onto its own server (setup's botapi step, #536): no Core runs yet, so none is
+    stopped. The cloud lets the bot go only once the own server answers; Core's state then says it is on it."""
+    from . import db
+    from .config import read_token
+
+    if cfg.bot_api != "local":
+        raise BotApiError('set bot_api = "local" under [telegram] in the config first')
+    token = read_token(cfg)
+    local = local_root(cfg)
+    deadline = time.monotonic() + wait
+    while not _answers(http, local + "/"):
+        if time.monotonic() >= deadline:
+            raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
+        time.sleep(2.0)
+    if not _ok(http, f"{cfg.api_root}/bot{token}/logOut", "POST"):
+        raise BotApiError("the cloud did not let the bot go; nothing changed")
+    if not _ok(http, f"{local}/bot{token}/getMe"):
+        raise BotApiError(
+            f"the own server did not take the bot; the cloud takes it back in {CLOUD_BACK_MINUTES} minutes"
+        )
+    conn = db.connect(cfg.core_db_path)
+    try:
+        db.migrate(conn)
+        set_mode(conn, "local", "use")
+    finally:
+        conn.close()
+
+
 # ---- Core's probes ------------------------------------------------------------------------------------------------
 async def probe(session: aiohttp.ClientSession, cfg: Config, token: str) -> str:
     """ "up" when the own server answers getMe. "down" when nothing listens, it drops the request without an answer
