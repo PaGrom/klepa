@@ -2377,9 +2377,14 @@ the provider. First names go through, as the owner chose (spec §13):
   fact: the heartbeat stops listing `transforms:files`, and Core's gate stops the host and tells the owner.
 - **What the guard cannot see.** By its documented scope, `before_model_request` does not cover isolated completions
   (a plugin's or the channel's own background model calls), external harnesses or cloud workers, and such calls fire
-  no `model_call_ended` either, so the witness is blind to them. Klepa keeps every feature that makes one off: the
-  Telegram channel's DM topic auto-naming (`autoTopicLabel`, on by default, would send a topic's first message to the
-  model) and Dreaming (#502, upstream openclaw/openclaw#228463).
+  no `model_call_ended` either, so the witness is blind to them. Klepa keeps every feature that makes one off:
+  - the utility route (`agents.defaults.utilityModel: ""`). Unset, OpenClaw derives the provider's small model and
+    sends it rolling Activity recaps (excerpts of the transcript), progress narration (the request, unmasked by its
+    own docs) and notification summaries. Recaps were seen live before this pin;
+  - the Telegram channel's DM topic auto-naming (`autoTopicLabel`, on by default, would send a topic's first message
+    to the model);
+  - Dreaming (#502, upstream openclaw/openclaw#228463);
+  - plugins that call `llm.complete` (deep-research, llm-task, logbook, reef) stay out of `plugins.allow`.
 - **Coming out.** The model writes stand-ins; the person and Core get the real values. `before_tool_call` unmasks
   a tool call's params before it signs them, so Core stores and sends real names. `reply_payload_sending` unmasks a
   reply first, before it is defused, kept and approved; `message_sending` unmasks again as a backstop (unmasked text

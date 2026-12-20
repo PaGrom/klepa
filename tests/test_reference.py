@@ -135,6 +135,9 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         # OpenClaw names a new DM topic from its first message through an isolated completion, which no plugin hook
         # sees: the masks would not apply (design review of #494)
         ("channels.telegram.autoTopicLabel", False),
+        # the utility route (Activity recaps, progress narration, notification summaries) makes isolated completions
+        # with transcript excerpts, past every hook: off (spike round 3, V4)
+        ("agents.defaults.utilityModel", ""),
         (
             "channels.telegram.replyToMode",
             "all",

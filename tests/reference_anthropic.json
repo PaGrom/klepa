@@ -27,6 +27,7 @@
    "skills": [],
    "skipBootstrap": true,
    "userTimezone": "UTC",
+   "utilityModel": "",
    "workspace": "/data/host/workspace"
   }
  },
@@ -308,7 +309,8 @@
       "tools.toolSearch",
       "update.auto.enabled",
       "update.checkOnStart",
-      "channels.telegram.autoTopicLabel"
+      "channels.telegram.autoTopicLabel",
+      "agents.defaults.utilityModel"
      ]
     },
     "enabled": true,

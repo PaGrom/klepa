@@ -196,6 +196,10 @@ FIXED: dict[str, Any] = {
     # OpenClaw's persona files and first-run ritual: never written, never in the prompt. Core's instruction is the
     # model's only one (spec 10).
     "agents.defaults.skipBootstrap": True,
+    # no utility route: OpenClaw would derive the provider's small model and send it rolling Activity recaps (transcript
+    # excerpts), progress narration (the request, unmasked by its own docs) and notification summaries, all as isolated
+    # completions that before_model_request never sees. Seen live on 2026.10.33 and 2026.12.16 (spike round 3, V4).
+    "agents.defaults.utilityModel": "",
     "agents.defaults.contextInjection": "never",
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.
     "hooks.internal.enabled": False,
