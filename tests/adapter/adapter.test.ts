@@ -2522,6 +2522,49 @@ test("channel mode: a tool call is signed over its real values, as the model's s
   }
 });
 
+test("masks: an old last name and username still mask, by the same rules as the current ones (#494)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, last_names: [IVANOVA], usernames: ["oldnick"] }]);
+  assert.equal(masker.mask(`to ${IVANOV}ой and Quaxley`), "to Surname1 and Surname1");
+  assert.equal(masker.mask("ask @oldnick"), "ask @user1");
+  assert.equal(masker.mask("Quaxleyland"), "Quaxleyland");
+});
+
+test("masks: a stand-in of a cleared name unmasks to the last form it was read with (#494)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, last_name: "", username: "", last_names: ["Oldname"], usernames: ["oldnick"] }]);
+  assert.equal(masker.unmask("Surname1 is @user1"), "Oldname is @oldnick");
+});
+
+test("masks: a row without the past forms is still a row, and a bad list is no row", () => {
+  const masker = new Masker();
+  masker.setTable([ROW, { ...ROW, id: "333333", stand_in: "member2", last_names: [7] }]);
+  assert.equal(masker.mask("222222 333333"), "member1 333333");
+});
+
+test("masks: a reply names the member, a tool call's params keep the id (#494)", () => {
+  const masker = tableMasker();
+  assert.equal(masker.unmaskReply("ask member1, Surname1"), "ask Member, Quaxley");
+  assert.equal(masker.unmask("ask member1"), "ask 222222");
+});
+
+test("channel mode: a reply that names a member's stand-in reaches the person with the member's name", async () => {
+  const { hooks, admit, cleanup } = sending(undefined, [ROW]);
+  try {
+    await admit("um-2", "333011");
+    const ctx = { runId: "um-2", conversationId: "telegram:333011" };
+    const out = hooks.reply_payload_sending({ payload: { text: "Ask member1." }, runId: "um-2" }, ctx) as {
+      payload: { text: string };
+    };
+    assert.equal(out.payload.text, "Ask Member.");
+    assert.ok(!out.payload.text.includes("222222"));
+    await hooks.agent_end({ runId: "um-2", success: true }, { runId: "um-2", sessionKey: "agent:main:telegram:direct:333011" });
+    assert.deepEqual(hooks.message_sending({ content: "Ask member1.", to: "telegram:333011" }, {}), { content: "Ask Member." });
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: a reply's stand-ins are unmasked before it is approved, and message_sending agrees", async () => {
   const { hooks, admit, cleanup } = sending(undefined, [ROW]);
   try {

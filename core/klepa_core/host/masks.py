@@ -15,13 +15,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
+import time
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any, Protocol
 
 from ..aio import sleep_or_stop
 from ..config import Member
 from ..events import EventLog
 from ..telegram.client import BadRequest
+from . import standins
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +43,23 @@ def _text(value: object) -> str:
 
 
 class Masks:
-    def __init__(self, members: Iterable[Member], api: ChatReader, events: EventLog) -> None:
+    def __init__(
+        self,
+        members: Iterable[Member],
+        api: ChatReader,
+        events: EventLog,
+        *,
+        conn: sqlite3.Connection | None = None,
+        roots: tuple[Path, ...] = (),
+    ) -> None:
+        """With core.db (#494), each member's stand-in is their stored index (standins.py), never renumbered, and every
+        form they were read with is kept; `roots` hold the gateway's agents and workspaces, whose indexes stay taken.
+        Without it (tests), members are numbered by Telegram id."""
         self.members = sorted(members, key=lambda member: member.telegram_id)
         self.api = api
         self.events = events
+        self.conn = conn
+        self.roots = roots
         self.read: dict[int, tuple[str, str]] = {}  # telegram id -> (last name, username)
 
     async def refresh(self) -> None:
@@ -59,6 +76,8 @@ class Masks:
                 continue
             chat = chat if isinstance(chat, dict) else {}
             self.read[member.telegram_id] = (_text(chat.get("last_name")), _text(chat.get("username")))
+            if self.conn is not None:
+                standins.see(self.conn, member.person_id, *self.read[member.telegram_id], time.time())
         if unread:
             self.events.log("names_unread", None)
 
@@ -68,21 +87,30 @@ class Masks:
     def complete(self) -> bool:
         return all(member.telegram_id in self.read for member in self.members)
 
-    def table(self) -> list[dict[str, str]] | None:
-        """Each member's id, stand-in (`member<k>`, k by Telegram id), name in Klepa, last name and username; None
-        until every member was read once."""
+    def table(self) -> list[dict[str, Any]] | None:
+        """Each member's id, stand-in (`member<k>`), name in Klepa, last name and username, and the last names and
+        usernames they were read with before; None until every member was read once."""
         if not self.complete():
             return None
+        if self.conn is None:
+            indexes = {member.person_id: k for k, member in enumerate(self.members, start=1)}
+            past: dict[str, dict[str, list[str]]] = {}
+        else:
+            indexes = standins.assign(self.conn, self.members, taken=standins.taken_on_disk(*self.roots))
+            past = standins.forms(self.conn)
         rows = []
-        for k, member in enumerate(self.members, start=1):
+        for member in self.members:
             last_name, username = self.read.get(member.telegram_id, ("", ""))
+            seen = past.get(member.person_id, {})
             rows.append(
                 {
                     "id": str(member.telegram_id),
-                    "stand_in": f"member{k}",
+                    "stand_in": f"member{indexes[member.person_id]}",
                     "name": member.name,
                     "last_name": last_name,
                     "username": username,
+                    "last_names": [form for form in seen.get("last_name", []) if form != last_name],
+                    "usernames": [form for form in seen.get("username", []) if form != username],
                 }
             )
         return rows

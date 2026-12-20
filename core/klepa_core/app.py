@@ -1278,7 +1278,10 @@ async def run_service(
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
-                    host.adapter.masks = Masks(cfg.members, api, events)  # 1b-6: what the provider never sees
+                    host_layout = reference.layout_of(cfg)
+                    host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
+                        cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)
+                    )
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
                 full_path = None
