@@ -83,7 +83,9 @@ class FakeControl:
 def make(core_db):
     cfg, conn, journal = core_db
 
-    def build(*, mono=None, control=None, timing=None, on_hold=None, channel=None):
+    def build(*, mono=None, control=None, timing=None, on_hold=None, channel=None, fake_api_probe=False):
+        """The gate probes through the agent RPC, as channel mode does (#442); `fake_api_probe`: v2's probe, a message
+        of the probe peer served by the fake Bot API (v2: goes in PR 3b)."""
         queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER))
         alerts = FakeAlerts()
         supervisor = Supervisor(
@@ -98,6 +100,9 @@ def make(core_db):
             channel=channel,
             **({"mono": mono} if mono is not None else {}),
         )
+        if not fake_api_probe:
+            probes = AgentProbes()
+            supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
         return supervisor, alerts, queue
 
     return build
@@ -194,7 +199,7 @@ def test_another_openclaw_release_is_a_problem():
 
 
 async def test_the_start_gate_runs_the_live_probe(make):
-    supervisor, alerts, queue = make()
+    supervisor, alerts, _ = make()
     assert supervisor.state is GatewayState.STARTING
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -208,7 +213,7 @@ async def test_the_start_gate_runs_the_live_probe(make):
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
     assert supervisor.gated_boot == "boot-aaaaaaaa"
     assert alerts.raised == []
-    assert queue.serve(None, 100, lambda host_message_id, kind: True) == []  # the probe is retired
+    assert (supervisor.probe_id, supervisor.probe_key) == (None, None)  # the probe ended
 
 
 async def test_no_heartbeat_stops_with_an_alert(make):
@@ -498,7 +503,7 @@ async def hook_probe_passes(supervisor, boot="boot-aaaaaaaa"):
 
 
 async def test_the_gate_asks_the_model_once_and_runs_only_on_its_answer(make):
-    supervisor, alerts, queue = make()
+    supervisor, alerts, _ = make()
     async with running(supervisor):
         await hook_probe_passes(supervisor)
         assert supervisor.state is GatewayState.STARTING
@@ -507,7 +512,7 @@ async def test_the_gate_asks_the_model_once_and_runs_only_on_its_answer(make):
         supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
     assert alerts.raised == []
-    assert queue.serve(None, 100, lambda host_message_id, kind: True) == []  # both probes are retired
+    assert (supervisor.probe_key, supervisor.model_probe_key) == (None, None)  # both probes ended
 
 
 async def test_a_token_the_model_refuses_stops_the_gateway_at_once(make):

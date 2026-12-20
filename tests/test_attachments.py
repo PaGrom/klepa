@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from helpers import MEMBER, OWNER, Clock, host_peers, job_of, record
+from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, record
 from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
@@ -137,7 +137,7 @@ async def test_cancel_by_the_button_stops_the_reading_and_the_file_never_reaches
     assert api.answered == [("cb", None)]
     assert stopped == [running]  # the worker kills its reader
     assert conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"
-    assert queue.serve(None, 100, lambda *_: True) == []
+    assert issue_waiting(queue) == []
     attachments.tick()
     assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Cancelled. The file is saved."
 
@@ -319,7 +319,7 @@ async def test_a_press_after_the_batch_reached_the_host_cancels_nothing_and_says
     attachments.tick()
     confirm(conn, f"interim:{message}", 777)
     conn.execute("UPDATE job SET state='done', pages=0")
-    assert len(queue.serve(None, 100, lambda *_: True)) == 1  # given to the host before the press came
+    assert len(issue_waiting(queue)) == 1  # given to the host before the press came
     await attachments.press(press_of(conn, f"interim:{message}", 777))
     assert api.answered == [("cb", "This button no longer works.")]
     assert stopped == []
@@ -451,7 +451,7 @@ def read(conn, record_id, pages, state="done"):
 
 def hand_off(queue):
     """The host takes the batch (getUpdates)."""
-    assert queue.serve(None, 100, lambda *_: True)
+    assert issue_waiting(queue)
 
 
 def edits(conn, message):

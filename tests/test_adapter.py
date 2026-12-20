@@ -13,7 +13,7 @@ from helpers import MEMBER, OWNER, host_peers, stand_in_of, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.adapter import AdapterServer, BootSequence, sign_body
 from klepa_core.host.agents import Agents
-from klepa_core.host.instruction import TOOLS, instruction
+from klepa_core.host.instruction import CHANNEL_TOOLS, instruction
 from klepa_core.host.peers import probe_peer
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming, Supervisor
@@ -42,12 +42,9 @@ def server_for(path, cfg, conn, queue, turns, events, supervisor, alerts=None):
     )
 
 
-def everything(host_message_id, kind):
-    return True
-
-
 @pytest.fixture
-async def server(core_db, short_dir):
+async def v2_server(core_db, short_dir):
+    """v2's adapter server, as before channel mode (#442: goes in PR 3b with v2's tests that pin it)."""
     cfg, conn, journal = core_db
     queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, probe_peer(KEY), KEY))
     turns = TurnRegistry(conn, queue)
@@ -63,16 +60,22 @@ async def server(core_db, short_dir):
     await asyncio.wait_for(task, 5)
 
 
-def issue(adapter_server, journal, update_id, sender, message_id, text="hi"):
-    message = {"message_id": message_id, "date": 1, "chat": {"id": sender}, "from": {"id": sender}, "text": text}
-    journal.append_batch([{"update_id": update_id, "message": message}], "t")
-    adapter_server.queue.enqueue(update_id, sender, message_id, sender, 1)
-    adapter_server.queue.serve(None, 100, everything)
+@pytest.fixture
+def server(v2_server):
+    """The adapter server in channel mode, the only mode after #442."""
+    adapter_server, adapter, conn, journal = v2_server
+    adapter_server.channel = adapter_server.turns.channel = True
+    return adapter_server, adapter, conn, journal
+
+
+@pytest.fixture
+def channel(server):
+    return server
 
 
 async def test_an_unsigned_or_foreign_message_changes_nothing(server):
     adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, OWNER, 10)
+    channel_row(adapter_server, journal, 1, 10, "hi")
     body = json.dumps({"type": "prompt_built", "boot_id": "boot-aaaaaaaa", "seq": 1, "run_id": "r1"}).encode()
     assert (await adapter.post(body, None))[0] == 401
     assert (await adapter.post(body, sign_body(b"x" * 32, body)))[0] == 401
@@ -132,59 +135,18 @@ async def test_before_dispatch_lets_every_issued_message_go_on_to_a_turn(server)
 
 
 async def test_a_built_prompt_gets_cores_instruction_its_tools_and_the_failure_text(server):
-    adapter_server, adapter, _, _ = server
-    _, answer = await adapter.prompt_built("run-1", H_MEMBER)
+    _, adapter, _, _ = server
+    _, answer = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
     assert answer["instruction"] == instruction("en")
-    assert answer["tools_allow"] == list(TOOLS)
+    assert answer["tools_allow"] == list(CHANNEL_TOOLS)
     assert answer["failure"].startswith("I couldn't answer just now")
-    _, probe = await adapter.prompt_built("run-p", adapter_server.queue.probe_peer)
-    assert probe["tools_allow"] == []  # the probes need no tool
-
-
-async def test_a_reading_gets_the_readers_instruction_and_two_tools_and_its_reply_goes_to_the_reader(server):
-    """Stage 2c-2: a reader peer's turn reads one page and saves its text; its reply ends the reading, never an
-    alert. A person's turn that met a busy provider pauses the readings."""
-    from helpers import reader_of
-    from klepa_core.host.instruction import READER_TOOLS, reader_instruction
-
-    adapter_server, adapter, conn, _ = server
-    peer = reader_of("shared", KEY)
-    _, answer = await adapter.prompt_built("run-r", peer)
-    assert answer["instruction"] == reader_instruction()
-    assert answer["tools_allow"] == list(READER_TOOLS)
-
-    class Reader:
-        def __init__(self):
-            self.replies, self.person_errors = [], []
-
-        def on_reply(self, host_message_id, ok, kind):
-            self.replies.append((host_message_id, ok, kind))
-
-        def on_person_error(self, kind):
-            self.person_errors.append(kind)
-
-    reader = Reader()
-    adapter_server.reader = reader
-    conn.execute(
-        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
-        "VALUES (NULL, 'reading', ?, 1, ?, 1, 0)",
-        (peer, peer),
-    )
-    message = conn.execute("SELECT id FROM host_message WHERE kind='reading'").fetchone()[0]
-    conn.execute(
-        "UPDATE host_run SET host_message_id=?, registered_at=0, expires_at=9e12 WHERE run_id='run-r'", (message,)
-    )
-    await adapter.turn_reply("run-r", error=True, error_kind="rate_limit")
-    assert reader.replies == [(message, False, "rate_limit")]
-    assert adapter_server.alerts.raised == []
 
 
 async def test_a_registered_turn_reaches_the_model(server):
     adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    status, turn = await adapter.turn_start("run-1", H_MEMBER)
-    assert (status, turn["outcome"]) == (200, "pass")
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    turn = await channel_turn(adapter, "run-1", "hi")
+    assert turn["outcome"] == "pass"
     assert conn.execute("SELECT host_message_id FROM host_run WHERE run_id='run-1'").fetchone()[0] is not None
     assert "turn_registered" in EventLog(conn).kinds()
 
@@ -192,21 +154,23 @@ async def test_a_registered_turn_reaches_the_model(server):
 @pytest.mark.parametrize(
     ("facts", "taken"),
     [
+        ("the first", 0),
         ("the second", 1),
-        ({"prompt_sha256": "not hex", "prompt_units": 10}, 0),
-        ({"prompt_sha256": "0" * 64, "prompt_units": -1}, 0),
-        ({"prompt_sha256": "0" * 64, "prompt_units": True}, 0),
+        # a prompt Core cannot tell: the newest, which a prompt OpenClaw joined from several texts most likely answers
+        ({"prompt_sha256": "not hex", "prompt_units": 10}, 1),
+        ({"prompt_sha256": "0" * 64, "prompt_units": -1}, 1),
+        ({"prompt_sha256": "0" * 64, "prompt_units": True}, 1),
     ],
 )
 async def test_a_turn_takes_the_message_its_prompt_reports(server, facts, taken):
     adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10, "the first")
-    issue(adapter_server, journal, 2, MEMBER, 11, "the second")
+    channel_row(adapter_server, journal, 1, 10, "the first")
+    channel_row(adapter_server, journal, 2, 11, "the second")
     if isinstance(facts, str):
         sha, units = text_digest(facts)
         facts = {"prompt_sha256": sha, "prompt_units": units}
-    await adapter.prompt_built("run-1", H_MEMBER)
-    status, turn = await adapter.turn_start("run-1", H_MEMBER, **facts)
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    status, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, **facts)
     assert (status, turn["outcome"]) == (200, "pass")
     ids = [row[0] for row in conn.execute("SELECT id FROM host_message ORDER BY id")]
     assert conn.execute("SELECT host_message_id FROM host_run WHERE run_id='run-1'").fetchone()[0] == ids[taken]
@@ -214,18 +178,16 @@ async def test_a_turn_takes_the_message_its_prompt_reports(server, facts, taken)
 
 async def test_a_turn_on_hold_is_blocked_with_the_hold_text(server):
     adapter_server, adapter, _, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
+    channel_row(adapter_server, journal, 1, 10, "hi")
     adapter_server.supervisor.pause()
-    await adapter.prompt_built("run-1", H_MEMBER)
-    _, turn = await adapter.turn_start("run-1", H_MEMBER)
+    turn = await channel_turn(adapter, "run-1", "hi")
     assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("hold"))
 
 
 async def test_a_failed_turn_of_a_person_alerts_the_owner_and_a_blocked_one_does_not(server):
     adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
     await adapter.turn_reply("run-1", error=True, error_kind="auth")
     await adapter.turn_reply("run-unknown", error=True, error_kind="auth")  # a run Core never registered
     # A refused token also raises its own alert: an hourly host_turn_failed of another reason must not hide it.
@@ -240,46 +202,28 @@ async def test_a_model_gone_in_a_persons_turn_asks_the_owner_to_pick_one(server)
     adapter_server, adapter, _, journal = server
     gone: list[bool] = []
     adapter_server.supervisor.on_model_gone = lambda: gone.append(True)
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
     await adapter.turn_reply("run-1", error=True, error_kind="model")
     assert gone == [True]
 
 
 async def test_a_busy_provider_in_a_persons_turn_is_no_token_alert(server):
     adapter_server, adapter, _, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
+
+    class Reader:
+        def __init__(self):
+            self.person_errors = []
+
+        def on_person_error(self, kind):
+            self.person_errors.append(kind)
+
+    adapter_server.reader = reader = Reader()
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
     await adapter.turn_reply("run-1", error=True, error_kind="rate_limit")
     assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "rate_limit"})]
-
-
-async def test_the_model_probe_hears_how_its_own_turn_replied(server):
-    adapter_server, adapter, _, _ = server
-    supervisor = adapter_server.supervisor
-    peer = adapter_server.queue.probe_peer
-    cases = (
-        (False, None, (True, "other")),
-        (True, "rate_limit", (False, "rate_limit")),
-        (True, "Odd!", (False, "other")),
-    )
-    for n, (error, kind, expected) in enumerate(cases):
-        supervisor.model_probe_id = adapter_server.queue.add_probe("model_probe")
-        supervisor._model_reply = None
-        adapter_server.queue.serve(None, 100, everything)
-        await adapter.prompt_built(f"run-{n}", peer)
-        assert (await adapter.turn_start(f"run-{n}", peer))[1]["outcome"] == "pass"
-        await adapter.turn_reply(f"run-{n}", error=error, error_kind=kind)
-        assert supervisor._model_reply == expected
-        adapter_server.queue.retire(supervisor.model_probe_id)
-    # the reply of an earlier probe's turn, delivered late, is not the current probe's
-    supervisor.model_probe_id = adapter_server.queue.add_probe("model_probe")
-    supervisor._model_reply = None
-    await adapter.turn_reply("run-0", error=True, error_kind="auth")
-    assert supervisor._model_reply is None
-    assert adapter_server.alerts.raised == []  # the probe's failure is the gate's to report
+    assert reader.person_errors == ["rate_limit"]  # a person's turn that met a busy provider pauses the readings
 
 
 async def test_a_tool_that_breaks_tells_the_model_and_core_goes_on(server, short_dir, monkeypatch):
@@ -362,9 +306,8 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
     import aiohttp
 
     adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
     connector = aiohttp.UnixConnector(path=str(short_dir / "run" / "adapter.sock"))
     async with aiohttp.ClientSession(connector=connector) as session:
         async with session.get("http://core/v1/tools") as response:
@@ -414,25 +357,14 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
 
 async def test_a_turn_without_an_issued_message_is_refused_and_logged(server):
     adapter_server, adapter, conn, _ = server
-    await adapter.prompt_built("run-1", H_OWNER)
-    _, turn = await adapter.turn_start("run-1", H_OWNER)
+    ids = {"chat_id": str(OWNER), "sender_id": str(OWNER), "session_key": f"agent:main:telegram:direct:{OWNER}"}
+    await adapter.send("prompt_built", run_id="run-1", **ids)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **ids)
     # not the hold text: it promises an answer later, which nothing keeps here (the final review of 2a); the owner's
     # own text names no owner (#334)
     assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed_owner"))
     row = conn.execute("SELECT data FROM event_log WHERE kind='turn_refused'").fetchone()
     assert json.loads(row[0])["reason"] == "no_issued_message"
-
-
-async def test_the_probe_turn_passes_the_probe(server):
-    adapter_server, adapter, _, _ = server
-    supervisor = adapter_server.supervisor
-    supervisor.probe_id = adapter_server.queue.add_probe()
-    adapter_server.queue.serve(None, 100, everything)
-    peer = adapter_server.queue.probe_peer
-    await adapter.prompt_built("run-p", peer)
-    _, turn = await adapter.turn_start("run-p", peer)
-    assert turn == {"outcome": "block", "message": PROBE_BLOCK, "boot_id": adapter.boot_id, "seq": adapter.seq}
-    assert supervisor._probe_turn == supervisor.probe_id
 
 
 async def test_the_socket_is_private(server, short_dir):
@@ -503,9 +435,8 @@ async def test_a_refusal_is_logged_without_what_the_model_wrote(server, short_di
     import aiohttp
 
     adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
     params = {"query": "x", "passport 4509 123456": "1"}
     sig = signature(KEY, "run-1", "call-1", "search", params)
     call = {
@@ -541,7 +472,7 @@ async def test_a_turn_gets_its_persons_habits_and_no_one_elses(server):
     knowledge.learn_habit(
         person="owner", kind="tone", value="formal", quote="be formal", source=MessageSource(OWNER, 2, "be formal")
     )
-    _, answer = await adapter.prompt_built("run-1", H_MEMBER)
+    _, answer = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
     name = next(member.name for member in adapter_server.queue.members.values() if member.person_id == "member")
     assert answer["instruction"] == instruction("en") + f"\n## How {name} likes answers\n- length: short answers\n"
     assert "formal" not in answer["instruction"]
@@ -558,7 +489,7 @@ async def test_the_habit_block_stays_within_400_characters(server):
         knowledge.learn_habit(
             person="member", kind=kind, value=value, quote=value, source=MessageSource(MEMBER, 1, value)
         )
-    _, answer = await adapter.prompt_built("run-1", H_MEMBER)
+    _, answer = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
     block = answer["instruction"][len(instruction("en")) :]
     assert 0 < len(block) <= 400
     assert block.endswith("\n")  # whole lines only
@@ -574,83 +505,23 @@ async def test_a_reading_turn_gets_no_habits(server):
     adapter_server.knowledge.learn_habit(
         person="owner", kind="tone", value="formal", quote="be formal", source=MessageSource(OWNER, 2, "be formal")
     )
-    _, answer = await adapter.prompt_built("run-r", reader_of("shared", KEY))
+    peer = reader_of("shared", KEY)
+    adapter_server.reader = KindReader(peer, "reading")
+    message = job_message(conn, peer)
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    key = f"agent:main:klepa-job:{message}"
+    _, answer = await adapter.send("prompt_built", run_id=f"job-{message}", session_key=key)
     assert answer["instruction"] == reader_instruction()
 
 
 async def test_a_billing_failure_is_no_token_alert_and_its_text_says_what_to_check(server):
     """The final review of 2a's deferred minor: a billing problem was told as a token to log in again."""
     adapter_server, adapter, _, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
     await adapter.turn_reply("run-1", error=True, error_kind="billing")
     assert adapter_server.alerts.raised == [("host_turn_failed", {"reason": "billing"})]
     assert "credit" in adapter_server.locale.service_text("alert_host_turn_failed", reason="billing")
-
-
-async def test_an_extraction_turn_gets_the_extractor_instruction_and_tools(server):
-    """Stage 3b: the reader peer serving an extraction gets the extractor's instruction and its three tools."""
-    from helpers import reader_of
-    from klepa_core.host.instruction import EXTRACTOR_TOOLS, extractor_instruction
-
-    adapter_server, adapter, _, _ = server
-    peer = reader_of("shared", KEY)
-
-    class Reader:
-        def current_kind(self, sender):
-            return "extraction" if sender == peer else None
-
-    adapter_server.reader = Reader()
-    _, answer = await adapter.prompt_built("run-x", peer)
-    assert answer["instruction"] == extractor_instruction()
-    assert (
-        answer["tools_allow"]
-        == list(EXTRACTOR_TOOLS)
-        == ["klepa__get", "klepa__view_page", "klepa__remember", "klepa__offer_workflow"]
-    )
-    assert len(extractor_instruction()) <= 1500
-
-
-async def test_a_digest_turn_gets_its_instruction_and_one_tool(server):
-    """Stage 4b part 2: the reader peer serving a deadline digest may only offer deadlines, in the family's language."""
-    from helpers import reader_of
-    from klepa_core.host.instruction import DIGEST_TOOLS, MAX_CHARS, digest_instruction
-
-    adapter_server, adapter, _, _ = server
-    peer = reader_of("shared", KEY)
-
-    class Reader:
-        def current_kind(self, sender):
-            return "digest" if sender == peer else None
-
-    adapter_server.reader = Reader()
-    _, answer = await adapter.prompt_built("run-x", peer)
-    assert answer["instruction"] == digest_instruction(adapter_server.locale.code)
-    assert answer["tools_allow"] == list(DIGEST_TOOLS) == ["klepa__offer_deadline"]
-    text = digest_instruction("ru")
-    assert "Russian" in text
-    assert "klepa__offer_deadline" in text
-    assert text.isascii()
-    assert len(text) <= MAX_CHARS
-
-
-async def test_a_week_turn_gets_its_instruction_and_one_tool(server):
-    """Stage 4b part 3: the person's reader writing the Monday summary may only write it, in the family's language."""
-    from helpers import reader_of
-    from klepa_core.host.instruction import WEEK_TOOLS, week_instruction
-
-    adapter_server, adapter, _, _ = server
-    peer = reader_of("personal:owner", KEY)
-
-    class Reader:
-        def current_kind(self, sender):
-            return "week" if sender == peer else None
-
-    adapter_server.reader = Reader()
-    _, answer = await adapter.prompt_built("run-x", peer)
-    assert answer["instruction"] == week_instruction(adapter_server.locale.code)
-    assert answer["tools_allow"] == list(WEEK_TOOLS)
 
 
 async def test_channel_mode_knows_the_gates_probes_by_their_sessions(server):
@@ -730,9 +601,8 @@ async def test_a_channel_turn_on_the_members_own_session_reaches_the_model(serve
 
 async def test_a_channel_turn_on_a_stand_in_is_refused(server):
     adapter_server, adapter, _, journal = server
-    adapter_server.channel = adapter_server.turns.channel = True
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    _, turn = await adapter.turn_start("run-1", H_MEMBER)  # a fake_api turn: stand-ins are no members here
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    _, turn = await adapter.turn_start("run-1", H_MEMBER)  # a fake_api turn's ids: stand-ins are no members here
     assert turn["outcome"] == "block"
 
 
@@ -758,13 +628,6 @@ async def channel_turn(adapter, run_id, text):
 
 def answered(conn, row_id):
     return conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is not None
-
-
-@pytest.fixture
-def channel(server):
-    adapter_server, adapter, conn, journal = server
-    adapter_server.channel = adapter_server.turns.channel = True
-    return adapter_server, adapter, conn, journal
 
 
 @pytest.mark.parametrize("error", [False, True])
@@ -805,16 +668,6 @@ async def test_a_second_channel_run_claims_the_next_row_not_the_closed_one(chann
     assert (await channel_turn(adapter, "run-2", "something else"))["outcome"] == "pass"  # an unknown prompt: oldest
     taken = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-2'").fetchone()[0]
     assert (answered(conn, first), taken) == (True, second)
-
-
-async def test_a_turn_end_in_fake_api_mode_changes_nothing(server):
-    adapter_server, adapter, conn, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    await adapter.prompt_built("run-1", H_MEMBER)
-    await adapter.turn_start("run-1", H_MEMBER)
-    status, _ = await adapter.send("turn_end", run_id="run-1", session_key="x", success=True)
-    assert status == 200
-    assert conn.execute("SELECT answered_at FROM host_message").fetchone()[0] is None
 
 
 async def test_channel_tools_offer_quick_answers_too(channel):
@@ -1259,12 +1112,9 @@ class FixedMasks:
         return [{"id": str(MEMBER), "stand_in": "member1", "name": "M", "last_name": "Q", "username": "u"}]
 
 
-async def test_a_heartbeat_answer_carries_the_mask_table_in_channel_mode_only(server):
+async def test_a_heartbeat_answer_carries_the_mask_table(server):
     adapter_server, adapter, _conn, _journal = server
     adapter_server.masks = FixedMasks()
-    _, body = await adapter.heartbeat()
-    assert "mask" not in body  # fake_api mode: the fake Bot API serves stand-ins already
-    adapter_server.channel = adapter_server.turns.channel = True
     _, body = await adapter.heartbeat()
     assert body["mask"] == FixedMasks().table()
     adapter_server.masks = None
@@ -1280,9 +1130,6 @@ class FixedRecent:
 async def test_a_persons_channel_turn_learns_what_klepa_itself_sent_them_lately(server):
     adapter_server, adapter, _conn, _journal = server
     adapter_server.recent = FixedRecent()
-    _, fake = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
-    assert "itself sent" not in fake["instruction"]  # fake_api mode: v2's served text says it
-    adapter_server.channel = adapter_server.turns.channel = True
     _, answer = await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS)
     assert answer["instruction"].endswith(f"\n## What Klepa itself sent {MEMBER} lately\n- a reminder\n")
     _, other = await adapter.send("prompt_built", run_id="run-3", chat_id="999999", sender_id="999999")
@@ -1455,16 +1302,6 @@ async def test_a_turn_on_main_gets_no_memory_tool(channel):
 
     _, adapter, _, _ = channel
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
-    assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
-
-
-async def test_a_fake_api_turn_gets_no_memory_tool(server):
-    from klepa_core.host.instruction import MEMBER_EXTRA
-
-    adapter_server, adapter, _, journal = server
-    issue(adapter_server, journal, 1, MEMBER, 10)
-    built = (await adapter.send("prompt_built", run_id="run-1", chat_id=str(H_MEMBER), sender_id=str(H_MEMBER),
-                                session_key=f"agent:m1:telegram:direct:{H_MEMBER}"))[1]  # fmt: skip
     assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
 
 

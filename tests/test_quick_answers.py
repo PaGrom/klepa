@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from helpers import MEMBER, OWNER, Clock, host_peers
+from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting
 from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
@@ -82,9 +82,9 @@ async def test_a_press_is_the_persons_own_message_with_its_text(setup):
     extra = offered(answers, conn, ["Set it", "At 22:00"])
     await attachments.press(press(journal, extra, 1), update_id=77)
     assert api.answered == [("cb", None)]
-    [served] = queue.serve(None, 100, lambda *_: True)
-    assert served["message"]["text"] == "At 22:00"
-    assert served["message"]["from"]["first_name"] == "Owner"
+    [served] = issue_waiting(queue)
+    assert served["text"] == "At 22:00"
+    assert served["from"]["first_name"] == "Owner"
     # the buttons stay, disabled, and the one pressed is marked (the owner, 2026-12-04)
     answered = conn.execute(
         "SELECT method, payload FROM outbound WHERE idempotency_key LIKE 'retired:host:abc|%' ORDER BY id DESC"
@@ -108,8 +108,8 @@ async def test_a_press_answered_already_is_not_answered_again(setup):
     assert attachments.is_answer(c)
     await attachments.press(c, update_id=77, answered=True)
     assert api.answered == []
-    [served] = queue.serve(None, 100, lambda *_: True)
-    assert served["message"]["text"] == "Set it"
+    [served] = issue_waiting(queue)
+    assert served["text"] == "Set it"
 
 
 def test_a_cancel_or_unknown_press_is_no_answer(setup):
@@ -151,7 +151,7 @@ async def test_a_message_takes_one_press_only(setup):
     await attachments.press(press(journal, extra, 0), update_id=77)
     await attachments.press(press(journal, extra, 1, update_id=78), update_id=78)
     assert api.answered[1] == ("cb", "This button no longer works.")
-    assert len(queue.serve(None, 100, lambda *_: True)) == 1
+    assert len(issue_waiting(queue)) == 1
 
 
 async def test_another_persons_press_is_nothing(setup):
@@ -159,7 +159,7 @@ async def test_another_persons_press_is_nothing(setup):
     extra = offered(answers, conn, ["Yes"])
     await attachments.press(press(journal, extra, 0, chat=MEMBER), update_id=77)
     assert api.answered == [("cb", "This button no longer works.")]
-    assert queue.serve(None, 100, lambda *_: True) == []
+    assert issue_waiting(queue) == []
 
 
 def test_the_persons_own_words_disable_the_buttons(setup):

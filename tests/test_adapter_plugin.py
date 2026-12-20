@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import MEMBER, host_peers, stand_in_of, wait_until
+from helpers import MEMBER, host_peers, issue_waiting, stand_in_of, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import TOOLS, instruction
@@ -65,7 +65,7 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
     key_file.write_bytes(KEY)
     key_file.chmod(0o600)
     supervisor.probe_id = queue.add_probe()
-    queue.serve(None, 100, lambda host_message_id, kind: True)  # the gatekeeper gave the host the probe
+    issue_waiting(queue)  # the gatekeeper gave the host the probe
     stop = asyncio.Event()
     task = asyncio.create_task(server.serve_forever(stop))
     try:

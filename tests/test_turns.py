@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import HOST_MEMBER, HOST_OWNER, MEMBER, OWNER, Clock, host_peers, job_of, record
+from helpers import HOST_MEMBER, HOST_OWNER, MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, record
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.turns import TURN_TTL_SECONDS, Prompt, TurnRegistry, session_of
 
@@ -25,7 +25,7 @@ def issue(queue, journal, update_id, sender, message_id, text="hi"):
     message = {"message_id": message_id, "date": 1, "chat": {"id": sender}, "from": {"id": sender}, "text": text}
     journal.append_batch([{"update_id": update_id, "message": message}], "t")
     queue.enqueue(update_id, sender, message_id, sender, 1)
-    served = [update["message"]["text"] for update in queue.serve(None, 100, everything)]
+    served = [message["text"] for message in issue_waiting(queue)]
     return served[-1] if served else None
 
 
@@ -127,7 +127,7 @@ def test_an_expired_registration_frees_its_message(setup):
 def test_the_probe_turn_is_marked(setup):
     turns, queue, _, _ = setup
     probe = queue.add_probe()
-    queue.serve(None, 100, everything)
+    issue_waiting(queue)
     turn = start(turns, "run-p", PEER)
     assert (turn.registered, turn.host_message_id, turn.probe) == (True, probe, True)
 
@@ -150,9 +150,9 @@ def test_session_of(session_key, ok):
 def test_a_probe_left_by_a_stopped_core_never_takes_the_next_probes_turn(setup):
     turns, queue, _, _ = setup
     queue.add_probe()  # Core stopped in the middle of this probe: it was given to the host and never retired
-    queue.serve(None, 100, everything)
+    issue_waiting(queue)
     probe = queue.add_probe()
-    queue.serve(None, 100, everything)
+    issue_waiting(queue)
     assert start(turns, "run-p", PEER).host_message_id == probe
 
 
@@ -184,7 +184,7 @@ def test_a_reply_records_how_the_turn_ended_and_names_what_it_answers(setup):
 def test_the_model_probe_turn_is_marked(setup):
     turns, queue, _, _ = setup
     queue.add_probe("model_probe")
-    queue.serve(None, 100, everything)
+    issue_waiting(queue)
     turns.prompt_built("run-m", BOOT, PEER, PEER)
     turn = turns.start("run-m", BOOT, PEER, PEER, key(PEER))
     assert (turn.registered, turn.probe, turn.model_probe) == (True, False, True)
@@ -198,7 +198,7 @@ def test_a_turn_on_a_read_attachment_is_its_senders_like_any_message(setup, core
     record(conn, "ev1", chat_id=OWNER, message_id=10, kind="voice")
     job_of(conn, "ev1", "voice", "done", "buy milk")
     queue.enqueue_attachment(OWNER, [(1, 10, "ev1")])
-    queue.serve(None, 100, everything)
+    issue_waiting(queue)
     assert start(turns, "run-m", MEMBER).reason == "no_issued_message"
     turn = start(turns, "run-1")
     assert (turn.registered, turn.reason) == (True, "registered")

@@ -32,14 +32,18 @@ def with_host(
     api_port: int,
     proxy_port: int,
     allow: tuple[str, ...] = (),
-    gateway: str = "external",
+    gateway: str = "launchd",
     model: str = "anthropic/claude-test",
 ) -> str:
-    """Config text with a host behind the gatekeeper; by default a gateway the test runs itself."""
+    """Config text with a host behind the gatekeeper: Core's own gateway in channel mode (#442), whose family bot is on
+    the own Bot API server. `gateway="external"` is v2's gateway the test runs itself (goes in #442 PR 3b)."""
     entries = ", ".join(f'"{entry}"' for entry in allow)
+    mode = 'mode = "channel"\n' if gateway == "launchd" else ""
+    if mode and 'bot_api = "local"' not in text:
+        text = text.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     return text + (
         f'\n[host]\napi_port = {api_port}\nproxy_port = {proxy_port}\nsocket = "{socket_path}"\n'
-        f'egress_allow = [{entries}]\ngateway = "{gateway}"\nmodel = "{model}"\n'
+        f'egress_allow = [{entries}]\ngateway = "{gateway}"\nmodel = "{model}"\n{mode}'
     )
 
 
@@ -129,27 +133,6 @@ def evidence_rows(cfg):
 
 def copied_count(cfg) -> int:
     return sum(1 for row in evidence_rows(cfg) if row["copy_state"] == "copied")
-
-
-async def run_until(cfg, predicate, *, timeout=15.0):
-    """Run Core against the fake Telegram until `predicate()` is true, then stop it gracefully."""
-    from klepa_core.app import run_service
-
-    stop = asyncio.Event()
-    task = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05, retry_seconds=0.2, documents_grace=0.0))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    try:
-        while not predicate():
-            if task.done():
-                task.result()
-                raise AssertionError("Core stopped before the condition was reached")
-            if loop.time() > deadline:
-                raise AssertionError("condition not reached in time")
-            await asyncio.sleep(0.05)
-    finally:
-        stop.set()
-        await asyncio.wait_for(task, 20)
 
 
 async def wait_until(condition, *, timeout=5.0):
@@ -331,3 +314,15 @@ def topic_table(conn, *rows):
         "thread_id INTEGER NOT NULL, PRIMARY KEY (chat_id, purpose))"
     )
     conn.executemany("INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, ?, ?)", rows)
+
+
+def issue_waiting(queue):
+    """Every waiting message that is ready, issued one by one as channel mode issues Core's own turns
+    (HostQueue.issue): no burst joining, no offsets — v2's fake Bot API serve goes in #442 PR 3. Returns the
+    messages issued."""
+    rows = queue.conn.execute(
+        "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
+        "WHERE u.update_id IS NULL AND m.answered_at IS NULL AND m.joined_to IS NULL ORDER BY m.id"
+    ).fetchall()
+    issued = [queue.issue(row) for row in rows if queue.ready(row)]
+    return [message for message in issued if message is not None]

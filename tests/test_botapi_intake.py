@@ -1,9 +1,24 @@
 """An own Telegram Bot API server in --local mode (part b of #137, 2026-12-05): files up to 2 GB, taken from the
-server's disk; without it, nothing changes."""
+server's disk. Channel mode (#442): OpenClaw downloads a member's file itself; Core's own download is its poller's,
+in a restore's hold and for what the hold journalled, which the usual run's settle processes. Here the hold's
+gatekeeper runs on its own against the fake Telegram, processing as the settle does."""
 
-from helpers import BASE_CONFIG, OWNER, evidence_rows, run_until, sent_texts
-from klepa_core import db
+import asyncio
+
+import aiohttp
+
+from helpers import BASE_CONFIG, OWNER, evidence_rows, sent_texts
+from klepa_core import botapi, db
+from klepa_core.app import init_layout
+from klepa_core.config import read_token
+from klepa_core.events import EventLog
+from klepa_core.evidence import EvidenceStore
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.gatekeeper.receipts import ReceiptBatcher
+from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
+from klepa_core.telegram.client import BotApi
 
 EN = load_locale("en")
 BIG = 25 * 1024 * 1024
@@ -23,6 +38,42 @@ def local(make_config, fake_tg, tmp_path, *, mode="local"):
     conn.execute("INSERT INTO host_setting(key, value) VALUES ('botapi_mode', ?)", (mode,))
     conn.close()
     return cfg
+
+
+async def run_until(cfg, predicate, *, timeout=15.0):
+    """Core's own poller of the family bot and its gatekeeper, host-less, as app._restore_hold builds them, with no
+    hold reply: each update is processed, as the usual run's settle processes what the hold journalled."""
+    init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    journal = InboundJournal(cfg.journal_path)
+    stop = asyncio.Event()
+    try:
+        events = EventLog(conn)
+        store = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, b"k" * 32, cfg.timezone, events)
+        async with aiohttp.ClientSession() as session:
+            root, local_dir = botapi.family_root(cfg, conn)
+            api = BotApi(session, root, read_token(cfg), local_dir=local_dir)
+            outbox = Outbox(conn, api, events)
+            batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
+            gatekeeper = Gatekeeper(cfg, api, journal, store, outbox, batcher, events, copy_interval=0.05,
+                                    retry_seconds=0.2)  # fmt: skip
+            loops = [asyncio.create_task(gatekeeper.poll_forever(stop)), asyncio.create_task(outbox.run(stop))]
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout
+            try:
+                while not predicate():
+                    for task in loops:
+                        if task.done():
+                            task.result()
+                    if loop.time() > deadline:
+                        raise AssertionError("condition not reached in time")
+                    await asyncio.sleep(0.05)
+            finally:
+                stop.set()
+                await asyncio.wait_for(asyncio.gather(*loops), 20)
+    finally:
+        journal.close()
+        conn.close()
 
 
 async def test_local_mode_takes_a_big_file_from_the_servers_disk(fake_tg, make_config, tmp_path):
@@ -68,13 +119,4 @@ async def test_over_two_gigabytes_is_too_large_with_its_own_text(fake_tg, make_c
     fake_tg.add_document(OWNER, "huge.mkv", b"x", mime="video/x-matroska", file_size=2100 * 1024 * 1024)
     await run_until(cfg, lambda: sent_texts(fake_tg) == [EN.text("too_large_local")])
     assert evidence_rows(cfg)[0]["state"] == "too_large"
-    assert "getFile" not in fake_tg.calls
-
-
-async def test_cloud_mode_is_unchanged(fake_tg, make_config, tmp_path):
-    """The config allows the own server, but Core is on the cloud (never switched, or fallen back)."""
-    cfg = local(make_config, fake_tg, tmp_path, mode="cloud")
-    fake_tg.local_dir = None
-    fake_tg.add_document(OWNER, "video.mov", b"tiny", mime="video/quicktime", file_size=BIG)
-    await run_until(cfg, lambda: sent_texts(fake_tg) == [EN.text("too_large")])
     assert "getFile" not in fake_tg.calls
