@@ -342,3 +342,14 @@ def test_close_leaves_a_probes_message_to_the_supervisor(setup):
 def test_close_of_an_unknown_run_is_none(setup):
     turns, *_ = setup
     assert turns.close("run-x") is None
+
+
+def test_a_turn_on_another_agents_session_is_refused():
+    """#494: a member's turn is theirs only on their own agent's session; after the upgrade main's is refused too."""
+    from klepa_core.host.turns import channel_session_of
+
+    assert channel_session_of("agent:m1:telegram:direct:111", 111, "m1")
+    assert channel_session_of("agent:m1:telegram:direct:111:thread:111:7", 111, "m1")
+    assert not channel_session_of("agent:m2:telegram:direct:111", 111, "m1")
+    assert not channel_session_of("agent:main:telegram:direct:111", 111, "m1")
+    assert channel_session_of("agent:main:telegram:direct:111", 111)  # no agent of their own: main, as before

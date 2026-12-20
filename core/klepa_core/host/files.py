@@ -173,7 +173,7 @@ class FileTurns:
         self.turns.preregister(run_id, boot, row_id)
         params = {
             "message": str(message.get("text", "")),
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(source)),
+            "sessionKey": session_key(int(row["chat_id"]), thread_of(source), self.turns.agents),
             "deliver": True,
             "idempotencyKey": run_id,  # a retry after a lost answer runs it once
         }

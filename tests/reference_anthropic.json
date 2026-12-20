@@ -297,6 +297,7 @@
       "session.reset.atHour",
       "session.reset.mode",
       "telemetry.enabled",
+      "tools.agentToAgent.enabled",
       "tools.alsoAllow",
       "tools.codeMode",
       "tools.deny",
@@ -362,6 +363,9 @@
   "enabled": false
  },
  "tools": {
+  "agentToAgent": {
+   "enabled": false
+  },
   "alsoAllow": [
    "klepa__cut_pdf",
    "klepa__done",

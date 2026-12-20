@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from .. import instance
 from ..config import Config
+from . import standins
 from .peers import probe_peer, reader_peer, stand_in
 from .supervisor import (
     CHANNEL_HOOKS,
@@ -133,6 +134,7 @@ FIXED: dict[str, Any] = {
     # tells which paired device is in use, and Klepa pairs none. How to adopt them is #494.
     "tools.deny": ["session_status", "gateway", "message", "presence"],
     "tools.sessions.visibility": "self",
+    "tools.agentToAgent.enabled": False,  # #494: a member's agent never reaches another's sessions
     "tools.fs.workspaceOnly": True,
     "tools.media.image.enabled": False,
     "tools.media.audio.enabled": False,
@@ -300,6 +302,8 @@ class HostSettings:
     member_ids: tuple[int, ...] = ()
     spool_dir: Path | None = None  # channel mode: the messages Core did not take, one file each, written by the adapter
     botapi_dir: Path | None = None  # channel mode: the local Bot API server's files, which OpenClaw reads itself
+    # channel mode, #494: (Telegram id, agent id) of each member with a stored stand-in index (host/standins.py)
+    member_agents: tuple[tuple[int, str], ...] = ()
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -323,10 +327,18 @@ def layout_of(cfg: Config) -> HostLayout:
     )
 
 
-def settings_of(cfg: Config, key: bytes) -> HostSettings:
+def agent_workspace(layout: HostLayout, agent: str) -> Path:
+    """An agent's workspace: main keeps the one it always had; a member's sits beside it (#494)."""
+    return layout.workspace if agent == "main" else layout.workspace.parent / f"workspace-{agent}"
+
+
+def settings_of(cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = None) -> HostSettings:
     """The installation's values: the members' stand-ins in their config order, then the probe peer (spec 4.6). The
-    gateway admits people by the ids Core gives it, never by their Telegram ids."""
+    gateway admits people by the ids Core gives it, never by their Telegram ids. `indexes`: each member's stored
+    stand-in index (person id -> k), for their agent in channel mode; a member without one has no agent yet, and
+    their messages wait for Core, which stores it at its start."""
     assert cfg.host is not None
+    indexes = indexes or {}
     return HostSettings(
         gateway_port=cfg.host.gateway_port,
         api_port=cfg.host.api_port,
@@ -345,6 +357,11 @@ def settings_of(cfg: Config, key: bytes) -> HostSettings:
         member_ids=tuple(member.telegram_id for member in cfg.members),
         spool_dir=cfg.spool_dir,
         botapi_dir=cfg.botapi_dir,
+        member_agents=tuple(
+            (member.telegram_id, standins.agent_id(indexes[member.person_id]))
+            for member in cfg.members
+            if member.person_id in indexes
+        ),
     )
 
 
@@ -403,6 +420,29 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             # a person's turn writes to its own chat only (spike round 4 #24)
             "tools.message.crossContext.allowWithinProvider": False,
             "tools.message.crossContext.allowAcrossProviders": False,
+            # #494: one agent per member, so what OpenClaw remembers and learns never mixes people; main stays Core's
+            # (jobs, readers, probes) and the sign-in's owner, and takes what no member's binding takes
+            "agents.ownership": "explicit",
+            "agents.defaults.systemAgent": {"agentId": "main"},
+            "agents.defaults.authInheritance": {"agentId": "main"},
+            "agents.entries": {
+                agent: {"workspace": str(agent_workspace(layout, agent))}
+                for agent in ("main", *(agent for _, agent in settings.member_agents))
+            },
+            "bindings": [
+                *(
+                    {
+                        "agentId": agent,
+                        "match": {
+                            "channel": "telegram",
+                            "accountId": "*",
+                            "peer": {"kind": "direct", "id": str(member)},
+                        },
+                    }
+                    for member, agent in settings.member_agents
+                ),
+                {"agentId": "main", "match": {"channel": "telegram", "accountId": "*"}},
+            ],
         }
     if model is not None:
         values |= {

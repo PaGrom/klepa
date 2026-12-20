@@ -71,7 +71,7 @@ def press_update(
 
 
 def thread_of_session(session_key: object, chat: int) -> int | None:
-    """The topic of OpenClaw's session agent:main:telegram:direct:<chat>:thread:<chat>:<topic>, if it is one."""
+    """The topic of OpenClaw's session agent:<agent>:telegram:direct:<chat>:thread:<chat>:<topic>, if it is one."""
     parts = session_key.split(":") if isinstance(session_key, str) else []
     if len(parts) == 8 and parts[5] == "thread" and parts[6] == str(chat) and parts[7].isdigit():
         return int(parts[7])

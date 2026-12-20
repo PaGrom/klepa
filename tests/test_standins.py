@@ -71,3 +71,35 @@ def test_an_empty_table_beside_agent_folders_is_not_seeded_by_order():
     """A core.db from before the table (a restored snapshot) beside agents' folders: ordering by Telegram id could hand
     a member someone else's agent, so every member gets an index above the folders' (review of #507)."""
     assert standins.assign(conn(), [A, B, C], taken={1, 2, 3}) == {"p-b": 4, "p-c": 5, "p-a": 6}
+
+
+def test_the_stored_indexes_are_read_without_writing(tmp_path: Path):
+    """What install and a hold read: the indexes Core stored, from a database they never write."""
+    path = tmp_path / "core.db"
+    assert standins.stored(path) == {}  # no database yet: a first install
+    c = db.connect(path)
+    c.execute("CREATE TABLE other(x)")
+    assert standins.stored(path) == {}  # a database from before the table
+    db.migrate(c)
+    standins.assign(c, [A, B])
+    c.close()
+    assert standins.stored(path) == {"p-b": 1, "p-a": 2}
+
+
+def test_a_locked_database_is_not_taken_for_one_without_the_table(tmp_path: Path, monkeypatch):
+    """Review of #513: only "no such table" means no indexes yet; a locked database is raised, not hidden."""
+    import pytest
+
+    path = tmp_path / "core.db"
+    path.touch()
+
+    class Locked:
+        def execute(self, *args):
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(standins.sqlite3, "connect", lambda *args, **kwargs: Locked())
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        standins.stored(path)

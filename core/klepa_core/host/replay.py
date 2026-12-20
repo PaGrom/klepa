@@ -35,6 +35,7 @@ from ..events import EventLog
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
+from .agents import Agents
 from .answers import answer_text
 from .intake import ChannelIntake, thread_of_session
 from .ledger import MISS_SECONDS
@@ -52,10 +53,9 @@ ENDED_GRACE_SECONDS = 5.0  # a failed send is reported a little after the run's 
 Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
-def session_key(chat_id: int, thread: int | None) -> str:
-    """The person's own session in OpenClaw: their private chat, or a topic of it."""
-    base = f"agent:main:telegram:direct:{chat_id}"
-    return base if thread is None else f"{base}:thread:{chat_id}:{thread}"
+def session_key(chat_id: int, thread: int | None, agents: Agents | None = None) -> str:
+    """The person's own session in OpenClaw: their private chat, or a topic of it, on their agent (#494)."""
+    return (agents or Agents()).person_key(chat_id, thread)
 
 
 def thread_of(message: dict[str, Any]) -> int | None:
@@ -282,7 +282,7 @@ class Replay:
         self.turns.preregister(run_id, boot, row_id)
         params = {
             "message": text,
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(message)),
+            "sessionKey": session_key(int(row["chat_id"]), thread_of(message), self.turns.agents),
             "deliver": True,
             "idempotencyKey": run_id,
         }

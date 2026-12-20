@@ -625,3 +625,76 @@ async def test_a_restore_whose_gateway_cannot_be_built_still_holds(make_config, 
         assert "restore_gateway_unknown" in EventLog(conn).kinds()
     finally:
         conn.close()
+
+
+def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_dir, tmp_path):
+    """#494: at its start Core stores each member's index and binds their messages to their own agent; a hold or an
+    install, which run before Core, read what it stored."""
+    from klepa_core import db
+    from klepa_core.host import standins
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\n'
+    )
+    cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
+    owner, member = cfg.members
+    expect, _ = app._gateway(cfg, b"k" * 32, indexes={owner.person_id: 4, member.person_id: 2})
+    assert expect is not None
+    peers = {b["match"]["peer"]["id"]: b["agentId"] for b in expect.policy["bindings"] if "peer" in b["match"]}
+    assert peers == {str(owner.telegram_id): "m4", str(member.telegram_id): "m2"}
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    try:
+        db.migrate(conn)
+        stored = standins.assign(conn, cfg.members)
+    finally:
+        conn.close()
+    expect, _ = app._gateway(cfg, b"k" * 32)  # no indexes given: the stored ones
+    assert expect is not None
+    assert sorted(expect.policy["agents.entries"]) == sorted(["main", *(f"m{k}" for k in stored.values())])
+
+
+def test_channel_mode_puts_each_member_on_their_agent_and_probes_the_model_on_one(make_config, short_dir, tmp_path):
+    """#494: Core stores the indexes at its start, routes each member's sessions to their agent, and runs the gate's
+    model probe on the first member's, whose sign-in is inherited from main (spec 5.1)."""
+    from klepa_core import botapi, db
+    from klepa_core.alerts import Alerts
+    from klepa_core.events import EventLog
+    from klepa_core.gatekeeper.outbox import Outbox
+    from klepa_core.host import standins
+    from klepa_core.journal import InboundJournal
+
+    cfg = channel_cfg(make_config, short_dir, tmp_path)
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")  # the family bot on the own server, as channel mode needs
+    events = EventLog(conn)
+    journal = InboundJournal(tmp_path / "journal.db")
+    try:
+        alerts = Alerts(conn, None, events, cfg.locale)
+        host = app._host(
+            cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset
+        )
+        stored = standins.stored(cfg.core_db_path)
+        first = cfg.members[0]
+        assert host.supervisor.model_probe_agent == f"m{stored[first.person_id]}"
+        for member in cfg.members:
+            assert host.adapter.turns.agents.of(member.telegram_id) == f"m{stored[member.person_id]}"
+    finally:
+        journal.close()
+        conn.close()
+
+
+async def test_a_probes_session_is_deleted_not_reset(make_config, short_dir, tmp_path, monkeypatch):
+    """Review of #513: a reset after the delete makes the session again, so every gate would leave an empty probe
+    session on the first member's agent; a probe carries no Telegram cache that a reset would clear."""
+    from klepa_core.host import sessions
+
+    calls = []
+    monkeypatch.setattr(sessions, "delete_one", lambda runtime, layout, key: calls.append(("delete_one", key)) or True)
+    monkeypatch.setattr(sessions, "forget", lambda runtime, layout, key: calls.append(("forget", key)) or True)
+    _, forget = app._agent_probes(channel_cfg(make_config, short_dir, tmp_path))
+    assert await forget("agent:m1:klepa-modelprobe:ab12cd34ef56") is True
+    assert calls == [("delete_one", "agent:m1:klepa-modelprobe:ab12cd34ef56")]

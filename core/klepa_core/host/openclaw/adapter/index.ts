@@ -862,7 +862,7 @@ function topicOf(chat: unknown): string | undefined {
   return id === undefined ? undefined : CONVERSATION.exec(id)?.[2];
 }
 
-/** A hook's chat: its conversation, else the private chat of its session (agent:main:telegram:direct:<chat>...). */
+/** A hook's chat: its conversation, else the private chat of its session (agent:<agent>:telegram:direct:<chat>...). */
 function chatOf(ctx: HookFacts | undefined): string | undefined {
   const chat = bare(ctx?.conversationId);
   if (chat !== undefined) return chat;
