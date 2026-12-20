@@ -674,24 +674,35 @@ class Reminders:
         return [self._name(person) for person in dict.fromkeys(recipients)]
 
     def night_question(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> None:
-        """The model was told to ask the person about a time in their quiet hours, in the turn for this message."""
-        if message_id is not None:  # every moment asked is kept: one question may be about several (#571)
-            self._night_asked.setdefault((person, chat_id), {}).setdefault(moment.isoformat(), message_id)
-
-    def night_answered(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> bool:
-        """The person's own later message answers the question about this very moment, or one up to a few minutes
-        after it (the model counts "in a minute" again in each turn): only then is the night allowed, and once."""
-        asked = self._night_asked.get((person, chat_id), {})
+        """The model was told to ask the person about a time in their quiet hours, in the turn for this message. Every
+        moment asked is kept, since one question may be about several (#571); one asked again keeps only the newer
+        question, and moments already past are dropped."""
         if message_id is None:
-            return False
-        for when, question in asked.items():
-            if (
-                question < message_id
-                and 0 <= (moment - datetime.fromisoformat(when)).total_seconds() <= NIGHT_DRIFT_SECONDS
-            ):
-                del asked[when]
-                return True
-        return False
+            return
+        asked = self._night_asked.setdefault((person, chat_id), {})
+        now = datetime.fromtimestamp(self.clock(), moment.tzinfo)
+        for when in [when for when in asked if datetime.fromisoformat(when) < now]:
+            del asked[when]
+        asked[moment.isoformat()] = message_id
+
+    def night_match(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> str | None:
+        """The asked moment the person's own later message answers for this moment: the latest asked up to a few
+        minutes before it, so the same one when it was asked (the model counts "in a minute" again in each turn). Nothing is used up
+        here: `night_use` does that once the whole call stands."""
+        if message_id is None:
+            return None
+        asked = self._night_asked.get((person, chat_id), {})
+        fits = [
+            when
+            for when, question in asked.items()
+            if question < message_id
+            and 0 <= (moment - datetime.fromisoformat(when)).total_seconds() <= NIGHT_DRIFT_SECONDS
+        ]
+        return max(fits, key=datetime.fromisoformat, default=None)  # the same moment, when asked
+
+    def night_use(self, person: str, chat_id: int, when: str) -> None:
+        """An answered night allows its moment once."""
+        self._night_asked.get((person, chat_id), {}).pop(when, None)
 
     def tell(
         self,
