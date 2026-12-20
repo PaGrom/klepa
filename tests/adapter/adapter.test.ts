@@ -561,10 +561,8 @@ const REVIEW = new Set(["skill_workshop:list", "skill_workshop:view", "skill_wor
 
 test("a person's turn may search and read the member's notes, and only list and view skills", () => {
   assert.equal(toolAllowed("memory_search", { query: "member1 permit" }, PERSON), true);
-  // #518: the member's notes only, never another corpus (sessions, a wiki) should one be turned on
-  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "memory" }, PERSON), true);
-  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "sessions" }, PERSON), false);
-  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "all" }, PERSON), false);
+  // #518: any corpus the model names is allowed here; before_tool_call pins it to the member's notes
+  assert.equal(toolAllowed("memory_search", { query: "permit", corpus: "all" }, PERSON), true);
   assert.equal(toolAllowed("memory_get", { path: "memory/2026-12-20.md" }, PERSON), true);
   assert.equal(toolAllowed("memory_get", { path: "MEMORY.md" }, PERSON), true);
   for (const path of ["../MEMORY.md", "/etc/hosts", "AGENTS.md", "memory/../SOUL.md", "memory/a/../../x.md", 5]) {
@@ -611,7 +609,17 @@ test("before_tool_call passes a run's memory tool unchanged: no unmasking, no si
     const ctx = { runId: "run-m", toolCallId: "call-m", sessionKey: "agent:m1:telegram:direct:1" };
     const prompt = await hooks.before_prompt_build({}, ctx);
     assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "memory_search", "memory_get", "skill_workshop"]);
-    assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), undefined);
+    // #518: pinned to the member's notes, whatever corpus the model named or left out (none would search sessions
+    // too, were they indexed)
+    assert.deepEqual(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), {
+      params: { query: "member1", corpus: "memory" },
+    });
+    assert.deepEqual(hooks.before_tool_call({ toolName: "memory_search", params: { query: "x", corpus: "all" } }, ctx), {
+      params: { query: "x", corpus: "memory" },
+    });
+    assert.deepEqual(hooks.before_tool_call({ toolName: "memory_get", params: { path: "MEMORY.md", corpus: "wiki" } }, ctx), {
+      params: { path: "MEMORY.md", corpus: "memory" },
+    });
     assert.equal(hooks.before_tool_call({ toolName: "memory_get", params: { path: "AGENTS.md" } }, ctx)?.block, true);
     assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: {} }, { toolCallId: "c" })?.block, true);
   } finally {

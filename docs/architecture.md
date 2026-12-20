@@ -1759,14 +1759,16 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   OpenClaw reads it, and is never a person's turn. Core admits a flush and a review as internal (`internal_run`, `internal_run_ended`):
   no ledger row, though a review inherits the chat it reviews; the plugin cancels any reply of theirs. One on `main`,
   or on an agent of no stored member, is refused quietly (`internal_run_refused`): neither has a member's memory or
-  Workshop. While Core holds turns (an upgrade's drain, a pause), a flush or a review is refused too
-  (`internal_run_refused` with `held`), so nothing runs on the gateway then (#518). OpenClaw runs the flush under the
+  Workshop. A hold (an upgrade's drain, a pause) does not stop a flush or a review: they send nothing, and OpenClaw
+  runs the flush ahead of the member's turn and takes a refused one as done, so the cycle's notes would be lost. An
+  upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). OpenClaw runs the flush under the
   session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
   is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
 - **The tool gate.** OpenClaw 2026.12 shows every tool on every turn. The plugin's `before_tool_call` refuses any tool
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
-  `memory/*.md`, `edit` also `MEMORY.md`, no `..`; `memory_search` only the `memory` corpus, never sessions or a wiki
-  should one be turned on (#518).
+  `memory/*.md`, `edit` also `MEMORY.md`, no `..`. `memory_search` and `memory_get` always get `corpus: "memory"`,
+  set by the hook whatever the model named: with none, OpenClaw would search every source it indexes, sessions or a
+  wiki should one be turned on (#518).
 - **The memory part.** A member's turn, and their reminder words, get it after Core's instruction, which stays first and
   unchanged: a hint to look first, with `klepa__recall` and `memory_search`, before a practical answer that may touch
   what the member said earlier (#525: a locked-out question was answered with no look, though the spare key's place

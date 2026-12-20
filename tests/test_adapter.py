@@ -1586,12 +1586,13 @@ async def test_an_internal_run_on_an_agent_core_does_not_know_is_refused_quietly
     assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "m7"}]
 
 
-async def test_while_core_holds_turns_an_internal_run_is_refused_quietly(channel):
-    """#518: a hold (an upgrade's drain, a pause) stops a member's flush too: nothing runs on the gateway while Core
-    holds it, and no text goes out."""
+async def test_a_hold_does_not_stop_a_members_flush(channel):
+    """The final review of #529: OpenClaw runs the flush ahead of the member's turn and records a refused one as done
+    (or, after three, gives up), so the cycle's notes would be lost. A flush writes notes only and sends nothing: a
+    hold lets it run, and a restart that cuts it leaves it to OpenClaw's retry on the next turn (#530)."""
     adapter_server, adapter, conn, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
     adapter_server.supervisor.turns_blocked = lambda: True
     turn = (await adapter.send("turn_start", run_id="flush-8", **FLUSH_IDS))[1]
-    assert (turn["outcome"], turn["message"], turn.get("internal")) == ("block", "", True)
-    assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "m1", "held": True}]
+    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
+    assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]

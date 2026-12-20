@@ -1027,11 +1027,19 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
-    case "memory_search":  // #518: the member's own notes, no other corpus should one be turned on
-      return given.corpus === undefined || given.corpus === "memory";
+    case "memory_search":  // its corpus is pinned by before_tool_call (pinnedParams)
+      return true;
     default:
       return name.startsWith(TOOL_PREFIX);
   }
+}
+
+const PINNED_CORPUS = new Set(["memory_search", "memory_get"]);
+
+/** #518: the member's notes only, never sessions or a wiki should one be turned on; with no corpus OpenClaw searches
+ * every source it indexes, so the corpus is always set, not checked. */
+export function pinnedParams(name: string, params: unknown): Record<string, unknown> | undefined {
+  return PINNED_CORPUS.has(name) ? { ...(isRecord(params) ? params : {}), corpus: "memory" } : undefined;
 }
 
 /** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. */
@@ -1950,9 +1958,9 @@ export function hookHandlers(
         // OpenClaw's own tool: only on a run Core listed it for, with its params as the model wrote them, so what
         // OpenClaw stores holds stand-ins (#494)
         const listed = runId === undefined ? undefined : runTools().get(runId);
-        return listed !== undefined && toolAllowed(name, event?.params, listed)
-          ? undefined
-          : { block: true, blockReason: TOOLS_ONLY };
+        if (listed === undefined || !toolAllowed(name, event?.params, listed)) return { block: true, blockReason: TOOLS_ONLY };
+        const pinned = pinnedParams(name, event?.params);
+        return pinned === undefined ? undefined : { params: pinned };
       }
       const toolCallId = text(ctx?.toolCallId ?? event?.toolCallId);
       if (runId === undefined || toolCallId === undefined || toolCallId.startsWith("http-")) {

@@ -616,10 +616,10 @@ class AdapterServer:
         one on main, or of a kind Core does not run, is refused quietly: nothing a person waits for, and "internal"
         tells the plugin to let no text of it out."""
         agent = agent_of(message.get("session_key"))
-        fields: dict[str, Any] = {"kind": kind.value, "agent": agent}
-        held = self.supervisor.turns_blocked()  # #518: a hold stops a flush too; the drain waits for nothing then
-        if held or agent is None or not self._runs_internal(agent, kind):
-            self.events.log("internal_run_refused", {**fields, "held": True} if held else fields)
+        fields = {"kind": kind.value, "agent": agent}
+        # a hold does not stop it (#529's review): it sends nothing, and OpenClaw would take a refused flush as done
+        if agent is None or not self._runs_internal(agent, kind):
+            self.events.log("internal_run_refused", fields)
             return {"outcome": "block", "message": "", "internal": True}
         self._internal_runs[run_id] = (kind.value, agent)
         while len(self._internal_runs) > INTERNAL_KEEP:
