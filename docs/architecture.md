@@ -1773,7 +1773,8 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
   notes on this Mac (`memory.search.provider: "local"`). Without the two files, or with one changed since, the search
   is keyword-only (`"none"`) and Core says so once at its start (`memory_search_degraded`). The provider is never left
-  unset: OpenClaw would then embed notes with OpenAI. `main`'s search is off.
+  unset: OpenClaw would then embed notes with OpenAI. `main`'s search is off. The gateway reaches `llama-server` on
+  loopback directly, past the egress proxy (G5); it takes about 500 MB of memory while it runs.
 
 ```mermaid
 flowchart TB
@@ -3296,7 +3297,10 @@ flowchart LR
   request of a turn, a flush, a compaction's summary and a search passes the guard) and G8 (a flush's note found by
   the member's fresh session, not by another member, and nothing real in the agent's stored transcript) are
   `test_g<n>_…` in `tests/test_gateway_live.py`. No test downloads the local search's files (`no_asset_download` in
-  `tests/conftest.py`): a stand's search is keyword-only, as a family's without them; G5 (#515) waits for them.
+  `tests/conftest.py`): a stand's search is keyword-only, as a family's without them. G5 (#515) runs on files fetched
+  once into the installed runtime (`stand(…, memory_assets=True)` links them): a note is found by a query that shares
+  none of its words, and the same run without the files finds nothing; the egress proxy refuses nothing, so the search
+  tried nothing outside this Mac; the other member's index holds none of it. `llama-server` takes about 500 MB.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
