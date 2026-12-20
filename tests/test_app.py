@@ -625,3 +625,31 @@ async def test_a_restore_whose_gateway_cannot_be_built_still_holds(make_config, 
         assert "restore_gateway_unknown" in EventLog(conn).kinds()
     finally:
         conn.close()
+
+
+def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_dir, tmp_path):
+    """#494: at its start Core stores each member's index and binds their messages to their own agent; a hold or an
+    install, which run before Core, read what it stored."""
+    from klepa_core import db
+    from klepa_core.host import standins
+
+    section = (
+        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+        'model = "anthropic/claude-x-1"\nmode = "channel"\n'
+    )
+    cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
+    owner, member = cfg.members
+    expect, _ = app._gateway(cfg, b"k" * 32, indexes={owner.person_id: 4, member.person_id: 2})
+    assert expect is not None
+    peers = {b["match"]["peer"]["id"]: b["agentId"] for b in expect.policy["bindings"] if "peer" in b["match"]}
+    assert peers == {str(owner.telegram_id): "m4", str(member.telegram_id): "m2"}
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    try:
+        db.migrate(conn)
+        stored = standins.assign(conn, cfg.members)
+    finally:
+        conn.close()
+    expect, _ = app._gateway(cfg, b"k" * 32)  # no indexes given: the stored ones
+    assert expect is not None
+    assert sorted(expect.policy["agents.entries"]) == sorted(["main", *(f"m{k}" for k in stored.values())])

@@ -71,3 +71,16 @@ def test_an_empty_table_beside_agent_folders_is_not_seeded_by_order():
     """A core.db from before the table (a restored snapshot) beside agents' folders: ordering by Telegram id could hand
     a member someone else's agent, so every member gets an index above the folders' (review of #507)."""
     assert standins.assign(conn(), [A, B, C], taken={1, 2, 3}) == {"p-b": 4, "p-c": 5, "p-a": 6}
+
+
+def test_the_stored_indexes_are_read_without_writing(tmp_path: Path):
+    """What install and a hold read: the indexes Core stored, from a database they never write."""
+    path = tmp_path / "core.db"
+    assert standins.stored(path) == {}  # no database yet: a first install
+    c = db.connect(path)
+    c.execute("CREATE TABLE other(x)")
+    assert standins.stored(path) == {}  # a database from before the table
+    db.migrate(c)
+    standins.assign(c, [A, B])
+    c.close()
+    assert standins.stored(path) == {"p-b": 1, "p-a": 2}

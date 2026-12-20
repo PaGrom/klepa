@@ -26,7 +26,7 @@ from ..app import AlreadyRunning, acquire_lock
 from ..config import MODEL_ID, Config, bot_id, read_token
 from ..events import EventLog
 from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
-from . import gateway, reference
+from . import gateway, reference, standins
 from . import runtime as rt
 from .egress import EgressProxy
 from .supervisor import GatewayUnknown
@@ -65,7 +65,8 @@ def install(
     new = rt.state_is_new(layout)  # before the claim below, which writes OpenClaw's first state
     rt.ensure_node(runtime, fetch=fetch, run=run, say=say)
     rt.ensure_openclaw(runtime, run=run, say=say)
-    table = reference.table(reference.settings_of(cfg, key), layout)
+    # #494: the agents of the members Core numbered already; Core binds any new one at its start, before the gateway
+    table = reference.table(reference.settings_of(cfg, key, indexes=standins.stored(cfg.core_db_path)), layout)
     gateway.prepare_host(runtime, layout, table, exclude=exclude, warn=lambda line: say(f"warning: {line}"))
     rt.validate_config(runtime, layout, run=run)
     rt.write_wrapper(runtime, layout)

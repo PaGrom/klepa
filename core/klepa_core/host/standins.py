@@ -45,6 +45,23 @@ def taken_on_disk(*roots: Path) -> set[int]:
     return found
 
 
+def stored(path: Path) -> dict[str, int]:
+    """The indexes Core stored, read without writing: for install and a hold, which build the gateway's table before
+    Core runs. None when there is no database or no table yet; Core assigns them at its start."""
+    if not path.exists():
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        return {str(row[0]): int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
+    except sqlite3.OperationalError:  # no such table: a database from before it
+        return {}
+    finally:
+        conn.close()
+
+
 def assign(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterable[int] = ()) -> dict[str, int]:
     """Each current member's index, assigning the missing ones (a returning member's retirement ends)."""
     with transaction(conn):

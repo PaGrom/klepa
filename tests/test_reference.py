@@ -423,3 +423,69 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
 def test_openclaw_saves_a_members_files_in_its_state_folder():
     """1b-5's live capture: `<host_dir>/state/media/inbound/<stem>---<uuid><ext>`, where Core takes them from."""
     assert LAYOUT.inbound_media == LAYOUT.host_dir / "state" / "media" / "inbound"
+
+
+AGENTS = dataclasses.replace(CHANNEL, member_agents=((111111, "m1"), (222222, "m2")))
+
+
+def test_each_member_gets_an_agent_and_a_binding():
+    """#494: one OpenClaw agent per member, so memory and learned skills never mix; bound by Telegram id."""
+    table = ref.table(AGENTS, LAYOUT)
+    assert table["agents.ownership"] == "explicit"
+    assert table["agents.entries"]["m1"] == {"workspace": "/data/host/workspace-m1"}
+    assert table["agents.entries"]["m2"] == {"workspace": "/data/host/workspace-m2"}
+    assert table["bindings"][:2] == [
+        {
+            "agentId": "m1",
+            "match": {"channel": "telegram", "accountId": "*", "peer": {"kind": "direct", "id": "111111"}},
+        },
+        {
+            "agentId": "m2",
+            "match": {"channel": "telegram", "accountId": "*", "peer": {"kind": "direct", "id": "222222"}},
+        },
+    ]
+
+
+def test_unbound_traffic_falls_to_main():
+    """main stays Core's agent: jobs, readers and probes; anything no member's binding takes goes there."""
+    table = ref.table(AGENTS, LAYOUT)
+    assert table["bindings"][-1] == {"agentId": "main", "match": {"channel": "telegram", "accountId": "*"}}
+    assert table["agents.defaults.systemAgent"] == {"agentId": "main"}
+    assert table["agents.entries"]["main"] == {"workspace": "/data/host/workspace"}
+
+
+def test_members_inherit_mains_sign_in():
+    assert ref.table(AGENTS, LAYOUT)["agents.defaults.authInheritance"] == {"agentId": "main"}
+
+
+def test_agents_cannot_talk_to_each_other():
+    assert ref.table(SETTINGS, LAYOUT)["tools.agentToAgent.enabled"] is False
+
+
+def test_fake_api_mode_keeps_one_agent():
+    table = ref.table(SETTINGS, LAYOUT)
+    assert "bindings" not in table
+    assert "agents.entries" not in table
+    assert "agents.ownership" not in table
+
+
+def test_the_policy_names_the_agent_keys():
+    policy = ref.table(AGENTS, LAYOUT)["plugins.entries.klepa-adapter.config"]["policy"]
+    assert {"bindings", "agents.entries", "agents.ownership", "agents.defaults.systemAgent"} <= set(policy)
+
+
+def test_agent_workspaces():
+    assert ref.agent_workspace(LAYOUT, "main") == LAYOUT.workspace
+    assert ref.agent_workspace(LAYOUT, "m3") == Path("/data/host/workspace-m3")
+
+
+def test_channel_settings_take_the_stored_indexes(make_config, short_dir):
+    text = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\nmode = "channel"\n'
+    local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
+    cfg = make_config(text=local + text)
+    first, second = cfg.members
+    settings = ref.settings_of(cfg, b"k" * 32, indexes={first.person_id: 7, second.person_id: 3})
+    assert settings.member_agents == ((first.telegram_id, "m7"), (second.telegram_id, "m3"))
+    # a member with no index yet (Core has not run since they joined) has no agent: their messages wait for Core
+    assert ref.settings_of(cfg, b"k" * 32, indexes={first.person_id: 7}).member_agents == ((first.telegram_id, "m7"),)
+    assert ref.settings_of(cfg, b"k" * 32).member_agents == ()

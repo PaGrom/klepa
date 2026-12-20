@@ -12,7 +12,7 @@ import os
 import resource
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Collection, Coroutine
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import time as dt_time
 from pathlib import Path
@@ -36,7 +36,7 @@ from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
-from .host import reference, sessions
+from .host import reference, sessions, standins
 from .host import runtime as rt
 from .host.adapter import AdapterServer
 from .host.answers import QuickAnswers
@@ -552,7 +552,13 @@ def _host(
     queue = HostQueue(conn, journal, members, peers, readable=readable, burst_seconds=BURST_SECONDS)
     turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel", topics=journal.conn)
     hold_text = cfg.locale.text("hold")
-    expect, control = _gateway(cfg, key)
+    indexes: dict[str, int] | None = None
+    if cfg.host.mode == "channel":  # #494: each member's agent, by the index their stand-in keeps for good
+        host_layout = reference.layout_of(cfg)
+        indexes = standins.assign(
+            conn, cfg.members, taken=standins.taken_on_disk(host_layout.state_dir, host_layout.host_dir)
+        )
+    expect, control = _gateway(cfg, key, indexes=indexes)
     supervisor = Supervisor(
         conn,
         queue,
@@ -836,16 +842,21 @@ def _agent_probes(
     return probe, forget
 
 
-def _gateway(cfg: Config, key: bytes) -> tuple[Expectations | None, GatewayControl | None]:
+def _gateway(
+    cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = None
+) -> tuple[Expectations | None, GatewayControl | None]:
     """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1); or one somebody else runs,
-    which only the heartbeat and the live probe gate."""
+    which only the heartbeat and the live probe gate. `indexes`: the members' stand-in indexes Core just stored, for
+    their agents (#494); else the ones stored before, read without writing."""
     assert cfg.host is not None
     if cfg.host.gateway != "launchd":
         return None, None
     if cfg.host.model is None:
         raise ConfigError("host.model is not chosen: pick one the account offers with klepa setup --from model")
     layout = reference.layout_of(cfg)
-    table = reference.table(reference.settings_of(cfg, key), layout)
+    if indexes is None:
+        indexes = standins.stored(cfg.core_db_path)
+    table = reference.table(reference.settings_of(cfg, key, indexes=indexes), layout)
     channel_token = cfg.channel_token_path if cfg.host.mode == "channel" else None
     control = LaunchdGateway(
         Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=channel_token,
