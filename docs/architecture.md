@@ -3171,6 +3171,11 @@ flowchart LR
 
 **How the suite runs** (#71):
 - **In parallel.** `uv run pytest` runs on every core (pytest-xdist, `-n auto` in `pyproject.toml`). No test shares a port, a folder or a launchd label with another: each fake server takes a free port, each test has its own `tmp_path`, and `launchctl` and `tmutil` are faked (`tests/conftest.py`). One test at a time: `-n 0`.
+- **One migration per worker** (#478). Migrating a fresh `core.db` through every schema step took 0.6 s, and most
+  tests make one. `tests/conftest.py` migrates an in-memory template once per worker and copies it into each fresh
+  database (`sqlite3` backup), which cut the plain suite from about 9 minutes to 3.5 on four workers. A database that
+  is not empty, or a migration step a test held back (an old schema's fixture patches `SCHEMA_V<n>`, `_v<n>` or
+  `matters.migrate_reminders`), takes the real path, so the migration tests still migrate.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
