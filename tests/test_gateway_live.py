@@ -2697,6 +2697,14 @@ def flush_note(request):
     return found.group(0) if found else f"memory/{datetime.now(UTC):%Y-%m-%d}.md"
 
 
+ROUTING = ("__openclaw", "requesterOrigin", "idempotencyKey", "openclawDeliveryMirror")  # ruled on #518
+
+
+def unrouted(message):
+    """A stored message without the routing fields OpenClaw keeps by design (#518)."""
+    return {key: value for key, value in message.items() if key not in ROUTING}
+
+
 def stored_events(rows):
     """OpenClaw's transcript events, as JSON or zstd (larger ones): the runtime's Node reads the latter, as Python
     3.13 has no zstd."""
@@ -2761,6 +2769,10 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         assert standins[0] != str(OWNER)
         assert any(standins[0] in content and "toolCall" in content for content in stored)  # the call, as the model
         assert not [content for content in stored if str(MEMBER) in content or str(OWNER) in content]
+        # #518: the whole stored message, not its content alone, but for the routing fields OpenClaw keeps by design
+        # (ruled on #518; #524 for the runtime-context custom messages, which no plugin hook reaches)
+        whole = [json.dumps(unrouted(row["message"])) for row in rows if row.get("type") == "message"]
+        assert not [text for text in whole if str(MEMBER) in text or str(OWNER) in text]
         assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)

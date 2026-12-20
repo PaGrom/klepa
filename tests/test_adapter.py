@@ -12,6 +12,7 @@ from fakeadapter import FakeAdapter
 from helpers import MEMBER, OWNER, host_peers, stand_in_of, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.adapter import AdapterServer, BootSequence, sign_body
+from klepa_core.host.agents import Agents
 from klepa_core.host.instruction import TOOLS, instruction
 from klepa_core.host.peers import probe_peer
 from klepa_core.host.queue import HostQueue, text_digest
@@ -1440,7 +1441,6 @@ MEMBER_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f
 
 async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skills(channel):
     """#494 part C (spec 5.2): the member's own notes and learned skills, read only; Core's tools as before."""
-    from klepa_core.host.agents import Agents
     from klepa_core.host.instruction import CHANNEL_TOOLS, MEMBER_EXTRA
 
     adapter_server, adapter, _, _ = channel
@@ -1485,7 +1485,8 @@ async def test_a_flush_gets_cores_internal_instruction_and_may_write_notes_only(
     short internal instruction alone; it is admitted, registers no person's turn, and its end is logged."""
     from klepa_core.host.instruction import FLUSH_TOOLS, internal_instruction
 
-    _, adapter, conn, _ = channel
+    adapter_server, adapter, conn, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
     built = (await adapter.send("prompt_built", run_id="flush-1", **FLUSH_IDS))[1]
     assert (built["instruction"], built["tools_allow"]) == (internal_instruction("flush", "m1"), list(FLUSH_TOOLS))
     assert not any(tool.startswith("klepa__") for tool in built["tools_allow"])
@@ -1501,6 +1502,7 @@ async def test_a_review_inherits_a_chat_but_is_no_persons_turn(channel):
     from klepa_core.host.instruction import REVIEW_TOOLS, internal_instruction
 
     adapter_server, adapter, conn, journal = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
     channel_row(adapter_server, journal, 1, 10, "hi")  # a person's message waits in that chat
     built = (await adapter.send("prompt_built", run_id=REVIEW_RUN, **REVIEW_IDS))[1]
     assert (built["instruction"], built["tools_allow"]) == (
@@ -1542,7 +1544,6 @@ def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
 
 async def test_a_members_turn_ends_with_their_memory_part_after_cores_instruction(channel):
     """#494 part C (spec 5.3): Core's instruction first and unchanged, then the member's own memory part."""
-    from klepa_core.host.agents import Agents
 
     adapter_server, adapter, _, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
@@ -1570,3 +1571,28 @@ async def test_an_internal_run_of_another_kind_gets_no_tool_and_is_refused_quiet
     assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
     assert events_of(conn, "internal_run_refused") == [{"kind": "other_internal", "agent": "m1"}]
     assert raised == []
+
+
+async def test_an_internal_run_on_an_agent_core_does_not_know_is_refused_quietly(channel):
+    """The final review of PR C (#518): only a stored member's own agent runs a flush or a review; m7, of no member,
+    gets no tool and is refused like one on main."""
+    adapter_server, adapter, conn, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    ids = {**FLUSH_IDS, "session_key": FLUSH_IDS["session_key"].replace("agent:m1:", "agent:m7:")}
+    built = (await adapter.send("prompt_built", run_id="flush-7", **ids))[1]
+    assert built["tools_allow"] == []
+    turn = (await adapter.send("turn_start", run_id="flush-7", **ids))[1]
+    assert (turn["outcome"], turn["message"], turn.get("internal")) == ("block", "", True)
+    assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "m7"}]
+
+
+async def test_a_hold_does_not_stop_a_members_flush(channel):
+    """The final review of #529: OpenClaw runs the flush ahead of the member's turn and records a refused one as done
+    (or, after three, gives up), so the cycle's notes would be lost. A flush writes notes only and sends nothing: a
+    hold lets it run, and a restart that cuts it leaves it to OpenClaw's retry on the next turn (#530)."""
+    adapter_server, adapter, conn, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    adapter_server.supervisor.turns_blocked = lambda: True
+    turn = (await adapter.send("turn_start", run_id="flush-8", **FLUSH_IDS))[1]
+    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
+    assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]

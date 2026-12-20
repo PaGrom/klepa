@@ -384,8 +384,8 @@ class AdapterServer:
         run = self._kind(run_id, message)
         if run in INTERNAL_KINDS:  # #494 part C: OpenClaw's flush or review, no person's turn whatever it inherits
             agent = agent_of(message.get("session_key"))
-            if agent is None or agent == MAIN or run is RunKind.OTHER_INTERNAL:  # refused at its start: main has
-                return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}  # no memory
+            if agent is None or not self._runs_internal(agent, run):  # refused at its start: no member's memory
+                return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
             tools = FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS
             return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
                     "failure": ""}  # fmt: skip
@@ -617,7 +617,8 @@ class AdapterServer:
         tells the plugin to let no text of it out."""
         agent = agent_of(message.get("session_key"))
         fields = {"kind": kind.value, "agent": agent}
-        if agent is None or agent == MAIN or kind is RunKind.OTHER_INTERNAL:
+        # a hold does not stop it (#529's review): it sends nothing, and OpenClaw would take a refused flush as done
+        if agent is None or not self._runs_internal(agent, kind):
             self.events.log("internal_run_refused", fields)
             return {"outcome": "block", "message": "", "internal": True}
         self._internal_runs[run_id] = (kind.value, agent)
@@ -625,6 +626,12 @@ class AdapterServer:
             self._internal_runs.pop(next(iter(self._internal_runs)))
         self.events.log("internal_run", fields)
         return {"outcome": "pass", "internal": True}
+
+    def _runs_internal(self, agent: str, kind: RunKind) -> bool:
+        """A flush or a review runs on a stored member's own agent only (#518): not on main, not on an agent of no
+        member, and no other internal kind."""
+        known = set(self.turns.agents.by_chat.values())
+        return agent != MAIN and agent in known and kind is not RunKind.OTHER_INTERNAL
 
     def _failure_text(self, sender_id: int | None) -> str:
         """turn_failed says the owner knows: the owner's own reads what broke without naming them (#334)."""
