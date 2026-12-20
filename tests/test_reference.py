@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import BASE_CONFIG
+from helpers import BASE_CONFIG, channel_host
 from klepa_core.host import reference as ref
 from klepa_core.host.memoryassets import MemoryAssets
 from klepa_core.host.peers import probe_peer, stand_in
@@ -214,7 +214,7 @@ def test_settings_follow_the_config(make_config, short_dir):
         "\n[host]\n"
         f'socket = "{short_dir / "run" / "adapter.sock"}"\ngateway_port = 19400\nmodel = "anthropic/claude-opus-5-5"\n'
     )
-    cfg = make_config(text=BASE_CONFIG + text)
+    cfg = make_config(text=channel_host(BASE_CONFIG + text))
     key = b"k" * 32
     settings = ref.settings_of(cfg, key)
     # The gateway admits the members by their stand-ins, never by their Telegram ids, and the probe peer.
@@ -234,7 +234,7 @@ def test_a_table_without_a_model_names_none():
 
 def test_settings_of_a_config_without_a_model(make_config, short_dir):
     text = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
-    settings = ref.settings_of(make_config(text=BASE_CONFIG + text), b"k" * 32)
+    settings = ref.settings_of(make_config(text=channel_host(BASE_CONFIG + text)), b"k" * 32)
     assert (settings.model, settings.provider) == (None, "anthropic")
 
 
@@ -283,22 +283,21 @@ def test_the_table_carries_the_placeless_zone():
     assert "agents.defaults.userTimezone" in ref.policy(table)
 
 
-def test_each_spaces_reader_peer_is_admitted_and_keeps_one_turn_of_history(make_config, short_dir):
-    """Stage 2c-2: the gateway admits the reader peers beside the members and the probe, and a reader's session keeps
-    no more than one turn (a second wall beside Core's reset after every reading)."""
+def test_each_spaces_reader_peer_is_in_the_settings(make_config, short_dir):
+    """Stage 2c-2: one reader peer per space Core reads into."""
     from klepa_core.host.peers import reader_peer
 
     cfg = make_config(
-        text=BASE_CONFIG
-        + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
+        text=channel_host(
+            BASE_CONFIG
+            + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
+        )
     )
     key = b"k" * 32
     settings = ref.settings_of(cfg, key)
     spaces = ("shared", "personal:owner", "personal:member")
     assert settings.readers == tuple(reader_peer(key, space) for space in spaces)
-    table = ref.table(settings, ref.layout_of(cfg))
-    assert table["channels.telegram.allowFrom"][-3:] == [str(peer) for peer in settings.readers]
-    assert table["channels.telegram.dms"] == {str(peer): {"historyLimit": 1} for peer in settings.readers}
+    # what channel mode's table makes of them: test_channel_table_points_openclaw_at_the_local_bot_api
 
 
 def test_the_gateway_allows_and_hides_every_one_of_cores_tools():

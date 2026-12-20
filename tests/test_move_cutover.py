@@ -264,6 +264,17 @@ def test_back_after_an_early_failure_restores_the_old_klepa_first(world):
     assert GATEWAY_LABEL in world.launchd.loaded
 
 
+def test_back_whose_leave_fails_says_to_run_back_again(world, capsys):
+    """Review of #570, I2: botapi leave is refused now, so the advice is --back again, which retries the leave."""
+    assert world.run() == 0
+    answers_after_the_wait(world)
+    world.deps.botapi_leave = lambda cfg: 1
+    cutover.back(load_config(world.config_path), world.deps)
+    said = capsys.readouterr().out
+    assert "run move --back again" in said
+    assert "botapi leave again" not in said
+
+
 def test_back_waits_for_the_cloud_before_starting_the_old_klepa(world):
     """Final review I9: Telegram gives the bot back to the cloud 10 minutes after the move onto the own server."""
     assert world.run() == 0

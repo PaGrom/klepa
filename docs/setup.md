@@ -65,8 +65,13 @@ flowchart TD
   a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot
   from @BotFather carries them, and the owner connects its chat with a code.
 - Channel mode only (#442, #536). OpenClaw talks to Telegram for the family bot, on Klepa's own Telegram Bot API
-  server: the config's `[host]` says `mode = "channel"` and `[telegram]` says `bot_api = "local"`. The bot step writes
-  both, before the model step loads the config, since channel mode needs the own server in the same file.
+  server: the config's `[host]` says `mode = "channel"` and `[telegram]` says `bot_api = "local"`. Setup always writes
+  both, since channel mode needs the own server in the same file. A config without them is refused with what to set.
+- **An install set up before channel mode only** (a `[host]` with no `mode`, or `mode = "fake_api"`): Core refuses to
+  start until `klepa setup --instance <name> --from botapi` runs. That one command writes channel mode, builds the own
+  server if needed, moves the family bot onto it and starts Core again.
+  Run it under 0.3.65: the versions after it refuse such a config, so an upgrade straight past 0.3.65 rolls back
+  ([the README](../README.md#upgrading) has the two steps).
 - The botapi step is required. It asks for the `api_id` and `api_hash` from my.telegram.org (hidden; kept in
   `keys/`), builds Telegram's server and starts its launchd agent, then moves the family bot: the cloud lets it go
   (`logOut`) only once the own server answers, and the own server must take it (`getMe`). Telegram gives a bot back

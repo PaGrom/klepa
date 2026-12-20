@@ -57,15 +57,14 @@ async def test_stranger_is_ignored_silently(fake_tg, channel_config, monkeypatch
     assert not query(cfg, "SELECT kind FROM event_log WHERE kind='update_rejected'")
 
 
-async def test_second_instance_refuses_to_start(fake_tg, make_config):
-    cfg = make_config(api_root=fake_tg.url)
-    stop = asyncio.Event()
-    first = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05))
-    await asyncio.sleep(0.3)
-    with pytest.raises(AlreadyRunning):
-        await run_service(cfg, asyncio.Event())
-    stop.set()
-    await asyncio.wait_for(first, 20)
+async def test_second_instance_refuses_to_start(fake_tg, channel_config, monkeypatch):
+    from channelcore import ChannelCore
+
+    cfg = channel_config()
+    async with ChannelCore(cfg, monkeypatch, fake_tg):  # Core holds its lock while it runs
+        await asyncio.sleep(0.3)
+        with pytest.raises(AlreadyRunning):
+            await run_service(cfg, asyncio.Event())
 
 
 async def test_token_never_lands_on_disk(fake_tg, channel_config, monkeypatch):
@@ -189,3 +188,14 @@ async def test_a_message_from_a_member_who_had_blocked_the_bot_clears_it(fake_tg
     events = [json.loads(r[0]) for r in query(cfg, "SELECT data FROM event_log WHERE kind='member_unblocked_bot'")]
     assert events == [{"person": "member", "by": "message"}]
     assert query(cfg, "SELECT COUNT(*) FROM blocked_chat")[0][0] == 0
+
+
+async def test_core_without_a_host_does_not_start(make_config):
+    """#442: a host-less Core is refused before anything runs, a restore hold included."""
+    from klepa_core import app
+    from klepa_core.config import ConfigError
+
+    cfg = make_config()
+    with pytest.raises(ConfigError, match=r"\[host\]"):
+        await asyncio.wait_for(app.run_service(cfg), 10)  # without the refusal: a timeout, not a hang
+    assert not cfg.core_db_path.exists()

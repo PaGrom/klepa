@@ -4,7 +4,10 @@ from pathlib import Path
 import pytest
 
 from helpers import BASE_CONFIG
-from klepa_core.config import ConfigError, read_token
+from klepa_core.config import ConfigError, load_config, read_token
+
+LOCAL = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)  # channel mode needs it
+CHANNEL = '\n[host]\nmode = "channel"\n'  # #442: the only mode; a [host] without it is refused
 
 
 def test_loads_members_and_defaults(make_config):
@@ -188,8 +191,10 @@ def test_the_host_section_is_optional(make_config):
 
 def test_host_section_defaults(make_config, short_dir):
     data_dir = short_dir / "data"  # the default socket lives in the data directory; tmp_path is too long for it
-    text = BASE_CONFIG.replace("{data_dir}", str(data_dir)) + (
-        '\n[host]\nprovider = "anthropic"\negress_allow = ["API.Anthropic.com.:443"]\n'
+    text = (
+        LOCAL.replace("{data_dir}", str(data_dir))
+        + CHANNEL
+        + ('provider = "anthropic"\negress_allow = ["API.Anthropic.com.:443"]\n')
     )
     cfg = make_config(text=text)
     assert cfg.host is not None
@@ -206,12 +211,12 @@ def test_host_section_defaults(make_config, short_dir):
 
 def test_the_gateway_settings_can_be_set(make_config):
     section = (
-        'socket = "/tmp/klepa-no-such-dir/adapter.sock"\ngateway = "external"\ngateway_port = 19400\n'
+        'socket = "/tmp/klepa-no-such-dir/adapter.sock"\ngateway_port = 19400\n'
         'model = "anthropic/claude-opus-5-5"\nruntime_dir = "/opt/klepa-runtime"\n'
     )
-    cfg = make_config(text=BASE_CONFIG + f"\n[host]\n{section}")
+    cfg = make_config(text=LOCAL + CHANNEL + section)
     assert cfg.host is not None
-    assert (cfg.host.gateway, cfg.host.gateway_port, cfg.host.model) == ("external", 19400, "anthropic/claude-opus-5-5")
+    assert (cfg.host.gateway, cfg.host.gateway_port, cfg.host.model) == ("launchd", 19400, "anthropic/claude-opus-5-5")
     assert cfg.host.runtime_dir == Path("/opt/klepa-runtime")
 
 
@@ -386,8 +391,9 @@ def test_named_instance_moves_program_defaults(make_config, short_dir):
     from klepa_core.instance import PROGRAMS_HOME
 
     text = (
-        _named(BASE_CONFIG)
-        + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "a.sock"}"\n\n[processing]\n'
+        _named(LOCAL)
+        + CHANNEL
+        + f'model = "anthropic/claude-test"\nsocket = "{short_dir / "a.sock"}"\n\n[processing]\n'
     )
     cfg = make_config(text=text)
     assert cfg.instance == "family"
@@ -399,7 +405,7 @@ def test_named_instance_moves_program_defaults(make_config, short_dir):
 
 def test_explicit_runtime_dir_wins_over_instance(make_config, tmp_path, short_dir):
     text = (
-        _named(BASE_CONFIG) + f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        _named(LOCAL) + CHANNEL + f'model = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "a.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
     )
     cfg = make_config(text=text)
@@ -414,12 +420,12 @@ def test_bad_instance_is_a_config_error(make_config, name):
 
 
 def _host_section(short_dir, model: str, allow: str) -> str:
-    return f'\n[host]\nsocket = "{short_dir / "a.sock"}"\nmodel = "{model}"\negress_allow = [{allow}]\n'
+    return CHANNEL + f'socket = "{short_dir / "a.sock"}"\nmodel = "{model}"\negress_allow = [{allow}]\n'
 
 
 def test_openai_model_with_dots_is_accepted(make_config, short_dir):
     allow = '"chatgpt.com:443", "auth.openai.com:443"'
-    cfg = make_config(text=BASE_CONFIG + _host_section(short_dir, "openai/gpt-5.6-terra", allow))
+    cfg = make_config(text=LOCAL + _host_section(short_dir, "openai/gpt-5.6-terra", allow))
     assert cfg.host is not None
     assert cfg.host.model == "openai/gpt-5.6-terra"
     assert cfg.host.provider == "openai"
@@ -427,33 +433,31 @@ def test_openai_model_with_dots_is_accepted(make_config, short_dir):
 
 def test_openai_model_needs_its_hosts(make_config, short_dir):
     with pytest.raises(ConfigError, match=r"auth\.openai\.com"):
-        make_config(text=BASE_CONFIG + _host_section(short_dir, "openai/gpt-5.6-terra", '"chatgpt.com:443"'))
+        make_config(text=LOCAL + _host_section(short_dir, "openai/gpt-5.6-terra", '"chatgpt.com:443"'))
 
 
 def test_other_providers_are_refused(make_config, short_dir):
     with pytest.raises(ConfigError, match=r"host\.model"):
-        make_config(text=BASE_CONFIG + _host_section(short_dir, "mistral/large", '"api.mistral.ai:443"'))
+        make_config(text=LOCAL + _host_section(short_dir, "mistral/large", '"api.mistral.ai:443"'))
 
 
 def test_anthropic_model_keeps_refusing_dots(make_config, short_dir):
     with pytest.raises(ConfigError, match=r"host\.model"):
-        make_config(text=BASE_CONFIG + _host_section(short_dir, "anthropic/claude-5.1", '"api.anthropic.com:443"'))
+        make_config(text=LOCAL + _host_section(short_dir, "anthropic/claude-5.1", '"api.anthropic.com:443"'))
 
 
 def test_anthropic_is_the_default_provider(make_config, short_dir):
-    cfg = make_config(
-        text=BASE_CONFIG + _host_section(short_dir, "anthropic/claude-sonnet-5", '"api.anthropic.com:443"')
-    )
+    cfg = make_config(text=LOCAL + _host_section(short_dir, "anthropic/claude-sonnet-5", '"api.anthropic.com:443"'))
     assert cfg.host is not None
     assert cfg.host.provider == "anthropic"
 
 
 def _hosted(make_config, short_dir, model='model = "openai/gpt-x-1"\n'):
     section = (
-        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "openai"\n{model}'
+        CHANNEL + f'socket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "openai"\n{model}'
         'egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
     )
-    return make_config(text=BASE_CONFIG + section)
+    return make_config(text=LOCAL + section)
 
 
 def test_a_config_knows_its_file(make_config):
@@ -505,14 +509,38 @@ def test_release_check_at_defaults_and_parses(make_config):
         make_config(text=BASE_CONFIG.replace('release_check_at = "off"', 'release_check_at = "soon"'))
 
 
-LOCAL = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)  # channel mode needs it
 HOST = '\n[host]\nsocket = "/tmp/klepa-no-such-dir/adapter.sock"\nprovider = "anthropic"\n'
 
 
-def test_host_mode_defaults_to_fake_api(make_config):
-    cfg = make_config(text=BASE_CONFIG + HOST)
+def test_a_host_without_a_mode_is_refused_with_what_to_set(make_config):
+    """#442: an old v2 config has no mode; defaulting it would change what it means."""
+    with pytest.raises(ConfigError, match=r'set host\.mode = "channel"'):
+        make_config(text=LOCAL + HOST)
+
+
+def test_the_v2_mode_is_refused_with_what_to_set(make_config):
+    with pytest.raises(ConfigError, match=r'set host\.mode = "channel"'):
+        make_config(text=LOCAL + HOST + 'mode = "fake_api"\n')
+
+
+def test_the_v2_refusal_names_the_last_version_that_moves_it_and_the_by_hand_way(make_config):
+    """Review of #570, I1: the upgrade past it rolls back, so the way out runs under the last version that loads it."""
+    with pytest.raises(ConfigError) as refused:
+        make_config(text=LOCAL + HOST)
+    assert "under 0.3.65" in str(refused.value)
+    assert "docs/configuration.md" in str(refused.value)
+
+
+def test_a_gateway_core_does_not_run_is_refused(make_config):
+    with pytest.raises(ConfigError, match=r'host\.gateway = "external" is no longer supported'):
+        make_config(text=LOCAL + HOST + 'mode = "channel"\ngateway = "external"\n')
+
+
+def test_the_installs_old_keys_still_load(make_config):
+    """#442: the test install sets channel_preview and the family's config has api_port; both load unchanged."""
+    cfg = make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\napi_port = 19211\n')
     assert cfg.host is not None
-    assert (cfg.host.mode, cfg.host.channel_preview) == ("fake_api", False)
+    assert cfg.host.mode == "channel"
 
 
 def test_channel_mode_needs_no_preview_flag(make_config):  # 1b-6: channel mode is the way, no preview
@@ -541,18 +569,13 @@ def test_channel_mode_takes_one_bot(make_config):  # 1b-3: the System tab's upda
 )
 def test_bad_mode_settings_are_refused(make_config, line, message):
     with pytest.raises(ConfigError, match=message):
-        make_config(text=BASE_CONFIG + HOST + line + "\n")
+        make_config(text=LOCAL + HOST + ("" if line.startswith("mode") else 'mode = "channel"\n') + line + "\n")
 
 
 def test_the_channel_token_sits_with_the_other_keys(make_config):
-    cfg = make_config(text=BASE_CONFIG + HOST)
+    cfg = make_config(text=LOCAL + HOST + 'mode = "channel"\n')
     assert cfg.channel_token_path == cfg.keys_dir / "channel-bot.token"
     assert cfg.channel_token_path != cfg.host_token_path
-
-
-def test_channel_mode_needs_cores_own_gateway(make_config):
-    with pytest.raises(ConfigError, match="launchd"):
-        make_config(text=LOCAL + HOST + 'mode = "channel"\nchannel_preview = true\ngateway = "external"\n')
 
 
 def test_channel_mode_needs_the_own_bot_api_server(make_config):
@@ -580,3 +603,14 @@ def test_retention_voice_days_defaults_to_30_and_refuses_0(make_config):
     for bad in ("0", "true", "1.5"):
         with pytest.raises(ConfigError, match="voice_days"):
             make_config(text=BASE_CONFIG + f"\n[retention]\nvoice_days = {bad}\n")
+
+
+def test_the_example_config_loads_in_channel_mode(short_dir):
+    """#442: config/example.toml is what a person copies; it must be a config Klepa accepts."""
+    root = Path(__file__).parent.parent / "config" / "example.toml"
+    text = root.read_text().replace("/Users/you/KlepaData", str(short_dir / "data"))
+    path = short_dir / "config.toml"
+    path.write_text(text.replace("/Users/you/KlepaDocuments", str(short_dir / "docs")))
+    cfg = load_config(path)
+    assert cfg.host is not None
+    assert (cfg.host.mode, cfg.host.gateway, cfg.bot_api) == ("channel", "launchd", "local")

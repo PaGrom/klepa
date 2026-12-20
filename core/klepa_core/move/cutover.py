@@ -584,7 +584,7 @@ def back(cfg: Config, deps: Deps) -> int:
     if "botapi" in move.journal["done"] or "botapi_at" in move.journal:  # the bot is (or may be) on the own server
         if attempt("botapi leave", lambda: deps.botapi_leave(cfg)) != 0:
             failed = True
-            deps.say("move: the bot may still be on the own Bot API server: run botapi leave again")
+            deps.say("move: the bot may still be on the own Bot API server: run move --back again, which tries again")
         since = now - (_when(move.journal.get("botapi_at")) or now)  # unknown: the whole wait
         wait = timedelta(minutes=botapi.CLOUD_BACK_MINUTES) - since
         if wait > timedelta(0):  # the cloud refuses the bot until then, and the old Klepa would give up on it

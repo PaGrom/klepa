@@ -1626,8 +1626,8 @@ The service bot's line names the state. Resume passes the start gate again.
 ### Channel mode (v3)
 
 In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
-to Core. The switch is `[host] mode`. The default, `"fake_api"`, is everything above, and goes once the family has
-moved. `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
+to Core. The switch was `[host] mode`; since #442 `"channel"` is the only mode, and the config must say so (the v2
+`"fake_api"`, everything above, is refused and its code goes in #442's later PRs). `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
 (no preview flag since 1b-6). The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
 
 - **Who polls.** Core never polls the family bot while OpenClaw may, since two pollers on one token conflict. The one
@@ -3135,7 +3135,7 @@ sequenceDiagram
 
 ## An own Bot API server
 
-Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatekeeper/service.py`, `BotApi.local_file`; design `2026-12-05-klepa-own-bot-api-server-design.md`; part (b) of #137. It is optional: with `[telegram] bot_api` unset, nothing below happens.
+Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatekeeper/service.py`, `BotApi.local_file`; design `2026-12-05-klepa-own-bot-api-server-design.md`; part (b) of #137. It is required since #442: Klepa runs only in channel mode, on this server, and a config without `bot_api = "local"` is refused. The fallback to the cloud and `botapi leave` described below are v2 behaviour: channel mode never falls back, and `botapi leave` is refused (the code goes in #442 PR 3b).
 
 - **What it is.** Telegram's open-source Bot API server, built by `botapi install` at a pinned commit. It runs as the launchd agent `klepa.botapi` in `--local` mode on 127.0.0.1, with the owner's `api_id`/`api_hash` passed in its environment. The service bot stays on the cloud. In one-bot mode
 the service part goes wherever the family bot goes: its alerts share the own server while it is up, and reach the

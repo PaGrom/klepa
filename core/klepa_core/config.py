@@ -34,8 +34,17 @@ _MAX_SOCKET_PATH_BYTES = 103  # sun_path on macOS holds 104 bytes with the closi
 DEFAULT_HOST_API_PORT = 19201
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
-GATEWAY_MODES = ("launchd", "external")
+GATEWAY_MODES = ("launchd", "external")  # "external": only tests, until #442 PR 3b removes it with the code
 HOST_MODES = ("fake_api", "channel")
+NO_HOST = (
+    "this config has no [host]: Klepa runs only with Core's own gateway in channel mode; run klepa setup "
+    "(docs/setup.md) or add [host] as docs/configuration.md says"
+)
+CHANNEL_ONLY = (
+    'set host.mode = "channel": Klepa runs only in channel mode, on its own gateway and its own Bot API server. '
+    "An install set up before that: under 0.3.65, klepa setup [--instance <name>] --from botapi writes it and moves "
+    "the family bot; one made by hand: the by-hand steps in docs/configuration.md (README, Upgrading)"
+)
 # The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,
 # section 2). The gateway's settings keep a model id whole, so an OpenAI id may hold dots.
 MODEL_ID = _MODEL = re.compile(r"^(anthropic/[a-z0-9][a-z0-9-]{0,63}|openai/[a-z0-9][a-z0-9.-]{0,63})$")
@@ -319,8 +328,12 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         raise ConfigError("host.egress_allow must be a list")
     egress_allow = tuple(_egress_entry(item, i) for i, item in enumerate(items))
     gateway = raw.get("gateway", "launchd")
+    if gateway == "external":
+        raise ConfigError(
+            'host.gateway = "external" is no longer supported: remove it, Core runs its own gateway (#442)'
+        )
     if gateway not in GATEWAY_MODES:
-        raise ConfigError("host.gateway must be 'launchd' or 'external'")
+        raise ConfigError("host.gateway must be 'launchd'")
     gateway_port = _port(raw.get("gateway_port", DEFAULT_GATEWAY_PORT), "host.gateway_port")
     if gateway_port in (api_port, proxy_port):
         raise ConfigError("host.gateway_port must differ from host.api_port and host.proxy_port")
@@ -348,9 +361,11 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
     parent = socket_path.parent
     if parent.is_dir() and stat.S_IMODE(parent.stat().st_mode) & 0o077:
         raise ConfigError("host.socket must be in a directory of its own, mode 0700")
-    mode = raw.get("mode", "fake_api")
-    if mode not in HOST_MODES:
-        raise ConfigError("host.mode must be 'fake_api' or 'channel'")
+    mode = raw.get("mode")
+    if mode != "channel":  # #442: a missing mode is refused, not defaulted: it would change an old config's meaning
+        raise ConfigError(
+            CHANNEL_ONLY if mode in (None, "fake_api") else f"host.mode must be 'channel'; {CHANNEL_ONLY}"
+        )
     channel_preview = raw.get("channel_preview", False)
     if not isinstance(channel_preview, bool):
         raise ConfigError("host.channel_preview must be true or false")

@@ -19,7 +19,7 @@ import aiohttp
 
 from . import botapi, db, instance, macos, restore, setup
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
-from .config import Config, ConfigError, load_config, read_service_token
+from .config import NO_HOST, Config, ConfigError, load_config, read_service_token
 from .host import install as host
 from .host.reference import model_profile
 from .host.runtime import HostRuntimeError
@@ -396,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "botapi":
             return _botapi(cfg, args.action, args.config)
         if args.command == "service":
+            if cfg.host is None:  # #442: Core runs only with its own gateway in channel mode
+                raise ConfigError(NO_HOST)
             path = macos.install(cfg, args.config, args.python)
             _exclude_keys_from_backups(cfg)
             print(f"klepa: installed {path}; Core and its watchdog now run under launchd")
@@ -447,11 +449,16 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
             print(f"klepa: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
         print(f"klepa: built {program} and installed {path}")
-        print('Then: set bot_api = "local" under [telegram] in the config, and run klepa botapi use')
+        print("Then: run klepa botapi use")
         return 0
     if action == "status":
         print(f"klepa: the family bot is on the {botapi.status(cfg)}")
         return 0
+    if action == "leave":  # #442: the move's rollback still sends the bot back itself (move/cutover.py)
+        raise botapi.BotApiError(
+            "Klepa runs only on its own Bot API server, so the family bot does not go back to the cloud; "
+            "klepa botapi status says where it is, klepa botapi use moves it back"
+        )
     return botapi.switch(cfg, action, say=print)
 
 

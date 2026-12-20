@@ -10,7 +10,9 @@ documents_dir = "/Users/you/KlepaDocuments"      # any folder; Core does not car
 
 [telegram]
 token_file = "/Users/you/KlepaData/keys/family-bot.token"   # 0600, typed via stdin, never pasted in chat
-api_root = "https://api.telegram.org"
+api_root = "https://api.telegram.org"     # the cloud: where setup checks the bot before moving it
+bot_api = "local"                         # required: the family bot lives on Klepa's own Bot API server
+# bot_api_port = 8081
 
 [spaces]
 default = "shared"
@@ -42,15 +44,13 @@ daily_line_at = "09:00"    # the service bot's daily line; "off" disables
 token_file = "/Users/you/KlepaData/keys/service-bot.token"   # 0600, typed via stdin, not the family bot's
 # in_family = true   # instead of token_file: one bot, the service part in the owner's System tab
 
-# The agent host behind the gatekeeper (optional). Without this section Core answers text itself.
-# [host]
-# api_port = 19201                         # the host's API root: http://127.0.0.1:19201
-# proxy_port = 19202                       # the host's proxy for all its HTTP
-# egress_allow = ["api.anthropic.com:443"] # exact names and ports; no masks, no addresses; the model needs this one
-# gateway = "launchd"                      # Core runs its own OpenClaw gateway; install it with: host install
-# gateway_port = 19300                     # well away from another OpenClaw's ports (18789 and up by default)
-# model = "anthropic/claude-sonnet-5"      # the one model the gateway may use
-# mode = "fake_api"                        # "channel": v3, OpenClaw polls the family bot through the own Bot API
+# The agent host: Core's own OpenClaw gateway, in channel mode (required).
+[host]
+mode = "channel"                         # required, the only mode: OpenClaw polls the family bot on the own server
+proxy_port = 19202                       # the gateway's proxy for all its HTTP
+egress_allow = ["api.anthropic.com:443"] # exact names and ports; no masks, no addresses; the model needs this one
+gateway_port = 19300                     # well away from another OpenClaw's ports (18789 and up by default)
+model = "anthropic/claude-sonnet-5"      # the one model the gateway may use
 # For a ChatGPT account instead: model = "openai/gpt-5.6-terra" and
 # egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]; then host login signs in by a device code
 
