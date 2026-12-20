@@ -1664,7 +1664,7 @@ flowchart LR
 - **The start gate's probes.** They are `agent` RPC runs (`deliver: false`), each on a session of its own that is
   deleted afterwards:
   - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks;
-  - the model probe, on `agent:<first member's agent>:klepa-modelprobe:<random>` (`agent:main:…` with no member agent; #494), which the adapter admits with no tool, so a start passes only if the inherited sign-in reaches the model. Its session is deleted, not reset: a reset would make it again.
+  - the model probe, on `agent:<first member's agent>:klepa-modelprobe:<random>` (`agent:main:…` with no member agent; #494), which the adapter admits with no tool, so a start passes only if the inherited sign-in reaches the model. When the provider refuses the run, the RPC itself fails, and OpenClaw appends its failover status to the error (`… | 401`). Core reads it as the plugin reads a failed reply's reason: 401, 403 or 410 is a refused sign-in, so the start stops with `model_auth` and the owner's alert says to log in again (#540); 404 is a missing model; another status is the provider's error, so Core asks again and the host runs with the owner told. A call that answered nothing, or an error with no status, is silence (`model_silent`). Its session is deleted, not reset: a reset would make it again.
 
 ```mermaid
 sequenceDiagram
@@ -1683,7 +1683,7 @@ sequenceDiagram
     P->>C: turn_start → block (the proof)
     C->>G: agent RPC on klepa-modelprobe:<random>
     G->>P: before_agent_run → pass, no tools
-    G-->>C: the model's answer
+    G-->>C: the model's answer (a refusal: the RPC fails, "… | 401" → model_auth)
     C->>C: RUNNING: write channel-bot.token (0600)
     C->>G: channels.start
     G->>T: getUpdates (the real token)
