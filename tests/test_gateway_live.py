@@ -1708,6 +1708,10 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         assert len([text for text in live.sent() if answered(text)]) == 1  # once
         asked = [request.human for request in fake_model.requests if request.human.endswith("Tomorrow")]
         assert len(asked) == 1
+        from klepa_core.host.adapter import REPLAYED_SENDER
+
+        told = [request.system for request in fake_model.requests if request.human.endswith("Tomorrow")]
+        assert REPLAYED_SENDER in told[0]  # #577: the press is the person's, though the gateway runs it
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word
         no_notices(live)
