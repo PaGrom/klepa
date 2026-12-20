@@ -1,6 +1,8 @@
 import shutil
+import sqlite3
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 import aiohttp
@@ -102,6 +104,51 @@ async def service_tg():
 async def service_api(service_tg):
     async with aiohttp.ClientSession() as session:
         yield BotApi(session, service_tg.url, SERVICE_TOKEN)
+
+
+_TEMPLATE: sqlite3.Connection | None = None
+_TEMPLATE_LOCK = threading.Lock()
+
+
+def _migration_steps() -> dict[str, object]:
+    """Everything db.migrate runs: a test that holds a step back (an old schema's fixture) patches one of these."""
+    import klepa_core.matters as matters  # here, not at import: matters' own imports form a cycle from conftest
+
+    steps = {name: getattr(db, name) for name in dir(db) if name.startswith(("SCHEMA_V", "_v"))}
+    steps["matters.migrate_reminders"] = matters.migrate_reminders
+    import klepa_core.merge as merge
+
+    steps["latin_copy"], steps["merge.merge_all"] = db.latin_copy, merge.merge_all  # what V11 and V12 call
+    return steps
+
+
+_ORIGINAL_STEPS: dict[str, object] = {}
+_real_migrate = db.migrate
+
+
+def _template_migrate(conn: sqlite3.Connection) -> int:
+    """#478: a fresh database gets a copy of one migrated template instead of every step again (0.6 s a test). Any
+    patched step, or a database that is not empty, takes the real path, so the migration tests test migrating."""
+    global _TEMPLATE
+    fresh = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'").fetchone()[0] == 0
+    steps = _migration_steps()
+    if not fresh or any(steps[name] is not original for name, original in _ORIGINAL_STEPS.items()):
+        return _real_migrate(conn)
+    with _TEMPLATE_LOCK:  # a setup step migrates from a worker thread
+        if _TEMPLATE is None:
+            template = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+            _real_migrate(template)
+            _TEMPLATE = template
+        _TEMPLATE.backup(conn)
+    conn.execute("PRAGMA foreign_keys=ON")  # as the real migration leaves even a raw connection (review of #512)
+    return int(conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0])
+
+
+@pytest.fixture(autouse=True)
+def migrate_from_a_template(monkeypatch):
+    if not _ORIGINAL_STEPS:  # the first test, before any test could patch a step: collection imported everything
+        _ORIGINAL_STEPS.update(_migration_steps())
+    monkeypatch.setattr(db, "migrate", _template_migrate)
 
 
 @pytest.fixture(autouse=True)
