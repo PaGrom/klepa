@@ -135,27 +135,6 @@ def copied_count(cfg) -> int:
     return sum(1 for row in evidence_rows(cfg) if row["copy_state"] == "copied")
 
 
-async def run_until(cfg, predicate, *, timeout=15.0):
-    """Run Core against the fake Telegram until `predicate()` is true, then stop it gracefully."""
-    from klepa_core.app import run_service
-
-    stop = asyncio.Event()
-    task = asyncio.create_task(run_service(cfg, stop, copy_interval=0.05, retry_seconds=0.2, documents_grace=0.0))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    try:
-        while not predicate():
-            if task.done():
-                task.result()
-                raise AssertionError("Core stopped before the condition was reached")
-            if loop.time() > deadline:
-                raise AssertionError("condition not reached in time")
-            await asyncio.sleep(0.05)
-    finally:
-        stop.set()
-        await asyncio.wait_for(task, 20)
-
-
 async def wait_until(condition, *, timeout=5.0):
     """Poll `condition()` until it is true."""
     loop = asyncio.get_running_loop()

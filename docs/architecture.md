@@ -3390,6 +3390,35 @@ flowchart LR
   - dropped connections;
   - truncated and stalled downloads;
   - redelivered updates.
+- **The plain suite's channel seams** (#442 PR 2). The plain suite tests channel mode without OpenClaw, Node or a
+  model, through three seams; v2's fake host (`tests/fakehost.py`) and Core's own poll in the usual run are gone from it:
+  - **The channel feed** (`tests/channelfeed.py`): `build_feed` makes the channel intake on a `core.db` as `app.py`
+    does, and hands it what the plugin's `before_dispatch` would, built from fake-Telegram updates: the gatekeeper,
+    the file loop and the replay run on channel mode's own path, with no run around them.
+  - **The launchd host seam** (`tests/channelcore.py`): `ChannelCore` runs the real `run_service` with the factories
+    that reach OpenClaw stubbed (`_gateway`, `_channel`, `_agent_rpc`, `_agent_probes`, `_raw_updates`, the forgets);
+    the fake adapter plugin connects over the real signed socket and beats. `channel_run_until` and `channel_kill_at`
+    are the run-level helpers; `model_turns` and `file_turns` read what went to the model from the ledger.
+  - **The scripted plugin**: with `relay` on, `ChannelCore` plays OpenClaw's poll of the fake Telegram (members'
+    private messages and presses only, an album's parts in one dispatch, a redelivery again), so a scenario written
+    against Telegram runs unchanged. A restore's hold runs first with no socket (`start_running=False`): its own poller
+    reads the fake Telegram, as Core's does on a family.
+
+```mermaid
+flowchart LR
+    subgraph feed["tests/channelfeed.py"]
+        tg1["fake Telegram<br/>updates (never served)"] --> facts["the plugin's<br/>before_dispatch facts"]
+        facts --> intake["ChannelIntake<br/>gatekeeper · files · replay"]
+    end
+    subgraph run["tests/channelcore.py"]
+        tg2["fake Telegram<br/>(served)"] --> poll["scripted plugin:<br/>OpenClaw's poll"]
+        poll --> sock["signed socket<br/>(fake adapter)"]
+        sock --> rs["run_service<br/>(real)"]
+        stubs["stubbed factories:<br/>_gateway · _channel · _agent_rpc<br/>_agent_probes · _raw_updates"] --> rs
+        tg2 -. "restore hold only:<br/>Core's own poller" .-> rs
+    end
+```
+
 - **Acceptance scenarios for stage 1a** (`tests/test_acceptance_stage1a.py`):
   - S2 — thirteen PDFs in two sends;
   - S3 — a crash while saving, before and after the journal;
@@ -3400,17 +3429,14 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner; a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
-- **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), with a fake host (`tests/fakehost.py`) and a fake adapter plugin (`tests/fakeadapter.py`):
-  - the host gets text only after the live probes, and the model's answer comes back through it;
-  - S16 — no adapter, or hooks without conversation access: the host never gets a message;
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: in channel mode Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), on a `ChannelCore` with the fake adapter plugin (`tests/fakeadapter.py`):
   - S14 — unsigned or foreign adapter messages change nothing;
-  - S43 — commands never reach the host;
-  - S44 — the narrow interface: a wrong token, a foreign `Host`, `Origin`, a second poll, refused methods, a stripped keyboard, a quote from another chat;
-  - S38 — sends held while the adapter is silent leave in order, a restart keeps them, and ten minutes drop them with an apology;
-  - S41 — a gateway restart passes the gate again quietly, and the waiting turn registers;
-  - S12 — while Core is down the host gets nothing, then the backlog in order;
-  - also: HOLD after silence and back, Pause and Resume, and the host's traffic through the egress proxy.
+  - Pause and Resume from the service bot: the hold's reply, then the replay of what waited as an agent run in the person's session;
+  - broken host secrets turn the host off, and Core runs on.
+  - The rest of v2's 1c scenarios (the live probe, S16, S43, S44, S38, S41, S12, the egress proxy) ran on a fake host
+    API that channel mode does not have; each was deleted with its channel twin, mostly in `tests/test_gateway_live.py`
+    (#442 PR 2 names them).
 - **Stage 2b, processing.** The readers run as stand-ins (`tests/fakereaders.py`): small scripts that take the real programs' arguments, write what the real ones would, leave their arguments in the job's folder, and refuse any file outside it.
   - `tests/test_readers.py` runs each reader with and without the real sandbox: scans with a little text of their own, the notes on what a limit left out, encodings, video, HEIC, Word, spreadsheets, a program gone since the start, a crafted suffix.
   - `tests/test_sandbox.py` checks the sandbox itself (macOS): writes, reads of the hidden folders, the network, signals, the programs that may run, macOS's services, links and clones of hidden files, a killed process group, the rlimits, the watchdog, the reader's environment, the installations Core refuses.
@@ -3419,7 +3445,7 @@ flowchart LR
   - `tests/test_readers_real.py` runs the real programs in the real sandbox on English samples it makes, only where `KLEPA_TEST_PROCESSORS` names a speech model. The samples: speech by `say`; a PDF by `cupsfilter` and its scan by `pdftoppm`; a mixed PDF whose scans carry a page number and a scanner app's mark; a Word document by `textutil`; a spreadsheet; a tiled HEIC photo by `sips`; a video with sound and one without.
 - **Stage 2b-2, the conversation's side.**
   - `tests/test_served.py`: the marks, the budget, what each file without text says, no text forging a mark, no name or MIME type breaking one, look-alike brackets, the page count of a text loaded in part.
-  - `tests/test_host_queue.py`: an attachment waits for its reading and its chat behind it, a batch is one message, a batch redone after a crash is given once and one redone with a new file gives it, a kind that waits does not hold its chat, two voice notes in order, no text holding a mark, a long text not loaded whole.
+  - `tests/test_host_queue.py`: an attachment waits for its reading and its chat behind it, a batch is one message, a batch redone after a crash is given once and one redone with a new file gives it, a kind that waits does not hold its chat (a chat's batches in order, channel mode: `tests/test_file_turns.py`), no text holding a mark, a long text not loaded whole.
   - `tests/test_attachments.py`: the mark of a background reading (shown at the hand-off for a long scan, never for two pages or a photo, even waiting behind another file; a page with a text layer counted only once the reader is done with it, never for a batch handed off over a minute ago, also after a restart queued its readings again; its count edited at most every 15 s with Cancel kept and a late edit withdrawn, and no more after Telegram refused one; a "reading…" shown before the hand-off counting after it; how it ends, read, partly, a unit never queued, another file of the batch not read, a recording and photos, stopped even when a crash cut the stop short; a restart resuming it; Cancel after the hand-off stopping the rest, even before the reader queued it; the cancel word never stopping it; the tick finding its rows by index); no interim answer for a reading under two seconds, listening and reading with a Cancel button, the edit when the reading ends, cancel by button and by word, presses that are not good, the question when several files are read, an interim answer that never left or whose fate is unknown, an edit true to every file, a word replayed after a crash, a word of any of Klepa's languages, a press after the batch reached the host, the tick finding its rows by index.
   - `tests/test_jobs.py`: a cancelled job that waits never runs, a running one's reader is killed, a result after the cancel is dropped, a recording read while a long scan is.
   - `tests/test_peers.py` and the host tests: the host knows members by stand-ins, and a Telegram id from the host stands for nobody.
@@ -3441,7 +3467,7 @@ flowchart LR
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
-  - `tests/test_acceptance_stage2c1.py`: S48 and the forum's example #77177 (3) (an album, its PDF after the model's answer, the order fixed in words after a restart, version 2 of the originals in that order, search citing the latest version and its page, both in the documents folder), the model ordering an album by what its pages show, leaving out a second photo of one page and adding the missing page sent later as version 2, an album of a trip getting an answer and no PDF, two people with a page whose words ask to send the document to the other staying data, S37 (a cancelled album whose page hung makes no draft, the next one does).
+  - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py` (the v2 acceptance file went in #442 PR 2, each scenario with its twin).
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
 - **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
@@ -3461,7 +3487,7 @@ flowchart LR
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
   - `send_original` — Core sends the person their file, by Telegram's id for it, or else with its name and its exact bytes; when neither can go, the person hears so;
   - archives (part c of #137): `tests/test_archives.py` (summed up and listed, tar.gz, a broken one, an encrypted ZIP's names, names one line each, the cap), `tests/test_jobs.py` (the kind by name and type, kept archives get one job, the worker lists one), `tests/test_labels.py` (a label kept and found, one not in the person's words refused, another's personal record, the length), `tests/test_db.py` (schema 19), `tests/test_readers_real.py` (a ZIP and a tar.gz in the real sandbox);
-  - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text, the cloud unchanged), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told then fallen back from at 15 minutes, an unreachable Telegram not, the fallback kept over a restart, coming back after two minutes of answers, not when it does not stay up and backing off, none after the owner's leave, use only after the server answers, leave), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
+  - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text; on the restore hold's own gatekeeper, Core's only download in channel mode; a bot fallen back to the cloud refused in channel mode, `tests/test_app.py`), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told then fallen back from at 15 minutes, an unreachable Telegram not, the fallback kept over a restart, coming back after two minutes of answers, not when it does not stay up and backing off, none after the owner's leave, use only after the server answers, leave), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
   - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
   - channel mode's phase-1 contract scenarios (1b-7b, spec §10): a burst of texts is answered with none lost and
