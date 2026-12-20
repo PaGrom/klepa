@@ -1407,3 +1407,20 @@ def test_moving_an_item_checks_its_lead_against_the_new_gap(box):
     lead_plan(box, "2027-01-30", {"kind": "monthly", "day": 30}, 29)
     with pytest.raises(ToolRefused, match="0 to 27"):
         call(box, "plan", {"id": "i1", "date": "2027-03-15"})
+
+
+def test_channel_the_question_goes_as_soon_as_openclaw_sent_the_answer(box):
+    """#541: once OpenClaw sent the model's answer, Core's question with its button goes at once, under the message."""
+    after_a_letter(box)
+    remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    conn = box[0].conn
+    assert texts(conn, "reminder_ask:") == []
+    box[0].reminders.say_now(OWNER, 10, 501)
+    [(chat, text)] = texts(conn, "reminder_ask:")
+    assert "pay" in text
+    assert chat == OWNER
+    payload = json.loads(conn.execute("SELECT payload FROM outbound ORDER BY id DESC").fetchone()[0])
+    assert payload["reply_to"] == 10
+    assert conn.execute("SELECT action FROM button_action").fetchone()[0].startswith("remind:")
+    box[0].reminders.say_unsaid(older_than=0)
+    assert len(texts(conn, "reminder_ask:")) == 1  # said once

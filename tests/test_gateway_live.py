@@ -1423,7 +1423,8 @@ async def test_a_repeating_reminder_with_its_cadence_passes_the_gateway(stand_ar
 
 async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model):
     """Stage 5: the owner asks Klepa to remember how to handle bills; the model proposes it with Core's signed tool,
-    and the card with its buttons comes under the answer, since the owner approves the shared space's workflows."""
+    and the card with its buttons comes right after the answer, under the owner's message, since the owner approves the
+    shared space's workflows (#541)."""
     asked = "remember how to do bills: name them Bills with the date and forward them to the member"
 
     def script(request):
@@ -1437,19 +1438,25 @@ async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with live_stand(*stand_args, model=fake_model) as live:
-        await wait_until(lambda: live.state() == "RUNNING", timeout=90)
-        live.telegram.add_text(OWNER, asked)
+    async with stand(stand_args, fake_model, "channel") as live:  # #541: OpenClaw sends the answer, Core the card
+        await ready(live, "channel")
+        asked = live.telegram.add_text(OWNER, asked)["message"]
 
         def card():
             return next(
                 (item["params"] for item in live.telegram.sent if "bills" in item["params"].get("text", "")), None
             )
 
-        await wait_until(lambda: card() is not None, timeout=90)
+        await wait_until(lambda: "OK" in live.sent(), timeout=90)
+        answered = asyncio.get_running_loop().time()
+        await wait_until(lambda: card() is not None, timeout=30)  # not after SAY_WAIT_SECONDS (120 s)
+        assert asyncio.get_running_loop().time() - answered < 30
         params = card()
-        assert params["text"].startswith("OK")  # one message: the model's answer, then Core's card
         assert "Turn on" in json.dumps(params.get("reply_markup"))
+        texts = live.sent()
+        assert texts.index("OK") < next(i for i, text in enumerate(texts) if "bills" in text)  # after the answer
+        reply = params.get("reply_parameters", {}).get("message_id", params.get("reply_to_message_id"))
+        assert reply == asked["message_id"]  # under the owner's own message
 
 
 async def test_a_digest_turn_offers_through_the_real_gateway(stand_args, fake_model, tmp_path):

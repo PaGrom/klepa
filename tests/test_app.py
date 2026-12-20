@@ -740,3 +740,19 @@ def test_a_fake_api_or_outside_gateway_has_no_memory_search_to_check(make_config
             raise AssertionError(name)
 
     assert app._memory_search(cfg, Alerts()) is True
+
+
+def test_a_sent_answers_follow_ups_run_in_order_and_one_failing_holds_no_other():
+    """#541: once OpenClaw sent an answer, the quick answers' buttons go on it first, then Core's lines and cards; a
+    callback that raises leaves the others to run."""
+    from klepa_core import app as core_app
+
+    calls = []
+
+    def fails(chat_id, reply_to, sent):
+        calls.append("attach")
+        raise RuntimeError("the database is locked")
+
+    sent = core_app._each(fails, lambda *a: calls.append(("reminders", *a)), lambda *a: calls.append(("flows", *a)))
+    sent(1, 10, 501)
+    assert calls == ["attach", ("reminders", 1, 10, 501), ("flows", 1, 10, 501)]

@@ -509,7 +509,7 @@ class AdapterServer:
             sent = as_id(message.get("message_id"))
             asked = self.turns.asked(run_id) if sent is not None else None
             if sent is not None and asked is not None and self.answer_sent is not None:
-                self.answer_sent(asked[0], asked[1], sent)  # 1b-8 (#350): the quick answers go on it
+                self.answer_sent(asked[0], asked[1], sent)  # 1b-8 (#350): the quick answers on it; #541: Core's lines
             return {"ok": True}
         if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)
