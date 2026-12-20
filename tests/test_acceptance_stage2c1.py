@@ -31,7 +31,8 @@ def cfg(make_config, install, fake_tg, service_tg, short_dir, tmp_path):
     while proxy_port == api_port:
         proxy_port = free_port()
     text = with_service_bot(BASE_CONFIG, install["service_token_file"], service_tg.url)
-    text = with_host(text, short_dir / "adapter.sock", api_port, proxy_port)
+    # v2: fakehost's gateway, moved or deleted in #442 PR 2 Task 5
+    text = with_host(text, short_dir / "adapter.sock", api_port, proxy_port, gateway="external")
     cfg = make_config(api_root=fake_tg.url, text=text + processing_section(processing_config(tmp_path)))
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)

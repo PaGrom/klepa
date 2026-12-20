@@ -219,3 +219,23 @@ def channel_feed(core_db, tmp_path, fake_tg, api):
 
     cfg, conn, journal = core_db
     return build_feed(cfg, conn, journal, tmp_path, fake_tg, api)
+
+
+@pytest.fixture
+def channel_config(make_config, fake_tg, short_dir, tmp_path):
+    """#442 PR 2: a config in channel mode on Core's own gateway, the family bot on the fake Telegram as its own Bot
+    API server (tests/channelcore.py). `base` and `extra` as for make_config's text."""
+    from channelcore import CHANNEL_SECTION, channel_telegram
+    from helpers import free_port
+
+    def build(*, base=None, extra=""):
+        section = CHANNEL_SECTION.format(
+            socket=short_dir / "run" / "adapter.sock",
+            runtime=tmp_path / "runtime",
+            api_port=free_port(),
+            proxy_port=free_port(),
+            gateway_port=free_port(),
+        )
+        return make_config(api_root=fake_tg.url, text=channel_telegram(base or BASE_CONFIG, fake_tg) + section + extra)
+
+    return build

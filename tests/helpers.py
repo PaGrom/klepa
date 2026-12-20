@@ -32,14 +32,18 @@ def with_host(
     api_port: int,
     proxy_port: int,
     allow: tuple[str, ...] = (),
-    gateway: str = "external",
+    gateway: str = "launchd",
     model: str = "anthropic/claude-test",
 ) -> str:
-    """Config text with a host behind the gatekeeper; by default a gateway the test runs itself."""
+    """Config text with a host behind the gatekeeper: Core's own gateway in channel mode (#442), whose family bot is on
+    the own Bot API server. `gateway="external"` is v2's gateway the test runs itself (goes in #442 PR 3b)."""
     entries = ", ".join(f'"{entry}"' for entry in allow)
+    mode = 'mode = "channel"\n' if gateway == "launchd" else ""
+    if mode and 'bot_api = "local"' not in text:
+        text = text.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     return text + (
         f'\n[host]\napi_port = {api_port}\nproxy_port = {proxy_port}\nsocket = "{socket_path}"\n'
-        f'egress_allow = [{entries}]\ngateway = "{gateway}"\nmodel = "{model}"\n'
+        f'egress_allow = [{entries}]\ngateway = "{gateway}"\nmodel = "{model}"\n{mode}'
     )
 
 

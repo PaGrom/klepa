@@ -64,7 +64,10 @@ def host_cfg(make_config, install, fake_tg, service_tg, short_dir):
     while proxy_port == api_port:
         proxy_port = free_port()
     text = with_service_bot(BASE_CONFIG, install["service_token_file"], service_tg.url)
-    cfg = make_config(api_root=fake_tg.url, text=with_host(text, short_dir / "adapter.sock", api_port, proxy_port))
+    # v2: fakehost's gateway, moved or deleted in #442 PR 2 Task 5
+    cfg = make_config(
+        api_root=fake_tg.url, text=with_host(text, short_dir / "adapter.sock", api_port, proxy_port, gateway="external")
+    )
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
