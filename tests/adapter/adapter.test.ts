@@ -775,6 +775,29 @@ test("channel mode: a message's files are handed to Core at dispatch, in their o
   }
 });
 
+test("channel mode: a text that replies to a photo hands no file: the quoted message's media is not its own", async () => {
+  // OpenClaw 2026.12 appends the quoted message's media to a reply's own, marked source "quote" (seen live,
+  // 2026-12-20: the owner's text in reply to Klepa's answer about a photo was taken for a file and refused)
+  const core = fakeCore(() => ({ handled: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, "channel");
+    const chat = { conversationId: "telegram:222222" };
+    const quoted = { path: "/in/file_4---a.jpg", contentType: "image/jpeg", kind: "image", source: "quote", messageId: "10" };
+    const own = { path: "/in/file_7---d.jpg", contentType: "image/jpeg", kind: "image" };
+    hooks.message_received({ messageId: "15", media: [quoted] }, chat);
+    hooks.message_received({ messageId: "16", media: [own, quoted] }, chat);
+    await hooks.before_dispatch({ messageId: "15", senderId: "222222", content: "a wrong nickname" }, { conversationId: "222222" });
+    await hooks.before_dispatch({ messageId: "16", senderId: "222222", content: "<media:image>" }, { conversationId: "222222" });
+    assert.deepEqual(core.seen.map((sent) => [sent.media, sent.files]), [
+      [undefined, undefined],
+      [true, [{ path: "/in/file_7---d.jpg", content_type: "image/jpeg", kind: "image" }]],
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("channel mode: media with no path of its own is marked media and hands no file", async () => {
   const core = fakeCore(() => ({ handled: true }));
   const { link: one, cleanup } = link(core.post);
@@ -2327,6 +2350,9 @@ test("defuse: entities, escapes and tags are read as Markdown reads them", () =>
   assert.equal(defuse("evil.<b></b>example"), "`evil.example`");
   assert.equal(defuse("a &commat;durov"), "a &amp;commat;durov"); // an entity this plugin does not know shows as written
   assert.equal(defuse("_evil.example_"), "`evil.example`");
+  // seen live, 2026-12-20: a username in bold kept its underscore (the emphasis around it goes, not inside it)
+  assert.equal(defuse("contact: **@Inga_endo**."), "contact: `@Inga_endo`.");
+  assert.equal(defuse("**leak_x.example**"), "`leak_x.example`");
 });
 
 test("defuse: plain words, the model's code and a file's own name keep their look", () => {

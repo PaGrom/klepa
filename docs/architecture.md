@@ -2264,6 +2264,9 @@ sequenceDiagram
   ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
   alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
   joined to a file turn is that turn's: a dispatch of it again is answered handled.
+- **A reply is not its quote.** OpenClaw 2026.12 appends the quoted message's media to a reply's own, marked
+  `source: "quote"`. The plugin takes only the message's own: a text in reply to a photo, or to Klepa's answer
+  about one, is a text, and its quote's file is never taken again (seen live, 2026-12-20).
 - **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through v2's
   gatekeeper and cancels the reading as in v2. OpenClaw's hooks carry no forward facts for a single message, so a
   forwarded cancel word is taken as the person's own (#363).
@@ -2330,7 +2333,8 @@ plugin lets out only what an admitted run or Core wrote:
   escapes go, backtick runs pair as in CommonMark (a run nothing closes goes), and HTML tags go. Then every address,
   e-mail and @mention becomes a code span, a link's or an image's words keep their address after them in code (a
   title, an angle-bracket address, a bracket inside the words, a reference definition), and an address split by
-  emphasis (`leak.**invalid**/x`, `_evil.example_`) is joined first; code the model wrote stays code. A last check
+  emphasis (`leak.**invalid**/x`, `_evil.example_`) is joined first; emphasis only around an address goes and what
+  is inside stays, so `**@user_name**` keeps its underscore; code the model wrote stays code. A last check
   fails closed, and its last word is OpenClaw's own renderer (`markdownToTelegramHtml`, found at the plugin's start in the
   package of `openclaw.mjs` and loaded a minute later or at the first reply, off the gateway's timed startup; it renders
   in every table mode, and a reply over 30,000 characters is not rendered but sent flat): a link in its HTML, or anything outside code that looks live (a scheme, `www.`, a

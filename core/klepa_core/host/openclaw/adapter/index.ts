@@ -788,17 +788,29 @@ interface Seen {
   files?: FileFact[];
 }
 
+/** A message's own media: OpenClaw 2026.12 appends the quoted message's to a reply's, marked source "quote", and
+ * those are another message's (seen live, 2026-12-20: a text in reply to an answer about a photo). */
+function ownMedia(value: unknown): unknown[] {
+  return Array.isArray(value) ? value.filter((fact) => !(isRecord(fact) && fact.source === "quote")) : [];
+}
+
 /** Channel mode: the message came with a file, a photo, a voice note or a sticker. */
 function withMedia(event: HookFacts | undefined): boolean {
-  const some = (value: unknown) => Array.isArray(value) && value.length > 0;
-  return some(event?.media) || some(event?.originalMedia) || event?.mediaStagingPending === true;
+  const own = ownMedia(event?.media).length > 0 || ownMedia(event?.originalMedia).length > 0;
+  return own || (event?.mediaStagingPending === true && !quotedOnly(event));
+}
+
+/** Whether every media fact OpenClaw gave is the quoted message's. */
+function quotedOnly(event: HookFacts | undefined): boolean {
+  const all = [event?.media, event?.originalMedia].flatMap((value) => (Array.isArray(value) ? value : []));
+  return all.length > 0 && ownMedia(all).length === 0;
 }
 
 /** The files OpenClaw saved of a message, in their order (an album is one message: 1b-5's live capture). Core takes
  * each from its path at dispatch, before OpenClaw stages it for a turn, so no model sees the file itself. */
 function savedFiles(event: HookFacts | undefined): FileFact[] | undefined {
   const files: FileFact[] = [];
-  for (const fact of Array.isArray(event?.media) ? event.media : []) {
+  for (const fact of ownMedia(event?.media)) {
     if (!isRecord(fact) || typeof fact.path !== "string" || fact.path === "") continue;
     files.push({
       path: fact.path,
@@ -1379,9 +1391,15 @@ function defusedPart(part: string): string {
   const joined = defined.replace(/\S+/g, (token) => {
     if (!/[*_~|]/.test(token)) return token;
     const bare = token.replace(/[.,;:!?)»"']+$/u, "");
-    ADDRESS.lastIndex = 0;
-    const whole = ADDRESS.exec(bare);
-    if (whole !== null && whole.index === 0 && whole[0].length === bare.length) return token; // __init__.py as written
+    const isAddress = (word: string) => {
+      ADDRESS.lastIndex = 0;
+      const whole = ADDRESS.exec(word);
+      return whole !== null && whole.index === 0 && whole[0].length === word.length;
+    };
+    if (isAddress(bare)) return token; // __init__.py as written
+    // emphasis around an address goes, and what is inside stays: **@user_name** keeps its underscore (seen live)
+    const inner = bare.replace(/^(?:\*\*|__|~~|\|\||\*|_)+|(?:\*\*|__|~~|\|\||\*|_)+$/g, "");
+    if (inner !== bare && isAddress(inner)) return inner + token.slice(bare.length);
     const plain = token.replace(EMPHASIS, "");
     ADDRESS.lastIndex = 0;
     return ADDRESS.test(plain) ? plain : token;
