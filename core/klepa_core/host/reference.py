@@ -156,6 +156,10 @@ FIXED: dict[str, Any] = {
     "channels.telegram.groupPolicy": "disabled",
     "channels.telegram.streaming.mode": "off",
     "channels.telegram.linkPreview": False,
+    # on by default: OpenClaw would name a new DM topic from its first message through an isolated completion, which
+    # bypasses before_model_request (its documented scope), so a member's text would reach the provider unmasked.
+    # Core names its own tabs (topics.py).
+    "channels.telegram.autoTopicLabel": False,
     # the owner's live run of 2026-12-01: an answer is a reply to the person's message (OpenClaw's default is "off");
     # "all" (1b-7a, F2): "first" quotes only a turn's first answer, so a message queued behind a running turn got none;
     # every part names its target, which Core sets (channel mode: the plugin, from turn_start) and checks (spec 4.2).
@@ -192,6 +196,10 @@ FIXED: dict[str, Any] = {
     # OpenClaw's persona files and first-run ritual: never written, never in the prompt. Core's instruction is the
     # model's only one (spec 10).
     "agents.defaults.skipBootstrap": True,
+    # no utility route: OpenClaw would derive the provider's small model and send it rolling Activity recaps (transcript
+    # excerpts), progress narration (the request, unmasked by its own docs) and notification summaries, all as isolated
+    # completions that before_model_request never sees. Seen live on 2026.10.33 and 2026.12.16 (spike round 3, V4).
+    "agents.defaults.utilityModel": "",
     "agents.defaults.contextInjection": "never",
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.
     "hooks.internal.enabled": False,
