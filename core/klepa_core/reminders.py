@@ -681,6 +681,10 @@ class Reminders:
             return
         now = datetime.fromtimestamp(self.clock(), moment.tzinfo)
         drift = timedelta(seconds=NIGHT_DRIFT_SECONDS)  # an answer may still use it a few minutes on
+        self.conn.execute(
+            "DELETE FROM night_question WHERE person_id = ? AND chat_id = ? AND asked_at < ?",
+            (person, chat_id, self.clock() - NIGHT_ANSWER_SECONDS),
+        )
         for when in self._night_asked(person, chat_id):
             if datetime.fromisoformat(when) + drift < now:
                 self.night_use(person, chat_id, when)

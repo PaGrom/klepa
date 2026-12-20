@@ -789,6 +789,9 @@ def test_a_night_question_nobody_answered_for_a_day_allows_nothing(box):
     reminders.night_question(OWNER, 1, later, 10)
     clock[0] = NOW + 25 * 3600
     assert reminders.night_match(OWNER, 1, later, 11) is None
+    reminders.night_question(OWNER, 1, later.replace(month=4), 12)  # the next question clears it (#579 re-review)
+    moments = [row[0] for row in reminders.conn.execute("SELECT moment FROM night_question")]
+    assert moments == [later.replace(month=4).isoformat()]
 
 
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
