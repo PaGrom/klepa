@@ -1928,6 +1928,14 @@ test("masks: an id inside a longer number stays", () => {
   assert.equal(masker.mask("12222223 and 222222"), "12222223 and member1");
 });
 
+test("masks: a recalled source's quoted chat stays valid JSON both ways (#514)", () => {
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  const masked = masker.mask('{"source": {"chat": "222222", "message": 1}}'); // Core's tools quote the id
+  assert.deepEqual(JSON.parse(masked), { source: { chat: "member1", message: 1 } });
+  assert.deepEqual(JSON.parse(masker.unmask(masked)), { source: { chat: "222222", message: 1 } });
+});
+
 test("masks: the way out maps stand-ins back", () => {
   const masker = new Masker();
   masker.setTable([ROW]);
