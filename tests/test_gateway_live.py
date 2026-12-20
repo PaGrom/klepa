@@ -30,7 +30,7 @@ import pytest
 
 import fakemodel
 from fakereaders import processing_config, processing_section
-from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_port, in_family, query, wait_until, with_service_bot
+from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_ports, in_family, query, wait_until, with_service_bot
 from klepa_core import app as core_app
 from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
@@ -123,7 +123,7 @@ async def live_stand(
     section = (
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
-        f"api_port = {free_port()}\nproxy_port = {free_port()}\ngateway_port = {free_port()}\n"
+        "api_port = {}\nproxy_port = {}\ngateway_port = {}\n".format(*free_ports(3))
     )
     if one_bot:  # the service part in the family bot's System tab (#370)
         text = in_family(base or BASE_CONFIG) + section + extra
@@ -1708,6 +1708,10 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         assert len([text for text in live.sent() if answered(text)]) == 1  # once
         asked = [request.human for request in fake_model.requests if request.human.endswith("Tomorrow")]
         assert len(asked) == 1
+        from klepa_core.host.adapter import REPLAYED_SENDER
+
+        told = [request.system for request in fake_model.requests if request.human.endswith("Tomorrow")]
+        assert REPLAYED_SENDER in told[0]  # #577: the press is the person's, though the gateway runs it
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word
         no_notices(live)

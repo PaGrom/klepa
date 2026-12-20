@@ -226,15 +226,16 @@ def channel_config(make_config, fake_tg, short_dir, tmp_path):
     """#442 PR 2: a config in channel mode on Core's own gateway, the family bot on the fake Telegram as its own Bot
     API server (tests/channelcore.py). `base` and `extra` as for make_config's text."""
     from channelcore import CHANNEL_SECTION, channel_telegram
-    from helpers import free_port
+    from helpers import free_ports
 
     def build(*, base=None, extra=""):
+        api_port, proxy_port, gateway_port = free_ports(3)  # all different (#574)
         section = CHANNEL_SECTION.format(
             socket=short_dir / "run" / "adapter.sock",
             runtime=tmp_path / "runtime",
-            api_port=free_port(),
-            proxy_port=free_port(),
-            gateway_port=free_port(),
+            api_port=api_port,
+            proxy_port=proxy_port,
+            gateway_port=gateway_port,
         )
         return make_config(api_root=fake_tg.url, text=channel_telegram(base or BASE_CONFIG, fake_tg) + section + extra)
 

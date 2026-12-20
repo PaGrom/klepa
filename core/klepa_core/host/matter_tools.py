@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -45,18 +46,24 @@ SAID_SET = (
 
 ASK_NIGHT = (
     "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
-    "all the same or at another time; if they say yes, call again with the date and time from when, and night: true"
+    "all the same or at another time: every night time not set in this turn in one question (all of night_times "
+    "too), never one after another; on their one yes, make each call that was not set again as it was (the date and "
+    "time from when, and each of night_times), with night: true on every night time in it"
 )
 
 
-SAME_AT_NIGHT = " The new time is in their quiet hours: ask that in the same question; on their yes, night: true"
+SAME_AT_NIGHT = (
+    " The new time is in their quiet hours: ask that in the same question, with every night time not set in this "
+    "turn; on their yes, night: true"
+)
 
 
 NIGHT_UNASKED = (
     "Not set yet, and nothing failed: Core had not asked about this time, so a yes said before allows nothing. The "
     "night needs the person's own yes: ask the person now, in your own words, whether at night all the same or at "
-    "another time; on their yes in their next message, call again with the same date and time, and night: true. "
-    "Never tell them it could not be set"
+    "another time: every night time not set in this turn in one question, never one after another; on their one "
+    "yes in their next message, make each call that was not set again as it was, with night: true on every night "
+    "time in it. Never tell them it could not be set, and never that someone else must answer"
 )
 
 
@@ -198,15 +205,38 @@ def _deadline_fact(box: ToolBox, caller: Caller, ident: object) -> tuple[str, in
     return str(row["key"]), int(row["version"])
 
 
-def _night(reminders: Reminders, caller: Caller, moment: datetime, wanted: bool) -> bool:
-    """A time in quiet hours: the model asks the person in its own words, and the night is allowed only by their
-    answer in a later message (the owner's re-check, 2026-12-04: no button to explain)."""
-    if wanted and reminders.night_answered(caller.person_id, caller.chat_id, moment, caller.message_id):
-        return True
-    reminders.night_question(caller.person_id, caller.chat_id, moment, caller.message_id)
-    if wanted:
+def _nights_settled(reminders: Reminders, caller: Caller, entries: Iterable[_Entry]) -> dict[str, Any] | None:
+    """The call's times in quiet hours, all at once (#571): each needs the person's answer in a later message (the
+    owner's re-check, 2026-12-04: no button to explain). One unanswered asks about every one of them in one question
+    and sets none; all answered, each answer is used up. None: nothing stops the call."""
+    entries = list(entries)
+    nearest: dict[str, datetime] = {}  # one answered moment allows one time of the call (N2): the nearest to it,
+    for entry in entries:  # whatever the order; entries at that time share it, the others are asked about
+        if entry.night_key is not None and entry.first is not None:
+            nearest[entry.night_key] = min(nearest.get(entry.night_key, entry.first), entry.first)
+    for entry in entries:
+        if entry.night_key is not None and entry.first != nearest.get(entry.night_key):
+            entry.night_key, entry.night_ok = None, False
+    unanswered = [entry for entry in entries if entry.quiet and entry.night_key is None]
+    if not unanswered:
+        for entry in entries:
+            if entry.night_key is not None:
+                reminders.night_use(caller.person_id, caller.chat_id, entry.night_key)
+        return None
+    for entry in unanswered:
+        assert entry.first is not None
+        reminders.night_question(caller.person_id, caller.chat_id, entry.first, caller.message_id)
+    if any(entry.night for entry in unanswered):
         raise ToolRefused(NIGHT_UNASKED)
-    return False
+    first = unanswered[0].first
+    assert first is not None
+    answer: dict[str, Any] = {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(first),
+                              "say": ASK_NIGHT}  # fmt: skip
+    moments = dict.fromkeys(entry.first for entry in unanswered if entry.first is not None)  # each once (N4)
+    times = [reminders.moment(moment) for moment in moments]
+    if len(times) > 1:  # one question about all of them; on the yes, every one of them again with night: true
+        answer["night_times"] = times
+    return answer
 
 
 FIRST_AT_ONCE_SECONDS = 10  # a repeat's first-today in the last minute before the quiet hours
@@ -401,6 +431,8 @@ class _Entry:
     night: bool
     first: datetime | None = None
     night_ok: bool = False
+    quiet: bool = False  # its first time is in the person's quiet hours
+    night_key: str | None = None  # the asked moment the person's answer allows it by (#571)
     rule: Rule | None = None  # a moved reminder's rule, anchored on its new day
 
     def key(self) -> tuple[object, ...]:
@@ -474,8 +506,9 @@ def _entries(
     return entries
 
 
-def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry: _Entry) -> dict[str, Any] | None:
-    """Every check the reminder's making would make, now: None, or the answer that stops the whole call."""
+def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry: _Entry) -> None:
+    """Every check the reminder's making would make, now; a time in quiet hours is marked on the entry and settled
+    for the whole call by _nights_settled."""
     try:
         entry.first = reminders.prepare(
             caller.person_id,
@@ -488,12 +521,15 @@ def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry:
             False,
             lead=entry.days_before,
         )
-    except QuietHours as exc:
+    except QuietHours as exc:  # settled for the whole call at once: _nights_settled
         entry.first = exc.moment
-        entry.night_ok = _night(reminders, caller, exc.moment, entry.night)
-        if not entry.night_ok:
-            return {"status": "not_set", "reason": "quiet hours", "when": reminders.moment(exc.moment),
-                    "say": ASK_NIGHT}  # fmt: skip
+        entry.quiet = True
+        entry.night_key = (
+            reminders.night_match(caller.person_id, caller.chat_id, exc.moment, caller.message_id)
+            if entry.night
+            else None
+        )
+        entry.night_ok = entry.night_key is not None
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     return None
@@ -582,15 +618,15 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                                   False)  # fmt: skip
             except QuietHours as exc:  # one question for both: their yes allows the night (the owner, 2026-12-04)
                 reminders.night_question(caller.person_id, caller.chat_id, exc.moment, caller.message_id)
-                answer |= {"quiet_hours": True, "say": SAME_ITEM + SAME_AT_NIGHT}
-                break
+                answer |= {"quiet_hours": True, "say": SAME_ITEM + SAME_AT_NIGHT}  # every night time asked (#571)
             except ReminderRefused:
                 continue
         return answer
     for entry in entries:
-        stop = _checked(reminders, caller, text, rule, entry)
-        if stop is not None:
-            return stop
+        _checked(reminders, caller, text, rule, entry)
+    stop = _nights_settled(reminders, caller, entries)
+    if stop is not None:
+        return stop
     now = box.clock()
     with transaction(box.conn):
         item = matters.new_item(
@@ -679,9 +715,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
         entry.rule = anchored
-        stop = _checked(reminders, caller, text, anchored, entry)
-        if stop is not None:
-            return stop
+        _checked(reminders, caller, text, anchored, entry)
         moves.append((reminder, entry))
     if day is not None and day != old_day:
         rule = _anchor(rule, day)
@@ -690,9 +724,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     )  # fmt: skip
     plan = _reconciled(reminders, item, moves, wanted)
     for entry in plan["new"]:
-        stop = _checked(reminders, caller, text, rule, entry)
-        if stop is not None:
-            return stop
+        _checked(reminders, caller, text, rule, entry)
+    stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
+    if stop is not None:
+        return stop
     now = box.clock()
     fields: dict[str, object] = {"text": text, "todo": int(todo), "rule": None if day is None else rule.to_json()}
     fields |= {"on_date": None if day is None else day.isoformat(),
@@ -839,7 +874,7 @@ PLAN_TOOL = Tool(
     "replaces the set ([] removes all). Offer one for appointments and deadlines; a record's deadline: remember it, "
     "offer with offer_answers (Remind me / Both of us / No) when, by sense (a permit a month before, a payment the "
     "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: "
-    "ask after not_set; yes: night.",
+    "ask after not_set, every night time not set in this turn in one question; on the yes, night: true on each.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},

@@ -2,7 +2,7 @@
 remind, move_reminder, cancel_reminder, comes_again and mark_done made (their tests are ported here)."""
 
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -619,6 +619,181 @@ def test_the_night_is_set_only_after_the_persons_answer(box):
     assert tuple(box[0].conn.execute("SELECT at_time, night_ok FROM reminder").fetchone()) == ("23:30", 1)
 
 
+def test_one_yes_sets_every_night_time_asked_in_one_question(box):
+    """#571 (the family, 2026-12-20): several night times asked in one turn; the person's one yes sets each of them,
+    whatever order the model calls them in, and a call it got wrong on the way does not undo the others."""
+    turn(box, OWNER, "run-1", "remind me tonight at 23:00 and every morning at 07:00", 10)
+    times = (("2027-01-15", "23:00"), ("2027-01-15", "23:30"), ("2027-01-16", "06:00"))
+    for day, at in times:
+        assert remind(box, {"text": f"pill {at}", "date": day, "time": at})["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes, all of them", 11)
+    with pytest.raises(ToolRefused, match="ask the person"):  # never asked about: no yes for it
+        remind(box, {"text": "pill", "date": "2027-01-16", "time": "02:00", "night": True}, run_id="run-2")
+    for day, at in reversed(times):
+        answer = remind(box, {"text": f"pill {at}", "date": day, "time": at, "night": True}, run_id="run-2")
+        assert answer["status"] == "set", at
+    rows = box[0].conn.execute("SELECT at_time, night_ok FROM reminder ORDER BY at_time").fetchall()
+    assert [tuple(row) for row in rows] == [("06:00", 1), ("23:00", 1), ("23:30", 1)]
+
+
+def test_a_yes_allows_each_night_time_once(box):
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    asked = {"text": "tea", "date": "2027-01-15", "time": "23:30", "night": True}
+    assert remind(box, asked, run_id="run-2")["status"] == "set"
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, asked | {"text": "coffee"}, run_id="run-2")
+
+
+def test_a_night_asked_again_later_needs_an_answer_after_the_new_question(box):
+    """Review of #572, I1: a moment asked again in a later message is allowed only by an answer after that question,
+    never by the model in the same turn."""
+    asked = {"text": "door", "date": "2027-01-15", "time": "23:30"}
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, asked)
+    turn(box, OWNER, "run-2", "no, forget it", 11)
+    turn(box, OWNER, "run-3", "actually remind me to lock the door at 23:30", 12)
+    remind(box, asked, run_id="run-3")
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, asked | {"night": True}, run_id="run-3")
+
+
+def test_one_yes_sets_several_night_times_of_one_call(box):
+    """Review of #572, I2: one plan call with two night times asks about both; one yes sets both."""
+    turn(box, OWNER, "run-1", "remind me at 23:30 and at 23:50", 10)
+    two = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
+    answer = call(box, "plan", two)
+    assert answer["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes", 11)
+    night = two | {"remind": [{"time": "23:30", "night": True}, {"time": "23:50", "night": True}]}
+    assert call(box, "plan", night, run_id="run-2")["status"] == "planned"
+    rows = box[0].conn.execute("SELECT at_time, night_ok FROM reminder ORDER BY at_time").fetchall()
+    assert [tuple(row) for row in rows] == [("23:30", 1), ("23:50", 1)]
+
+
+def test_two_night_times_minutes_apart_are_each_allowed_in_any_order(box):
+    """Review of #572, M3: 23:00 and 23:03 asked; the yes sets 23:03 first, then 23:00."""
+    turn(box, OWNER, "run-1", "remind me at 23:00 and 23:03", 10)
+    for at in ("23:00", "23:03"):
+        remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at})
+    turn(box, OWNER, "run-2", "yes", 11)
+    for at in ("23:03", "23:00"):
+        answer = remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at, "night": True}, run_id="run-2")
+        assert answer["status"] == "set", at
+
+
+def test_one_asked_night_time_allows_one_time_in_a_call(box):
+    """Re-review of #572, N2: only 23:30 was asked; a call with 23:30 and 23:33 does not let one answer allow both."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "pill", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    both = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30", "night": True},
+                                                              {"time": "23:33", "night": True}]}  # fmt: skip
+    with pytest.raises(ToolRefused, match="ask the person"):
+        call(box, "plan", both, run_id="run-2")
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+
+
+def test_a_night_asked_a_minute_ahead_still_holds_after_its_moment(box):
+    """Re-review of #572, N3: "in a minute" asked; the answer comes once that minute has passed, and another night
+    question asked first in that turn does not drop the asked moment while its few minutes last."""
+    reminders = box[0].reminders
+    clock = [NOW]
+    reminders.clock = lambda: clock[0]
+    asked = datetime.fromtimestamp(NOW + 60, ZONE)
+    reminders.night_question(OWNER, 1, asked, 10)
+    clock[0] = NOW + 120
+    reminders.night_question(OWNER, 1, asked + timedelta(hours=14), 11)  # another question first in the yes turn
+    assert reminders.night_match(OWNER, 1, asked + timedelta(minutes=2), 12) == asked.isoformat()
+
+
+def test_the_same_thing_moved_to_two_night_times_is_asked_about_both(box):
+    """Re-review of #572, N1: a thing already there, planned again at two night times: one question about both, and
+    one yes changes it."""
+    turn(box, OWNER, "run-1", "remind me of the pill at noon and one", 10)
+    day = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "12:00"}, {"time": "13:00"}]}
+    item = call(box, "plan", day)["id"]
+    night = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
+    assert call(box, "plan", night)["quiet_hours"] is True
+    turn(box, OWNER, "run-2", "yes, at night", 11)
+    moved = {"id": item, "remind": [{"time": "23:30", "night": True}, {"time": "23:50", "night": True}]}
+    assert call(box, "plan", moved, run_id="run-2")["status"] == "changed"
+
+
+def test_two_reminders_at_the_same_night_time_are_allowed_by_one_yes(box):
+    """Re-review of #572: two entries at one asked moment (for two people) share its answer; never a loop."""
+    turn(box, OWNER, "run-1", "remind us both at 23:30", 10)
+    both = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30", "for": "me"},
+                                                              {"time": "23:30", "for": "member"}]}  # fmt: skip
+    assert call(box, "plan", both)["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes", 11)
+    night = both | {"remind": [entry | {"night": True} for entry in both["remind"]]}
+    assert call(box, "plan", night, run_id="run-2")["status"] == "planned"
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder WHERE night_ok = 1").fetchone()[0] == 2
+
+
+def test_a_thing_moved_to_the_night_with_a_new_reminder_at_that_time_takes_one_yes(box):
+    """Re-review of #572: a moved reminder and a new one at the same night time share one answer."""
+    turn(box, OWNER, "run-1", "remind me of the pill at noon and one", 10)
+    day = {"text": "pill", "date": "2027-01-15", "time": "12:00", "remind": [{"time": "12:00"}, {"time": "13:00"}]}
+    item = call(box, "plan", day)["id"]
+    turn(box, OWNER, "run-2", "move it to 23:30, and remind me at 23:30 and 23:50", 11)
+    moved = {"id": item, "time": "23:30", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
+    assert call(box, "plan", moved, run_id="run-2")["status"] == "not_set"
+    turn(box, OWNER, "run-3", "yes", 12)
+    night = moved | {"night": True, "remind": [{"time": "23:30", "night": True}, {"time": "23:50", "night": True}]}
+    assert call(box, "plan", night, run_id="run-3")["status"] == "changed"
+
+
+def test_a_night_time_listed_before_the_one_asked_is_asked_then_set_by_the_next_yes(box):
+    """Third re-review of #572: only 23:30 asked; a call listing 23:33 before 23:30 asks about 23:33, and the next
+    yes sets both; never a loop."""
+    turn(box, OWNER, "run-1", "remind me at 23:30", 10)
+    remind(box, {"text": "pill", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes, and at 23:33 too", 11)
+    both = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:33", "night": True},
+                                                              {"time": "23:30", "night": True}]}  # fmt: skip
+    with pytest.raises(ToolRefused, match="ask the person"):
+        call(box, "plan", both, run_id="run-2")
+    turn(box, OWNER, "run-3", "yes", 12)
+    assert call(box, "plan", both, run_id="run-3")["status"] == "planned"
+
+
+def test_a_night_asked_before_core_restarts_is_still_answered_after(box):
+    """#576 (the family, 2026-12-20): Core asked about two night times, an upgrade restarted it, and the person's yes
+    came after; the questions are kept in the database, so the yes sets both."""
+    turn(box, OWNER, "run-1", "remind me at 23:00 and 23:30", 10)
+    for at in ("23:00", "23:30"):
+        remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at})
+    old = box[0].reminders
+    box[0].reminders = Reminders(
+        old.conn, old.outbox, old.locale, old.members, ZONE, (time(23), time(8)), True, EventLog(old.conn),
+        clock=lambda: NOW,
+    )  # fmt: skip
+    turn(box, OWNER, "run-2", "yes", 11)
+    for at in ("23:30", "23:00"):
+        answer = remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at, "night": True}, run_id="run-2")
+        assert answer["status"] == "set", at
+    with pytest.raises(ToolRefused, match="ask the person"):  # each once, after the restart too
+        remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:00", "night": True}, run_id="run-2")
+
+
+def test_a_night_question_nobody_answered_for_a_day_allows_nothing(box):
+    """Review of #579, M3: a question nobody answered (a "no" is never seen) is gone a day later, so a yes months on
+    allows nothing; the model asks again."""
+    reminders = box[0].reminders
+    clock = [NOW]
+    reminders.clock = lambda: clock[0]
+    later = datetime.fromtimestamp(NOW, ZONE).replace(month=3, hour=23, minute=30)
+    reminders.night_question(OWNER, 1, later, 10)
+    clock[0] = NOW + 25 * 3600
+    assert reminders.night_match(OWNER, 1, later, 11) is None
+    reminders.night_question(OWNER, 1, later.replace(month=4), 12)  # the next question clears it (#579 re-review)
+    moments = [row[0] for row in reminders.conn.execute("SELECT moment FROM night_question")]
+    assert moments == [later.replace(month=4).isoformat()]
+
+
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     with pytest.raises(ToolRefused, match="ask the person"):
@@ -650,6 +825,20 @@ def test_a_night_asked_before_core_asks_is_asked_again_and_nothing_failed(box):
 def test_the_plan_tool_says_to_call_before_asking_about_the_night():
     plan = next(tool for tool in TOOLS if tool.name == "plan")
     assert "Quiet hours: ask after not_set" in plan.description
+
+
+def test_every_night_text_asks_all_of_a_turns_night_times_in_one_question():
+    """#578 (the family, 2026-12-20): two night times refused in one turn were asked about one by one, with a second
+    set of buttons after the first yes; each night text says one question for all of them, and a yes for each."""
+    from klepa_core.host.matter_tools import ASK_NIGHT, NIGHT_UNASKED, SAME_AT_NIGHT
+
+    plan = next(tool for tool in TOOLS if tool.name == "plan")
+    for text in (ASK_NIGHT, NIGHT_UNASKED, plan.description, SAME_AT_NIGHT):
+        assert "every night time not set in this turn" in text
+    for text in (ASK_NIGHT, NIGHT_UNASKED):
+        assert "never one after another" in text
+        assert "each call that was not set again as it was" in text  # one call stays one call (review of #579, I1)
+    assert "never that someone else must answer" in NIGHT_UNASKED
 
 
 def test_a_yes_holds_while_the_model_recounts_in_a_minute(box):
