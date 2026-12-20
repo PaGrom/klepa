@@ -5,7 +5,8 @@ import asyncio
 import aiohttp
 import pytest
 
-from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query, run_until
+from channelcore import channel_run_until, model_turns
+from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query
 from klepa_core import db
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
@@ -179,66 +180,69 @@ def replies(fake_tg):
     return [(item["params"]["text"], item["params"].get("message_thread_id")) for item in fake_tg.sent]
 
 
-async def test_core_turns_topics_on_and_answers_in_the_topic(fake_tg, make_config):
+async def test_core_turns_topics_on_and_the_message_goes_to_the_model(fake_tg, channel_config, monkeypatch):
     fake_tg.topics_allowed = True
-    cfg = make_config(api_root=fake_tg.url)
+    cfg = channel_config()
     fake_tg.add_text(OWNER, "hello")
-    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
-    [(owner_chat, name)] = fake_tg.created_topics
-    assert (owner_chat, name) == (OWNER, EN_TEXTS.text("topic_chat"))
-    thread = next(iter(fake_tg.topics))
-    assert replies(fake_tg) == [(EN_TEXTS.text("stage1"), thread)]
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
     assert len(fake_tg.settings) == 1
+    # channel mode: the model answers through OpenClaw; Core makes the tab on its own first send there
+    # (test_a_members_chat_gets_one_topic), so none is made for the model's answer
+    assert model_turns(cfg) == [(OWNER, None)]
+    assert fake_tg.created_topics == []
 
 
-async def test_topics_turned_off_by_the_owner_stay_off(fake_tg, make_config):
+async def test_topics_turned_off_by_the_owner_stay_off(fake_tg, channel_config, monkeypatch):
     """Review Focus 5: Core turns topics on once; the owner may turn them off for good."""
     fake_tg.topics_allowed = True
-    cfg = make_config(api_root=fake_tg.url)
+    cfg = channel_config()
     fake_tg.add_text(OWNER, "hello")
-    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(model_turns(cfg)) == 1)
     fake_tg.has_topics_enabled = False  # off in BotFather
     fake_tg.add_text(OWNER, "again")
-    await run_until(cfg, lambda: len(fake_tg.sent) == 2)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(model_turns(cfg)) == 2)
     assert len(fake_tg.settings) == 1
-    assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), None)
+    assert model_turns(cfg)[-1] == (OWNER, None)  # channel mode: the model's turn, outside any tab
 
 
-async def test_core_goes_on_when_topic_mode_is_refused(fake_tg, make_config):
+async def test_core_goes_on_when_topic_mode_is_refused(fake_tg, channel_config, monkeypatch):
     fake_tg.topics_allowed = True
     fake_tg.fail("setMySettings", status=400, description="Bad Request: method is not available")
-    cfg = make_config(api_root=fake_tg.url)
+    cfg = channel_config()
     fake_tg.add_text(OWNER, "hello")
-    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
-    assert replies(fake_tg) == [(EN_TEXTS.text("stage1"), None)]
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    assert model_turns(cfg) == [(OWNER, None)]  # channel mode: the model's turn
     assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'topics_unavailable'")[0][0] == 1
 
 
-async def test_a_message_in_an_unknown_topic_is_answered_there_and_not_by_the_model(fake_tg, make_config):
+async def test_a_message_in_a_tab_core_does_not_know_goes_to_the_chats_root(fake_tg, channel_config, monkeypatch):
+    """Channel mode (#330): a thread Klepa did not make is no tab; the message is the model's, in the chat's root
+    conversation, and never refused (v2's `topic_unknown` answer is gone with the poller)."""
     fake_tg.topics_allowed = True
     fake_tg.topics[999] = OWNER  # a tab of the owner's chat Core forgot
-    cfg = make_config(api_root=fake_tg.url)
+    cfg = channel_config()
     fake_tg.add_text(OWNER, "secret for the system tab", message_thread_id=999, is_topic_message=True)
-    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
-    assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
-    assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'unknown_topic'")[0][0] == 1
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    assert model_turns(cfg) == [(OWNER, None)]
+    assert fake_tg.sent == []
 
 
-async def test_a_message_in_the_chats_topic_goes_to_the_model(fake_tg, make_config):
+async def test_a_message_in_the_chats_topic_goes_to_the_model(fake_tg, channel_config, monkeypatch):
     fake_tg.topics_allowed = True
-    cfg = make_config(api_root=fake_tg.url)
-    fake_tg.add_text(OWNER, "hello")
-    pushed: list[int] = []
-
-    def progress():
-        if len(fake_tg.sent) == 1 and not pushed:
-            thread = fake_tg.sent[0]["params"]["message_thread_id"]
-            fake_tg.add_text(OWNER, "in the tab", message_thread_id=thread, is_topic_message=True)
-            pushed.append(thread)
-        return len(fake_tg.sent) == 2
-
-    await run_until(cfg, progress)
-    assert replies(fake_tg)[-1] == (EN_TEXTS.text("stage1"), pushed[0])
+    cfg = channel_config()
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(fake_tg.settings))
+    async with aiohttp.ClientSession() as session:  # Core's own first send there makes the tab
+        journal, conn = InboundJournal(cfg.journal_path), db.connect(cfg.core_db_path)
+        api = BotApi(session, fake_tg.url, TEST_TOKEN)
+        tabs = Topics(journal.conn, api, dict(NAMES), {OWNER, MEMBER}, EventLog(conn))
+        await tabs.start()
+        thread = await tabs.thread(OWNER)
+        journal.close()
+        conn.close()
+    assert thread is not None
+    fake_tg.add_text(OWNER, "in the tab", message_thread_id=thread, is_topic_message=True)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    assert model_turns(cfg) == [(OWNER, thread)]  # channel mode: the model's turn, in the tab's session
 
 
 async def test_two_first_sends_at_once_make_one_tab(fake_tg, topics_for):
@@ -323,15 +327,16 @@ async def test_a_first_start_that_telegram_refuses_is_told(fake_tg, topics_for):
     assert told == ["refused"]  # a later start reads the state and says nothing
 
 
-async def test_an_unknown_tab_is_guarded_even_when_the_start_failed(fake_tg, make_config):
-    """The final review's I1: the guard only reads the journal; a failed start must not open it."""
+async def test_an_unknown_tab_is_the_roots_even_when_the_start_failed(fake_tg, channel_config, monkeypatch):
+    """The final review's I1, in channel mode: with topics never started, a thread Core did not make is still the
+    chat's root conversation (#330), never a tab of Core's."""
     fake_tg.topics_allowed = True
     fake_tg.topics[999] = OWNER
     fake_tg.fail("setMySettings", drop=True, times=1000)
-    cfg = make_config(api_root=fake_tg.url)
+    cfg = channel_config()
     fake_tg.add_text(OWNER, "for a forgotten tab", message_thread_id=999, is_topic_message=True)
-    await run_until(cfg, lambda: len(fake_tg.sent) == 1)
-    assert replies(fake_tg) == [(EN_TEXTS.text("topic_unknown"), 999)]
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    assert model_turns(cfg) == [(OWNER, None)]
 
 
 async def test_a_tab_gets_its_icon(fake_tg, topics_for):

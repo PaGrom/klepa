@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,7 @@ _FILES = {
     "animation": ("video", "video/mp4"),
     "sticker": ("image", "image/webp"),
 }
+_EXT = {"photo": ".jpg", "voice": ".ogg", "audio": ".mp3", "video": ".mp4", "video_note": ".mp4", "animation": ".mp4"}
 
 
 def session_key(chat: int, thread: int | None = None) -> str:
@@ -72,7 +74,10 @@ def facts_of(
     meta = message[sent][-1] if sent == "photo" else message[sent]
     kind, content_type = _FILES[sent]
     content_type = meta.get("mime_type", content_type)
-    path = inbound / f"{sent}---{update['update_id']}"
+    # OpenClaw's own name: `<stem>---<uuid><ext>`, the stem a document's own name (host/intake.py, _SAVED_NAME)
+    own = meta.get("file_name") if isinstance(meta.get("file_name"), str) else None
+    stem, ext = (own.rsplit(".", 1)[0], "." + own.rsplit(".", 1)[1]) if own and "." in own else (own or sent, "")
+    path = inbound / f"{stem}---{uuid.uuid4()}{ext or _EXT.get(sent, '')}"
     path.write_bytes(files[meta["file_id"]]["data"])
     path.chmod(0o644)
     facts["files"] = [{"path": str(path), "content_type": content_type, "kind": kind}]

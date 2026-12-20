@@ -10,10 +10,15 @@ messages the channel feed builds (tests/channelfeed.py). Nothing here changes Co
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
+
+import aiohttp
 
 from channelfeed import facts_of, press_of
 from fakeadapter import FakeAdapter
@@ -92,6 +97,7 @@ class ChannelCore:
         timing: HostTiming | None = None,
         start_running: bool = True,
         agent: Any = None,
+        relay: bool = True,
     ) -> None:
         self.cfg, self.monkeypatch, self.tg = cfg, monkeypatch, fake_tg
         self.timing = timing or HostTiming(tick=0.05, channel_status=0.2, process_check=0.1)
@@ -107,6 +113,10 @@ class ChannelCore:
         self.plugin: FakeAdapter | None = None
         self._beat: asyncio.Task[None] | None = None
         self._beat_stop = asyncio.Event()
+        self.relay = relay  # OpenClaw's poll: what the fake Telegram holds goes to Core through the plugin
+        self.relayed: list[dict[str, Any]] = []
+        self._relay: asyncio.Task[None] | None = None
+        self._attaching: asyncio.Task[None] | None = None
 
     # ---- the stubs ----------------------------------------------------------------------------------------------
     def _patch(self) -> None:
@@ -183,25 +193,56 @@ class ChannelCore:
                 self.cfg, self.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=self.timing
             )
         )
-        key_path: Path = self.cfg.adapter_key_path
-        socket: Path = self.cfg.host.socket_path
-        await wait_until(lambda: (key_path.exists() and socket.exists()) or self.core.done(), timeout=20)
-        if self.core.done():
-            self.core.result()  # Core failed to start: its error is the test's
-        self.plugin = FakeAdapter(socket, key_path.read_bytes())
-        self.plugin.heartbeat_fields["channel"] = True
-        self._beat = asyncio.create_task(self.plugin.beat(self._beat_stop))
+        self._attaching = asyncio.create_task(self._attach())
         if self.start_running:
+            await asyncio.wait({self._attaching, self.core}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+            if self.core.done():
+                self.core.result()  # Core failed to start: its error is the test's
             await wait_until(lambda: self.state() == "RUNNING" and self.channel_running, timeout=20)
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
         self.stop.set()
         self._beat_stop.set()
+        if self._attaching is not None and not self._attaching.done():
+            self._attaching.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._attaching
+        if self._relay is not None:
+            self._relay.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._relay
         if self._beat is not None:
             await self._beat
         if self.core is not None and not self.core.done():
             await asyncio.wait_for(self.core, 30)
+
+    async def _attach(self) -> None:
+        """The plugin connects once Core's socket is up: at once, or after a restore's hold, which runs first."""
+        key_path: Path = self.cfg.adapter_key_path
+        socket: Path = self.cfg.host.socket_path
+        while not (key_path.exists() and socket.exists()):
+            await asyncio.sleep(0.02)
+        self.plugin = FakeAdapter(socket, key_path.read_bytes())
+        self.plugin.heartbeat_fields["channel"] = True
+        self._beat = asyncio.create_task(self.plugin.beat(self._beat_stop))
+        if self.relay:
+            self._relay = asyncio.create_task(self._poll())
+
+    async def _poll(self) -> None:
+        """OpenClaw's poll of the family bot, while it holds the token Core gave it: each update the fake Telegram
+        holds goes to Core once, through the plugin, in order; a redelivery (faketg's `forced`) goes again."""
+        seen: set[int] = set()
+        while True:
+            if self.channel_running and self.cfg.channel_token_path.exists():
+                forced, self.tg.forced = self.tg.forced, []
+                fresh = [update for update in self.tg.updates if update["update_id"] not in seen]
+                for update in [*forced, *fresh]:
+                    seen.add(update["update_id"])
+                    self.relayed.append(update)
+                    with contextlib.suppress(OSError, aiohttp.ClientError):
+                        await self.send(update)
+            await asyncio.sleep(0.02)
 
     # ---- what a test asks ---------------------------------------------------------------------------------------
     def state(self) -> str | None:
@@ -237,3 +278,70 @@ class ChannelCore:
         folder: Path = reference.layout_of(self.cfg).inbound_media
         folder.mkdir(parents=True, exist_ok=True)
         return folder
+
+
+async def channel_run_until(
+    cfg: Any, monkeypatch: Any, fake_tg: FakeTelegram, predicate: Any, *, timeout: float = 15.0, **kw: Any
+) -> None:
+    """helpers.run_until in channel mode: Core runs until `predicate()`, OpenClaw's poll relaying the fake Telegram."""
+    async with ChannelCore(cfg, monkeypatch, fake_tg, start_running=False, **kw) as core:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while not predicate():
+            assert core.core is not None
+            if core.core.done():
+                core.core.result()
+                raise AssertionError("Core stopped before the condition was reached")
+            if loop.time() > deadline:
+                raise AssertionError("condition not reached in time")
+            await asyncio.sleep(0.05)
+
+
+def model_turns(cfg: Any) -> list[tuple[int, int | None]]:
+    """Channel mode: the messages that went to the model, as (chat, thread): a ledger row each, its thread the one
+    the journaled update carries. OpenClaw answers them, not Core's outbox, so the fake Telegram never sees it."""
+    try:
+        with closing(sqlite3.connect(cfg.journal_path)) as conn:
+            raws = [json.loads(row[0]).get("message") or {} for row in conn.execute("SELECT raw FROM inbound_update")]
+    except sqlite3.OperationalError:  # Core has not made its journal yet
+        return []
+    threads = {(m["chat"]["id"], m["message_id"]): m.get("message_thread_id") for m in raws if m}
+    rows = query(cfg, "SELECT chat_id, message_id FROM host_message WHERE kind = 'text' ORDER BY id")
+    return [(row["chat_id"], threads.get((row["chat_id"], row["message_id"]))) for row in rows]
+
+
+def file_turns(cfg: Any) -> int:
+    """Channel mode: how many file turns went to the model (a ledger row of kind 'attachment' each)."""
+    return int(query(cfg, "SELECT COUNT(*) FROM host_message WHERE kind = 'attachment'")[0][0])
+
+
+async def channel_kill_at(
+    cfg: Any, monkeypatch: Any, fake_tg: FakeTelegram, reached: Any, *, timeout: float = 15.0, **kw: Any
+) -> None:
+    """Core runs until `reached()`, then dies there: its task is cancelled, as power loss or kill -9 would stop it.
+    The plugin is gone with it; the next ChannelCore's relay is OpenClaw's poll after the restart, which delivers
+    again what Core never answered (the intake's journal makes a second delivery change nothing)."""
+    async with ChannelCore(cfg, monkeypatch, fake_tg, start_running=False, **kw) as core:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        assert core.core is not None
+        while not reached():
+            if core.core.done():
+                core.core.result()
+                raise AssertionError("Core stopped before the point it was to die at")
+            if loop.time() > deadline:
+                raise AssertionError("the point Core was to die at was not reached in time")
+            await asyncio.sleep(0.02)
+        core.core.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await core.core
+
+
+def file_turn_sizes(cfg: Any) -> list[int]:
+    """Channel mode: each file turn's number of files, in order: v2's receipt "got N files" is a turn of N."""
+    rows = query(
+        cfg,
+        "SELECT COUNT(i.position) FROM host_message m LEFT JOIN host_message_item i ON i.host_message_id = m.id "
+        "WHERE m.kind = 'attachment' GROUP BY m.id ORDER BY m.id",
+    )
+    return [int(row[0]) for row in rows]
