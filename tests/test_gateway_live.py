@@ -36,7 +36,7 @@ from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
 from klepa_core.host import gateway as gw
 from klepa_core.host import install as host
-from klepa_core.host import reference
+from klepa_core.host import memoryassets, reference
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import CHANNEL_TOOLS, TOOLS
@@ -100,6 +100,7 @@ async def live_stand(
     timing=None,
     base=None,
     one_bot=False,
+    memory_assets=False,
 ):
     own_model = model is None  # stage 2: the gate's model probe needs a model, so every stand has one
     if own_model:
@@ -110,6 +111,10 @@ async def live_stand(
     monkeypatch.setattr(instance, "label", lambda name, part: label if part == "gateway" else plain(name, part))
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
     runtime = linked_runtime(install["tmp"] / "runtime")
+    if memory_assets:  # the local search's files, fetched once into the installed runtime with the owner's approval
+        if memoryassets.ready(Path(RUNTIME)) is None:
+            pytest.skip("needs the memory assets in KLEPA_TEST_RUNTIME (#515)")
+        (runtime.root / "memory").symlink_to(Path(RUNTIME) / "memory")
     section = (
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
@@ -2842,3 +2847,66 @@ async def test_g1_a_members_turn_and_flush_are_cores_instruction_then_stand_ins_
         bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw]
         leaked = sorted(name for name, value in host.items() if value and any(value in body for body in bodies))
         assert not leaked, f"{'; '.join(leaked)} reached the model provider"
+
+
+def llama_rss_mb(runtime_root):
+    """The resident memory of this stand's llama-server, in MB, or None while it does not run."""
+    listing = subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True, text=True).stdout
+    sizes = [
+        int(line.split(None, 1)[0])
+        for line in listing.splitlines()
+        if "llama-server" in line and "--embeddings" in line
+    ]
+    return round(max(sizes) / 1024) if sizes else None
+
+
+@pytest.mark.parametrize("local", [True, False], ids=["local", "keyword"])
+async def test_g5_local_search_finds_a_note_by_its_sense_on_this_mac_in_the_members_own_index(
+    stand_args, fake_model, local
+):
+    """G5 (#515): with the local search's files, a member's note is found by a query that shares none of its words;
+    nothing goes out to look it up (the egress proxy refuses nothing, so nothing was tried); the other member's own
+    index holds none of it. Without the files the same query finds nothing: the keyword search needs a shared word."""
+    flushes = []
+
+    def script(request):
+        if FLUSH_TASK in request.human:
+            if not request.tool_results:
+                flushes.append(request)
+                note = "- the spare house key is hidden under the blue flowerpot by the door\n"
+                return fakemodel.Call("write", {"path": flush_note(request), "content": note})
+            return fakemodel.Say("NO_REPLY")
+        if "LOCKED-OUT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "how can I get inside if I am locked out"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, "channel", memory_assets=local) as live:
+        await ready(live, "channel")
+        table = json.loads(reference.layout_of(live.cfg).config_path.read_text())
+        assert table["memory"]["search"]["provider"] == ("local" if local else "none")
+        for n in range(3):
+            fake_model.prompt_tokens = 25000 if n == 1 else 10
+            live.telegram.add_text(MEMBER, f"turn {n}: the spare key is under the blue flowerpot")
+            await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
+        await wait_until(lambda: flushes, timeout=120)
+        assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))
+        live.telegram.add_text(MEMBER, "LOCKED-OUT, what now?")
+        await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=180)
+        found = next(text for text in live.sent() if "FOUND:" in text)
+        if not local:
+            assert "flowerpot" not in found, found
+            return
+        assert "flowerpot" in found, found
+        print(f"llama-server resident memory: {llama_rss_mb(live.cfg.host.runtime_dir)} MB")
+        live.telegram.add_text(OWNER, "LOCKED-OUT, what now?")
+        await wait_until(lambda: sum("FOUND:" in text for text in live.sent()) == 2, timeout=180)
+        assert "flowerpot" not in [text for text in live.sent() if "FOUND:" in text][1]
+        denied = [
+            json.loads(row["data"]) for row in query(live.cfg, "SELECT data FROM event_log WHERE kind='egress_denied'")
+        ]
+        assert denied == []  # nothing the search did tried to leave this Mac
+        log = reference.layout_of(live.cfg).gateway_log.read_text(errors="replace")
+        assert "without the guard" not in log

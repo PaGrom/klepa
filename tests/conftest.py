@@ -162,6 +162,8 @@ def no_asset_download(monkeypatch):
     real = memoryassets.ensure
 
     def guarded(root, *, fetch=None, **kw):
+        if memoryassets.ready(root) is not None:  # fetched before, with the owner's approval: nothing is downloaded
+            return real(root, fetch=fetch, **kw)
         if fetch is None or fetch is rt._fetch:
             raise memoryassets.AssetError("tests never download the memory assets")
         return real(root, fetch=fetch, **kw)
