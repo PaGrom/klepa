@@ -174,6 +174,8 @@ def test_recall_lists_facts_and_own_habits(mem):
     call(mem, "learn_habit", {"kind": "language", "value": "Serbian too", "quote": "answer in Serbian too"})
     items = call(mem, "recall", {"mine": True})["items"]
     assert [item["kind"] for item in items] == ["fact", "habit"]
+    # #514: the chat is a string: the mask puts a stand-in in its place, and a bare stand-in would break the JSON
+    assert [item["source"] for item in items] == [{"chat": str(OWNER), "message": 10}] * 2
     rows = mem[0].conn.execute("SELECT tool, kind FROM disclosure_log WHERE tool = 'recall'").fetchall()
     assert sorted(tuple(row) for row in rows) == [("recall", "fact"), ("recall", "habit")]
 
@@ -226,7 +228,7 @@ def test_search_returns_matching_facts_before_records(mem):
     call(mem, "remember", PERMIT)
     found = call(mem, "search", {"query": "permit"})
     assert [fact["statement"] for fact in found["facts"]] == [PERMIT["statement"]]
-    assert found["facts"][0]["source"] == {"chat": OWNER, "message": 10}
+    assert found["facts"][0]["source"] == {"chat": str(OWNER), "message": 10}  # #514: quoted, so masked JSON parses
     assert call(mem, "search", {})["facts"] == []
     rows = box.conn.execute("SELECT kind FROM disclosure_log WHERE tool = 'search'").fetchall()
     assert [row[0] for row in rows] == ["fact"]

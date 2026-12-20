@@ -1160,7 +1160,12 @@ def _field(kind: str | None, what: str | None) -> str | None:
 def _cleaned(item: dict[str, Any]) -> dict[str, Any]:
     """What memory holds, as the model may read it: no text a document carried can open or close Core's marks or the
     gateway's runtime context (served.clean; the final review's I1)."""
-    return {key: clean(value) if key in _TEXTS and isinstance(value, str) else value for key, value in item.items()}
+    out = {key: clean(value) if key in _TEXTS and isinstance(value, str) else value for key, value in item.items()}
+    source = out.get("source")
+    if isinstance(source, dict) and isinstance(source.get("chat"), int):
+        # #514: the plugin masks the chat's id into a stand-in on its way to the model; quoted, the JSON still parses
+        out["source"] = {**source, "chat": str(source["chat"])}
+    return out
 
 
 def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
