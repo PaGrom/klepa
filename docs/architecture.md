@@ -1689,6 +1689,46 @@ sequenceDiagram
     C->>G: not confirmed: stop the gateway (host_failed)
 ```
 
+#### Agents: one per member (#494)
+
+Code: `klepa_core/host/agents.py` (`Agents`), `reference.py` (the table), `standins.py` (the indexes). OpenClaw keeps
+what it remembers and learns per agent, so each member has an agent of their own and nothing mixes people.
+
+- **Who runs where.** A member whose stand-in index `k` is stored (`member_mask`) gets agent `m<k>`, with its own
+  workspace (`workspace-m<k>`) and a binding on their private chat with the family bot. `main` stays Core's: the
+  readers' background jobs, the probes' hook check, and anything no member's binding takes. It is the default agent
+  (`agents.defaults.systemAgent`) and owns the sign-in, which members inherit (`agents.defaults.authInheritance`);
+  `tools.agentToAgent` is off, so no agent reaches another's sessions.
+- **When.** Core stores the indexes at its start, before it builds the gateway's table, so a new member has an agent
+  from their first message. An install or a hold, which run before Core, read what Core stored; a member Core has not
+  numbered yet has no binding until then.
+- **The sign-in.** The gate's model probe runs on the first member's agent, so a start (an upgrade among them) passes
+  only if a member's turn can reach the model with the inherited sign-in.
+- **The upgrade.** Nothing in `core.db` stores a session key (a test keeps it so): each is built from a chat and an
+  agent. Once members have agents, Core deletes the sessions of people's chats left on `main`, once, as soon as the
+  gateway runs (`MainPrune`, marked `main_sessions_pruned`); main's session of a member's chat is refused from then on.
+
+| Session | Key |
+|---|---|
+| A member's chat, or a topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
+| A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
+| A reader's background job | `agent:main:klepa-job:<host message>` |
+| The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
+| A chat with no member's agent | `agent:main:telegram:direct:<chat>`, as before |
+
+```mermaid
+flowchart LR
+  T[Telegram: a member's private chat] --> B{bindings}
+  B -->|peer = member 1's id| M1[agent m1<br/>workspace-m1]
+  B -->|peer = member 2's id| M2[agent m2<br/>workspace-m2]
+  B -->|anything else| Main[agent main]
+  Core[Core: jobs, probes] --> Main
+  Core -->|reminder words, replays| M1
+  Core -->|model probe| M1
+  Main -. sign-in inherited .-> M1
+  Main -. sign-in inherited .-> M2
+```
+
 #### A person's message in channel mode
 
 OpenClaw reads the message, and Core learns of it only from the plugin's `before_dispatch`:
@@ -2713,7 +2753,7 @@ flowchart LR
 - **The same thing again is a change:** asked for an open item of the same day the person sees, for the same people (its text alike, case, spaces, punctuation and emoji aside), Core makes nothing and gives the model that item with its reminders: asked again, it is most likely a change of time, so the model asks whether to change it (`plan` with its id), and sets a second one (`again`) only when the person says so (the owner's test, 2026-12-04: "why twice?"). When the new time is in quiet hours, Core keeps that it asked about that moment too, so the person's one yes allows both the move and the night.
 - **Another person, after a record:** in a session that was given a record (the disclosure log since the session began), a reminder for another member is not set by the turn: Core's short line and a button go under the model's answer to the same message (or alone, when no answer comes within two minutes), and only the creator's press sets it (spec 6.3), so a document's words cannot. The press takes the button away and Core says it is set, in reply.
 - **Firing:** a side loop sends what is due through the family bot's outbox, also while the host is held or stopped: one firing per occurrence (unique by the reminder, its version and the occurrence's local time; a sleep or a restart never fires one twice), and with it one outbox row per recipient (`reminder:<firing>:<person>`), signed with the creator's name when another member set it. The outbox keeps spec 6.3's guarantees (SENDING before Telegram, UNKNOWN after a crash and never resent by itself, a send not yet left withdrawn when the reminder is moved or cancelled); one Core process under its lock is the only sender, so no lease tokens. A send whose answer never came in normal work (not one a crash cut: that is never sent again by itself) gets one more, marked as a possible repeat, if its reminder is not cancelled or moved since and its occurrence is within a day. A move gives a weekly, monthly or yearly reminder the new date as its anchor (a weekly one on several days is cancelled and set anew instead), takes its own exact time or part, and keeps the time when only a date is given. After a forwarded message, as after a record, a reminder for another member waits for the creator's button, and Core checks it before asking; a press that comes too late is told, never silent.
-- **In the model's words as it fires** (the owner, 2026-12-18: the old Klepa said "Pasha, Dasha asked you to …", the template sounded dry): in channel mode with a background reader, each message of a firing (the first and every repeat, per recipient) is written by a turn at the moment it fires; the template above is only what goes when no words come. The firing writes a `reminder_words` row per message (schema 40: the facts, the template as `fallback`, `queued`) in the firing's own transaction instead of the outbox row. `host/voice.py` starts a job of the agent RPC for each at once, beside whatever unit the reader runs: a background message of the recipient's personal reader peer, on a session of its own (`agent:main:klepa-say:<id>`, `turns.say_key`), which the reader's deletion of its jobs' sessions never touches. The turn gets `# Klepa reminder` in the family's language (address the person by name, say who asked when someone else set it, natural words, an emoji when it fits, nothing invented) and one tool, `klepa__say_reminder` (1 to 1,000 characters; a background turn's tools never reach a person's turn, so the 8,000-token budget counts a person's tools only). Its call sends the words at once with the buttons, under the same outbox key the template would have had, the only time. The template goes instead, once, when the turn cannot start (no reader peer, the gate shut or the host held, the gateway refused, or the message already 120 s old), when it ends without the call, when 120 s pass after the firing (`reminders.WORDS_SECONDS`), or when a restart cut it; the reminders loop itself sends that template too, so nothing in the voice's loop can hold a reminder back. A message whose sense is gone sends nothing and starts no turn (`dropped`): its firing marked done, cancelled, moved, or followed by a newer occurrence or repeat, or its person no longer a member. Launches run side by side, and one message that fails holds no other. The voice deletes a turn's session once the turn is over (`turn_over`, from the turn's end), or ten minutes after its message ended when no end came, only while the host runs; a failed delete waits a minute, doubled each time up to an hour. Without channel mode or a reader (v2, tests), the template goes at once, as before. Reminders moved from the old Klepa need nothing: their text is the turn's input.
+- **In the model's words as it fires** (the owner, 2026-12-18: the old Klepa said "Pasha, Dasha asked you to …", the template sounded dry): in channel mode with a background reader, each message of a firing (the first and every repeat, per recipient) is written by a turn at the moment it fires; the template above is only what goes when no words come. The firing writes a `reminder_words` row per message (schema 40: the facts, the template as `fallback`, `queued`) in the firing's own transaction instead of the outbox row. `host/voice.py` starts a job of the agent RPC for each at once, beside whatever unit the reader runs: a background message of the recipient's personal reader peer, on a session of its own (`agent:<recipient's agent>:klepa-say:<id>` (#494), `turns.say_key`), which the reader's deletion of its jobs' sessions never touches. The turn gets `# Klepa reminder` in the family's language (address the person by name, say who asked when someone else set it, natural words, an emoji when it fits, nothing invented) and one tool, `klepa__say_reminder` (1 to 1,000 characters; a background turn's tools never reach a person's turn, so the 8,000-token budget counts a person's tools only). Its call sends the words at once with the buttons, under the same outbox key the template would have had, the only time. The template goes instead, once, when the turn cannot start (no reader peer, the gate shut or the host held, the gateway refused, or the message already 120 s old), when it ends without the call, when 120 s pass after the firing (`reminders.WORDS_SECONDS`), or when a restart cut it; the reminders loop itself sends that template too, so nothing in the voice's loop can hold a reminder back. A message whose sense is gone sends nothing and starts no turn (`dropped`): its firing marked done, cancelled, moved, or followed by a newer occurrence or repeat, or its person no longer a member. Launches run side by side, and one message that fails holds no other. The voice deletes a turn's session once the turn is over (`turn_over`, from the turn's end), or ten minutes after its message ended when no end came, only while the host runs; a failed delete waits a minute, doubled each time up to an hour. Without channel mode or a reader (v2, tests), the template goes at once, as before. Reminders moved from the old Klepa need nothing: their text is the turn's input.
 
 ```mermaid
 sequenceDiagram
@@ -2725,7 +2765,7 @@ sequenceDiagram
     R->>R: due: firing + reminder_words row per recipient (queued)
     R-->>V: wake
     alt the gate open, a reader peer
-        V->>G: job on agent:main:klepa-say:<id>, deliver false
+        V->>G: job on agent:<recipient's agent>:klepa-say:<id>, deliver false
         G->>M: # Klepa reminder + the facts, tool say_reminder
         M->>G: say_reminder(text)
         G->>R: the tool call, signed, to Core

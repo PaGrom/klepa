@@ -31,6 +31,7 @@ from ..aio import sleep_or_stop, until_stopped
 from ..alerts import Alerts
 from ..events import EventLog
 from ..signing import canonical_json
+from .agents import MAIN
 from .queue import HostQueue
 
 REQUIRED_HOOKS = frozenset(
@@ -289,6 +290,8 @@ class Supervisor:
         self.forget_session: Callable[[str], Awaitable[object]] | None = None
         self.probe_key: str | None = None
         self.model_probe_key: str | None = None
+        # #494: the agent the model probe runs on; in channel mode a member's, whose sign-in is inherited from main
+        self.model_probe_agent = MAIN
         self._agent_probes = 0
         self._channel_process: object | None = None  # the gateway process the channel was opened in
         self._channel_failures = 0  # starts of the channel that failed in a row
@@ -817,7 +820,8 @@ class Supervisor:
         self._agent_probes += 1
         probe_id = -self._agent_probes  # never a message id of the fake API
         name = "klepa-probe" if kind == "probe" else "klepa-modelprobe"
-        key = f"agent:main:{name}:{secrets.token_hex(6)}"
+        agent = MAIN if kind == "probe" else self.model_probe_agent
+        key = f"agent:{agent}:{name}:{secrets.token_hex(6)}"
         if kind == "probe":
             self.probe_id, self.probe_key = probe_id, key
         else:

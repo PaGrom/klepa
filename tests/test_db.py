@@ -589,3 +589,13 @@ def test_migration_turns_imported_mp3_voice_into_audio(tmp_path, monkeypatch, ma
     assert db.migrate(conn) == 44
     kinds = dict(conn.execute("SELECT id, kind FROM evidence").fetchall())
     assert kinds == {"v1": "audio", "v2": "voice", "v3": "audio", "t1": "voice"}
+
+
+def test_no_core_table_has_a_place_for_a_session_key():
+    """#494 (spec 7): the upgrade into members' agents re-keys nothing in core.db, because no table stores OpenClaw's
+    session keys: they are built from a chat and an agent each time. A new column for one must come with its re-key."""
+    conn = sqlite3.connect(":memory:")
+    db.migrate(conn)
+    tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    columns = {(table, row[1]) for table in tables for row in conn.execute(f"PRAGMA table_info({table})")}
+    assert {(t, c) for t, c in columns if "session" in c.lower()} == {("reminder_words", "session_gone")}

@@ -145,13 +145,27 @@ JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs 
 def delete_jobs(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
     """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
     one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
+    return _delete_listed(runtime, layout, JOB_SESSIONS, run)
+
+
+PERSON_SESSIONS_ON_MAIN = "agent:main:telegram:direct:"  # people's chats before their own agents (#494)
+PRUNED_MARK = "main_sessions_pruned"
+
+
+def prune_person_sessions(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
+    """#494: once members have agents of their own, the sessions of their chats left on main are nobody's turn any
+    more (Core refuses them); they go with their transcripts, after the pre-upgrade copy. True once none is left."""
+    return _delete_listed(runtime, layout, PERSON_SESSIONS_ON_MAIN, run)
+
+
+def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str, run: Runner) -> bool:
     try:
         listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}", run=run)
         found = listed.get("sessions")
         keys = [
             str(item["key"])
             for item in (found if isinstance(found, list) else [])
-            if isinstance(item, dict) and str(item.get("key", "")).startswith(JOB_SESSIONS)
+            if isinstance(item, dict) and str(item.get("key", "")).startswith(prefix)
         ]
         for key in keys:
             if not _delete(runtime, layout, key, run):
@@ -263,4 +277,44 @@ class RestoreForget:
                 self.conn.execute("DELETE FROM host_setting WHERE key = ?", (RESTORE_MARK,))
                 self.events.log("restore_sessions_forgotten", {"people": len(self.members)})
                 return
+            await sleep_or_stop(stop, self.retry)
+
+
+class MainPrune:
+    """#494: people's sessions left on main are deleted once, as soon as the gateway runs; a failure is tried again.
+    Marked in host_setting, so a later start does nothing."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        prune: Callable[[], Awaitable[bool]],
+        events: EventLog,
+        *,
+        ready: Callable[[], bool] = lambda: True,
+        clock: Callable[[], float] = time.time,
+        retry: float = 30.0,
+    ) -> None:
+        self.conn = conn
+        self.prune = prune
+        self.events = events
+        self.ready = ready
+        self.clock = clock
+        self.retry = retry
+
+    def done(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (PRUNED_MARK,)).fetchone() is not None
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set() and not self.done():
+            if not self.ready():
+                await sleep_or_stop(stop, min(self.retry, 1.0))
+                continue
+            if await self.prune():
+                self.conn.execute(
+                    "INSERT INTO host_setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                    (PRUNED_MARK, repr(self.clock())),
+                )
+                self.events.log(PRUNED_MARK)
+                return
+            self.events.log("main_sessions_prune_failed")
             await sleep_or_stop(stop, self.retry)

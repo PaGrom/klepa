@@ -653,3 +653,35 @@ def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_
     expect, _ = app._gateway(cfg, b"k" * 32)  # no indexes given: the stored ones
     assert expect is not None
     assert sorted(expect.policy["agents.entries"]) == sorted(["main", *(f"m{k}" for k in stored.values())])
+
+
+def test_channel_mode_puts_each_member_on_their_agent_and_probes_the_model_on_one(make_config, short_dir, tmp_path):
+    """#494: Core stores the indexes at its start, routes each member's sessions to their agent, and runs the gate's
+    model probe on the first member's, whose sign-in is inherited from main (spec 5.1)."""
+    from klepa_core import botapi, db
+    from klepa_core.alerts import Alerts
+    from klepa_core.events import EventLog
+    from klepa_core.gatekeeper.outbox import Outbox
+    from klepa_core.host import standins
+    from klepa_core.journal import InboundJournal
+
+    cfg = channel_cfg(make_config, short_dir, tmp_path)
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")  # the family bot on the own server, as channel mode needs
+    events = EventLog(conn)
+    journal = InboundJournal(tmp_path / "journal.db")
+    try:
+        alerts = Alerts(conn, None, events, cfg.locale)
+        host = app._host(
+            cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset
+        )
+        stored = standins.stored(cfg.core_db_path)
+        first = cfg.members[0]
+        assert host.supervisor.model_probe_agent == f"m{stored[first.person_id]}"
+        for member in cfg.members:
+            assert host.adapter.turns.agents.of(member.telegram_id) == f"m{stored[member.person_id]}"
+    finally:
+        journal.close()
+        conn.close()

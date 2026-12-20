@@ -512,3 +512,68 @@ def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_c
     pruner = jobs["forget_sessions"].run.__self__
     assert [key for _, key in pruner.members.values()] == expected
     assert pruner.forget is forgets
+
+
+# ---- #494: after the upgrade into members' agents, people's sessions left on main go once ----------------------------
+def test_person_sessions_on_main_are_pruned(tmp_path):
+    from klepa_core.host.sessions import prune_person_sessions
+
+    runtime, layout, _ = setup(tmp_path)
+    people = ["agent:main:telegram:direct:111", "agent:main:telegram:direct:111:thread:111:7"]
+    others = ["agent:main:klepa-job:5", "agent:m1:telegram:direct:111", "agent:main:klepa-say:9"]
+    gateway = Jobs([*people, *others], delete={"ok": True, "archived": []})
+    assert prune_person_sessions(runtime, layout, run=gateway) is True
+    assert gateway.calls == [
+        ("sessions.list", {}),
+        *[("sessions.delete", {"key": key, "deleteTranscript": True}) for key in people],
+    ]
+
+
+async def test_mains_person_sessions_are_pruned_once_the_gateway_runs(core_db):
+    import asyncio
+
+    from klepa_core.events import EventLog
+    from klepa_core.host.sessions import MainPrune
+
+    _, conn, _ = core_db
+    calls, ready = [], [False]
+
+    async def prune() -> bool:
+        calls.append(1)
+        return len(calls) > 1  # the first try fails: tried again
+
+    events = EventLog(conn)
+    job = MainPrune(conn, prune, events, ready=lambda: ready[0], retry=0.01)
+    stop = asyncio.Event()
+    task = asyncio.create_task(job.run(stop))
+    await asyncio.sleep(0.05)
+    assert calls == []  # not before the gateway runs
+    ready[0] = True
+    await asyncio.wait_for(task, 2)
+    assert len(calls) == 2
+    assert "main_sessions_pruned" in events.kinds()
+    await MainPrune(conn, prune, events).run(stop)  # done once: never again
+    assert len(calls) == 2
+
+
+def test_core_prunes_mains_person_sessions_only_once_members_have_agents(core_db):
+    import dataclasses
+    from types import SimpleNamespace
+
+    from klepa_core import app
+    from klepa_core.events import EventLog
+    from klepa_core.host.agents import Agents
+
+    cfg, conn, _ = core_db
+    channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel", runtime_dir="/r"))
+
+    def host(agents):
+        turns = SimpleNamespace(agents=agents)
+        return SimpleNamespace(supervisor=SimpleNamespace(may_release=bool), adapter=SimpleNamespace(turns=turns))
+
+    assert app._main_prune(channel, host(Agents()), conn, EventLog(conn)) is None  # nobody has an agent yet
+    job = app._main_prune(channel, host(Agents({cfg.members[0].telegram_id: "m1"})), conn, EventLog(conn))
+    assert job is not None
+    assert not job.done()
+    fake = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="fake_api", runtime_dir="/r"))
+    assert app._main_prune(fake, host(Agents({1: "m1"})), conn, EventLog(conn)) is None

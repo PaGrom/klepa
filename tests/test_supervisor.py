@@ -1283,3 +1283,22 @@ async def test_a_closed_channel_whose_gateway_was_stopped_becomes_quiet(make):
     await supervisor._sync_channel()
     assert channel.quiet is True
     assert channel.scrubs >= 1
+
+
+async def test_the_model_probe_can_run_on_a_member_agent(make):
+    """#494: members' agents inherit main's sign-in; the gate's model call runs on one of them, so a start (an upgrade
+    among them) passes only if a member's turn can reach the model (spec 5.1)."""
+    supervisor, _, _ = make()
+    probes = AgentProbes()
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    supervisor.model_probe_agent = "m1"
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        assert supervisor.probe_key.startswith("agent:main:klepa-probe:")  # the hook probe stays Core's
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.model_probe_key is not None)
+        assert re.fullmatch(r"agent:m1:klepa-modelprobe:[0-9a-f]{12}", supervisor.model_probe_key)
+        supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)

@@ -39,7 +39,7 @@ from .health import Health, check_documents
 from .host import reference, sessions, standins
 from .host import runtime as rt
 from .host.adapter import AdapterServer
-from .host.agents import Agents
+from .host.agents import MAIN, Agents
 from .host.answers import QuickAnswers
 from .host.api import HostApi
 from .host.channel import ChannelGate
@@ -575,6 +575,8 @@ def _host(
     )
     if cfg.host.mode == "channel":  # the gate's probes through the agent RPC: OpenClaw no longer polls the fake API
         supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)
+        # #494: the model probe on a member's agent, whose sign-in is inherited from main (spec 5.1)
+        supervisor.model_probe_agent = next(iter(agents.by_chat.values()), MAIN)
     host_outbox = HostOutbox(
         conn, api, supervisor, queue, turns, outbox, events, cfg.locale, timing=timing, alerts=alerts
     )
@@ -1108,6 +1110,20 @@ def _restore_forget(
     return forget
 
 
+def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.MainPrune | None:
+    """#494: once members have agents of their own, people's sessions left on Core's own gateway's main go, once."""
+    if cfg.host is None or cfg.host.gateway != "launchd" or cfg.host.mode != "channel" or host.adapter is None:
+        return None
+    if not host.adapter.turns.agents.by_chat:
+        return None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def prune() -> bool:
+        return await asyncio.to_thread(sessions.prune_person_sessions, runtime, layout)
+
+    return sessions.MainPrune(conn, prune, events, ready=host.supervisor.may_release)
+
+
 RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessions' pruning (04:15)
 
 
@@ -1406,6 +1422,9 @@ async def run_service(
                     restore_forget = _restore_forget(cfg, host, conn, events)
                     if restore_forget is not None and restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))
+                    main_prune = _main_prune(cfg, host, conn, events)
+                    if main_prune is not None and not main_prune.done():
+                        side_loops.append(("main_sessions", main_prune.run))
                 if supervisor is not None:  # stage 4c: a person's message without an answer for ten minutes
                     gateway = supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
