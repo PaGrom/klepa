@@ -61,6 +61,9 @@ class Masks:
         self.conn = conn
         self.roots = roots
         self.read: dict[int, tuple[str, str]] = {}  # telegram id -> (last name, username)
+        # worked out by each refresh, as table() runs every heartbeat: person id -> index, and the forms read before
+        self.indexes: dict[str, int] = {member.person_id: k for k, member in enumerate(self.members, start=1)}
+        self.past: dict[str, dict[str, list[str]]] = {}
 
     async def refresh(self) -> None:
         unread = False
@@ -80,6 +83,9 @@ class Masks:
                 standins.see(self.conn, member.person_id, *self.read[member.telegram_id], time.time())
         if unread:
             self.events.log("names_unread", None)
+        if self.conn is not None:
+            self.indexes = standins.assign(self.conn, self.members, taken=standins.taken_on_disk(*self.roots))
+            self.past = standins.forms(self.conn)
 
     def next_wait(self) -> float:
         return REFRESH_SECONDS if self.complete() else RETRY_SECONDS
@@ -92,12 +98,7 @@ class Masks:
         usernames they were read with before; None until every member was read once."""
         if not self.complete():
             return None
-        if self.conn is None:
-            indexes = {member.person_id: k for k, member in enumerate(self.members, start=1)}
-            past: dict[str, dict[str, list[str]]] = {}
-        else:
-            indexes = standins.assign(self.conn, self.members, taken=standins.taken_on_disk(*self.roots))
-            past = standins.forms(self.conn)
+        indexes, past = self.indexes, self.past
         rows = []
         for member in self.members:
             last_name, username = self.read.get(member.telegram_id, ("", ""))

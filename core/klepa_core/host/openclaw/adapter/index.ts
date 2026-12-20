@@ -998,18 +998,33 @@ function isMaskRow(row: unknown): row is MaskRow {
     isRecord(row) &&
     ["id", "stand_in", "name", "last_name", "username"].every((key) => typeof row[key] === "string") &&
     /^\d+$/.test(row.id as string) &&
-    /^member\d+$/.test(row.stand_in as string) &&
-    ["last_names", "usernames"].every((key) => row[key] === undefined || isStrings(row[key]))
+    /^member\d+$/.test(row.stand_in as string)
   );
+}
+
+/** A row with any malformed list of past forms dropped: the member is still masked by what is well formed. */
+function withPastForms(row: MaskRow): MaskRow {
+  const { last_names, usernames, ...rest } = row;
+  return {
+    ...rest,
+    ...(isStrings(last_names) ? { last_names } : {}),
+    ...(isStrings(usernames) ? { usernames } : {}),
+  };
 }
 
 function isStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-/** A member's last names to mask: the current one, then each one read before. */
+/** A member's last names: the current one, then each one read before. */
 function lastNames(row: MaskRow): string[] {
   return [row.last_name, ...(row.last_names ?? [])].map((name) => name.trim()).filter((name) => name !== "");
+}
+
+/** A last name's pattern: its stem and a declined ending when it is long enough, else the whole name. */
+function lastNamePattern(last: string): RegExp {
+  const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
+  return new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu");
 }
 
 /** Masks members' Telegram ids, usernames and last names in every model request, and maps them back on the way out
@@ -1022,7 +1037,7 @@ export class Masker {
 
   setTable(rows: unknown): void {
     if (!Array.isArray(rows)) return;
-    this.rows = rows.filter(isMaskRow);
+    this.rows = rows.filter(isMaskRow).map(withPastForms);
   }
 
   hasTable(): boolean {
@@ -1051,18 +1066,26 @@ export class Masker {
     for (const [name, klepa] of [...this.names].sort((a, b) => b[0].length - a[0].length)) {
       next = next.replace(new RegExp(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
     }
+    // every member's current last name first, then the ones read before; a past one that would take another
+    // member's current name is left out (review of #507: a daughter's maiden name is her mother's name)
+    const current = rows.map((row) => row.last_name.trim()).filter((last) => last !== "");
+    for (const row of rows) if (row.last_name.trim() !== "") next = next.replace(lastNamePattern(row.last_name.trim()), surnameOf(row));
     for (const row of rows) {
-      for (const last of lastNames(row)) {
-        const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
-        next = next.replace(new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu"), surnameOf(row));
+      for (const last of (row.last_names ?? []).map((name) => name.trim())) {
+        const pattern = lastNamePattern(last);
+        if (last === "" || current.some((name) => name.match(pattern) !== null)) continue;
+        next = next.replace(pattern, surnameOf(row));
       }
     }
+    // usernames: what message_received saw, then past ones, then current ones, each later one winning
     const usernames = new Map(this.usernames);
+    const currentUsernames = new Set(rows.map((row) => row.username.trim().toLowerCase()).filter((name) => name !== ""));
     for (const row of rows) {
-      for (const username of [...(row.usernames ?? []), row.username]) {
-        if (username.trim() !== "") usernames.set(username.trim().toLowerCase(), userOf(row));
+      for (const username of (row.usernames ?? []).map((name) => name.trim().toLowerCase())) {
+        if (username !== "" && !currentUsernames.has(username)) usernames.set(username, userOf(row));
       }
     }
+    for (const row of rows) if (row.username.trim() !== "") usernames.set(row.username.trim().toLowerCase(), userOf(row));
     for (const [username, standIn] of usernames) {
       // after an @ anywhere; bare only as a username field (OpenClaw's sender JSON, escaped or not): a username may
       // be an everyday word (final review, finding 4)
@@ -1088,11 +1111,14 @@ export class Masker {
   private unmasked(value: string, reply: boolean): string {
     let next = value;
     for (const row of this.rows ?? []) {
-      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), reply ? row.name : row.id);
+      // replaced by functions: a name holding `$&` or `$1` comes back as written
+      const standIn = reply ? row.name : row.id;
+      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), () => standIn);
       const last = lastNames(row)[0];
-      if (last !== undefined) next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), last);
-      const username = row.username.trim() || (row.usernames ?? []).find((name) => name.trim() !== "")?.trim() || this.liveUsername(row);
-      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), username);
+      if (last !== undefined) next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), () => last);
+      const username =
+        row.username.trim() || this.liveUsername(row) || (row.usernames ?? []).find((name) => name.trim() !== "")?.trim() || "";
+      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), () => username);
     }
     return next;
   }

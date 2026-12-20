@@ -2,7 +2,9 @@
 
 The index is stored once in core.db and never renumbered or reused: OpenClaw keeps memory and learned skills written
 with stand-ins, so an index that moved to another person would hand them someone else's memory. The first assignment
-follows Telegram id order, as the masks numbered members before; every later one is greater than any index ever
+follows Telegram id order, as the masks numbered members before, unless agents' folders are already on disk (a
+core.db from before the table, restored beside them: an order could hand a member someone else's agent); every later
+one is greater than any index ever
 assigned and than any `m<k>` folder on disk (an agent's state may outlive its row, as after a restore). A member who
 leaves keeps their index retired, and gets it back if they return.
 
@@ -48,7 +50,8 @@ def assign(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterab
     with transaction(conn):
         rows = {row[0]: int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
         now = time.time()
-        if not rows:
+        taken = set(taken)
+        if not rows and not taken:  # the first assignment: as the masks numbered members before
             for k, member in enumerate(sorted(members, key=lambda m: m.telegram_id), start=1):
                 conn.execute(
                     "INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, ?)", (member.person_id, k, now)

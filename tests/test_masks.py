@@ -192,3 +192,13 @@ def test_past_forms_travel_in_the_table(tmp_path: Path):
     owner = next(row for row in masks.table() or [] if row["id"] == "111111")
     assert (owner["last_name"], owner["last_names"]) == ("Quaxley", ["Oldname"])
     assert (owner["username"], owner["usernames"]) == ("annq", ["oldnick"])
+
+
+def test_the_table_is_built_by_the_refresh_not_by_each_heartbeat(tmp_path: Path):
+    """table() runs every heartbeat: it serves what the last refresh worked out, without touching core.db."""
+    conn = _db()
+    masks = Masks([OWNER, MEMBER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    first = masks.table()
+    conn.close()  # any use of the database now raises
+    assert masks.table() == first

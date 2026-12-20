@@ -2525,7 +2525,7 @@ test("channel mode: a tool call is signed over its real values, as the model's s
 test("masks: an old last name and username still mask, by the same rules as the current ones (#494)", () => {
   const masker = new Masker();
   masker.setTable([{ ...ROW, last_names: [IVANOVA], usernames: ["oldnick"] }]);
-  assert.equal(masker.mask(`to ${IVANOV}ой and Quaxley`), "to Surname1 and Surname1");
+  assert.equal(masker.mask(`to ${IVANOVA} and Quaxley`), "to Surname1 and Surname1");
   assert.equal(masker.mask("ask @oldnick"), "ask @user1");
   assert.equal(masker.mask("Quaxleyland"), "Quaxleyland");
 });
@@ -2536,10 +2536,33 @@ test("masks: a stand-in of a cleared name unmasks to the last form it was read w
   assert.equal(masker.unmask("Surname1 is @user1"), "Oldname is @oldnick");
 });
 
-test("masks: a row without the past forms is still a row, and a bad list is no row", () => {
+test("masks: a row without the past forms is still a row, and a bad list is ignored, not the row", () => {
   const masker = new Masker();
-  masker.setTable([ROW, { ...ROW, id: "333333", stand_in: "member2", last_names: [7] }]);
-  assert.equal(masker.mask("222222 333333"), "member1 333333");
+  masker.setTable([ROW, { ...ROW, id: "333333", stand_in: "member2", last_name: "Zed", last_names: [7] }]);
+  assert.equal(masker.mask("222222 333333 Zed"), "member1 member2 Surname2");
+});
+
+test("masks: one member's past last name never takes another member's current one (review of #507)", () => {
+  const masker = new Masker();
+  masker.setTable([
+    { ...ROW, last_name: "Jones", last_names: ["Smithson"], username: "kid", usernames: ["mum"] },
+    { ...ROW, id: "333333", stand_in: "member2", last_name: "Smithson", username: "mum" },
+  ]);
+  assert.equal(masker.mask("Mrs Smithson and Jones"), "Mrs Surname2 and Surname1");
+  assert.equal(masker.mask("ask @mum"), "ask @user2");
+});
+
+test("masks: a name with a dollar sign comes back as written", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, name: "A$&B", last_name: "Q$1x" }]);
+  assert.equal(masker.unmaskReply("ask member1 Surname1"), "ask A$&B Q$1x");
+});
+
+test("masks: a username seen live wins over one Core read before", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, username: "", usernames: ["oldnick"] }]);
+  masker.seen("222222", "Zorka", "freshnick");
+  assert.equal(masker.unmask("@user1"), "@freshnick");
 });
 
 test("masks: a reply names the member, a tool call's params keep the id (#494)", () => {

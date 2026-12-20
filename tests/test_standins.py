@@ -65,3 +65,9 @@ def test_agent_ids_are_opaque(tmp_path: Path):
         (tmp_path / name).mkdir(parents=True)
     assert standins.taken_on_disk(tmp_path) == {3, 7}
     assert standins.taken_on_disk(tmp_path / "missing") == set()
+
+
+def test_an_empty_table_beside_agent_folders_is_not_seeded_by_order():
+    """A core.db from before the table (a restored snapshot) beside agents' folders: ordering by Telegram id could hand
+    a member someone else's agent, so every member gets an index above the folders' (review of #507)."""
+    assert standins.assign(conn(), [A, B, C], taken={1, 2, 3}) == {"p-b": 4, "p-c": 5, "p-a": 6}
