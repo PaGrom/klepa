@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import BASE_CONFIG
+from helpers import BASE_CONFIG, channel_host
 from klepa_core import __main__ as cli
 from klepa_core import db
 from klepa_core.app import acquire_lock
@@ -26,7 +26,7 @@ def cfg(make_config, short_dir, tmp_path):
         f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
         f'runtime_dir = "{tmp_path / "runtime"}"\negress_allow = ["api.anthropic.com:443"]\n'
     )
-    return make_config(text=BASE_CONFIG + section)
+    return make_config(text=channel_host(BASE_CONFIG + section))
 
 
 class FakeOpenClaw:
@@ -132,7 +132,7 @@ def test_install_prepares_everything_core_needs_to_start_the_gateway(cfg):
     host.install(cfg, say=said.append, run=fake, exclude=lambda path: excluded.append(path))
     layout_dir = cfg.host_dir
     config = json.loads((layout_dir / "openclaw.json").read_text())
-    assert config["channels"]["telegram"]["apiRoot"] == f"http://127.0.0.1:{cfg.host.api_port}"
+    assert config["channels"]["telegram"]["apiRoot"] == f"http://127.0.0.1:{cfg.bot_api_port}"  # the own server
     assert stat.S_IMODE((layout_dir / "openclaw.json").stat().st_mode) == 0o600
     assert cfg.host_token_path.exists()
     assert cfg.adapter_key_path.exists()
@@ -142,7 +142,8 @@ def test_install_prepares_everything_core_needs_to_start_the_gateway(cfg):
     verbs = [" ".join(call[0][4:7]) for call in fake.calls]  # node, openclaw.mjs, --profile klepa, then the command
     assert any("config validate" in verb for verb in verbs)
     assert any("database ownership claim" in verb for verb in verbs)
-    assert not [line for line in said if line.startswith("warning")]
+    # channel mode fetches the members' memory search assets, which no test downloads (conftest: no_asset_download)
+    assert not [line for line in said if line.startswith("warning") and "memory assets" not in line]
 
 
 def test_install_warns_when_the_model_api_is_not_allowed(make_config, short_dir, tmp_path):
@@ -150,7 +151,7 @@ def test_install_warns_when_the_model_api_is_not_allowed(make_config, short_dir,
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "rt"}"\n'
     )
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     runtime = rt.Runtime(cfg.host.runtime_dir)
     installed_node(runtime)
     said: list[str] = []
@@ -526,7 +527,7 @@ def openai_cfg(make_config, short_dir, tmp_path):
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
         'model = "openai/gpt-5.6-terra"\negress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
     )
-    return make_config(text=BASE_CONFIG + section)
+    return make_config(text=channel_host(BASE_CONFIG + section))
 
 
 def test_device_login_runs_openclaw_with_the_profile(openai_cfg):
@@ -626,7 +627,7 @@ def proxied_cfg(make_config, short_dir, tmp_path):
         f'model = "openai/gpt-5.6-terra"\nproxy_port = {_free_port()}\n'
         'egress_allow = ["chatgpt.com:443", "auth.openai.com:443"]\n'
     )
-    return make_config(text=BASE_CONFIG + section)
+    return make_config(text=channel_host(BASE_CONFIG + section))
 
 
 def test_login_egress_serves_the_port_while_core_is_stopped(proxied_cfg):

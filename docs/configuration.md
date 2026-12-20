@@ -55,23 +55,17 @@ flowchart LR
 |---|---|---|
 | `token_file` | yes | Absolute path to a file that holds only the bot token. The file must be mode 0600. |
 | `api_root` | no | Default `https://api.telegram.org`. Plain `http://` is accepted only for loopback test servers. This is the cloud: a separate service bot always uses it; with one bot the service part goes wherever the family bot goes. |
-| `bot_api` | no | `"cloud"` (the default) or `"local"`: allow an own Telegram Bot API server for files up to 2 GB (below). It only allows the server. Whether the family bot is on it now is Core's own state, set by `botapi use` and `leave`, and by Core's fallback. |
+| `bot_api` | yes | `"local"`: the family bot lives on Klepa's own Telegram Bot API server (below). Any other value is refused. Where the bot is now is Core's own state: setup and `botapi use` move it there. |
 | `bot_api_port` | no | The own server's port on 127.0.0.1. Default 8081. |
 
-**An own Bot API server** (optional). The cloud gives a bot files up to 20 MB. Telegram's open-source Bot API server, run by Klepa next to Core, gives it files up to 2 GB, and Core stores and backs them up like any other. To set it up:
+**The own Bot API server** (required). Klepa runs only on it: OpenClaw polls the family bot there in channel mode, and the bot gets files up to 2 GB instead of the cloud's 20 MB, which Core stores and backs them up like any other. `klepa setup` sets it up (its `botapi` step); by hand:
 
 1. Get an `api_id` and `api_hash` at my.telegram.org.
 2. Run `botapi keys` and type them in. They are kept in `keys/botapi.toml` (0600), never printed, and never written into the agent.
 3. Run `botapi install`. It checks for cmake, gperf, openssl@3 and the Xcode command line tools. Then it builds the server at a pinned commit, which takes 10–20 minutes, and loads the launchd agent `klepa.botapi`.
-4. Set `bot_api = "local"` in this section.
-5. Run `botapi use`. It stops Core, takes the bot off the cloud (`logOut`), checks the own server, and starts Core again on it.
+4. Run `botapi use`. It stops Core, takes the bot off the cloud (`logOut`), checks the own server, and starts Core again on it.
 
-While the bot is on the own server:
-- Core checks the server every 30 seconds and tells the owner through the service bot when it does not answer.
-  With one bot that message waits for the fallback to the cloud (below), since it goes through the server that is down.
-- After 15 minutes without it, Core goes back to the cloud by itself. Files over 20 MB are refused again.
-- Core then tries its server again after one hour, then two, then four, and so on up to once a day. The bot moves back once the server has answered for two minutes.
-- `botapi leave` goes back to the cloud for good. Telegram lets a bot back into the cloud 10 minutes after it left.
+While the bot is on the own server, Core checks the server every 30 seconds and tells the owner when it does not answer. It never moves the bot back to the cloud by itself: OpenClaw's address for the bot is fixed in its config. `botapi leave` is refused for the same reason (#442). A Core whose state says the bot is on the cloud, after a restore of an older snapshot for example, refuses to start until `botapi use` moves it back.
 
 ## `[spaces]`
 
@@ -128,20 +122,20 @@ Optional. Without it Core runs without a service bot, and alerts are only logged
 
 ## `[host]`
 
-Optional. With it, members' text goes to an agent host behind the gatekeeper ([architecture](architecture.md#host-interface)); without it, Core answers text itself.
+Required. Members' text goes to Core's own OpenClaw gateway in channel mode ([architecture](architecture.md#host-interface)). A config without it still loads, so setup can read it before writing this section, but `service install` and `run` refuse it.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `api_port` | `19201` | The gatekeeper's Telegram-shaped API for the host, on `127.0.0.1`. The host's API root is `http://127.0.0.1:<api_port>`, exactly. |
+| `api_port` | `19201` | No longer used (#442); an older config may still have it. Keep it apart from `proxy_port` and `gateway_port` until the next release removes the check. |
 | `proxy_port` | `19202` | The egress proxy on `127.0.0.1`, the host's proxy for all its HTTP. |
 | `egress_allow` | `[]` | Exact `"name:port"` destinations the host may reach through the proxy, for example `"api.anthropic.com:443"`. No masks and no addresses. The gatekeeper is always allowed. |
 | `socket` | `<data_dir>/run/adapter.sock` | The adapter plugin's Unix socket, in a directory of its own (0700). The path must fit in 103 bytes. |
-| `gateway` | `"launchd"` | `"launchd"`: Core runs its own OpenClaw gateway under launchd (install it with `host install`). `"external"`: somebody else runs the gateway, and only the heartbeat and the live probe gate it; its `channels.telegram.allowFrom` must hold exactly the ids `host allowed` prints, the members' stand-ins and the live probe's, never Telegram ids. |
+| `gateway` | `"launchd"` | Core runs its own OpenClaw gateway under launchd (install it with `host install`). `"external"` is refused (#442): Core gives the bot's token only to the gateway it runs itself. |
 | `gateway_port` | `19300` | The gateway's own port on `127.0.0.1`. OpenClaw also takes some ports above it, so keep it well away from another OpenClaw's (18789 by default). |
 | `provider` | — | Whose model: `"anthropic"` (Anthropic's API, logged in with a setup-token) or `"openai"` (a ChatGPT account, signed in by a device code). Needed while `model` is unset; `model` implies it. |
 | `model` | none | The one model the gateway may use, `anthropic/<id>` or `openai/<id>`: one the account offers, as `host models` lists them. Klepa names no model of its own and picks none: until it is set, Core starts no gateway and says so. |
 | `runtime_dir` | `~/Library/Application Support/Klepa/openclaw` | Where `host install` puts Node, OpenClaw and the adapter plugin. |
-| `mode` | `"fake_api"` | How the gateway reaches Telegram. `"fake_api"`: through Core's fake Bot API, as described here. `"channel"` (v3, the way forward): OpenClaw polls the family bot itself through the own Bot API server, and Core gives it the bot's token only while the plugin and the start gate stand (architecture: Channel mode). It needs `gateway = "launchd"` and the family bot on the own Bot API server (`telegram.bot_api = "local"`, moved there with `klepa botapi use`). The one-bot service works in it: the System tab comes through OpenClaw's channel, which stays open while Klepa is paused. |
+| `mode` | required | `"channel"`, the only mode: OpenClaw polls the family bot itself through the own Bot API server, and Core gives it the bot's token only while the plugin and the start gate stand (architecture: Channel mode). It needs `telegram.bot_api = "local"`. A missing `mode` or `"fake_api"` (v2) is refused with what to set, never read as channel mode (#442). The one-bot service works in it: the System tab comes through OpenClaw's channel, which stays open while Klepa is paused. |
 | `channel_preview` | `false` | No longer needed (since 1b-6): an older config may still have it, and it changes nothing. |
 
 At its first `run` or `host install` with this section Core makes two secrets, each 0600 in `keys/`: `host-bot.token`, the host's fake family bot token, and `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at both files; neither goes into chats, logs or the repository.
@@ -209,7 +203,7 @@ klepa host uninstall --config PATH               # unload the gateway; refused w
 klepa botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)
 klepa botapi install --config PATH               # build Telegram's Bot API server and load its agent
 klepa botapi use --config PATH                   # move the family bot onto it (Core is stopped meanwhile)
-klepa botapi leave --config PATH                 # move it back to the cloud; no coming back by itself
+klepa botapi leave --config PATH                 # refused: Klepa runs only on its own Bot API server (#442)
 klepa botapi status --config PATH                # which server the family bot is on
 ```
 

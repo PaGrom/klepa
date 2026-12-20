@@ -25,7 +25,7 @@ from . import botapi, db, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
-from .config import Config, ConfigError, bot_id, read_service_token, read_token, set_model
+from .config import NO_HOST, Config, ConfigError, bot_id, read_service_token, read_token, set_model
 from .deadlines import Deadlines
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
@@ -540,8 +540,7 @@ def _host(
         return None
     if cfg.host.mode == "channel" and botapi.mode(conn) != "local":  # review of 1b-1, I3
         raise ConfigError(
-            "host.mode = 'channel': the family bot is on the cloud after a fallback; "
-            "move it back with klepa botapi use, or set host.mode = 'fake_api'"
+            "host.mode = 'channel': the family bot is on the cloud after a fallback; move it back with klepa botapi use"
         )
     if cfg.host.mode != "channel":
         cfg.channel_token_path.unlink(missing_ok=True)  # left by an earlier channel mode: nobody else removes it
@@ -1217,6 +1216,8 @@ async def run_service(
     host_timing: HostTiming | None = None,
 ) -> bool:
     """Run Core until `stop`. True when Core stopped to be started again: the family's offset changed (watch_zone)."""
+    if cfg.host is None:  # #442: refused before anything runs, so a host-less Core never enters a restore hold
+        raise ConfigError(NO_HOST)
     ensure_private_dir(cfg.data_dir)
     raise_file_limit()
     lock_fd = acquire_lock(cfg.data_dir / "core.lock")

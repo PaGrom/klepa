@@ -301,3 +301,11 @@ def test_restore_checks_its_own_instance_core(make_config, install, monkeypatch)
     printed = [argv[-1] for argv in seen if argv[:2] == ["launchctl", "print"]]
     assert printed
     assert all(target.endswith("/klepa.family.core") for target in printed)
+
+
+def test_service_install_refuses_a_config_without_a_host(make_config, monkeypatch, capsys):
+    """#442: Klepa runs only with Core's own gateway in channel mode; a Core with no host is never installed."""
+    cfg = make_config()
+    monkeypatch.setattr(macos, "install", lambda *a, **k: pytest.fail("a host-less Core must not be installed"))
+    assert cli.main(["service", "install", "--config", str(cfg.source)]) == 2
+    assert "[host]" in capsys.readouterr().err

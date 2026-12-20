@@ -434,3 +434,13 @@ def test_channel_mode_tells_of_a_dead_server_but_never_falls_back(watch):
     assert not step(w)
     assert alerts.raised == ["botapi_down"]
     assert botapi.mode(conn) == "local"
+
+
+def test_the_owner_can_no_longer_send_the_bot_back_to_the_cloud(make_config, monkeypatch, capsys):
+    """#442: Klepa runs only on its own Bot API server, so `klepa botapi leave` is refused and changes nothing."""
+    from klepa_core import __main__ as cli
+
+    cfg = _local_cfg(make_config)
+    monkeypatch.setattr(botapi, "switch", lambda *a, **k: pytest.fail("leave must not run"))
+    assert cli.main(["botapi", "leave", "--config", str(cfg.source)]) == 7
+    assert "only on its own Bot API server" in capsys.readouterr().err

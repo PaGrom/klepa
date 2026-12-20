@@ -1,9 +1,8 @@
 import asyncio
 
-from helpers import BASE_CONFIG
+from helpers import BASE_CONFIG, channel_host
 from klepa_core import app
 from klepa_core.host.gateway import LaunchdGateway
-from klepa_core.host.peers import probe_peer, stand_in
 from klepa_core.host.runtime import adapter_sha256
 
 
@@ -30,7 +29,7 @@ def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
         'model = "anthropic/claude-x-1"\n'
     )
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     key = b"k" * 32
     expect, control = app._gateway(cfg, key)
     assert isinstance(control, LaunchdGateway)
@@ -38,12 +37,8 @@ def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config
     assert expect is not None
     assert expect.plugin_sha256 == adapter_sha256()
     assert expect.policy["gateway.reload.mode"] == "off"
-    # The gateway admits the members' stand-ins and the probe peer: never a Telegram id.
-    from klepa_core.host.peers import reader_peer
-
-    readers = [str(reader_peer(key, space)) for space in ("shared", "personal:owner", "personal:member")]
-    allowed = [str(stand_in(key, "owner")), str(stand_in(key, "member")), str(probe_peer(key)), *readers]
-    assert expect.policy["channels.telegram.allowFrom"] == allowed
+    # channel mode: OpenClaw polls the family bot itself, and admits the members' Telegram ids, no peers
+    assert expect.policy["channels.telegram.allowFrom"] == ["111111", "222222"]
     assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-x-1", "openclaw", "2026.12.16")
 
 
@@ -57,15 +52,7 @@ def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path
         'provider = "anthropic"\n'
     )
     with pytest.raises(ConfigError, match="--from model"):
-        app._gateway(make_config(text=BASE_CONFIG + section), b"k" * 32)
-
-
-def test_a_gateway_somebody_else_runs_is_gated_by_its_heartbeat_alone(make_config, short_dir):
-    section = (
-        f'\n[host]\nmodel = "anthropic/claude-test"\n'
-        f'socket = "{short_dir / "run" / "adapter.sock"}"\ngateway = "external"\n'
-    )
-    assert app._gateway(make_config(text=BASE_CONFIG + section), 2**51 + 3) == (None, None)
+        app._gateway(make_config(text=channel_host(BASE_CONFIG + section)), b"k" * 32)
 
 
 def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(make_config, short_dir, tmp_path):
@@ -73,7 +60,7 @@ def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(mak
     import json
 
     from helpers import MEMBER
-    from klepa_core import db
+    from klepa_core import botapi, db
     from klepa_core.alerts import Alerts
     from klepa_core.events import EventLog
     from klepa_core.gatekeeper.outbox import Outbox
@@ -83,10 +70,11 @@ def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(mak
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
     )
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")  # channel mode: the family bot on the own Bot API server
     events = EventLog(conn)
     outbox = Outbox(conn, None, events)
     journal = InboundJournal(tmp_path / "journal.db")
@@ -195,7 +183,7 @@ def test_recordings_and_the_rest_are_read_by_two_workers(make_config, tmp_path, 
 
 def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
     """get tells "waiting" for a kind the worker does not read (finding I8): the host is built after processing."""
-    from klepa_core import db
+    from klepa_core import botapi, db
     from klepa_core.alerts import Alerts
     from klepa_core.events import EventLog
     from klepa_core.gatekeeper.outbox import Outbox
@@ -205,9 +193,11 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
     )
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")  # channel mode: the family bot on the own Bot API server
     events = EventLog(conn)
     journal = InboundJournal(tmp_path / "journal.db")
     try:
@@ -414,7 +404,7 @@ def test_the_owners_model_pick_is_written_and_core_starts_again_with_it(make_con
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
         'egress_allow = ["api.anthropic.com:443"]\n'
     )
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     stop = asyncio.Event()
     pick = app.ModelPick(cfg, stop)
     pick("anthropic/claude-x-2")
@@ -429,7 +419,7 @@ def test_a_pick_of_another_providers_model_keeps_core_running(make_config, short
     from klepa_core.config import ConfigError
 
     section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     stop = asyncio.Event()
     pick = app.ModelPick(cfg, stop)
     with pytest.raises(ConfigError):
@@ -444,7 +434,7 @@ def test_a_missing_model_is_wired_to_the_account_list_and_the_owners_pick(make_c
     from klepa_core.host import install
 
     section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
-    cfg = make_config(text=BASE_CONFIG + section)
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
     monkeypatch.setattr(install, "available_models", lambda cfg: [("anthropic/claude-x-2", "Claude X 2")])
     supervisor, bot = SimpleNamespace(), SimpleNamespace()
     pick = app.ModelPick(cfg, asyncio.Event())
@@ -488,18 +478,6 @@ def test_channel_mode_gives_the_gateway_the_launcher_and_the_supervisor_its_gate
         assert (gate.token_source, gate.token_file) == (cfg.token_file, cfg.channel_token_path)
     finally:
         conn.close()
-
-
-def test_fake_api_mode_has_no_channel_gate(make_config, short_dir, tmp_path):
-    section = (
-        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
-        'model = "anthropic/claude-x-1"\n'
-    )
-    cfg = make_config(text=BASE_CONFIG + section)
-    _, control = app._gateway(cfg, b"k" * 32)
-    assert isinstance(control, LaunchdGateway)
-    assert control.channel_token is None
-    assert app._channel(cfg, None) is None
 
 
 def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, short_dir, tmp_path):
@@ -575,18 +553,6 @@ async def test_a_restore_in_channel_mode_takes_the_token_and_stops_the_gateway(
         assert "restore_gateway_stopped" in EventLog(conn).kinds()
     finally:
         conn.close()
-
-
-async def test_a_restore_in_fake_api_mode_leaves_the_gateway_alone(make_config, short_dir, tmp_path, monkeypatch):
-    section = (
-        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
-        'model = "anthropic/claude-x-1"\n'
-    )
-    cfg = make_config(text=BASE_CONFIG + section)
-    gateway = StoppedGateway()
-    monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, gateway))
-    await app._quiet_channel(cfg, None)
-    assert gateway.stopped == 0
 
 
 async def test_a_restore_whose_gateway_will_not_stop_says_so(make_config, short_dir, tmp_path, monkeypatch):
@@ -726,20 +692,6 @@ def test_core_says_once_at_start_when_a_members_search_is_keyword_only(make_conf
     alerts.raised.clear()
     assert app._memory_search(cfg, alerts) is True
     assert alerts.raised == []
-
-
-def test_a_fake_api_or_outside_gateway_has_no_memory_search_to_check(make_config, short_dir, tmp_path):
-    section = (
-        f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
-        'model = "anthropic/claude-x-1"\n'
-    )
-    cfg = make_config(text=BASE_CONFIG + section)
-
-    class Alerts:
-        def raise_(self, name, **fields):
-            raise AssertionError(name)
-
-    assert app._memory_search(cfg, Alerts()) is True
 
 
 def test_a_sent_answers_follow_ups_run_in_order_and_one_failing_holds_no_other():

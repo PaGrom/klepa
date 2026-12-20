@@ -47,6 +47,16 @@ def with_host(
     )
 
 
+def channel_host(text: str) -> str:
+    """#442: a config text whose [host] predates channel-only Klepa, made what Klepa accepts now: channel mode, the
+    family bot allowed on the own Bot API server."""
+    if 'bot_api = "local"' not in text:
+        text = text.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
+    if "\nmode = " not in text:
+        text = text.replace("\n[host]\n", '\n[host]\nmode = "channel"\n', 1)
+    return text
+
+
 def free_port() -> int:
     """A port nobody listens on right now. Tests only: another process could take it first."""
     with closing(socket.socket()) as sock:
