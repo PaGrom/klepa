@@ -360,6 +360,30 @@ async def test_a_quick_answer_press_is_replayed_at_once_as_the_persons_own_word(
     assert stand.row(900)["forwarded"] == 0
 
 
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_a_text_core_took_from_its_quotes_files_runs_at_once_with_what_it_replied_to(stand, forwarded):
+    """#550: Core runs the turn of a text whose only files were its quote's. The model gets what the person replied
+    to; whether it was forwarded is known from the raw message, so the replay keeps it as read."""
+    message = {
+        "message_id": 10,
+        "date": int(NOW),
+        "chat": {"id": MEMBER, "type": "private"},
+        "from": {"id": MEMBER, "is_bot": False},
+        "text": "a wrong nickname",
+        "reply_context": '[In reply to Klepa\'s answer: "Saved the contact."]',
+        "forwarded_known": forwarded,
+    }
+    stand.journal.append_batch([{"update_id": 5010, "message": message}], "t")  # fmt: skip
+    stand.queue.enqueue(5010, MEMBER, 10, MEMBER, int(NOW), forwarded=forwarded)
+    stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE source_update_id = 5010", (NOW,))
+    await stand.replay.press(5010)
+    await stand.replay.press(5010)  # once
+    assert [call["message"] for call in stand.calls] == [
+        'a wrong nickname\n\n[In reply to Klepa\'s answer: "Saved the contact."]'
+    ]
+    assert stand.row()["forwarded"] == int(forwarded)
+
+
 def a_press(stand, update_id=77, message_id=900):
     """A quick answer pressed, as the gatekeeper leaves it in channel mode: a row spooled a minute ago."""
     key = f"answers:{MEMBER}:{message_id}"

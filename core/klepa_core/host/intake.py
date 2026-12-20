@@ -78,6 +78,10 @@ def thread_of_session(session_key: object, chat: int) -> int | None:
     return None
 
 
+# a Telegram message's own file, one at most (an album is one message per part)
+_OWN_FILE = ("photo", "document", "voice", "audio", "video", "video_note", "animation", "sticker")
+
+
 class ChannelIntake:
     def __init__(
         self,
@@ -139,6 +143,16 @@ class ChannelIntake:
             update_id = synthetic  # also when the message came first without its real id: a peek (#322), a lost memory
         files = facts.get("files")
         raw = await self._raw(facts, chat, message_id) if facts.get("media") is True else None
+        if isinstance(files, list) and files and raw is not None:
+            # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
+            # sees. The raw message says what is its own: one file, or none. Another message's copy is removed, so
+            # OpenClaw stages nothing of it for the model, and nothing is stored twice
+            own = files[:1] if any(key in raw for key in _OWN_FILE) else []
+            if len(own) < len(files):
+                self._drop_quoted(files[len(own) :])
+                files = own
+                if not own:  # OpenClaw's turn would show the model the quoted picture: the turn is Core's
+                    return await self._quoting(update_id, chat, sender, message_id, text, facts, raw)
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
             name = _sent_name(raw) if len(files) == 1 else None  # an album's parts keep their saved names
             if await self._take_files(update_id, chat, sender, message_id, text, facts | {"file_name": name}, files):
@@ -331,6 +345,67 @@ class ChannelIntake:
             except Exception:  # one bad pass must not end Core's other loops
                 log.exception("the file loop failed")
             await wake_or_stop(self.files_waiting, stop, FILE_TICK_SECONDS)
+
+    async def _quoting(
+        self,
+        update_id: int,
+        chat: int,
+        sender: int,
+        message_id: int,
+        text: str,
+        facts: dict[str, Any],
+        raw: dict[str, Any],
+    ) -> bool:
+        """#550: a text whose only files are its quote's. Core journals it as the person's text with what they
+        replied to, and runs their turn at once, as a pressed answer's (Replay.press): OpenClaw runs none."""
+        update = self._update(update_id, chat, sender, message_id, text, facts | {"media": False})
+        forwarded = any(key in raw for key in ("forward_origin", "forward_from", "forward_from_chat", "forward_date"))
+        update["message"] |= {"reply_context": self._reply_context(chat, raw), "forwarded_known": forwarded}
+        async with self._lock:
+            if self.journal.get(update_id) is None:
+                self.journal.append_batch([update], self._now())
+            if self.journal.state(update_id) == "new":
+                await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
+            self.queue.conn.execute(
+                "UPDATE host_message SET forwarded = ?, spooled_at = COALESCE(spooled_at, ?) "
+                "WHERE source_update_id = ? AND kind = 'text'",
+                (int(forwarded), self.clock(), update_id),
+            )
+        if self.pressed is not None:  # in the background: the gateway call outlasts the plugin's 5 s for the answer
+            task = asyncio.create_task(self.pressed(update_id))
+            self._replays.add(task)
+            task.add_done_callback(self._replays.discard)
+        return True
+
+    def _reply_context(self, chat: int, raw: dict[str, Any]) -> str | None:
+        """What the person replied to, for the model: Klepa's answer or their own message, its words, and its record
+        when it was a file of theirs."""
+        quoted = raw.get("reply_to_message")
+        if not isinstance(quoted, dict):
+            return None
+        who = "Klepa's answer" if (quoted.get("from") or {}).get("is_bot") is True else "their own message"
+        words = quoted.get("text") or quoted.get("caption")
+        parts = [f'"{words[:500]}"'] if isinstance(words, str) and words else []
+        quoted_id = as_id(quoted.get("message_id"))
+        if quoted_id is not None:
+            row = self.queue.conn.execute(
+                "SELECT id FROM evidence WHERE chat_id = ? AND message_id = ? AND state != 'deleted' ORDER BY rowid",
+                (chat, quoted_id),
+            ).fetchone()
+            if row is not None:
+                parts.append(f"record {row['id']}")
+        return f"[In reply to {who}: {', '.join(parts)}]" if parts else f"[In reply to {who}]"
+
+    def _drop_quoted(self, quoted: list[Any]) -> None:
+        """Remove the copies OpenClaw saved of a quoted message's files (#550): never Core's, never the model's."""
+        if self.inbound is None:
+            return
+        for fact in quoted:
+            source = self._saved(fact)
+            if source is not None:
+                with contextlib.suppress(OSError):
+                    source.unlink()
+        self.gatekeeper.events.log("channel_quote_dropped", {"files": len(quoted)})
 
     def _take(self, part_update: int, fact: Any) -> int | None:
         """Move one file into Core's folder; its size, or None if it is not one OpenClaw saved. A file moved before a

@@ -459,3 +459,49 @@ async def test_a_too_large_video_keeps_its_kind_type_and_caption(ch):
         "our holiday",
         "too_large",
     )
+
+
+# ---- #550: OpenClaw 2026.12 appends a quoted message's media to a reply's own, with no mark the plugin sees ----
+async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch):
+    """Seen live, 2026-12-20: the owner's text in reply to a message about a photo came with that photo's file, and
+    was answered as unsupported. The raw message has no file of its own: OpenClaw's turn would show the model the
+    quoted picture, so Core takes the text, removes the quoted copy, and runs the person's turn itself at once, with
+    what they replied to; nothing is stored again, and no "unsupported" comes."""
+    intake, conn, journal, inbound, _ = ch
+    conn.execute(
+        "INSERT INTO evidence (id, space_id, kind, received_at, channel, chat_id, message_id, update_id, "
+        "authenticated_subject, ingest_key, state) SELECT 'ev00000000000000000001', 'shared', 'photo', '2026', "
+        "'telegram', ?, 9, 1, person_id, 'k9', 'stored' FROM member WHERE telegram_id = ?",
+        (MEMBER, MEMBER),
+    )
+    pressed = []
+
+    async def run_now(update_id):
+        pressed.append(update_id)
+
+    intake.pressed = run_now
+    quoted_message = {"message_id": 9, "from": {"id": MEMBER, "is_bot": False}, "caption": "the gas meter"}
+    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": quoted_message})
+    quoted = saved(inbound, "file_4---a1.jpg", b"\xff\xd8 the photo", content_type="image/jpeg", kind="image")
+    assert await intake.dispatch(facts([quoted], text="a wrong nickname")) is True  # Core's turn, not OpenClaw's
+    await settled(intake)
+    assert len(evidence(conn)) == 1  # the earlier one only
+    assert attachment_rows(conn) == [("text", MEMBER, 10)]
+    assert not any(inbound.iterdir())
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0  # no "unsupported"
+    assert pressed == [5001]
+    message = journal.get(5001)["message"]
+    assert message["text"] == "a wrong nickname"
+    assert message["reply_context"] == '[In reply to their own message: "the gas meter", record ev00000000000000000001]'
+    assert message["forwarded_known"] is False
+
+
+async def test_a_photo_in_reply_to_a_photo_keeps_only_its_own(ch):
+    intake, conn, _, inbound, _ = ch
+    intake.updates, _ = raw_updates({"photo": [{"file_id": "f"}], "caption": "the new one"})
+    own = saved(inbound, "file_7---b2.jpg", b"\xff\xd8 new", content_type="image/jpeg", kind="image")
+    quoted = saved(inbound, "file_4---a1.jpg", b"\xff\xd8 old", content_type="image/jpeg", kind="image")
+    assert await intake.dispatch(facts([own, quoted], text="the new one")) is True
+    await settled(intake)
+    assert [(row["kind"], row["caption"]) for row in evidence(conn)] == [("photo", "the new one")]
+    assert not any(inbound.iterdir())
