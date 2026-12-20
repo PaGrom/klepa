@@ -836,8 +836,11 @@ def _each(*calls: Callable[[int, int, int], object]) -> Callable[[int, int, int]
     buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541)."""
 
     def sent(chat_id: int, reply_to: int, sent_message_id: int) -> None:
-        for call in calls:
-            call(chat_id, reply_to, sent_message_id)
+        for call in calls:  # one that fails holds no other: what it kept goes by its own loop's fallback
+            try:
+                call(chat_id, reply_to, sent_message_id)
+            except Exception:
+                log.exception("a sent answer's follow-up failed")
 
     return sent
 

@@ -737,8 +737,12 @@ class Reminders:
     def say_now(self, chat_id: int, reply_to: int, sent_message_id: int) -> None:
         """Channel mode (#541): OpenClaw sent the model's answer to this message, which takes no addendum; Core's lines
         and question for it go alone at once, under the person's message."""
-        for item in self._unsaid.pop((chat_id, reply_to), []):
+        items = self._unsaid.get((chat_id, reply_to), [])
+        while items:  # each leaves the list once it is queued: a failed send leaves the rest to say_unsaid
+            item = items[0]
             self._alone(item[1], chat_id, item[4], reply_to, item[3])
+            items.pop(0)
+        self._unsaid.pop((chat_id, reply_to), None)
 
     def say_unsaid(self, older_than: float = SAY_WAIT_SECONDS) -> int:
         """Core's lines no answer took within `older_than` seconds go alone."""

@@ -140,8 +140,12 @@ class WorkflowButtons:
     def say_now(self, chat_id: int, reply_to: int, sent_message_id: int) -> None:
         """Channel mode (#541): OpenClaw sent the model's answer to this message, which takes no addendum; Core's lines
         and cards for it go alone at once, under the person's message."""
-        for _, text, buttons in self._unsaid.pop((chat_id, reply_to), []):
+        items = self._unsaid.get((chat_id, reply_to), [])
+        while items:  # each leaves the list once it is queued: a failed send leaves the rest to say_unsaid
+            _, text, buttons = items[0]
             self._alone(chat_id, text, buttons, reply_to)
+            items.pop(0)
+        self._unsaid.pop((chat_id, reply_to), None)
 
     def say_unsaid(self, older_than: float = SAY_WAIT_SECONDS) -> int:
         said = 0

@@ -1453,6 +1453,8 @@ async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model
         assert asyncio.get_running_loop().time() - answered < 30
         params = card()
         assert "Turn on" in json.dumps(params.get("reply_markup"))
+        texts = live.sent()
+        assert texts.index("OK") < next(i for i, text in enumerate(texts) if "bills" in text)  # after the answer
         reply = params.get("reply_parameters", {}).get("message_id", params.get("reply_to_message_id"))
         assert reply == asked["message_id"]  # under the owner's own message
 

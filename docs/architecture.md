@@ -2347,7 +2347,10 @@ plugin lets out only what an admitted run or Core wrote:
   as `reply_to_message_id`.
 - **When it left (1b-7a).** `message_sent` with success is told to Core as `turn_sent {success: true}`: Core marks
   the run's `reply_sent_at`, and a draft's PDF, which follows the answer, waits for it, at most 30 s after the
-  run's end (a run of tool calls alone sends nothing).
+  run's end (a run of tool calls alone sends nothing). The same report puts the quick answers on the sent message
+  (below) and then sends Core's own lines and cards for the person's message alone, in reply to it: a reminder's
+  question with its button, a workflow card (#541). The first sent part drains them, so with an answer split in parts
+  a card may come between them. What no sent answer took, as a run that sends nothing, goes alone after two minutes.
 
 #### Quick answers in channel mode (1b-8, #350)
 
