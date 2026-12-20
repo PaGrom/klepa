@@ -1035,6 +1035,25 @@ def _v44(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (44)")
 
 
+# #576: each night moment Core told the model to ask a person about, with the message whose turn asked it, so a yes
+# after a restart (an upgrade) still answers it (reminders.py night_question)
+SCHEMA_V45: tuple[str, ...] = (
+    """CREATE TABLE night_question (
+        person_id TEXT NOT NULL,
+        chat_id INTEGER NOT NULL,
+        moment TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        PRIMARY KEY (person_id, chat_id, moment))""",
+)
+
+
+def _v45(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V45:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (45)")
+
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1318,6 +1337,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 44:
         _v44(conn)
         current = 44
+    if current < 45:
+        _v45(conn)
+        current = 45
     return current
 
 

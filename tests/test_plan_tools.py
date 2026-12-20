@@ -760,6 +760,23 @@ def test_a_night_time_listed_before_the_one_asked_is_asked_then_set_by_the_next_
     assert call(box, "plan", both, run_id="run-3")["status"] == "planned"
 
 
+def test_a_night_asked_before_core_restarts_is_still_answered_after(box):
+    """#576 (the family, 2026-12-20): Core asked about two night times, an upgrade restarted it, and the person's yes
+    came after; the questions are kept in the database, so the yes sets both."""
+    turn(box, OWNER, "run-1", "remind me at 23:00 and 23:30", 10)
+    for at in ("23:00", "23:30"):
+        remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at})
+    old = box[0].reminders
+    box[0].reminders = Reminders(
+        old.conn, old.outbox, old.locale, old.members, ZONE, (time(23), time(8)), True, EventLog(old.conn),
+        clock=lambda: NOW,
+    )  # fmt: skip
+    turn(box, OWNER, "run-2", "yes", 11)
+    for at in ("23:30", "23:00"):
+        answer = remind(box, {"text": f"pill {at}", "date": "2027-01-15", "time": at, "night": True}, run_id="run-2")
+        assert answer["status"] == "set", at
+
+
 def test_the_model_cannot_allow_a_night_nobody_was_asked_about(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     with pytest.raises(ToolRefused, match="ask the person"):
@@ -791,6 +808,16 @@ def test_a_night_asked_before_core_asks_is_asked_again_and_nothing_failed(box):
 def test_the_plan_tool_says_to_call_before_asking_about_the_night():
     plan = next(tool for tool in TOOLS if tool.name == "plan")
     assert "Quiet hours: ask after not_set" in plan.description
+
+
+def test_every_night_text_asks_all_of_a_turns_night_times_in_one_question():
+    """#578 (the family, 2026-12-20): two night times refused in one turn were asked about one by one, with a second
+    set of buttons after the first yes; each night text says one question for all of them, and a yes for each."""
+    from klepa_core.host.matter_tools import ASK_NIGHT, NIGHT_UNASKED
+
+    plan = next(tool for tool in TOOLS if tool.name == "plan")
+    for text in (ASK_NIGHT, NIGHT_UNASKED, plan.description):
+        assert "every night time not set in this turn in one question" in text
 
 
 def test_a_yes_holds_while_the_model_recounts_in_a_minute(box):

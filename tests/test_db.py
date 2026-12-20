@@ -17,8 +17,8 @@ def test_connect_sets_durability_pragmas(tmp_path):
 
 def test_migrate_is_idempotent(tmp_path):
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 44
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
+    assert db.migrate(conn) == 45
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     expected = {"member", "space", "evidence", "outbound", "event_log", "schema_version", "service_binding"}
     assert expected | {"button_action", "alert_state", "snapshot", "job_run"} <= tables
@@ -63,7 +63,7 @@ def test_v1_database_is_upgraded_in_place(tmp_path):
         "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at) "
         "VALUES ('k', 'core', 'sendMessage', 1, '{}', 'PENDING', 't', 't')"
     )
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     assert conn.execute("SELECT bot FROM outbound").fetchone()[0] == "family"
 
 
@@ -112,7 +112,7 @@ def test_records_stored_before_stage_2b_are_found_by_name_and_caption(tmp_path):
         "VALUES ('ev1', 'shared', 'file', 'Insurance_policy.pdf', 'd', 'p', 'application/pdf', 1, 'h', 't', "
         "'telegram', 1, 1, 1, 'owner', 'k1', 'stored', 'for the car of the \u0111ak')"
     )
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     rows = conn.execute("SELECT evidence_id, page FROM evidence_fts WHERE evidence_fts MATCH 'insur* car'").fetchall()
     assert [(row[0], row[1]) for row in rows] == [("ev1", 0)]
     # folded as the index folds what it is given later: d with stroke as "dj"
@@ -156,7 +156,7 @@ def test_batches_closed_before_stage_2c1_are_never_looked_at_for_a_draft(tmp_pat
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
         "VALUES ('attachment', 1, 1, 1, 1, 0)"
     )
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     assert conn.execute("SELECT draft_checked, draft_id FROM host_message").fetchone()[:] == (1, None)
     conn.execute(
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
@@ -184,7 +184,7 @@ def test_schema_9_holds_pictures_readings_and_draft_titles(tmp_path):
         "INSERT INTO draft(id, chat_id, person_id, state, revision, reply_to, created_at, updated_at) "
         "VALUES (1, 1, 'owner', 'declined', 1, NULL, 0, 0)"
     )
-    assert db.migrate(conn) == 44  # and on to the latest
+    assert db.migrate(conn) == 45  # and on to the latest
     assert tuple(conn.execute("SELECT closed_reason, title FROM draft WHERE id = 1").fetchone()) == ("model", None)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE draft SET closed_reason = 'other' WHERE id = 1")
@@ -205,7 +205,7 @@ def test_schema_10_adds_memory_and_seeds_member_entities(tmp_path, make_config):
     member is an entity of the shared space."""
     cfg = make_config()
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"entity", "fact", "habit", "disclosure_log"} <= tables
     db.seed(conn, cfg)
@@ -232,7 +232,7 @@ def test_v11_fills_the_latin_copy_of_old_rows(tmp_path):
         "INSERT INTO evidence_fts(body, name, caption, evidence_id, page) VALUES (?, '', '', 'ev1', 1)",
         ("\u041f\u0430\u0440\u043a\u0438\u043d\u0433 \u0441\u0435\u0440\u0432\u0438\u0441",),
     )
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     rows = conn.execute("SELECT evidence_id FROM evidence_fts WHERE evidence_fts MATCH 'latin : parking*'").fetchall()
     assert [row[0] for row in rows] == ["ev1"]
 
@@ -274,7 +274,7 @@ def test_v12_gives_every_original_an_arrival_and_merges_twins(tmp_path):
                 f"telegram:1:{message_id}",
             ),
         )
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     assert [row[0] for row in conn.execute("SELECT id FROM evidence ORDER BY id")] == ["ev-a", "ev-c"]
     arrivals = conn.execute("SELECT ingest_key, evidence_id FROM arrival ORDER BY ingest_key").fetchall()
     assert [tuple(row) for row in arrivals] == [
@@ -288,7 +288,7 @@ def test_v12_gives_every_original_an_arrival_and_merges_twins(tmp_path):
 def test_v13_has_the_extraction_tables(core_db):
     """Stage 3b: each record's extraction per text version, and the facts each one touched."""
     _, conn, _ = core_db
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     columns = {row[1] for row in conn.execute("PRAGMA table_info(extraction)")}
     assert {"evidence_id", "text_hash", "state", "attempts", "host_message_id"} <= columns
     assert {row[1] for row in conn.execute("PRAGMA table_info(extraction_fact)")} == {
@@ -300,7 +300,7 @@ def test_v13_has_the_extraction_tables(core_db):
 
 def test_v14_has_the_reminder_tables(core_db):
     _, conn, _ = core_db
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"reminder", "reminder_firing", "pending_reminder"} <= names
 
@@ -331,7 +331,7 @@ def test_v16_keeps_habits_and_takes_a_reminding_one(tmp_path):
         "VALUES ('owner', ?, 'short', 'short', 1, 1, 1)"
     )
     conn.execute(habit, ("length",))
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     conn.execute(habit, ("reminding",))
     assert [tuple(row) for row in conn.execute("SELECT id, kind FROM habit ORDER BY id")] == [
         (1, "length"),
@@ -399,7 +399,7 @@ def at_schema_22(path):
     import klepa_core.db as module
 
     conn = db.connect(path)
-    names = [*(f"SCHEMA_V{n}" for n in range(23, 45)), "SCHEMA_V31_DROP"]
+    names = [*(f"SCHEMA_V{n}" for n in range(23, 46)), "SCHEMA_V31_DROP"]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
@@ -425,7 +425,7 @@ def test_schema_23_keeps_a_populated_space_and_its_records(tmp_path):
         "VALUES ('ev1', 'shared', 'file', 'a', 'a', 'a', 'x', 1, 'x', 't', 'telegram', 1, 1, 1, 'owner', 'k', 'stored')"
     )
     conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'pdf', 'queued', 1)")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     assert conn.execute("SELECT space_id FROM evidence").fetchone()[0] == "shared"
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert "'test'" in conn.execute("SELECT sql FROM sqlite_master WHERE name = 'space'").fetchone()[0]
@@ -440,12 +440,12 @@ def test_schema_23_ignores_a_violation_elsewhere(tmp_path):
     conn.execute("PRAGMA foreign_keys=OFF")
     conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('gone', 'pdf', 'queued', 1)")
     conn.execute("PRAGMA foreign_keys=ON")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
 
 
 def test_schema_26_adds_the_workflow_tables(tmp_path):
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     for table in ("workflow", "workflow_version", "workflow_run", "workflow_offer"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     assert "label_by" in {row[1] for row in conn.execute("PRAGMA table_info(evidence)")}
@@ -454,7 +454,7 @@ def test_schema_26_adds_the_workflow_tables(tmp_path):
 def test_schema_32_adds_dropped(core_db):
     """Matters PR 2/4: an item's drop marks the reminders it took, so its undo brings back those only."""
     _, conn, _ = core_db
-    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 44
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 45
     assert "dropped" in {row[1] for row in conn.execute("PRAGMA table_info(reminder)")}
 
 
@@ -467,7 +467,7 @@ def test_v34_gives_a_ledger_row_its_miss(tmp_path):
 
 def test_v35_marks_a_ledger_row_spooled_and_replayed(tmp_path):
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     columns = {row[1] for row in conn.execute("PRAGMA table_info(host_message)")}
     assert {"spooled_at", "replayed_at"} <= columns
 
@@ -481,7 +481,7 @@ def test_schema_37_marks_when_a_runs_reply_left(core_db):
 def test_v38_marks_migrated_habits_and_facts_and_records_what_a_move_made(tmp_path):
     """Stage 6: habits and facts moved from the old Klepa carry where they came from; a move's applied items."""
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     for table in ("habit", "fact"):
         columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         assert "migrated_from" in columns
@@ -494,6 +494,7 @@ def _at_v41(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_v42", lambda conn: None)
     monkeypatch.setattr(db, "_v43", lambda conn: None)
     monkeypatch.setattr(db, "_v44", lambda conn: None)
+    monkeypatch.setattr(db, "_v45", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 41
@@ -517,7 +518,7 @@ def test_v42_lets_a_space_have_a_second_digest_and_keeps_the_first(tmp_path, mon
         "'offered', 1.0)",
         (first,),
     )
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     _digest(conn, "shared", "queued", ["f2"])
     assert conn.execute("SELECT COUNT(*) FROM deadline_digest WHERE space_id = 'shared'").fetchone()[0] == 2
     assert conn.execute("SELECT digest_id FROM deadline_offer").fetchone()[0] == first
@@ -530,14 +531,14 @@ def test_v42_fills_considered_from_done_digests_only(tmp_path, monkeypatch):
     conn = _at_v41(tmp_path, monkeypatch)
     done = _digest(conn, "shared", "done", ["f1", "f2"], 7.0)
     _digest(conn, "personal:owner", "failed", ["f3"], 8.0)
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     rows = conn.execute("SELECT fact_key, digest_id, at FROM deadline_considered ORDER BY fact_key").fetchall()
     assert [tuple(row) for row in rows] == [("f1", done, 7.0), ("f2", done, 7.0)]
 
 
 def test_v42_adds_repeat_columns(tmp_path):
     conn = db.connect(tmp_path / "core.db")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     for table in ("fact", "deadline_offer"):
         assert "repeat" in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
@@ -548,6 +549,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     conn = db.connect(tmp_path / "core.db")
     monkeypatch.setattr(db, "_v43", lambda conn: None)
     monkeypatch.setattr(db, "_v44", lambda conn: None)
+    monkeypatch.setattr(db, "_v45", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
     db.seed(conn, make_config())
@@ -571,7 +573,7 @@ def test_migration_dates_vault_rows_from_the_upgrade(tmp_path, monkeypatch, make
     _record(conn, "v1", "voice", "old.ogg", "vault")
     _record(conn, "t1", "voice", "voice.ogg", "telegram")
     before = time.time()
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     dated = dict(conn.execute("SELECT id, imported_at FROM evidence").fetchall())
     assert dated["t1"] is None
     assert before - 1 <= dated["v1"] <= time.time() + 1  # SQLite's clock, to the millisecond
@@ -586,7 +588,7 @@ def test_migration_turns_imported_mp3_voice_into_audio(tmp_path, monkeypatch, ma
     _record(conn, "v2", "voice", "Note.OGG", "vault")
     _record(conn, "v3", "voice", "memo.m4a", "vault")
     _record(conn, "t1", "voice", "voice.mp3", "telegram")
-    assert db.migrate(conn) == 44
+    assert db.migrate(conn) == 45
     kinds = dict(conn.execute("SELECT id, kind FROM evidence").fetchall())
     assert kinds == {"v1": "audio", "v2": "voice", "v3": "audio", "t1": "voice"}
 

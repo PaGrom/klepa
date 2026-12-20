@@ -46,8 +46,9 @@ SAID_SET = (
 
 ASK_NIGHT = (
     "Not set: that time is in the person's quiet hours. In your own words ask the person whether to set it at night "
-    "all the same or at another time; if they say yes, call again with the date and time from when (each of "
-    "night_times, when there are several, in one question), and night: true"
+    "all the same or at another time: every night time not set in this turn in one question (all of night_times "
+    "too), never one after another; on their one yes, call again for each of them with its date and time from when, "
+    "and night: true"
 )
 
 
@@ -57,8 +58,9 @@ SAME_AT_NIGHT = " The new time is in their quiet hours: ask that in the same que
 NIGHT_UNASKED = (
     "Not set yet, and nothing failed: Core had not asked about this time, so a yes said before allows nothing. The "
     "night needs the person's own yes: ask the person now, in your own words, whether at night all the same or at "
-    "another time; on their yes in their next message, call again with the same date and time, and night: true. "
-    "Never tell them it could not be set"
+    "another time: every night time not set in this turn in one question, never one after another; on their one "
+    "yes in their next message, call again for each of them with the same date and time, and night: true. Never "
+    "tell them it could not be set, and never that someone else must answer"
 )
 
 
@@ -869,7 +871,7 @@ PLAN_TOOL = Tool(
     "replaces the set ([] removes all). Offer one for appointments and deadlines; a record's deadline: remember it, "
     "offer with offer_answers (Remind me / Both of us / No) when, by sense (a permit a month before, a payment the "
     "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: "
-    "ask after not_set; yes: night.",
+    "ask after not_set, every night time not set in this turn in one question; on the yes, night: true on each.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},
