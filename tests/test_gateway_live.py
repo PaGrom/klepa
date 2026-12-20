@@ -30,7 +30,7 @@ import pytest
 
 import fakemodel
 from fakereaders import processing_config, processing_section
-from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_port, in_family, query, wait_until, with_service_bot
+from helpers import BASE_CONFIG, MEMBER, OWNER, STRANGER, free_ports, in_family, query, wait_until, with_service_bot
 from klepa_core import app as core_app
 from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
@@ -123,7 +123,7 @@ async def live_stand(
     section = (
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
-        f"api_port = {free_port()}\nproxy_port = {free_port()}\ngateway_port = {free_port()}\n"
+        "api_port = {}\nproxy_port = {}\ngateway_port = {}\n".format(*free_ports(3))
     )
     if one_bot:  # the service part in the family bot's System tab (#370)
         text = in_family(base or BASE_CONFIG) + section + extra
