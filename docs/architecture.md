@@ -1763,8 +1763,11 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
   `memory/*.md`, `edit` also `MEMORY.md`, no `..`.
 - **The memory part.** A member's turn, and their reminder words, get it after Core's instruction, which stays first and
-  unchanged: a hint that earlier notes are found with `memory_search`, the agent's `MEMORY.md` if any (a link is not
-  followed), and their learned skills newest first; at most 2,000 characters, whole lines.
+  unchanged: a hint to look first, with `klepa__recall` and `memory_search`, before a practical answer that may touch
+  what the member said earlier (#525: a locked-out question was answered with no look, though the spare key's place
+  was remembered; Core's instruction has no room left for it), that earlier notes are found with `memory_search`, the
+  agent's `MEMORY.md` if any (a link is not followed), and their learned skills newest first; at most 2,000
+  characters, whole lines.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
   OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
   would break the replay), and `tool_result_persist` masks Core's tool results; their role and ids stay. Without the mask
