@@ -262,6 +262,10 @@ async def test_the_model_has_only_cores_tools(stand_args, mode):
             main = json.dumps({"sessionKey": f"agent:main:telegram:direct:{MEMBER}"})
             with pytest.raises(rt.HostRuntimeError, match="unknown session key"):  # nothing of theirs on main
                 rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", main)
+            from klepa_core.host import sessions
+
+            # review of #513: the forgets find a member's sessions through the gateway's list, so it lists every agent's
+            assert session in sessions.listed_keys(runtime, layout)
         params = json.dumps({"sessionKey": session})
         answer = rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", params)
         assert answer["profile"] == "minimal"

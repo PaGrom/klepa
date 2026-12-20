@@ -84,3 +84,22 @@ def test_the_stored_indexes_are_read_without_writing(tmp_path: Path):
     standins.assign(c, [A, B])
     c.close()
     assert standins.stored(path) == {"p-b": 1, "p-a": 2}
+
+
+def test_a_locked_database_is_not_taken_for_one_without_the_table(tmp_path: Path, monkeypatch):
+    """Review of #513: only "no such table" means no indexes yet; a locked database is raised, not hidden."""
+    import pytest
+
+    path = tmp_path / "core.db"
+    path.touch()
+
+    class Locked:
+        def execute(self, *args):
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(standins.sqlite3, "connect", lambda *args, **kwargs: Locked())
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        standins.stored(path)

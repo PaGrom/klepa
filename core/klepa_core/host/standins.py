@@ -50,14 +50,13 @@ def stored(path: Path) -> dict[str, int]:
     Core runs. None when there is no database or no table yet; Core assigns them at its start."""
     if not path.exists():
         return {}
-    try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return {}
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         return {str(row[0]): int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
-    except sqlite3.OperationalError:  # no such table: a database from before it
-        return {}
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):  # a database from before the table
+            return {}
+        raise  # locked or broken: not "no indexes yet"
     finally:
         conn.close()
 

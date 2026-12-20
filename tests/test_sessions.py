@@ -403,17 +403,26 @@ def test_the_restore_forget_runs_only_with_cores_own_gateway(core_db, monkeypatc
     assert queue.held() is False
 
 
+PAGE = {"limit": 100, "offset": 0}  # sessions.list is bounded (100 newest by default): Core pages through it
+
+
 class Jobs(Gateway):
     """The gateway with sessions listed: Core's background jobs and others (1b-4)."""
 
-    def __init__(self, keys, *, delete_code=0, delete=None):
+    def __init__(self, keys, *, delete_code=0, delete=None, page=None):
         super().__init__(delete, delete_code=delete_code)
         self.keys = keys
+        self.page = page  # the gateway's own bound on a list, if the test sets one
 
     def __call__(self, argv, *, env=None, timeout=600.0, input=None):
         if argv[argv.index("call") + 1] == "sessions.list":
-            self.calls.append(("sessions.list", json.loads(argv[argv.index("--params") + 1])))
-            return subprocess.CompletedProcess(argv, 0, json.dumps({"sessions": [{"key": k} for k in self.keys]}), "")
+            params = json.loads(argv[argv.index("--params") + 1])
+            self.calls.append(("sessions.list", params))
+            offset = int(params.get("offset", 0))
+            size = min(int(params.get("limit", 100)), self.page or 10**9)
+            rows = self.keys[offset : offset + size]
+            listed = {"sessions": [{"key": k} for k in rows], "hasMore": offset + size < len(self.keys)}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(listed), "")
         return super().__call__(argv, env=env, timeout=timeout, input=input)
 
 
@@ -427,7 +436,7 @@ def test_delete_jobs_deletes_every_job_session_with_its_transcript_and_no_reset(
     gateway = Jobs([*jobs, KEY, "agent:main:klepa-probe:ab"], delete={"ok": True, "archived": [str(archive)]})
     assert delete_jobs(runtime, layout, run=gateway) is True
     assert gateway.calls == [
-        ("sessions.list", {}),
+        ("sessions.list", PAGE),
         *[("sessions.delete", {"key": key, "deleteTranscript": True}) for key in jobs],
     ]  # no reset: it would make the session again (1b-4 discovery)
     assert not archive.exists()
@@ -520,11 +529,11 @@ def test_person_sessions_on_main_are_pruned(tmp_path):
 
     runtime, layout, _ = setup(tmp_path)
     people = ["agent:main:telegram:direct:111", "agent:main:telegram:direct:111:thread:111:7"]
-    others = ["agent:main:klepa-job:5", "agent:m1:telegram:direct:111", "agent:main:klepa-say:9"]
+    others = ["agent:main:klepa-job:5", "agent:m1:telegram:direct:111", "agent:m1:klepa-say:9"]
     gateway = Jobs([*people, *others], delete={"ok": True, "archived": []})
     assert prune_person_sessions(runtime, layout, run=gateway) is True
     assert gateway.calls == [
-        ("sessions.list", {}),
+        ("sessions.list", PAGE),
         *[("sessions.delete", {"key": key, "deleteTranscript": True}) for key in people],
     ]
 
@@ -577,3 +586,27 @@ def test_core_prunes_mains_person_sessions_only_once_members_have_agents(core_db
     assert not job.done()
     fake = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="fake_api", runtime_dir="/r"))
     assert app._main_prune(fake, host(Agents({1: "m1"})), conn, EventLog(conn)) is None
+
+
+def test_a_list_past_one_page_is_read_to_its_end(tmp_path):
+    """Review of #513: sessions.list gives the newest 100 by default; Core pages, so no session is left behind."""
+    from klepa_core.host.sessions import prune_person_sessions
+
+    runtime, layout, _ = setup(tmp_path)
+    people = [f"agent:main:telegram:direct:{n}" for n in range(150)]
+    gateway = Jobs(people, delete={"ok": True, "archived": []}, page=100)
+    assert prune_person_sessions(runtime, layout, run=gateway) is True
+    lists = [params for call, params in gateway.calls if call == "sessions.list"]
+    assert lists == [{"limit": 100, "offset": 0}, {"limit": 100, "offset": 100}]
+    assert len([call for call, _ in gateway.calls if call == "sessions.delete"]) == 150
+
+
+def test_reminder_words_left_on_main_go_with_the_prune(tmp_path):
+    """Review of #513: a reminder's words that ended just before the upgrade ran on main; their session goes too."""
+    from klepa_core.host.sessions import prune_person_sessions
+
+    runtime, layout, _ = setup(tmp_path)
+    gateway = Jobs(["agent:main:klepa-say:9", "agent:m1:klepa-say:10"], delete={"ok": True, "archived": []})
+    assert prune_person_sessions(runtime, layout, run=gateway) is True
+    deleted = [params["key"] for call, params in gateway.calls if call == "sessions.delete"]
+    assert deleted == ["agent:main:klepa-say:9"]

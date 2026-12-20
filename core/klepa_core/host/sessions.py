@@ -114,17 +114,10 @@ def forget_chat(runtime: Runtime, layout: HostLayout, base: str, *, run: Runner 
     its topics (`<base>:thread:...`), as OpenClaw keys them by the chat's id. With none listed the chat's own is
     reset all the same. True once every one was forgotten."""
     try:
-        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}", run=run)
+        listed = listed_keys(runtime, layout, run=run)
     except (rt.HostRuntimeError, OSError):
         return False
-    found = listed.get("sessions")
-    keys = [
-        key
-        for key in (
-            str(item.get("key", "")) for item in (found if isinstance(found, list) else []) if isinstance(item, dict)
-        )
-        if key == base or key.startswith(base + ":")
-    ]
+    keys = [key for key in listed if key == base or key.startswith(base + ":")]
     return all(forget(runtime, layout, key, run=run) for key in (keys or [base]))
 
 
@@ -148,7 +141,10 @@ def delete_jobs(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) 
     return _delete_listed(runtime, layout, JOB_SESSIONS, run)
 
 
-PERSON_SESSIONS_ON_MAIN = "agent:main:telegram:direct:"  # people's chats before their own agents (#494)
+# people's chats before their own agents (#494), and reminder words that ran on main just before the upgrade
+PERSON_SESSIONS_ON_MAIN = ("agent:main:telegram:direct:", "agent:main:klepa-say:")
+LIST_PAGE = 100  # sessions.list gives the newest 100 by default; Core pages through every one
+LIST_PAGES_MAX = 1000
 PRUNED_MARK = "main_sessions_pruned"
 
 
@@ -158,15 +154,23 @@ def prune_person_sessions(runtime: Runtime, layout: HostLayout, *, run: Runner =
     return _delete_listed(runtime, layout, PERSON_SESSIONS_ON_MAIN, run)
 
 
-def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str, run: Runner) -> bool:
-    try:
-        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", "{}", run=run)
+def listed_keys(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> list[str]:
+    """Every session the gateway lists, each agent's (the RPC's combined view), page by page."""
+    keys: list[str] = []
+    for page in range(LIST_PAGES_MAX):
+        params = json.dumps({"limit": LIST_PAGE, "offset": page * LIST_PAGE})
+        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", params, run=run)
         found = listed.get("sessions")
-        keys = [
-            str(item["key"])
-            for item in (found if isinstance(found, list) else [])
-            if isinstance(item, dict) and str(item.get("key", "")).startswith(prefix)
-        ]
+        rows = [item for item in (found if isinstance(found, list) else []) if isinstance(item, dict)]
+        keys += [str(item.get("key", "")) for item in rows]
+        if listed.get("hasMore") is not True or not rows:
+            break
+    return keys
+
+
+def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str | tuple[str, ...], run: Runner) -> bool:
+    try:
+        keys = [key for key in listed_keys(runtime, layout, run=run) if key.startswith(prefix)]
         for key in keys:
             if not _delete(runtime, layout, key, run):
                 return False

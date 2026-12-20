@@ -842,8 +842,8 @@ def _agent_probes(
         args = ("gateway", "call", "agent", "--params", json.dumps(params), "--expect-final", "--timeout", timeout_ms)
         return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=budget + 15)
 
-    async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.forget, runtime, layout, key)
+    async def forget(key: str) -> bool:  # deleted, not reset: a reset would make the probe's session again
+        return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
 
     return probe, forget
 
