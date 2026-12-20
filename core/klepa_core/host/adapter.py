@@ -177,6 +177,8 @@ class AdapterServer:
         self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
         self.recent: Any = None  # channel mode (1b-6): what Klepa itself sent the person lately (host/recent.py)
+        # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
+        self.memory_part: Callable[[str], str] | None = None
         self.masks: Any = None  # channel mode (1b-6): members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # channel mode: the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
@@ -398,9 +400,10 @@ class AdapterServer:
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
         extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
+        memory = self._memory(run, message)
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
-            return {"ok": True, "instruction": reminder_instruction(self.locale.code),
+            return {"ok": True, "instruction": reminder_instruction(self.locale.code) + memory,
                     "tools_allow": [*REMINDER_TOOLS, *extra], "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
             kind = None if self.reader is None else self.reader.current_kind(sender_id)
@@ -426,7 +429,7 @@ class AdapterServer:
         person_tools = [*(CHANNEL_TOOLS if self.channel else TOOLS), *extra]
         return {
             "ok": True,
-            "instruction": self.instruction + self._habits(sender_id) + recent,
+            "instruction": self.instruction + self._habits(sender_id) + recent + memory,
             "tools_allow": [] if sender_id == self.queue.probe_peer else person_tools,
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
@@ -526,6 +529,14 @@ class AdapterServer:
         first = not self.turns.answered(run_id)
         if self.turns.close(run_id, outcome != "error") is not None and first:
             self.events.log("turn_closed", {"outcome": outcome})
+
+    def _memory(self, run: RunKind, message: dict[str, Any]) -> str:
+        """#494 part C (spec 5.3): the member's memory part, after Core's instruction, on a run of their own agent."""
+        agent = agent_of(message.get("session_key"))
+        if run is not RunKind.MEMBER or self.memory_part is None or agent is None:
+            return ""
+        part = self.memory_part(agent)
+        return "\n\n" + part if part else ""
 
     def _kind(self, run_id: str, message: dict[str, Any]) -> RunKind:
         """#494 part C: the kind of run, in channel mode; everything in fake-API mode is Core's own agent's."""

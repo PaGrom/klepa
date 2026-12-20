@@ -36,7 +36,7 @@ from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
-from .host import reference, sessions, standins
+from .host import memorypart, reference, sessions, standins
 from .host import runtime as rt
 from .host.adapter import AdapterServer
 from .host.agents import MAIN, Agents
@@ -609,6 +609,8 @@ def _host(
     adapter.channel = cfg.host.mode == "channel"  # its intake comes with the gatekeeper
     if adapter.channel:  # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
         adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
+        layout = reference.layout_of(cfg)  # #494 part C: each member's own memory after Core's instruction
+        adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
     gatekeeper = [("127.0.0.1", cfg.host.api_port)]
     egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [

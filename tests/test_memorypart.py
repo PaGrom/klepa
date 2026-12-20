@@ -1,0 +1,36 @@
+"""#494 part C (spec 5.3): what a member's turn sees of their own memory, after Core's instruction."""
+
+from pathlib import Path
+
+from klepa_core.host.memorypart import BUDGET, HINT, memory_part
+
+
+def test_with_nothing_stored_the_turn_gets_only_the_hint(tmp_path: Path):
+    assert memory_part(tmp_path) == f"# This member's memory\n{HINT}"
+
+
+def test_the_notes_then_the_skills_newest_first(tmp_path: Path):
+    (tmp_path / "MEMORY.md").write_text("member1 prefers short answers.\n")
+    part = memory_part(tmp_path, [("tax-letters", "How member1 files tax letters"), ("old-one", "An older skill")])
+    assert part.index(HINT) < part.index("member1 prefers") < part.index("- tax-letters:") < part.index("- old-one:")
+
+
+def test_the_part_keeps_to_its_budget_on_a_line_boundary(tmp_path: Path):
+    (tmp_path / "MEMORY.md").write_text("".join(f"note {n:04d} of member1\n" for n in range(500)))
+    part = memory_part(tmp_path, [("a-skill", "kept only if it fits")])
+    assert len(part) <= BUDGET
+    assert part.splitlines()[-1].startswith("note ")  # whole lines only
+    assert HINT in part
+
+
+def test_a_memory_file_that_is_a_link_is_not_read(tmp_path: Path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("SECRET")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "MEMORY.md").symlink_to(outside)
+    assert "SECRET" not in memory_part(workspace)
+
+
+def test_the_budget_is_the_specs():
+    assert BUDGET == 2000

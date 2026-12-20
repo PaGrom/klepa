@@ -1534,3 +1534,19 @@ def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
         assert "member3" in text
         assert len(text) < 600
         assert "no person" in text.lower()
+
+
+async def test_a_members_turn_ends_with_their_memory_part_after_cores_instruction(channel):
+    """#494 part C (spec 5.3): Core's instruction first and unchanged, then the member's own memory part."""
+    from klepa_core.host.agents import Agents
+
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    asked = []
+    adapter_server.memory_part = lambda agent: asked.append(agent) or "# This member's memory\nPART"
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["instruction"].startswith(adapter_server.instruction)
+    assert built["instruction"].endswith("\n\n# This member's memory\nPART")
+    assert asked == ["m1"]
+    on_main = (await adapter.send("prompt_built", run_id="run-2", **CHANNEL_IDS))[1]
+    assert "PART" not in on_main["instruction"]
