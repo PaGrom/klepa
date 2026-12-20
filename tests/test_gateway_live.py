@@ -41,6 +41,7 @@ from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import CHANNEL_TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
+from klepa_core.host.supervisor import HostTiming
 
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
@@ -81,6 +82,9 @@ def linked_runtime(folder: Path) -> rt.Runtime:
     for path in (real.node_dir, real.openclaw_dir):
         (folder / path.name).symlink_to(path)
     return runtime
+
+
+STAND_FIRST_HEARTBEAT = 60.0  # seconds; Core's own is 30 (spec 4.6)
 
 
 @contextlib.asynccontextmanager
@@ -143,6 +147,10 @@ async def live_stand(
     host.login(cfg, DUMMY_TOKEN)
     if before_start is not None:
         before_start(cfg)
+    if timing is None:
+        # Four stands' gateways starting at once on one Mac take a median 20 s to their first heartbeat, at most
+        # about 30 s: the spec's 30 s cut some off (#442's full run, 2026-12-20). The family's starts in 7-13 s.
+        timing = HostTiming(first_heartbeat=STAND_FIRST_HEARTBEAT)
     stop = asyncio.Event()
     core = asyncio.create_task(
         run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=timing)
@@ -545,6 +553,7 @@ async def test_channel_a_senders_avatar_never_reaches_the_model(stand_args, fake
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 0
 
 
+@pytest.mark.smoke
 async def test_a_model_that_refuses_the_token_stops_the_host_with_an_alert(stand_args, fake_model):
     """The gate's model probe: a token that stopped working is found at the start, not by a person's question."""
     fake_model.script = lambda request: fakemodel.Fail(401)
