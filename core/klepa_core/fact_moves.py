@@ -64,10 +64,10 @@ class FactMoves:
         old = self._shown(row)
         if old is None:
             return 0
-        dropped = self._shift(row, old, new)
+        lines = self._shift(row, old, new)
         matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
         if old != new:
-            self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}", dropped)
+            self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}", lines)
         self.events.log("fact_moved", {"item": int(row["id"]), "days": (new - old).days})
         return 1
 
@@ -92,14 +92,14 @@ class FactMoves:
         if not self._spent(key):
             return False
         try:
-            self._shift(row, now, back)
+            lines = self._shift(row, now, back)
         except Exception:
             self.conn.execute("UPDATE button_action SET used_at = NULL WHERE outbound_key = ?", (key,))
             raise
         self.outbox.retire_buttons(key, chat, self.outbox.button_of(key, ACTION))
         self.outbox.enqueue_text(
             f"fact_moved_back:{key}", chat,
-            self.locale.text("fact_moved_back").format(date=back.strftime("%d.%m.%Y")),
+            "\n".join([self.locale.text("fact_moved_back").format(date=back.strftime("%d.%m.%Y")), *lines]),
             reply_to=self.outbox.message_id(key),
         )  # fmt: skip
         self.events.log("fact_moved_back", {"item": int(row["id"])})
@@ -131,13 +131,14 @@ class FactMoves:
         found = next_occurrence(rule, start, time(0), zone, after)
         return None if found is None else found.astimezone(zone).date()
 
-    def _shift(self, row: sqlite3.Row, old: date, target: date) -> bool:
+    def _shift(self, row: sqlite3.Row, old: date, target: date) -> list[str]:
         """The item from the day it stands on (`old`) to `target`: a one-off and its reminders by the gap, each
         keeping its lead; a repeat on the new day itself, its rule anchored there and each reminder its lead before it
         (the final review's I2, I3); a repeat's rows follow. A reminder Core cannot move stays, unless it would now
-        come after the item's day: then it goes (I4). Whether one went."""
+        come after the item's day: then it goes (I4). A reminder that
+        waits for a button goes off (#614). What the person is told of these."""
         if old == target:
-            return False
+            return []
         item = int(row["id"])
         rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
         repeat = rule is not None and rule.kind != "once"
@@ -146,7 +147,6 @@ class FactMoves:
             assert rule is not None
             fields["rule"] = anchored(rule, target).to_json()
         matters.update_item(self.conn, item, self.clock(), **fields)
-        self.reminders.forget_asked(None, item)  # #614: a press would set a reminder on the old day
         zone, dropped = self.reminders.zone, False
         for reminder in self.conn.execute(
             "SELECT id, created_by, start_date, days_before FROM reminder WHERE item_id = ? "
@@ -168,24 +168,20 @@ class FactMoves:
                 self.events.log("fact_move_reminder_kept", {"reminder": int(reminder["id"]), "dropped": dropped})
         if repeat:
             periods.reanchored(self.conn, item, self._today(), zone, self.clock())
-        return dropped
+        lines = ["fact_reminder_dropped"] if dropped else []
+        if self.reminders.forget_asked(None, item):  # #614: a press would set a reminder on the old day
+            lines.append("fact_button_off")
+        return [self.locale.text(line) for line in lines]
 
-    def _tell(self, row: sqlite3.Row, old: date, new: date, key: str, dropped: bool) -> None:
+    def _tell(self, row: sqlite3.Row, old: date, new: date, key: str, lines: list[str]) -> None:
         creator = self.members.get(str(row["created_by"]))
         if creator is None:
             return
         token = secrets.token_hex(16)
         label = self.locale.text("fact_back_button")
         text = self.locale.text("fact_moved").format(text=row["text"], date=new.strftime("%d.%m.%Y"))
-        if dropped:  # a reminder that would have come after the new day went (the final review's I4)
-            text += "\n" + self.locale.text("fact_reminder_dropped")
+        text = "\n".join([text, *lines])
         markup = {"inline_keyboard": [[{"text": label, "callback_data": callback_data(token)}]]}
-        for older in self.conn.execute(  # an earlier move's button would put the item on the day before last (#599)
-            "SELECT outbound_key FROM button_action WHERE substr(action, 1, ?) = ? AND used_at IS NULL",
-            (len(f"{ACTION}{row['id']}:"), f"{ACTION}{row['id']}:"),
-        ).fetchall():
-            if self._spent(str(older[0])):
-                self.outbox.retire_buttons(str(older[0]), creator.telegram_id)
         with transaction(self.conn):
             if not self.outbox.enqueue_text(key, creator.telegram_id, text, reply_markup=markup):
                 return
@@ -194,3 +190,10 @@ class FactMoves:
                 (token, f"{ACTION}{row['id']}:{old.isoformat()}", creator.telegram_id, key,
                  self.clock() + BACK_TTL_SECONDS),
             )  # fmt: skip
+        for older in self.conn.execute(  # an earlier move's button would put the item on the day before last (#599)
+            "SELECT outbound_key FROM button_action WHERE substr(action, 1, ?) = ? AND used_at IS NULL "
+            "AND outbound_key != ?",
+            (len(f"{ACTION}{row['id']}:"), f"{ACTION}{row['id']}:", key),
+        ).fetchall():
+            if self._spent(str(older[0])):
+                self.outbox.retire_buttons(str(older[0]), creator.telegram_id)

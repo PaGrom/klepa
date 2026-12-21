@@ -430,3 +430,16 @@ def test_one_broken_nudge_holds_no_other(scene, monkeypatch):
     assert scene.nudges.send_pending() == 1
     assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
     assert "nudges_failed" in EventLog(scene.conn).kinds()
+
+
+def test_a_bill_paid_in_part_gets_no_tick_when_its_button_expires(scene):
+    _electricity, december, _january, _water = two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (december,))
+    scene.clock.now += 86400 + 60
+    assert scene.nudges.settle_lines() == 2
+    assert all("style" not in button for button in last_keyboard(scene))
+    edits = scene.conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0]
+    assert edits == 1  # one for the message, not one per button

@@ -608,12 +608,14 @@ def _asked_view(reminders: Reminders, asked: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _button_off(reminders: Reminders, asked: dict[str, Any]) -> dict[str, Any]:
+def _button_off(reminders: Reminders, caller: Caller, person: str, asked: dict[str, Any]) -> dict[str, Any]:
     """#614: the item moved, and the press would set the reminder on the old day."""
-    say = (
-        "Its question with the button is off, as the item moved: if it is still wanted, name every reminder with remind"
-    )
-    return {"status": "button_off", **_asked_view(reminders, asked), "say": say}
+    say = "Its question with the button is off, as the item moved: "
+    answer = {"status": "button_off", **_asked_view(reminders, asked)}
+    if person == caller.person_id:
+        return answer | {"say": say + "if it is still wanted, name every reminder with remind"}
+    name = reminders.names([person])[0]
+    return answer | {"asked_by": name, "say": f"{say}{name} asked for it; say so"}
 
 
 def _add(
@@ -1019,11 +1021,13 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 answers.append(_cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS))
         until_press = _kept_for_the_press(box, caller, plan)
         waiting = {int(old["id"]): old for kept in until_press.values() for old in kept}
-        # the whole set, named anew, or another repeat: what an earlier call asked is off (the reviews of #612, #597)
-        if wanted is not None or new_rule is not None:
-            reminders.forget_asked(caller.person_id, item)
-        elif any(fields.get(name, row[name]) != row[name] for name in ("on_date", "at_time", "rule")):
-            answers += [_button_off(reminders, asked) for asked in reminders.forget_asked(None, item)]  # #614
+        # a waiting button would set the reminder on the old days once the item moved, whoever asked it (#614); the
+        # whole set named anew puts off the caller's own (the reviews of #612, #597)
+        shifted = any(fields.get(name, row[name]) != row[name] for name in ("on_date", "at_time", "rule"))
+        if shifted or wanted is not None:
+            for person, asked in reminders.forget_asked(None if shifted else caller.person_id, item):
+                if wanted is None or person != caller.person_id:  # else the model named its own anew just now
+                    answers.append(_button_off(reminders, caller, person, asked))
         for reminder in waiting.values() if todo != bool(row["todo"]) else ():
             _cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS)
         for reminder in [*(gone for gone in plan["gone"] if int(gone["id"]) not in waiting), *ended, *replaced]:

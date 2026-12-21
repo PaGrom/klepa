@@ -200,6 +200,8 @@ def test_a_moved_item_puts_off_a_reminder_that_waits_for_its_button(scene):
     assert len(reminders.waiting(scene.item)) == 1
     scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
     assert reminders.waiting(scene.item) == []
+    told = [text for key, text in sent(scene) if key.startswith("fact_moved:")]
+    assert scene.locale.text("fact_button_off") in told[0]
 
 
 def confirmed(scene):

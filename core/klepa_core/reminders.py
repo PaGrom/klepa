@@ -858,21 +858,33 @@ class Reminders:
 
     def waiting(self, item: int) -> list[dict[str, Any]]:
         """The item's reminders that wait for a person's button, as asked, while a press can still set them."""
-        return [
-            json.loads(row["payload"])
-            for row in self.conn.execute(
-                "SELECT p.payload FROM pending_reminder p LEFT JOIN button_action b ON b.id = p.action_id "
-                "WHERE json_extract(p.payload, '$.item') = ? AND b.used_at IS NULL "
-                "AND COALESCE(b.expires_at, p.created_at + ?) > ? ORDER BY p.created_at, p.rowid",
-                (item, BUTTON_TTL_SECONDS, self.clock()),
-            )
-        ]
+        return [asked for _, asked in self._asked(item)]
 
-    def forget_asked(self, person: str | None, item: int) -> list[dict[str, Any]]:
+    def _asked(self, item: int, person: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+        """Who asked, and what: a question whose button is live, or one still to be said. One a restart lost before it
+        was said has neither, and waits for nothing."""
+        unsaid = {line[1] for said in self._unsaid.values() for line in said}
+        found = []
+        for row in self.conn.execute(
+            "SELECT p.action_id, p.person_id, p.payload, b.id AS button, b.used_at, b.expires_at "
+            "FROM pending_reminder p LEFT JOIN button_action b ON b.id = p.action_id "
+            "WHERE json_extract(p.payload, '$.item') = ? AND (? IS NULL OR p.person_id = ?) "
+            "ORDER BY p.created_at, p.rowid",
+            (item, person, person),
+        ):
+            if row["button"] is None:
+                live = ASK_KEY + str(row["action_id"]) in unsaid
+            else:
+                live = row["used_at"] is None and float(row["expires_at"]) > self.clock()
+            if live:
+                found.append((str(row["person_id"]), json.loads(row["payload"])))
+        return found
+
+    def forget_asked(self, person: str | None, item: int) -> list[tuple[str, dict[str, Any]]]:
         """What still waits for the person's button on this item (anyone's, with none named) is off: its press sets
-        nothing, its button greys on its message, and a question not yet said is never said (the review of #612,
-        #614). Those a press could still have set."""
-        live = self.waiting(item)
+        nothing, its button greys on its message, and a question not yet said or sent never goes (the review of #612,
+        #614). Those a press could still have set, with who asked."""
+        live = self._asked(item, person)
         asked = {
             ASK_KEY + str(row["action_id"]): int(row["chat_id"])
             for row in self.conn.execute(
@@ -890,7 +902,8 @@ class Reminders:
                 self.conn.execute(
                     "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (utc_now_iso(), action_id)
                 )
-            self.outbox.retire_buttons(key, chat_id)
+            if not self.outbox.withdraw(key):
+                self.outbox.retire_buttons(key, chat_id)
         return live
 
     def rename_asked(self, item: int, text: str) -> None:

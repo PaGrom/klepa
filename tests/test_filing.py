@@ -225,7 +225,7 @@ def test_a_filing_failing_three_times_is_failed_and_logged(worker):  # noqa: F81
         asyncio.run(reader.step())
     assert filings(conn) == [("d1", 1, "failed")]
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'filing_failed'").fetchone()[0] == 1
-    assert filing.catch_up(conn, TODAY, clock() + 7 * 86400) == 1  # a week later  # the next catch-up takes it again
+    assert filing.catch_up(conn, TODAY, clock() + 7 * 86400) == 1  # a week later
 
 
 def test_restore_requeues_running_filings(worker):  # noqa: F811

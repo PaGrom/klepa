@@ -40,6 +40,7 @@ TEMPLATE_CHARS = 4000
 TICK_SECONDS = 30.0
 MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2.0.9)
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
+LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
 OFTEN_DAYS = 7  # a rule more often than this is listed once, at the top (#585)
 _NOON = time_of_day(12)
@@ -323,6 +324,7 @@ class Week:
 
     def _fitted(self, lines: list[tuple[str, int]]) -> str:
         """The lines one message holds, never ending on a blank or a heading, then how many things are left out."""
+        lines = [(line if len(line) <= LINE_CHARS else line[: LINE_CHARS - 1] + "…", named) for line, named in lines]
 
         def text(kept: int) -> str:
             hidden = sum(named for _, named in lines[kept:])

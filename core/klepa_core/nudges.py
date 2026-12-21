@@ -318,21 +318,28 @@ class Nudges:
         meanwhile, and what a day's buttons did not take, only greys (#603). How many."""
         now = self.clock()
         settled = 0
+        greyed: dict[str, int] = {}  # one edit per message for those with no tick
         for button in self.conn.execute(
             "SELECT b.*, l.row_ids, l.id AS line FROM button_action b JOIN bill_nudge_line l "
             "ON b.action = ? || l.id WHERE b.used_at IS NULL AND b.expires_at > ? AND b.action LIKE ?",
             (NUDGE_ACTION, now - BUTTON_SECONDS, f"{NUDGE_ACTION}%"),
         ).fetchall():
-            if float(button["expires_at"]) > now and self._live(button):
+            live = self._live(button)
+            if float(button["expires_at"]) > now and live:
                 continue
             with transaction(self.conn):
                 if not self.conn.execute(
                     "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (str(now), button["id"])
                 ).rowcount:
                     continue
-            paid = str(button["id"]) if self._paid(button) else None
-            self.outbox.retire_buttons(str(button["outbound_key"]), int(button["chat_id"]), paid)
             settled += 1
+            key, chat = str(button["outbound_key"]), int(button["chat_id"])
+            if not live and self._paid(button):  # a part still open is no paid bill
+                self.outbox.retire_buttons(key, chat, str(button["id"]))
+            else:
+                greyed[key] = chat
+        for key, chat in greyed.items():
+            self.outbox.retire_buttons(key, chat)
         return settled
 
     def _paid(self, line: sqlite3.Row) -> bool:

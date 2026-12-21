@@ -469,3 +469,11 @@ def test_items_of_one_moment_stand_in_the_order_they_were_made(wk):
     for number in range(11):
         item(wk.conn, f"visit {number}")
     assert [each.text for each in wk.items("owner", MONDAY, SUNDAY, left=True)] == [f"visit {n}" for n in range(11)]
+
+
+def test_one_very_long_thing_leaves_room_for_the_others(wk):
+    item(wk.conn, "x" * 4100, day="2027-01-11")
+    item(wk.conn, "dentist", day="2027-01-13")
+    text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
+    assert "dentist" in text
+    assert "xxx" in text
