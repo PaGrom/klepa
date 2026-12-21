@@ -1782,6 +1782,16 @@ def test_done_with_another_items_row_is_refused(box):
         call(box, "done", {"id": "i1", "row": f"p{other}"})
 
 
+def test_done_with_a_dropped_row_is_refused(box):
+    """#593.10: a row dropped when its item stopped being due is no period to close."""
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
+    box[0].conn.execute("UPDATE due_period SET state = 'dropped'")
+    with pytest.raises(ToolRefused, match="no such period of this item"):
+        call(box, "done", {"id": "i1", "row": f"p{period}"})
+
+
 def test_done_on_a_done_day_is_already_done_and_keeps_the_evidence(box):
     owner(box)
     store(box[0].conn, "ev-receipt", "owner", "receipt.pdf")

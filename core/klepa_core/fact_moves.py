@@ -66,7 +66,7 @@ class FactMoves:
         return moved
 
     def back_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """"Put back" by the item's creator: the item and its reminders go back to the day they stood on."""
+        """ "Put back" by the item's creator: the item and its reminders go back to the day they stood on."""
         parts = str(button["action"])[len(ACTION) :].split(":")
         if len(parts) != 2 or not parts[0].isdigit():
             return False

@@ -951,7 +951,8 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     day = _day(params["date"], "date") if "date" in params else None
     if "row" in params:  # one of its periods (schema 46): the day it stands for
         period = box.conn.execute(
-            "SELECT cycle FROM due_period WHERE id = ? AND item_id = ?", (_ident(params["row"], "p"), row["id"])
+            "SELECT cycle FROM due_period WHERE id = ? AND item_id = ? AND state != 'dropped'",  # #593.10
+            (_ident(params["row"], "p"), row["id"]),
         ).fetchone()
         if period is None:
             raise ToolRefused("no such period of this item")

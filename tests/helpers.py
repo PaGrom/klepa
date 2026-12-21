@@ -300,7 +300,7 @@ def at_schema_30(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 48))]
+    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 49))]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
@@ -324,13 +324,13 @@ def at_schema_45(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    saved = module.SCHEMA_V46, module.SCHEMA_V47
-    module.SCHEMA_V46 = module.SCHEMA_V47 = ()
+    saved = module.SCHEMA_V46, module.SCHEMA_V47, module.SCHEMA_V48
+    module.SCHEMA_V46 = module.SCHEMA_V47 = module.SCHEMA_V48 = ()
     try:
         with mock.patch("klepa_core.db._v46_data", return_value=None):
             module.migrate(conn)
     finally:
-        module.SCHEMA_V46, module.SCHEMA_V47 = saved
+        module.SCHEMA_V46, module.SCHEMA_V47, module.SCHEMA_V48 = saved
     conn.execute("DELETE FROM schema_version WHERE version >= 46")
     return conn
 

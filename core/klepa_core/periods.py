@@ -101,22 +101,37 @@ def add_row(
 
 
 def ensure_rows(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: float, horizon: int = HORIZON_DAYS) -> int:
-    """Rows for every cycle due within `horizon` days, up to its last day, of every open repeating `due` item that is
-    not over (not past its end, not in a closed thing), each made once and none beside a row already within half a gap
-    (R5.3); an open row ahead of an item no longer so goes (`dropped`, and comes back with it); for an item not
-    nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How many rows were made."""
-    made = 0
+    """`ensure_rows_in`, in a transaction of its own."""
     with transaction(conn):
-        _settle(conn, today, now)
-        items = conn.execute(
-            f"SELECT i.* FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE {_DUE}", (today.isoformat(),)
-        ).fetchall()
-        for item in items:
-            try:
-                made += _ensure_item(conn, item, today, zone, now, horizon)
-            except Exception:  # one item's broken rule stops no other, nor Core's start (final review M3)
-                _log.exception("due periods of item %s", item["id"])
+        return ensure_rows_in(conn, today, zone, now, horizon)
+
+
+def ensure_rows_in(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: float, horizon: int) -> int:
+    """Rows for every cycle due within `horizon` days, up to its last day, of every open repeating `due` item that is
+    not over (not past its end, not in a closed thing), each cycle's row made once (R5.3; a filing's row stands for its
+    cycle wherever its due day moved, #593.6); an open row ahead of an item no longer so goes (`dropped`, and comes
+    back with it); for an item not nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How
+    many rows were made. In the caller's transaction (#593.3)."""
+    made = 0
+    _settle(conn, today, now)
+    items = conn.execute(
+        f"SELECT i.* FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE {_DUE}", (today.isoformat(),)
+    ).fetchall()
+    for item in items:
+        try:
+            made += _ensure_item(conn, item, today, zone, now, horizon)
+        except Exception:  # one item's broken rule stops no other, nor Core's start (final review M3)
+            _log.exception("due periods of item %s", item["id"])
     return made
+
+
+def _cycle_kept(conn: sqlite3.Connection, item: int, cycle: date, half: int) -> bool:
+    """A row (not dropped) stands for this cycle: its own cycle within half a gap of it, wherever its due day moved
+    (#593.6: a December bill due 01-14 is no January row; R5.3: a rule moved by days adds none beside the old row)."""
+    for row in conn.execute("SELECT cycle FROM due_period WHERE item_id = ? AND state != 'dropped'", (item,)):
+        if abs((date.fromisoformat(str(row[0])) - cycle).days) <= half:
+            return True
+    return False
 
 
 # an item whose rows are kept: open, due, repeating, not past its end, in no closed thing
@@ -154,7 +169,7 @@ def _ensure_item(
         last = min(last, date.fromisoformat(str(item["end_date"])))
     made = 0
     for cycle in _cycles(rule, anchor, max(today, created, anchor), last, zone):
-        if nearest_row(conn, int(item["id"]), cycle, zone) is not None:
+        if _cycle_kept(conn, int(item["id"]), cycle, half_gap(rule, anchor, cycle, zone)):
             continue
         add_row(conn, int(item["id"]), cycle, cycle, None, "rule", now)
         made += 1
@@ -172,21 +187,26 @@ def _ensure_item(
 
 
 def reanchored(conn: sqlite3.Connection, item: int, today: date, zone: ZoneInfo, now: float) -> int:
+    """`reanchored_in`, in a transaction of its own."""
+    with transaction(conn):
+        return reanchored_in(conn, item, today, zone, now)
+
+
+def reanchored_in(conn: sqlite3.Connection, item: int, today: date, zone: ZoneInfo, now: float) -> int:
     """After the item's day or rule moved: for an item not nudged, its open rows still ahead that its rule made and the
     new rule lacks go (they mirrored the old days only); a past row, one a bill set, and every row of a nudged bill
-    stay (R3.1, R5.3); then the new days' rows come."""
+    stay (R3.1, R5.3); then the new days' rows come. In the caller's transaction (#593.3)."""
     row = conn.execute("SELECT rule, on_date, nudge FROM item WHERE id = ?", (item,)).fetchone()
     found = None if row is None else _item_rule(row)
-    with transaction(conn):
-        for period in conn.execute(
-            "SELECT id, cycle FROM due_period WHERE item_id = ? AND state = 'open' AND made_by = 'rule' AND cycle > ? "
-            "AND ?",  # a bill's rows keep their days and survive (R3.1, R5.3; final review I1): its mirror only
-            (item, today.isoformat(), row is not None and not row["nudge"]),
-        ).fetchall():
-            cycle = date.fromisoformat(str(period["cycle"]))
-            if found is None or cycle not in _cycles(found[0], found[1], cycle, cycle, zone):
-                conn.execute("DELETE FROM due_period WHERE id = ?", (period["id"],))
-    return ensure_rows(conn, today, zone, now)
+    for period in conn.execute(
+        "SELECT id, cycle FROM due_period WHERE item_id = ? AND state = 'open' AND made_by = 'rule' AND cycle > ? "
+        "AND ?",  # a bill's rows keep their days and survive (R3.1, R5.3; final review I1): its mirror only
+        (item, today.isoformat(), row is not None and not row["nudge"]),
+    ).fetchall():
+        cycle = date.fromisoformat(str(period["cycle"]))
+        if found is None or cycle not in _cycles(found[0], found[1], cycle, cycle, zone):
+            conn.execute("DELETE FROM due_period WHERE id = ?", (period["id"],))
+    return ensure_rows_in(conn, today, zone, now, HORIZON_DAYS)
 
 
 class Keeper:
