@@ -2126,7 +2126,8 @@ sequenceDiagram
 #### Background work in channel mode
 
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
-reading, a record's extraction and a Monday summary are the reader's units, as in fake_api mode.
+reading, a record's extraction, its filing (bills PR 2a, Filing documents below) and a Monday summary are the
+reader's units, as in fake_api mode.
 They are queued, issued one at a time, and given the same instruction and tools. Only the way a unit reaches
 OpenClaw differs:
 
@@ -2164,7 +2165,7 @@ sequenceDiagram
     C->>C: job_person: the registration, on its own session only
     C-->>P: the unit's instruction and tools; pass
     G->>P: tool calls (signed)
-    P->>C: Core's tools: save_text, remember, write_week
+    P->>C: Core's tools: save_text, remember, write_week, a filing's six
     G->>P: agent_end
     P->>C: turn_end {success, error_kind}
     C->>R: on_reply: the unit is settled
@@ -2659,6 +2660,7 @@ sequenceDiagram
     Note over C: later: "send me the holiday archive" → search finds it → send_original by Telegram's id
 ```
 - `klepa__week` and `klepa__week_summary` (stage 4b part 3): the person's week from today to Sunday, and their Monday summary on, off or off for empty weeks. `week` also counts the person's active reminders on open items that are not this week's (`other_reminders`, #484), and its answer tells the model not to answer "which reminders are set" from it but to call `klepa__matters` and list every one: asked that, the model had answered from this week alone; `klepa__write_week` is a Monday summary's turn alone. Below under This week.
+- `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
 - `klepa__cut_pdf` sends the person some pages of a long PDF as a PDF of their own (below, under Delivery).
@@ -2999,6 +3001,56 @@ sequenceDiagram
         F->>R: the item and its reminders back by the same gap
         F->>P: "Вернула на <date>."
     end
+```
+
+## Filing documents
+
+Code: `klepa_core/filing.py` (queueing, the catch-up, the turn's message), the filing turn in `klepa_core/host/reader.py`, `ask_payment` and `say_filed` and a filing's rules in `klepa_core/host/matter_tools.py`, `klepa_core/notices.py` (what a filing did, told); design `2026-12-21-klepa-bills-and-summaries-design.md` (§5.1 as amended by R2–R5.6, the owner's choices of 2026-12-21). Bills PR 2a. It replaces the deadline digest and its offers (above).
+
+- **What is filed.** When a record's extraction ends done and the record has a current date fact (`field_kind` `date…`, not superseded, not hidden), Core queues one `filing` row for that extraction. A filing is **fresh** when its record came from a person's Telegram chat less than 24 hours before; everything else (a re-extraction, a vault or old-Klepa import, the catch-up) is **silent**.
+- **The catch-up** (`filing.catch_up`, at start and every day at 10:00): records with a current date fact in [the 1st of this month − 62 days, today + 365], no thing linked, and whose latest done extraction is not filed yet (a failed filing is taken again) are queued silently, records with a date from today on first, then the rest, oldest record first within each.
+- **The turn.** The reader issues a fresh filing right after a week summary and before readings; a silent one only when nothing else waits and outside quiet hours. It runs on the reader peer of the record's space with `# Klepa filing` (the family's language) and six tools: `matters`, `matter`, `plan`, `done`, `ask_payment`, `say_filed`; any other is refused ("a filing may only file its record"), and so is any call once the filing is over. Its message lists the record with all its current facts and quotes; the open things its sender sees in the record's space and the family's, each with its items, periods (`p12`: open ones and the last three paid, by whom and when), reminders and cancelled items, and the facts of their other records linked in the last 62 days; the sender's loose items and the family's; and the family's names. Another member's personal items never appear.
+- **Core's rules in a filing**, whatever the model passes:
+  - an item goes in the record's space (a matter of another space is refused); a new thing too; a personal record is never linked to a family thing, but may close a family bill;
+  - a household bill (shared, `nudge`) is the owner's (`created_by`), and every member sees it; a personal bill is its member's;
+  - reminders by part of the day only ("a filing sets reminders by part of the day"); one whose moment has passed or falls in the quiet hours is skipped and the item still made; a silent filing sets no "soon" moment; no night question; a reminder for another person is set directly (the notice tells them);
+  - an item already there is answered "already there" and nothing is set;
+  - a silent filing keeps a period only from the 1st of this month on ("before this month: not kept"); a fresh one keeps any;
+  - `done` names the period it closes (row or date), the record its evidence by default;
+  - `ask_payment` (a payment the record shows whose bill or period is unclear): fresh filings only, one per record, asked of the person the bill reminds (the owner for a household bill);
+  - `say_filed`: the turn's own line of what it did, one or two sentences, at most 300 characters; the last one counts.
+  Each item added, period closed and question asked is kept as a `filing_effect`.
+- **Failures.** Three counted attempts, then `failed` and `filing_failed` in the log; the next catch-up takes it again. A restart puts a running filing back in the queue.
+- **The fresh notice** (`Notices.send_due`, every 30 s): three minutes after the sender's last fresh filing ends, with none of theirs queued or running, one message to the sender and one to each other person an effect concerns (the owner for a household bill; an item's reminder recipients; else its creator). The sender's copy holds the filings' own lines, or Core's plain ones ("Завела: …", "Отметила оплаченным: …"); another person's copy takes a filing's own line only when all that filing did concerns them, else the plain lines of what does. Under it one «Не надо — <item>» per item added and still open, at most 8, then "и ещё N". Another person's copy waits out their quiet hours; the sender's goes at once. An effect is told once per person and never after a week.
+- **«Не надо».** The first press, by either person, drops the item with its reminders (`Reminders.drop_item`); every copy's button is spent, the presser's ticked, the other marked "<name> убрал(а)". A press that comes after answers "Уже убрано." and changes nothing. "Верни …" in words brings it back (`drop` undo).
+- **The payment question.** With the notice, the oldest pending question among its filings goes to its person as its own message with «Да» / «Нет»; the others stay pending and are never asked. «Да» closes that period as the person's own mark, the record its evidence; «Нет» leaves it open; only the person asked may answer, once. A week unanswered, it lapses and its buttons go.
+- **The catch-up's message** (`Notices.catchup_done`): once no silent filing is queued or running, what the silent filings did that concerns the owner goes to the owner in one plain message: "Разобрала документы: что завела и что закрыла", the lines (at most 40, then "и ещё N"), and "Похоже на дубли: …" naming open things of one space the owner sees whose titles share a word of four letters or more. A member's own things are never in it. A catch-up that changed nothing says nothing.
+
+```mermaid
+flowchart TD
+    E["extraction done"] --> D{"a current date fact?"}
+    D -- no --> X["nothing filed"]
+    D -- yes --> Q["filing queued"]
+    CU["catch-up: at start, daily 10:00"] -->|"silent, by date then age"| Q
+    Q --> F{"fresh? (a chat, < 24 h)"}
+    F -- yes --> T1["issued after the week summary,<br/>before readings"]
+    F -- no --> T2["issued when nothing else waits,<br/>outside quiet hours"]
+    T1 --> TURN["# Klepa filing on the record's reader:<br/>matters, matter, plan, done, ask_payment, say_filed"]
+    T2 --> TURN
+    TURN --> EF["filing_effect: added / closed / asked"]
+    EF -->|"fresh"| W["3 min after the sender's last fresh filing"]
+    W --> N["one notice per person, «Не надо» per added item"]
+    W --> AQ["one payment question: «Да» / «Нет»"]
+    EF -->|"silent"| C["when no silent filing waits:<br/>one message to the owner"]
+```
+
+```mermaid
+flowchart LR
+    S1["the owner sends a household bill"] --> O1["the owner"]
+    S2["a member sends a household bill"] --> M2["the member"]
+    S2 --> O2["the owner (after quiet hours)"]
+    S3["a personal bill"] --> P3["its member only"]
+    M2 -. "first «Не надо» wins" .- O2
 ```
 
 ## This week
@@ -3486,6 +3538,7 @@ flowchart LR
   - stage 5: `tests/test_workflows.py` (steps checked by trigger, a personal workflow sending only to its person, fill-ins, approvers, versions and rollback, stale proposals, what each person sees; a run labelling, tagging and forwarding, a person's name kept, records and recipients checked as of now, a record run once, a remind step waiting for its date, a pack naming what it did not find, a merged record, the version active at the press; the yearly summary of last year's tagged records once, an empty one, the job at 09:05), `tests/test_workflow_tools.py` (a proposal in the person's own words, its card to the approver or under the answer, buttons once and only for the approver, rollback, an offer under the answer and its press, a changed version told, fill-ins shown, a request run by its name, list, the mark; an extraction's offer once for its own new record, alone to the sender), `tests/test_languages.py` (every workflow text in ru, uk and sr), `tests/test_db.py` (v26), and the live test: a procedure proposed through the real gateway in channel mode, its card right after the answer, under the owner's message (#541);
   - reminders in the model's words (2026-12-18): `tests/test_reminder_words.py` (a row per recipient and repeat with the facts, nothing sent yet; the words once with the buttons; the template after 120 s, never after the words; nothing for a cancelled firing; without words on, the template at once; say_reminder only in such a turn, which may do nothing else, one message of 1 to 1,000 characters), `tests/test_voice.py` (the turn on the recipient's reader peer with the facts; the template at once when it cannot start, the host does not run or the message is too old, when it ends without words, after 120 s, after a restart; no turn for a message without a sense; one failing message holds no other; the session deleted once, after the turn's end or its grace, only while the host runs, a failed delete waiting), `tests/test_adapter.py` (its instruction and one tool beside the reader's unit; its end told to the voice), `tests/test_instruction.py`, `tests/test_db.py` (v40), and the live test: a reminder comes in the model's words from a job;
   - stage 4b part 3: `tests/test_week.py` (the week's reminders by day, the others named, deadlines with their record, left-overs from last week, another's private items kept out; the template by day; modes; one summary per person and week, none on another day; the ids checked; the written text once, else the template after a failed turn, after 10 minutes or at once without turns; quiet hours wait; dropped after Monday; the turn's text cleaned; the week turn first, on the person's own reader, never retried, failed past its time or on a restart; write_week only in a week turn, which may do nothing else; week and week_summary for the caller alone), `tests/test_adapter.py` (the week instruction and its one tool), `tests/test_db.py` (v20), and the live test: a week turn writes the summary through the real gateway;
+  - bills PR 2a, filing documents: `tests/test_filing.py` (queued once per extraction with a current date fact, fresh by chat and age; the catch-up's window, order and skips, a failed filing taken again; recovery), `tests/test_filing_turn.py` (a filing's six tools, the record's space, the owner's household bill seen by all, parts of the day only, a passed moment skipped, no soon moment when silent, periods before this month not kept, `done` naming its period, a personal receipt closing a family bill, one question per record, the turn's line, the turn's message), `tests/test_notices.py` (three minutes after the sender's last filing, one notice per person, who hears what, the first «Не надо» wins and marks the other copy, eight buttons then "and N more", plain lines, one question per notice, Yes closes with the record, No leaves it, a week lapses it, quiet hours; the catch-up's one capped message to the owner with likely doubles), `tests/test_attachments.py` (its presses reach the notices; a late one is told it is gone), `tests/test_instruction.py`, `tests/test_adapter.py`, `tests/test_reference.py`, and the live test: a bill record is filed and its receipt closes it;
   - stage 4b part 2 (the digest and its offers went in bills PR 2a): `tests/test_plan_tools.py` (a reminder bound to its fact's version, a fact the person cannot see refused, the fact kept through the button), `tests/test_attachments.py` (an old offer's press told it no longer works), `tests/test_db.py` (v17, v47);
   - stage 6: `tests/test_move_old.py` (the old Klepa read only, its token from config, file or store, its jobs, allow list, notes and busy state), `tests/test_move_mapping.py` (each schedule the rules read, each skip and unmapped reason), `tests/test_move_file.py` (the draft private and never replaced, check naming problems without their text, settle keeping, remapping, adding and losing jobs), `tests/test_move_apply.py` (made once, a job due in the silence once soon, no hourly nagging, nothing made on a bad quote), `tests/test_move_cutover.py` (the steps in order, preflight refusals, a rerun going on, the token never printed or journaled and 0600, topics waited for, `--back`, the report once in the System tab), `tests/test_setup_move.py` (the token never written, members from the allow list without pairing, Core never started, documents inside the old workspace refused, the draft), `tests/test_knowledge.py` (migrated habits and facts);
   - stage 3c-1: `tests/test_vault.py` (an original with its sidecar, a transcript when the audio is gone, only the listed parts, no link followed, a broken sidecar reported, frontmatter), `tests/test_importer.py` (an original a stored record with its arrival and claimed sender, a note a read text record never copied, a second run adding only what changed, the same original twice one record, a dry run writing nothing, refused while Core runs, the vault never written, the command's output), `tests/test_evidence.py` (a migrated original sent again is an arrival), `tests/test_extraction.py` (imported records are extracted);

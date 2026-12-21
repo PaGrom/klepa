@@ -73,6 +73,8 @@ TEXT_KEYS = (
     "filed_already",
     "pay_yes_button",
     "pay_no_button",
+    "catchup_header",
+    "catchup_doubles",
     "interim_listening",
     "interim_reading",
     "interim_listened",

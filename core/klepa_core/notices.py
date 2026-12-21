@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 import sqlite3
 import time as _time
@@ -33,6 +34,7 @@ WAIT_SECONDS = 180  # after the sender's last fresh filing
 QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
 EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
 NO_BUTTONS = 8
+CATCHUP_LINES = 40  # the catch-up's message, capped like the summary (R2.7)
 BUTTON_TEXT = 40
 LOOP_SECONDS = 30.0
 
@@ -57,6 +59,7 @@ class Notices:
         """Tells what settled and lapses old questions, also after quiet hours."""
         while not stop.is_set():
             self.send_due()
+            self.catchup_done()
             self.lapse()
             await sleep_or_stop(stop, LOOP_SECONDS)
 
@@ -165,7 +168,9 @@ class Notices:
         self.events.log("filing_told", {"person": person, "effects": len(effects)})
         return sent
 
-    def _lines(self, person: str, sender: str, effects: list[sqlite3.Row]) -> tuple[list[str], list[sqlite3.Row]]:
+    def _lines(
+        self, person: str, sender: str | None, effects: list[sqlite3.Row]
+    ) -> tuple[list[str], list[sqlite3.Row]]:
         """The filings' own lines, or Core's plain ones; another person's copy takes a filing's own line only when all
         the filing did concerns them, so a personal record's other news stays its sender's."""
         lines: list[str] = []
@@ -176,14 +181,15 @@ class Notices:
                 by_filing.setdefault(int(row["filing_id"]), []).append(row)
         for filing, rows in by_filing.items():
             said = rows[0]["said"]
+            mine = person == (sender or rows[0]["sender"])
             everything = self.conn.execute(
                 "SELECT COUNT(*) FROM filing_effect WHERE filing_id = ? AND kind IN ('added', 'closed')", (filing,)
             ).fetchone()[0]
-            if said and (person == sender or len(rows) == everything):
+            if said and (mine or len(rows) == everything):
                 lines.append(str(said))
             for row in rows:
                 item = self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
-                if not (said and (person == sender or len(rows) == everything)):
+                if not (said and (mine or len(rows) == everything)):
                     key = "filed_added" if row["kind"] == "added" else "filed_closed"
                     lines.append(self.locale.text(key).format(text=item["text"]))
                 if row["kind"] == "added" and item["state"] == "open":
@@ -227,6 +233,71 @@ class Notices:
             "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
             (token, action, chat, key, expires),
         )
+
+    # ---- the catch-up's one message (R2.0.4) -------------------------------------------------------------------------
+    def catchup_done(self) -> bool:
+        """Once no silent filing waits: what the silent filings did that concerns the owner, in one plain message to the
+        owner, capped at 40 lines, with a line naming things that look like doubles. True when it went."""
+        now = self.clock()
+        if self.conn.execute(
+            "SELECT 1 FROM filing WHERE fresh = 0 AND state IN ('queued', 'running') LIMIT 1"
+        ).fetchone() or self._quiet(now):
+            return False
+        told = {
+            int(value)
+            for (value,) in self.conn.execute(
+                "SELECT j.value FROM filing_notice n, json_each(n.effects) j WHERE n.mode = 'catchup'"
+            )
+        }
+        rows = [
+            row
+            for row in self.conn.execute(
+                "SELECT e.*, ev.authenticated_subject AS sender, f.said FROM filing_effect e "
+                "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
+                "WHERE f.fresh = 0 AND f.state = 'done' AND e.kind IN ('added', 'closed') ORDER BY e.id"
+            )
+            if int(row["id"]) not in told
+        ]
+        if not rows:
+            return False
+        ours = [row for row in rows if self.owner in self._concerned(row, str(row["sender"]))]
+        key = f"catchup:{rows[0]['id']}-{rows[-1]['id']}"
+        with transaction(self.conn):
+            sent = False
+            if ours:
+                lines, _ = self._lines(self.owner, None, ours)
+                shown = lines[:CATCHUP_LINES]
+                if len(lines) > CATCHUP_LINES:
+                    shown.append(self.locale.text("filed_more").format(n=len(lines) - CATCHUP_LINES))
+                doubles = self._doubles()
+                if doubles:
+                    shown.append(self.locale.text("catchup_doubles").format(pairs=doubles))
+                text = "\n".join([self.locale.text("catchup_header"), *shown])
+                sent = self.outbox.enqueue_text(key, self.members[self.owner].telegram_id, text)
+            self.conn.execute(  # all of them told, the ones that are not the owner's too: never told after
+                "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+                "VALUES (?, 'catchup', ?, ?, 'sent', ?, ?)",
+                (self.owner, json.dumps([int(row["id"]) for row in rows]), key, now, now),
+            )
+        self.events.log("catchup_told", {"effects": len(rows), "told": len(ours)})
+        return sent
+
+    def _doubles(self) -> str:
+        """Open things of one space the owner sees whose titles share a word of four letters or more."""
+        pairs = []
+        spaces: dict[str, list[str]] = {}
+        for space, title in self.conn.execute(
+            "SELECT space_id, title FROM matter WHERE state = 'open' AND space_id IN ('shared', ?) ORDER BY id",
+            (f"personal:{self.owner}",),
+        ):
+            spaces.setdefault(str(space), []).append(str(title))
+        for titles in spaces.values():
+            words = [set(re.findall(r"\w{4,}", title.lower())) for title in titles]
+            for i, first in enumerate(titles):
+                for j in range(i + 1, len(titles)):
+                    if words[i] & words[j]:
+                        pairs.append(f"{first} / {titles[j]}")
+        return "; ".join(pairs)
 
     # ---- presses -----------------------------------------------------------------------------------------------------
     def no_pressed(self, button: sqlite3.Row, person: str | None) -> bool:

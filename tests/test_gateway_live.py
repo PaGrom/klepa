@@ -1940,6 +1940,74 @@ async def test_channel_a_documents_facts_are_extracted_by_a_job(stand_args, fake
         assert "job_launched" in events(live.cfg)
 
 
+async def test_channel_a_bill_record_is_filed_and_its_receipt_closes_it(stand_args, fake_model, tmp_path):
+    """Bills PR 2a: a bill's record, once its facts are found, is filed by a job of its own: a nudged repeating bill
+    with its period, one notice with "Not needed" three minutes later; the receipt's filing closes that period, the
+    receipt its evidence."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    due = next(now.date() + timedelta(days=n) for n in range(5, 40) if (now.date() + timedelta(days=n)).day <= 28)
+    paid = now.date().isoformat()
+    bill_text = f"Heating bill, due {due:%d.%m.%Y}."
+    receipt_text = f"Receipt: heating paid on {now:%d.%m.%Y}."
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
+    filings, records = [], []
+
+    def script(request):
+        found = re.search(r"Find the facts of record (ev\w+)", request.human)
+        if found is not None:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            if found.group(1) not in records:
+                records.append(found.group(1))
+            receipt = records.index(found.group(1)) == 1  # the bill is sent first, the receipt after it
+            return fakemodel.Call(
+                "klepa__remember",
+                {"statement": receipt_text if receipt else bill_text, "quote": receipt_text if receipt else bill_text,
+                 "record": found.group(1), "page": 1, "about": "heating", "about_type": "document", "field": "date",
+                 "what": "payment" if receipt else "due", "value": paid if receipt else due.isoformat()},
+            )  # fmt: skip
+        if "# Klepa filing" in request.system:
+            filings.append(request.human)
+            done = len(request.tool_results)
+            if len(records) < 2 or f"Filing record {records[1]}" not in request.human:
+                steps = [
+                    fakemodel.Call("klepa__plan", {
+                        "text": "pay heating", "date": due.isoformat(), "kind": "due", "nudge": True,
+                        "repeat": {"kind": "monthly", "day": due.day},
+                        "period": {"due_on": due.isoformat(), "label": f"{due:%B}"}}),
+                    fakemodel.Call("klepa__say_filed", {"line": "FILED: the heating bill"}),
+                ]  # fmt: skip
+            else:
+                item = re.search(r"^(i\d+) pay heating", request.human, re.MULTILINE)
+                row = re.search(r"^\s+(p\d+) due \S+.* open$", request.human, re.MULTILINE)
+                steps = [] if item is None or row is None else [
+                    fakemodel.Call("klepa__done", {"id": item.group(1), "row": row.group(1)})]  # fmt: skip
+            return steps[done] if done < len(steps) else fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
+        await channel_open(live)
+        live.telegram.add_document(MEMBER, "bill.pdf", bill_text.encode())
+        await wait_until(lambda: "FILED: the heating bill" in live.sent(), timeout=420)  # three minutes after the turn
+        [item] = query(live.cfg, "SELECT id, created_by, nudge, space_id FROM item")
+        assert (item["created_by"], item["nudge"], item["space_id"]) == ("owner", 1, "shared")
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM button_action WHERE action = ?", f"filing_no:{item['id']}")[
+            0]["n"] == 2  # the member sent a household bill: the member's copy and the owner's  # fmt: skip
+        live.telegram.add_document(MEMBER, "receipt.pdf", receipt_text.encode())
+        await wait_until(lambda: query(live.cfg, "SELECT state FROM due_period WHERE due_on = ?", due.isoformat())[0][
+            "state"] == "done", timeout=300)  # fmt: skip
+        [done] = query(live.cfg, "SELECT done_by, evidence FROM item_done")
+        receipt = query(live.cfg, "SELECT id FROM evidence WHERE original_name = 'receipt.pdf'")[0]["id"]
+        assert (done["done_by"], done["evidence"]) == ("klepa:member", receipt)
+        assert len(filings) >= 2
+        assert "done" not in live.sent()  # a job's own reply reaches nobody
+
+
 async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model, tmp_path):
     """1b-4: a queued Monday summary is a job of the agent RPC with the week's instruction and one tool; Core sends
     the text it wrote."""

@@ -293,3 +293,60 @@ def test_the_other_persons_copy_waits_out_their_quiet_hours(scene):
     scene.clock.now = NOW + 23 * 3600  # 08:00 the next day
     scene.notices.send_due()
     assert [chat for chat, _, _ in messages(scene)] == [MEMBER, OWNER]
+
+
+# ---- the catch-up's one message (R2.0.4, R2.7) ----
+def test_catchup_ends_with_one_message_to_the_owner(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    water, water_row = bill(scene, "pay water")
+    effect(scene, filed(scene, "owner", fresh=False, said="Added the gas bill."), "added", gas, gas_row)
+    effect(scene, filed(scene, "member", fresh=False), "closed", water, water_row)
+    filed(scene, "owner", fresh=False, state="queued", ended=None)
+    assert not scene.notices.catchup_done()  # one still waits
+    scene.conn.execute("UPDATE filing SET state = 'done' WHERE state = 'queued'")
+    assert scene.notices.catchup_done()
+    [(chat, text, buttons)] = messages(scene)
+    assert chat == OWNER
+    assert buttons == []
+    assert text.splitlines() == [scene.locale.text("catchup_header"), "Added the gas bill.",
+                                 scene.locale.text("filed_closed").format(text="pay water")]  # fmt: skip
+    assert not scene.notices.catchup_done()  # told once
+    assert scene.notices.send_due() == 0  # a silent filing is never a fresh notice
+
+
+def test_catchup_leaves_out_a_members_own_things(scene):
+    own, own_row = bill(scene, "pay my phone", space="personal:member", creator="member")
+    effect(scene, filed(scene, "member", private=True, fresh=False), "added", own, own_row)
+    assert not scene.notices.catchup_done()
+    assert messages(scene) == []
+
+
+def test_catchup_message_is_capped_at_40_lines(scene):
+    filing = filed(scene, "owner", fresh=False)
+    for n in range(45):
+        item, row = bill(scene, f"pay bill {n}")
+        effect(scene, filing, "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    lines = text.splitlines()
+    assert len(lines) == 1 + 40 + 1
+    assert lines[-1] == scene.locale.text("filed_more").format(n=5)
+
+
+def test_catchup_message_names_likely_doubles(scene):
+    for title in ("Electricity bills", "Bills for electricity", "Car insurance"):
+        matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
+    matters.new_matter(scene.conn, space_id="personal:member", title="Electricity at the cottage", notes="",
+                       created_by="member", now=NOW)  # fmt: skip
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    pairs = scene.locale.text("catchup_doubles").format(pairs="Electricity bills / Bills for electricity")
+    assert text.splitlines()[-1] == pairs
+
+
+def test_a_catchup_that_changed_nothing_says_nothing(scene):
+    filed(scene, "owner", fresh=False)
+    assert not scene.notices.catchup_done()
+    assert messages(scene) == []
