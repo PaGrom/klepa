@@ -1680,8 +1680,10 @@ def test_the_week_lists_a_course_only_on_its_days(box):
     reminders = tools.reminders
     week = Week(tools.conn, tools.outbox, reminders.locale, reminders.members, ZONE, (time(23), time(8)), True,
                 EventLog(tools.conn), clock=lambda: NOW)  # fmt: skip
-    days = sorted({item.day for item in week.items("owner", date(2027, 1, 18), date(2027, 1, 31), left=False)})
-    assert days == [date(2027, 1, 20), date(2027, 1, 21), date(2027, 1, 22)]
+    items = week.items("owner", date(2027, 1, 18), date(2027, 1, 31), left=False)
+    # bills PR 3 (#585): a daily course is one line, from its first day in the period to its end
+    assert [(item.kind, item.day, item.until) for item in items] == [("often", date(2027, 1, 20), date(2027, 1, 22))]
+    assert week.items("owner", date(2027, 1, 25), date(2027, 1, 31), left=False) == []
 
 
 def test_a_later_until_brings_an_ended_course_back(box):

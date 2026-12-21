@@ -1,36 +1,35 @@
-"""Stage 4b part 3: what's on this week (design 2026-12-06-klepa-stage4b-this-week-design.md).
+"""Stage 4b part 3 and bills PR 3: the week and month summaries (design 2026-12-21-klepa-bills-and-summaries-design.md).
 
-Every Monday at 09:00 each person gets their week: the reminders that fire for them, the deadlines in the documents
-they can see, and what is still not marked done from the week before. Core collects the items and renders its own
-template; a background turn of the person's reader retells them in Klepa's words with `write_week`, and Core sends
-that text only when it holds exactly the items it was given. Otherwise, or when no turn could run, the template goes.
-Each person turns the summary on, off, or off for empty weeks by a message to Klepa.
+Every Monday at 09:00, and on the 1st of a month, each person gets what awaits them, built from the items they see:
+events at their times, what is due by its day (a bill by its open periods), what is left over, a frequent item once
+at the top, and the open to-dos in one closing line; never a reminder or a reminder's time. Core renders its own
+template; a background turn of the person's reader retells it in Klepa's words with `write_week`, and Core sends that
+text only when it holds exactly the items it was given. Otherwise, or when no turn could run, the template goes. Each
+person turns their summaries on, off, or off when empty by a message to Klepa.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
+from . import matters
 from .aio import sleep_or_stop
 from .config import Member
 from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
-from .knowledge import ASKED_REMINDER_KINDS
 from .locale import Locale
-from .matters import FIRING_OPEN
-from .recurrence import Rule, in_quiet_hours, occurrence_for, occurrences, place
-from .reminders import item_end
+from .nudges import KEPT
+from .recurrence import Rule, in_quiet_hours, occurrences, place
 
 MODES = ("on", "off", "skip_empty")
 WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
@@ -38,9 +37,10 @@ WEEK_TURN_SECONDS = 600.0  # the model's one chance to write it; then Core's tem
 TEXT_CHARS = 3500  # inside Telegram's 4096 for one message
 TEMPLATE_CHARS = 4000
 TICK_SECONDS = 30.0
-_ISO = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
-APPOINTMENT_WORDS = ("appointment", "visit", "meeting", "consultation")  # the extractor's English field kinds
-_TIME = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
+LINES = 40  # a summary's template, cut by whole lines (R2.7)
+LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
+OFTEN_DAYS = 7  # a rule more often than this is listed once, at the top (#585)
+_NOON = time_of_day(12)
 
 
 class WeekRefused(Exception):
@@ -49,14 +49,14 @@ class WeekRefused(Exception):
 
 @dataclass(frozen=True)
 class WeekItem:
-    id: str  # r<reminder>@<day>, d<fact key> or l<firing>
-    kind: str  # reminder, deadline or left
+    id: str  # e<item>@<day>, d<item>@<day>, p<row>, l<item>@<day>, lp<row>, f<item> or o<item>
+    kind: str  # event, due, left, often or open
     day: date
-    time: str | None  # HH:MM
+    time: str | None  # HH:MM: an event's own time
     text: str
-    others: tuple[str, ...]  # the other people a reminder goes to
-    record: str | None  # a deadline's record: the person's name for it, else its file name
-    ahead: int = 0  # a repeat's reminder that many days before its day (#265)
+    until: date | None = None  # an often item's end
+    times: tuple[str, ...] = ()  # an often item's times of day (a course's, R3.2)
+    daily: bool = False  # an often item that comes every day
 
     def as_data(self) -> dict[str, object]:
         return {
@@ -65,49 +65,51 @@ class WeekItem:
             "day": self.day.isoformat(),
             "time": self.time,
             "text": self.text,
-            "with": list(self.others),
-            "record": self.record,
-            "ahead": self.ahead,
+            "until": None if self.until is None else self.until.isoformat(),
+            "times": list(self.times),
+            "daily": self.daily,
         }
 
     @staticmethod
     def from_data(data: Mapping[str, object]) -> WeekItem:
+        until = data.get("until")
         return WeekItem(
             str(data["id"]),
             str(data["kind"]),
             date.fromisoformat(str(data["day"])),
             None if data.get("time") is None else str(data["time"]),
             str(data["text"]),
-            tuple(str(name) for name in _names(data.get("with"))),
-            None if data.get("record") is None else str(data["record"]),
-            int(str(data.get("ahead", 0))),
+            None if until is None else date.fromisoformat(str(until)),
+            tuple(str(each) for each in _listed(data.get("times"))),
+            bool(data.get("daily", False)),
         )
 
 
-def _is_appointment(kind: str) -> bool:
-    return any(word in kind.lower() for word in APPOINTMENT_WORDS)
-
-
-def _appointment_time(row: sqlite3.Row) -> str | None:
-    """An appointment's time from its record line; a due date's "by 23:59" or a printed time is no meeting (#254)."""
-    if not _is_appointment(str(row["field_kind"])):
-        return None
-    return _time_in(str(row["quote"] or "")) or _time_in(str(row["statement"]))
-
-
-def _time_in(text: str) -> str | None:
-    """The one time of day a record's line names (an appointment's "16.12.2026, 14:00"); none when it names none or
-    several (opening hours)."""
-    found = {f"{int(hour):02d}:{minute}" for hour, minute in _TIME.findall(text)}
-    return found.pop() if len(found) == 1 else None
-
-
-def _named(name: object) -> str | None:
-    return None if not name else clean(str(name))
-
-
-def _names(value: object) -> list[object]:
+def _listed(value: object) -> list[object]:
     return list(value) if isinstance(value, list) else []
+
+
+def _iso(value: object) -> date | None:
+    try:
+        return None if not value else date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _often(rule: Rule) -> bool:
+    """A rule that comes more often than weekly (#585): listed once, never on each of its days."""
+    return (
+        rule.kind == "daily"
+        or (rule.kind == "days" and rule.every < OFTEN_DAYS)
+        or (rule.kind == "weekly" and rule.every == 1 and len(rule.weekdays) > 1)
+    )
+
+
+def _daily(rule: Rule) -> bool:
+    return rule.kind == "daily" or (rule.kind == "days" and rule.every == 1)
+
+
+_ORDER = {"often": 0, "event": 1, "due": 1, "left": 2, "open": 3}
 
 
 class Week:
@@ -141,193 +143,140 @@ class Week:
         return day - timedelta(days=day.weekday())
 
     def items(self, person: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
-        """The person's items from `start` to `end`, both whole days: by day, then time."""
-        found = self._said_once(person, self._reminders(person, start, end), self._deadlines(person, start, end))
-        if left:
-            found += self._left(person, start)
-        return sorted(found, key=lambda item: (item.kind == "left", item.day, item.time or "99:99", item.id))
+        """What awaits the person from `start` to `end`, both whole days, from the items they see (bills PR 3): never a
+        reminder, never a fact. A frequent item first, then by day and time, then what is left over, then the open
+        to-dos."""
+        found: list[WeekItem] = []
+        for row in self.conn.execute(
+            "SELECT i.* FROM item i WHERE i.state = 'open' AND i.in_summary = 1 AND (i.matter_id IS NULL OR EXISTS "
+            "(SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open')) ORDER BY i.id"
+        ).fetchall():
+            if matters.item_visible(self.conn, person, row):
+                found += self._of_item(row, start, end, left=left)
+        return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", each.id))
 
-    def _said_once(self, person: str, reminders: list[WeekItem], deadlines: list[WeekItem]) -> list[WeekItem]:
-        """A once-only reminder set from a date the week tells (a deadline as `_deadlines` shows it) is not told on
-        or before that date: the date is, on its own day and in its own week (the owner, 2026-12-07: one thing, one
-        line; 2026-12-14: what happens and when, not when a reminder goes off). Any other reminder stays (#254)."""
-        told = self._told_dates(person)
-        kept = []
-        for item in reminders:
-            date_of = told.get(int(item.id[1:].split("@")[0]))
-            if date_of is None or item.day > date_of[0]:
-                kept.append(item)
-        return kept + deadlines
+    def _of_item(self, row: sqlite3.Row, start: date, end: date, *, left: bool) -> list[WeekItem]:
+        ident, text, kind = int(row["id"]), clean(str(row["text"])), str(row["kind"])
+        first, last = _iso(row["on_date"]), _iso(row["end_date"])
+        rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
+        if kind == "task" or (row["todo"] and first is None):
+            return [WeekItem(f"o{ident}", "open", start, None, text)]
+        if first is None:
+            return []
+        if row["nudge"]:
+            return self._bill(ident, text, start, end, left=left)
+        if rule is not None and rule.kind != "once" and _often(rule):
+            days = self._days(rule, first, start, end, last)
+            if not days:
+                return []
+            return [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule))]
+        event = kind == "event"
+        at = str(row["at_time"]) if event and row["at_time"] else None
+        found = [
+            WeekItem(f"{'e' if event else 'd'}{ident}@{day.isoformat()}", "event" if event else "due", day, at, text)
+            for day in self._days(rule, first, start, end, last)
+            if not self._done(ident, day)
+        ]
+        if left and not event and (row["todo"] or kind == "due"):  # one per item, within 14 days (R5.1)
+            before = [
+                day
+                for day in self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
+                if not self._done(ident, day)
+            ]
+            if before:
+                found.append(WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text))
+        return found
 
-    def _told_dates(self, person: str) -> dict[int, tuple[date, str]]:
-        """Once-only reminder -> the date, and its kind, of the fact it was set from, when a week would tell it."""
-        rows = self.conn.execute(
-            "SELECT r.id, f.field_value, f.field_kind FROM reminder r JOIN item i ON i.id = r.item_id "
-            "JOIN fact f ON f.key = i.fact_key "
-            "WHERE json_extract(r.rule, '$.kind') = 'once' AND f.space_id IN ('shared', ?) "
-            "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.conflict_with IS NULL "
-            "AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? AND f.field_value GLOB ?",
-            (f"personal:{person}", ASKED_REMINDER_KINDS, _ISO),
-        ).fetchall()
-        told: dict[int, tuple[date, str]] = {}
-        for row in rows:
-            try:
-                told[int(row["id"])] = (date.fromisoformat(str(row["field_value"])), str(row["field_kind"]))
-            except ValueError:  # no calendar's date: no deadline either
-                continue
-        return told
-
-    def _reminders(self, person: str, start: date, end: date) -> list[WeekItem]:
-        after = place(start, time_of_day(0), self.zone) - timedelta(microseconds=1)
-        until = place(end + timedelta(days=1), time_of_day(0), self.zone) - timedelta(microseconds=1)
+    def _bill(self, ident: int, text: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
+        """A nudged bill by its open periods: those of the time, and every earlier one unpaid (R2.6: no cut)."""
         found = []
         for row in self.conn.execute(
-            "SELECT * FROM reminder WHERE state IN ('active', 'done') ORDER BY id"  # done: a once-only that fired
+            f"SELECT r.* FROM due_period r JOIN item i ON i.id = r.item_id WHERE r.item_id = ? AND {KEPT} "
+            "AND r.due_on <= ? ORDER BY r.due_on, r.cycle",
+            (ident, end.isoformat()),
         ).fetchall():
-            recipients = json.loads(row["recipients"])
-            if person not in recipients:
-                continue
-            rule = Rule.from_json(row["rule"])
-            at = time_of_day.fromisoformat(row["at_time"])
-            begin = date.fromisoformat(row["start_date"])
-            # a repeat with a lead is told under its day, not under its reminder's (#265; the owner, 2026-12-14)
-            lead = int(row["days_before"]) if rule.kind != "once" else 0
-            shift = timedelta(days=lead)
-
-            def day_of(moment: datetime, rule: Rule = rule, begin: date = begin, lead: int = lead) -> date:
-                local = moment.astimezone(self.zone).date()
-                return occurrence_for(rule, begin, lead, local) if lead else local
-
-            moments = [
-                moment
-                for moment in occurrences(rule, begin, at, self.zone, after - shift, until - shift, lead)
-                if moment.timestamp() > float(row["created_at"])  # a time passed when it was set never comes
-            ]
-            last = item_end(self.conn, row["item_id"])  # a course's end: none of its days after it (#586)
-            if last is not None:
-                moments = [moment for moment in moments if day_of(moment) <= last]
-            if row["first_at"] is not None:  # a repeat's first time today ("today" means today, 2026-12-11)
-                first = datetime.fromtimestamp(float(row["first_at"]), UTC).astimezone(self.zone)
-                # its day is its own: the rule's passed time there never comes, even when a move kept created_at
-                moments = [moment for moment in moments if day_of(moment) != day_of(first)]
-                if start <= day_of(first) <= end:
-                    moments = sorted([first, *moments])
-            for moment in moments:
-                day = day_of(moment)
-                found.append(
-                    WeekItem(
-                        f"r{row['id']}@{day.isoformat()}",
-                        "reminder",
-                        day,
-                        None if lead else moment.astimezone(self.zone).strftime("%H:%M"),
-                        clean(str(row["text"])),
-                        self._others(person, recipients),
-                        None,
-                        lead,
-                    )
-                )
+            day = date.fromisoformat(str(row["due_on"]))
+            named = f"{text} ({clean(str(row['label']))})" if row["label"] else text
+            if day >= start:
+                found.append(WeekItem(f"p{row['id']}", "due", day, None, named))
+            elif left:
+                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named))
         return found
 
-    def _deadlines(self, person: str, start: date, end: date) -> list[WeekItem]:
-        rows = self.conn.execute(
-            "SELECT f.key, f.field_value, f.field_kind, f.statement, f.quote, f.source_evidence_id, e.label, "
-            "e.original_name "
-            "FROM fact f LEFT JOIN evidence e ON e.id = f.source_evidence_id "
-            "WHERE f.space_id IN ('shared', ?) AND f.superseded_by IS NULL AND f.status != 'hidden' "
-            "AND f.conflict_with IS NULL AND f.field_kind LIKE 'date%' AND f.field_kind NOT LIKE ? "
-            "AND f.field_value GLOB ? AND f.field_value >= ? AND f.field_value <= ? ORDER BY f.field_value, f.id",
-            (f"personal:{person}", ASKED_REMINDER_KINDS, _ISO, start.isoformat(), end.isoformat()),
-        ).fetchall()
-        found = []
-        seen: set[tuple[str, str]] = set()  # one record's day, read twice (two wordings of one line), is said once
-        for row in rows:
-            if row["source_evidence_id"] is not None:
-                same = (str(row["source_evidence_id"]), str(row["field_value"]))
-                if same in seen:
-                    continue
-                seen.add(same)
-            try:
-                day = date.fromisoformat(str(row["field_value"]))
-            except ValueError:  # a date no calendar has (an OCR slip): no deadline (the final review's I1)
-                continue
-            found.append(
-                WeekItem(
-                    f"d{row['key']}",
-                    "deadline",
-                    day,
-                    _appointment_time(row),
-                    clean(str(row["statement"])),
-                    (),
-                    _named(row["label"] or row["original_name"]),
-                )
+    def _days(self, rule: Rule | None, first: date, start: date, end: date, last: date | None) -> list[date]:
+        """The item's days in [start, end], none after its end."""
+        if last is not None:
+            end = min(end, last)
+        if end < start:
+            return []
+        if rule is None or rule.kind == "once":
+            return [first] if start <= first <= end else []
+        after = place(start - timedelta(days=1), _NOON, self.zone)
+        return [
+            moment.date() for moment in occurrences(rule, first, _NOON, self.zone, after, place(end, _NOON, self.zone))
+        ]
+
+    def _done(self, item: int, day: date) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM item_done WHERE item_id = ? AND occurrence = ?", (item, day.isoformat())
+            ).fetchone()
+            is not None
+        )
+
+    def _times(self, row: sqlite3.Row) -> tuple[str, ...]:
+        """A frequent item's times of day: its reminders' (a course's, R3.2), else its own."""
+        times = {
+            str(each[0])
+            for each in self.conn.execute(
+                "SELECT at_time FROM reminder WHERE item_id = ? AND state = 'active'", (row["id"],)
             )
-        return found
-
-    def _left(self, person: str, start: date) -> list[WeekItem]:
-        """Firings of the week before `start` that wait to be marked done."""
-        begin = place(start - timedelta(days=7), time_of_day(0), self.zone).timestamp()
-        end = place(start, time_of_day(0), self.zone).timestamp()
-        rows = self.conn.execute(
-            "SELECT f.id, f.reminder_id, f.due_at, r.text, r.recipients FROM reminder_firing f "
-            "JOIN reminder r ON r.id = f.reminder_id "
-            f"WHERE f.state = 'sent' AND {FIRING_OPEN} AND r.until_done = 1 AND r.state != 'cancelled' "
-            "AND f.due_at >= ? AND f.due_at < ? ORDER BY f.due_at, f.id",
-            (begin, end),
-        ).fetchall()
-        told = self._told_dates(person)
-        found = []
-        for row in rows:
-            recipients = json.loads(row["recipients"])
-            if person not in recipients:
-                continue
-            local = datetime.fromtimestamp(float(row["due_at"]), self.zone)
-            about = told.get(int(row["reminder_id"]))
-            if about is not None and _is_appointment(about[1]):
-                continue  # a reminder of a visit: it is over, or told on its day; nothing waits (#254 I4)
-            found.append(
-                WeekItem(
-                    f"l{row['id']}",
-                    "left",
-                    local.date(),
-                    local.strftime("%H:%M"),
-                    clean(str(row["text"])),
-                    self._others(person, recipients),
-                    None,
-                )
-            )
-        return found
-
-    def _others(self, person: str, recipients: Sequence[str]) -> tuple[str, ...]:
-        return tuple(self.members[p].name for p in recipients if p != person and p in self.members)
+        }
+        if not times and row["at_time"]:
+            times = {str(row["at_time"])}
+        return tuple(sorted(times))
 
     # ---- the template ------------------------------------------------------------------------------------------------
-    def template(self, person: str, items: Sequence[WeekItem], start: date) -> str:
-        """Core's own text of the week: what goes when no turn could write it."""
+    def template(self, person: str, items: Sequence[WeekItem], start: date, *, period: str = "week") -> str:
+        """Core's own text: what goes when no turn could write it. At most 40 lines, cut by whole lines."""
         if not items:
-            return self.locale.text("week_empty")
+            return self.locale.text("month_empty" if period == "month" else "week_empty")
+        lines: list[tuple[str, bool]] = [(self.locale.text("month_head" if period == "month" else "week_head"), False)]
+        often = [item for item in items if item.kind == "often"]
+        if often:
+            lines += [("", False), *((self._line(item), True) for item in often)]
+        dated = [item for item in items if item.kind in ("event", "due")]
         weekdays = [name.strip() for name in self.locale.text("week_weekdays").split(",")]
-        lines = [self.locale.text("week_head")]
-        days = sorted({item.day for item in items if item.kind != "left"})
-        for day in days:
-            lines += ["", f"{weekdays[day.weekday()]}, {day.strftime('%d.%m')}"]
-            lines += [self._line(item) for item in items if item.kind != "left" and item.day == day]
+        by_day = start + timedelta(days=6) if period == "week" or start.weekday() == 0 else start - timedelta(days=1)
+        for day in sorted({item.day for item in dated}):
+            those = [(self._line(item), True) for item in dated if item.day == day]
+            if day <= by_day:  # a week, and a month's first week when the 1st is a Monday (R2.0.6), by day
+                lines += [("", False), (f"{weekdays[day.weekday()]}, {day.strftime('%d.%m')}", False), *those]
+            else:
+                lines += [(f"{day.strftime('%d.%m')} · {line}", True) for line, _ in those]
         left = [item for item in items if item.kind == "left"]
         if left:
-            lines += ["", self.locale.text("week_left_head")]
-            lines += [f"{item.day.strftime('%d.%m')} · {self._line(item)}" for item in left]
-        return "\n".join(lines)
+            lines += [("", False), (self.locale.text("week_left_head"), False)]
+            lines += [(f"{item.day.strftime('%d.%m')} · {item.text}", True) for item in left]
+        opened = [item.text for item in items if item.kind == "open"]
+        if opened:
+            lines += [("", False), (self.locale.text("summary_open").format(items=", ".join(opened)), True)]
+        if len(lines) > LINES:
+            hidden = sum(1 for _, counted in lines[LINES:] if counted)
+            lines = [*lines[:LINES], (self.locale.text("summary_more").format(n=hidden), False)]
+        return "\n".join(line for line, _ in lines)
 
     def _line(self, item: WeekItem) -> str:
-        if item.kind == "deadline" and item.time:  # an appointment: its time, not "due"
-            return f"{item.time} · " + self.locale.text("week_event").format(record=item.record or item.text)
-        if item.kind == "deadline":
-            return self.locale.text("week_deadline").format(record=item.record or item.text)
-        line = f"{item.time} · {item.text}" if item.time else item.text
-        if item.others:
-            line += " (" + self.locale.text("week_with").format(names=", ".join(item.others)) + ")"
-        if item.ahead:
-            line += " (" + self.locale.text("week_ahead").format(days=item.ahead) + ")"
-        return line
+        if item.kind == "often":
+            if item.daily and item.until is not None:
+                line = self.locale.text("summary_every_day_until").format(end=item.until.strftime("%d.%m"),
+                                                                          text=item.text)  # fmt: skip
+            else:
+                line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
+            return f"{line} — {', '.join(item.times)}" if item.times else line
+        if item.kind == "due":
+            return self.locale.text("week_deadline").format(text=item.text)
+        return f"{item.time} · {item.text}" if item.time else item.text
 
     # ---- the person's choice -----------------------------------------------------------------------------------------
     def mode(self, person: str) -> str:
@@ -388,35 +337,52 @@ class Week:
         return [] if row is None else [WeekItem.from_data(item) for item in json.loads(row["items"])]
 
     def turn_text(self, summary: int) -> str:
-        """The week turn's message: the items by id, as data, cleaned of Core's and the gateway's marks."""
+        """The summary turn's message: the items by id, as data, cleaned of Core's and the gateway's marks. No reminder
+        and no reminder's time is in it (R2.7)."""
         row = self.conn.execute("SELECT * FROM week_summary WHERE id = ?", (summary,)).fetchone()
         if row is None:
             return ""
         start = date.fromisoformat(str(row["week_start"]))
+        month = row["period"] == "month"
+        last = _month_end(start) if month else start + timedelta(days=6)
         member = self.members.get(str(row["person_id"]))
         name = clean(member.name) if member is not None else "the person"
         lines = []
         for item in self.summary_items(summary):
-            parts = [item.id, item.kind, f"{item.day.isoformat()} {item.day.strftime('%A')}"]
-            if item.time:
-                parts.append(item.time)
+            parts = [item.id, item.kind]
+            if item.kind == "often":
+                parts.append("every day" if item.daily else "several times a week")
+                if item.until is not None:
+                    parts.append(f"until {item.until.isoformat()}")
+                if item.times:
+                    parts.append("at " + ", ".join(item.times))
+            elif item.kind != "open":
+                parts.append(f"{item.day.isoformat()} {item.day.strftime('%A')}")
+                if item.time:
+                    parts.append(item.time)
             parts.append(item.text)
-            if item.others:
-                parts.append("with: " + ", ".join(item.others))
-            if item.record:
-                parts.append("record: " + item.record)
-            if item.ahead:
-                parts.append(f"reminder {item.ahead} days before")
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (
-            f"The week of {name}, {start.isoformat()} to {(start + timedelta(days=6)).isoformat()}. Items of kind left "
-            "fired last week and are still not marked done. Items may be the same thing (one bill photographed twice, "
-            "a reminder and the date it is about): say each thing once, on its day. Tell what happens and when, never "
-            "when a reminder about it goes off; a deadline with a time is an appointment at that time. Leave out an "
-            "item that only says a reminder is set. Write the summary and call klepa__write_week with it and "
-            "every id, then answer with the one word: done."
+            f"The {'month' if month else 'week'} of {name}, {start.isoformat()} to {last.isoformat()}."
+            + self._month_note(row, start)
+            + " Kinds: event happens (at its time when one is given); due must be done or paid by its day; left is "
+            "still not done from before; often repeats: say it once, at the top, with its times and its end; open is "
+            "a to-do with no day: all of them in one closing line. Say each thing once; keep who and what each line "
+            "is about. Write the summary and call klepa__write_week with it and every id, then answer with the one "
+            "word: done."
         )
-        return head + "\n\n" + ("\n".join(lines) if lines else "(nothing this week)")
+        return head + "\n\n" + ("\n".join(lines) if lines else "(nothing)")
+
+    def _month_note(self, row: sqlite3.Row, start: date) -> str:
+        if row["period"] != "month":
+            return ""
+        note = ""
+        if start.weekday() == 0:
+            note += " The 1st is a Monday: the first week by day, then the rest of the month."
+        queued = datetime.fromtimestamp(float(row["queued_at"]), self.zone).date()
+        if queued > start:
+            note += f" Sent late, on {queued.isoformat()}."
+        return note
 
     def write(self, summary: int, text: str, ids: Sequence[str]) -> None:
         """The turn's text, kept only when it holds exactly the listed items."""
@@ -483,6 +449,11 @@ class Week:
         while not stop.is_set():
             self.send_pending()
             await sleep_or_stop(stop, TICK_SECONDS)
+
+
+def _month_end(day: date) -> date:
+    following = (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return following - timedelta(days=1)
 
 
 def _cut(text: str) -> str:

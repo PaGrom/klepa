@@ -58,9 +58,13 @@ TEXT_KEYS = (
     "week_left_head",
     "week_weekdays",
     "week_deadline",
-    "week_event",
-    "week_with",
-    "week_ahead",
+    "summary_every_day",  # bills PR 3: the month and week summaries over items
+    "summary_every_day_until",
+    "summary_often",
+    "summary_open",
+    "summary_more",
+    "month_head",
+    "month_empty",
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "fact_back_button",
     "fact_moved_back",
