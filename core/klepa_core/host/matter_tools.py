@@ -29,7 +29,7 @@ from ..recurrence import (
     quiet_end,
     smallest_gap,
 )
-from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders
+from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, past_end
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 
@@ -318,7 +318,7 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
         {
             "time": item["at_time"],
             "until": item["end_date"],
-            "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
+            "repeat": None if rule.kind == "once" else _as_given(rule),
             "todo": bool(item["todo"]),
             "kind": item["kind"],
             "next": None if following is None else following.isoformat(),
@@ -714,6 +714,12 @@ def _filing_entries(
     return kept, skipped
 
 
+def _as_given(rule: Rule) -> dict[str, Any]:
+    """A repeat as plan takes it back: its weekdays by name."""
+    given: dict[str, Any] = json.loads(rule.to_json())
+    return given | {"weekdays": [WEEKDAY_NAMES[day] for day in rule.weekdays]}
+
+
 def _repeat(spec: dict[str, Any]) -> Rule:
     """The repeat the model gives: its weekdays by name only, for a number was off by a day (#596)."""
     named = spec.get("weekdays") or []
@@ -848,7 +854,13 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
+    if new_rule is not None and day is not None and until is not None:
+        today = reminders.zone_now().date()
+        if occurrence_for(new_rule, day, 0, max(day, today)) > until:
+            raise ToolRefused("its first new day comes after its last day: give a later until too")
     moves: list[tuple[sqlite3.Row, _Entry]] = []
+    no_room: dict[int, str] = {}  # reminders whose lead the new days leave no room for
+    ended: list[sqlite3.Row] = []  # reminders with no time left before the item's end under a new repeat
     becomes_bill = bool(params.get("nudge", row["nudge"]))  # a bill has no reminders of its own: any go (#601)
     replaced = list(reminders.on_item(item, ("active",))) if becomes_bill else []
     for reminder in reminders.on_item(item) if day is not None and not becomes_bill else []:
@@ -859,24 +871,32 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             int(reminder["days_before"]) == 0 or str(reminder["at_time"]) == str(row["at_time"])
         )
         came = reminder["state"] != "active" and Rule.from_json(str(reminder["rule"])).kind == "once"
-        repeats = None if came else new_rule  # a one-off that came is over: a new repeat does not bring it back
-        if start == date.fromisoformat(str(reminder["start_date"])) and not follows and repeats is None:
+        if came and new_rule is not None:  # a one-off that came is over: a new repeat does not bring it back
+            continue
+        if start == date.fromisoformat(str(reminder["start_date"])) and not follows and new_rule is None:
             continue
         try:
             anchored, at, exact = reminders.planned(
                 _actor(caller, reminder), int(reminder["id"]), start, clock[0] if clock and follows else None,
-                clock[1] if clock and follows else None, repeats,
+                clock[1] if clock and follows else None, new_rule,
             )  # fmt: skip
         except ReminderRefused as exc:
             raise ToolRefused(str(exc)) from None
         refused = _lead_refused(anchored, day, int(reminder["days_before"]))  # the final review's M2: a new gap
         if refused is not None:
-            raise ToolRefused(refused)
+            no_room[int(reminder["id"])] = refused  # refused below, unless this call takes the reminder off
+            continue
+        if new_rule is not None and until is not None:
+            following = next_occurrence(anchored, start, at, reminders.zone, reminders.zone_now(),
+                                        int(reminder["days_before"]))  # fmt: skip
+            if following is None or past_end(following, int(reminder["days_before"]), until, reminders.zone):
+                ended.append(reminder)
+                continue
         start, at, exact, first_at = _first(reminders, anchored, start, int(reminder["days_before"]), at, exact)
         entry = _Entry(int(reminder["days_before"]), json.loads(reminder["recipients"]), start, at, exact,
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
-        entry.rule, entry.new_rule = anchored, repeats
+        entry.rule, entry.new_rule = anchored, new_rule
         _checked(reminders, caller, text, anchored, entry)
         moves.append((reminder, entry))
     if day is not None and day != old_day and new_rule is None:  # a new repeat names its own days
@@ -885,6 +905,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         box, caller, list(params["remind"]), rule, day, item_clock, todo
     )  # fmt: skip
     plan = _reconciled(reminders, item, moves, wanted)
+    going = {int(reminder["id"]) for reminder in plan["gone"]}
+    for reminder_id, refused in no_room.items():
+        if reminder_id not in going:
+            raise ToolRefused(f"{refused}; or name its reminders anew with remind in the same call")
+    ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
     for entry in plan["new"]:
         _checked(reminders, caller, text, rule, entry)
     stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
@@ -913,7 +938,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if fields["on_date"] != row["on_date"] or fields["rule"] != row["rule"]:  # its days moved: so do its periods
         periods.reanchored(box.conn, item, reminders.zone_now().date(), reminders.zone, now)
     answers: list[dict[str, Any]] = []
-    if day is not None and rule.kind != "once" and until is not None:  # a later end brings an ended course back
+    if (
+        day is not None and rule.kind != "once" and until is not None and new_rule is None
+    ):  # a later end brings an ended course back
         answers += [  # (#586)
             {"status": "rearmed", "reminder": reminder, "when": reminders.moment(moment)}
             for reminder, moment in reminders.rearm(item)
@@ -933,7 +960,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if todo != bool(row["todo"]) and wanted is None:  # to do or not: how its reminders come again follows
             for reminder in reminders.on_item(item):
                 answers.append(_cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS))
-        for reminder in [*plan["gone"], *replaced]:
+        for reminder in [*plan["gone"], *ended, *replaced]:
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=caller.person_id)
         for reminder, entry in plan["cadence"]:
             answers.append(
@@ -941,6 +968,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    answers += [{"status": "ended", "reminder": int(reminder["id"])} for reminder in ended]
+    if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
+        matters.set_state(box.conn, item, "open", now)
     answers += [_add(box, caller, item, text, rule, entry, False) for entry in plan["new"]]
     changed: dict[str, Any] = {
         "status": "changed", "id": f"i{item}", "reminders": answers,
@@ -948,6 +978,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         else f"m{matter['id'] if matter is not None else row['matter_id']}",
         "say": "Changed. Say it in your own words; Core adds nothing",
     }  # fmt: skip
+    over = new_rule is not None and not plan["new"] and not reminders.on_item(item, ("active",))
+    if over and reminders.on_item(item, ("done",)):  # each came as a one-off: none comes under the repeat
+        changed["say"] = "Changed, but it has no reminder now: say so and offer one (remind)"
     if replaced:
         changed["cancelled_reminders"] = f"cancelled {len(replaced)}: the bill reminds every morning until paid"
     if "period" in params:  # bills PR 2a: the period a document gave
