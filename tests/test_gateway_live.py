@@ -1228,14 +1228,17 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
-    target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
-    # quiet hours well away from the target, so the test runs at any time of day (it was skipped at night)
-    quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
+    begun = datetime.now(ZoneInfo("Europe/Berlin"))
+    # quiet hours well away from the reminder, so the test runs at any time of day (it was skipped at night)
+    quiet = f"{begun + timedelta(hours=3):%H:%M}-{begun + timedelta(hours=4):%H:%M}"
     turns = []
 
     def script(request):
         turns.append(request.human)
         if "remind me" in request.human and not request.tool_results:
+            target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(
+                minutes=2
+            )  # from now: a busy Mac starts slowly
             return fakemodel.Call(
                 "klepa__plan",
                 {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
