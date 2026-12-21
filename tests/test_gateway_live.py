@@ -2048,6 +2048,62 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
         assert "TEMPLATE" not in live.sent()
 
 
+async def test_channel_a_bill_due_today_is_nudged_and_its_button_closes_it(stand_args, fake_model, tmp_path):
+    """Bills PR 2b: a morning's bill nudge is a job of the agent RPC with its instruction and one tool; Core sends the
+    text it wrote with a ✅ per bill, and the ✅ closes the bill's period as the person's own mark."""
+    from contextlib import closing
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from klepa_core import db, matters, periods
+    from klepa_core.recurrence import Rule
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
+    seen = []
+
+    def script(request):
+        if "klepa__write_nudge" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                ids = sorted(set(re.findall(r"^- (n\d+) \|", request.human, re.MULTILINE)))
+                return fakemodel.Call("klepa__write_nudge", {"text": "NUDGE: pay the heating today", "ids": ids})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
+        await channel_open(live)
+        stamp = now.timestamp()
+        with closing(db.connect(live.cfg.core_db_path)) as conn, conn:
+            item = matters.new_item(conn, space_id="personal:member", created_by="member", text="pay heating",
+                                    on_date=now.date(), rule=Rule("monthly", day=now.day), todo=True, kind="due",
+                                    now=stamp, source="document")  # fmt: skip
+            matters.update_item(conn, item, stamp, nudge=1)
+            row = periods.add_row(conn, item, now.date(), now.date(), None, "filing", stamp)
+            nudge = conn.execute(
+                "INSERT INTO bill_nudge(person_id, day, template, state, queued_at) "
+                "VALUES ('member', ?, 'TEMPLATE', 'queued', ?)",
+                (now.date().isoformat(), stamp),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO bill_nudge_line(nudge_id, item_id, row_ids, text) VALUES (?, ?, ?, 'pay heating')",
+                (nudge, item, json.dumps([row])),
+            )
+        await wait_until(lambda: "NUDGE: pay the heating today" in live.sent(), timeout=180)
+        assert query(live.cfg, "SELECT state FROM bill_nudge")[0]["state"] == "sent"
+        assert seen
+        assert all("# Klepa bills" in system for system in seen)
+        sent = next(each for each in live.telegram.sent if "NUDGE:" in each["params"].get("text", ""))
+        [[button]] = sent["params"]["reply_markup"]["inline_keyboard"]
+        live.telegram.press(MEMBER, sent["message"], button["callback_data"])
+        await wait_until(lambda: query(live.cfg, "SELECT state FROM due_period WHERE id = ?", row)[0]["state"]
+                         == "done", timeout=60)  # fmt: skip
+        assert query(live.cfg, "SELECT done_by FROM item_done")[0]["done_by"] == "member"
+        assert "TEMPLATE" not in live.sent()
+
+
 async def test_channel_an_imported_group_becomes_its_pdf_by_a_job(stand_args, fake_model, tmp_path):
     """#412: two photos the importer brought over, read, grouped: a job of the agent RPC with the arrange instruction
     calls make_pdf with both; Core builds the PDF with its real renderer, keeps it, and sends nothing."""

@@ -273,6 +273,7 @@ def _settle_daily_jobs(conn: sqlite3.Connection, cfg: Config, zone: ZoneInfo, no
     due later today runs at its time (#161). A job this list does not know counts as done."""
     from .filing import CATCHUP_AT
     from .host.sessions import PRUNE_AT
+    from .nudges import NUDGE_AT
     from .periods import ENSURE_AT
     from .week import WEEK_AT
     from .workflows import SUMMARY_AT
@@ -281,7 +282,7 @@ def _settle_daily_jobs(conn: sqlite3.Connection, cfg: Config, zone: ZoneInfo, no
     today = local.date().isoformat()
     times = {"snapshot": cfg.snapshot_at, "daily_line": cfg.daily_line_at, "forget_sessions": PRUNE_AT,
              "full_path": cfg.full_path_at, "week_summary": WEEK_AT, "workflows": SUMMARY_AT,
-             "periods": ENSURE_AT, "catchup": CATCHUP_AT}  # fmt: skip
+             "periods": ENSURE_AT, "catchup": CATCHUP_AT, "bill_nudges": NUDGE_AT}  # fmt: skip
     known = {str(row[0]) for row in conn.execute("SELECT name FROM job_run")}
     for name in known | {name for name, at in times.items() if at is not None}:
         at = times.get(name)

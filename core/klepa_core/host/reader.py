@@ -30,6 +30,7 @@ from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog
 from ..knowledge import Knowledge
+from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
 from .queue import HostQueue
@@ -74,7 +75,7 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412) or "filing" (bills PR 2a)
+    kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a) or "nudge" (2b)
     launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
 
     @property
@@ -82,6 +83,7 @@ class _Current:
         return {
             "extraction": "extraction",
             "week": "week_summary",
+            "nudge": "bill_nudge",
             "arrange": "import_group",
             "filing": "filing",
         }.get(self.kind, "reading")
@@ -90,6 +92,9 @@ class _Current:
     def key(self) -> str:
         """The unit's id column: a filing is keyed by its extraction."""
         return "extraction_id" if self.kind == "filing" else "id"
+
+
+ONE_CHANCE = ("week", "nudge")  # a turn with one chance: then Core's template goes
 
 
 class Reader:
@@ -126,6 +131,7 @@ class Reader:
         self.wake = asyncio.Event()
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
+        self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
         # channel mode (1b-4): no fake chat serves a unit, so Core starts each one as a job of the gateway's agent RPC
         self.launch: Launch | None = None
@@ -220,13 +226,22 @@ class Reader:
             "WHERE state = 'running'",
             (self.clock(),),
         )
+        for row in self.conn.execute("SELECT host_message_id FROM bill_nudge WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(  # bills PR 2b: so has a nudge
+            "UPDATE bill_nudge SET state = 'failed', host_message_id = NULL, ended_at = ?, error = 'restart' "
+            "WHERE state = 'running'",
+            (self.clock(),),
+        )
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
         return self.current is not None and host_message_id == self.current.message_id
 
     def current_kind(self, peer: int | None) -> str | None:
-        """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", or None."""
+        """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
+        or None."""
         if self.current is None or peer != self.current.peer:
             return None
         return self.current.kind
@@ -292,8 +307,8 @@ class Reader:
 
     def _not_started(self, current: _Current) -> None:
         """Channel mode: the gateway did not take the unit's job. A turn the gateway never started, counted apart and
-        backed off; a week has its one chance (Core's template goes)."""
-        if current.kind == "week":
+        backed off; a week and a nudge have their one chance (Core's template goes)."""
+        if current.kind in ONE_CHANCE:
             self._end(current, "failed")
             return
         row = self.conn.execute(
@@ -317,8 +332,9 @@ class Reader:
         if reading is None or reading["state"] != "running":
             self._close(current)
             return
-        if current.kind == "week":  # one chance: written (closed above), or failed, and the template goes
-            if current.reply is not None or current.running_seconds >= WEEK_TURN_SECONDS:
+        if current.kind in ONE_CHANCE:  # one chance: written (closed above), or failed, and the template goes
+            limit = WEEK_TURN_SECONDS if current.kind == "week" else NUDGE_TURN_SECONDS
+            if current.reply is not None or current.running_seconds >= limit:
                 self._end(current, "failed")
             return
         if current.kind in ("extraction", "arrange", "filing"):  # each ends with its turn's reply
@@ -541,7 +557,7 @@ class Reader:
         return last is not None and self.clock() - last < self.album_quiet
 
     def _issue(self) -> None:
-        if self._issue_week():
+        if self._issue_week() or self._issue_nudge():
             return
         if self._issue_filing(fresh_only=True):  # bills PR 2a: what a person just sent is filed before the rest
             return
@@ -723,6 +739,40 @@ class Reader:
             message = self.queue.add_week(summary, peer)
             self.current = _Current(summary, message, peer, kind="week")
             self.events.log("week_issued", {})
+            return True
+        return False
+
+    def _issue_nudge(self) -> bool:
+        """A queued bill nudge (bills PR 2b), once the person's week summary of the day is out of the way, on their own
+        reader. True when one was issued."""
+        if self.nudges is None:
+            return False
+        rows = self.conn.execute(
+            "SELECT id, person_id FROM bill_nudge n WHERE state = 'queued' AND NOT EXISTS "
+            "(SELECT 1 FROM week_summary w WHERE w.person_id = n.person_id AND w.state IN ('queued', 'running')) "
+            "ORDER BY id"
+        )
+        peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
+        for row in rows.fetchall():
+            nudge, peer = int(row["id"]), peers.get(f"personal:{row['person_id']}")
+            if peer is None:  # no reader for the person: the template goes
+                self.conn.execute(
+                    "UPDATE bill_nudge SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                    (self.clock(), NO_READER, nudge),
+                )
+                continue
+            with transaction(self.conn):
+                self.conn.execute(
+                    "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                    "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                    (peer,),
+                )
+                self.conn.execute(
+                    "UPDATE bill_nudge SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), nudge)
+                )
+            message = self.queue.add_nudge(nudge, peer)
+            self.current = _Current(nudge, message, peer, kind="nudge")
+            self.events.log("nudge_issued", {})
             return True
         return False
 

@@ -73,6 +73,7 @@ from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
 from .notices import Notices
+from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.jobs import remove as remove_folder
@@ -1393,6 +1394,9 @@ async def run_service(
                 notices = Notices(  # bills PR 2a: what a fresh filing did, once per sender, "Not needed" for both
                     conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
                 )
+                nudges = Nudges(  # bills PR 2b: each morning's bills to pay, one message, a ✅ per bill
+                    conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
+                )
                 week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00
                     conn,
                     outbox,
@@ -1407,10 +1411,13 @@ async def run_service(
                 keeper = periods.Keeper(conn, ZoneInfo(cfg.timezone))  # schema 46: each bill's periods, 35 days ahead
                 keeper.run_now()
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))
+                scheduler.jobs.append(DailyJob("bill_nudges", NUDGE_AT, nudges.on_day))  # after the week's, at 09:00
                 if host is not None:
                     host.queue.week_text, host.tools.week = week.turn_text, week
+                    host.queue.nudge_text, host.tools.nudges = nudges.turn_text, nudges
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
                         host.reader.week, week.turns = week, True
+                        host.reader.nudges, nudges.turns = nudges, True
                 if host is not None and host.reader is not None:  # bills PR 2a: what Klepa holds is filed
                     _filing_wiring(cfg, conn, scheduler, host.reader)
                     names = {member.person_id: member.name for member in cfg.members}
@@ -1452,6 +1459,7 @@ async def run_service(
                 if attachments is not None:
                     attachments.reminders, attachments.fact_moves = reminders, fact_moves
                     attachments.notices = notices
+                    attachments.nudges = nudges
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),
@@ -1460,6 +1468,7 @@ async def run_service(
                     *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
                     ("filing_notices", notices.run),
+                    ("bill_nudges", nudges.run),
                     ("topics_start", topics.keep_starting),  # returns at once when the start has answered
                     (
                         "beacon",

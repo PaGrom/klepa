@@ -845,7 +845,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
     moves: list[tuple[sqlite3.Row, _Entry]] = []
-    for reminder in reminders.on_item(item) if day is not None else []:
+    becomes_bill = bool(params.get("nudge", row["nudge"]))  # a bill has no reminders of its own: any go (#601)
+    replaced = list(reminders.on_item(item, ("active",))) if becomes_bill else []
+    for reminder in reminders.on_item(item) if day is not None and not becomes_bill else []:
         assert day is not None
         start = day - timedelta(days=int(reminder["days_before"]))
         # the item's time, changed: the reminders at it follow (those on its day, or at its old time)
@@ -922,7 +924,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if todo != bool(row["todo"]) and wanted is None:  # to do or not: how its reminders come again follows
             for reminder in reminders.on_item(item):
                 answers.append(_cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS))
-        for reminder in plan["gone"]:
+        for reminder in [*plan["gone"], *replaced]:
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=caller.person_id)
         for reminder, entry in plan["cadence"]:
             answers.append(
@@ -937,6 +939,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         else f"m{matter['id'] if matter is not None else row['matter_id']}",
         "say": "Changed. Say it in your own words; Core adds nothing",
     }  # fmt: skip
+    if replaced:
+        changed["cancelled_reminders"] = f"cancelled {len(replaced)}: the bill reminds every morning until paid"
     if "period" in params:  # bills PR 2a: the period a document gave
         changed["period"] = _period(box, caller, item, params["period"])
         placed = changed["period"]
@@ -1090,6 +1094,9 @@ PLAN_TOOL = Tool(
 
 # ---- done and drop -----------------------------------------------------------------------------------------------
 SAID_DONE_ITEM = "Done. Say it in your own words, in one line; Core adds nothing"
+SAID_PAID_OLDEST = (
+    "Done: its oldest open period. In one line, name the period closed and any still open; Core adds nothing"
+)
 
 
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1102,6 +1109,14 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             params = params | {"evidence": caller.filing[1]}
     if "row" in params and "date" in params:
         raise ToolRefused("row or date, not both")
+    oldest = None
+    if row["nudge"] and not undo and "row" not in params and "date" not in params:  # «paid»: the oldest (R3.1, R5.1)
+        oldest = box.conn.execute(
+            "SELECT id FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        if oldest is not None:
+            params = params | {"row": f"p{oldest['id']}"}
     day = _day(params["date"], "date") if "date" in params else None
     if "row" in params:  # one of its periods (schema 46): the day it stands for
         period = box.conn.execute(
@@ -1125,7 +1140,17 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         ).fetchone()
         _filed(box, caller, "closed", int(row["id"]), None if period is None else int(period[0]))
     # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
-    return {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
+    answer = {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
+    if oldest is not None:
+        answer["closed"] = f"p{oldest['id']}"
+        answer["open"] = [
+            f"p{period[0]}"
+            for period in box.conn.execute(
+                "SELECT id FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle", (row["id"],)
+            )
+        ]
+        answer["say"] = SAID_PAID_OLDEST
+    return answer
 
 
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1237,8 +1262,8 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.conn.execute("SELECT 1 FROM payment_question WHERE filing_id = ?", (caller.filing[0],)).fetchone():
         raise ToolRefused("one question per record")
     space = str(item["space_id"])
-    if matters.household_bill(item):  # the person the bill reminds (re-review N2)
-        person = _owner(box)
+    if item["nudge"]:  # the person the bill reminds (re-review N2 of #600)
+        person = matters.bill_person(item, _owner(box))
     else:
         person = str(item["created_by"]) if space == "shared" else space.removeprefix("personal:")
     with transaction(box.conn):

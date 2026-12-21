@@ -1052,3 +1052,39 @@ async def test_in_channel_mode_a_good_press_answers_no_callback(setup):
     await attachments.press(press_of(conn, f"interim:{message}", 777))
     assert api.answered == []
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'expired:%'").fetchone()[0] == 0
+
+
+async def test_a_nudge_button_reaches_nudges(setup):
+    """Bills PR 2b: a ✅ under the morning's bills."""
+    attachments, _queue, conn, clock, api, _ = setup
+    seen = []
+
+    class Bills:
+        def pressed(self, row, person):
+            seen.append((row["action"], person))
+            return True
+
+    attachments.nudges = Bills()
+    attachments.outbox.enqueue_text("nudge:owner:2027-01-15", OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "Paid", "callback_data": "d" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("d" * 32, "nudge_paid:1", OWNER, "nudge:owner:2027-01-15", clock() + 3600),
+    )
+    confirm(conn, "nudge:owner:2027-01-15", 779)
+    await attachments.press(dataclasses.replace(press_of(conn, "nudge:owner:2027-01-15", 779), person_id="owner"))
+    assert api.answered == [("cb", None)]
+    assert seen == [("nudge_paid:1", "owner")]
+
+
+async def test_a_spent_nudge_button_says_it_is_paid_already(setup):
+    attachments, _queue, conn, clock, api, _ = setup
+    attachments.outbox.enqueue_text("nudge:owner:2027-01-15", OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "Paid", "callback_data": "e" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ("e" * 32, "nudge_paid:1", OWNER, "nudge:owner:2027-01-15", clock() + 3600, "1"),
+    )
+    confirm(conn, "nudge:owner:2027-01-15", 780)
+    await attachments.press(dataclasses.replace(press_of(conn, "nudge:owner:2027-01-15", 780), person_id="owner"))
+    assert api.answered == [("cb", attachments.locale.text("nudge_already"))]

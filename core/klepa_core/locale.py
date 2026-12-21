@@ -68,6 +68,12 @@ TEXT_KEYS = (
     "filed_added",  # bills PR 2a: what a fresh filing did
     "filed_closed",
     "filed_period",
+    "nudge_header",
+    "nudge_line",
+    "nudge_periods",
+    "nudge_and",
+    "nudge_paid_button",
+    "nudge_already",
     "filed_more",
     "filed_no_button",
     "filed_dropped_by",

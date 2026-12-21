@@ -2126,8 +2126,8 @@ sequenceDiagram
 #### Background work in channel mode
 
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
-reading, a record's extraction, its filing (bills PR 2a, Filing documents below) and a Monday summary are the
-reader's units, as in fake_api mode.
+reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a Monday summary and a morning's
+bill nudge (bills PR 2b, Bill nudges below) are the reader's units, as in fake_api mode.
 They are queued, issued one at a time, and given the same instruction and tools. Only the way a unit reaches
 OpenClaw differs:
 
@@ -2595,7 +2595,8 @@ flowchart LR
 #### What Klepa itself sent
 
 Code: `klepa_core/host/recent.py` (`Recent`). Core's own lines (a reminder and its repeats, its question, the week
-summary, and since bills PR 2a a filing's notice, its payment question, the catch-up's message and a moved deadline)
+summary, since bills PR 2a a filing's notice, its payment question, the catch-up's message and a moved deadline, and
+since bills PR 2b the morning's bill nudge)
 reach a person past OpenClaw, so the model's session never holds them. A person's
 turn gets, after Core's instruction and their habits, the last three Klepa started to them in the last day, oldest
 first: each one's local time, its text (whole lines, at most 400 characters) and the button they pressed on it, if
@@ -2662,6 +2663,7 @@ sequenceDiagram
 ```
 - `klepa__week` and `klepa__week_summary` (stage 4b part 3): the person's week from today to Sunday, and their Monday summary on, off or off for empty weeks. `week` also counts the person's active reminders on open items that are not this week's (`other_reminders`, #484), and its answer tells the model not to answer "which reminders are set" from it but to call `klepa__matters` and list every one: asked that, the model had answered from this week alone; `klepa__write_week` is a Monday summary's turn alone. Below under This week.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
+- `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
 - `klepa__cut_pdf` sends the person some pages of a long PDF as a PDF of their own (below, under Delivery).
@@ -3052,6 +3054,45 @@ flowchart LR
     S2 --> O2["the owner (after quiet hours)"]
     S3["a personal bill"] --> P3["its member only"]
     M2 -. "first «Не надо» wins" .- O2
+```
+
+## Bill nudges
+
+Code: `klepa_core/nudges.py` (`Nudges`: queue, the turn's message and write, send, the ✅, the loop), the nudge turn in `klepa_core/host/reader.py`, `write_nudge` in `klepa_core/host/tools.py`, `bill_person` in `klepa_core/matters.py`; design `2026-12-21-klepa-bills-and-summaries-design.md` (R3.1, R3.4, R4.4, R4.5, the owner's choices of 2026-12-21). Bills PR 2b, schema 49 (`bill_nudge`, `bill_nudge_line`).
+
+- **Whose bill.** A nudged bill reminds one person (`matters.bill_person`): a household bill (shared) its owner; a personal one its member. Its payment question and its notices go to the same person.
+- **What is due** (`Nudges.due_rows`): every morning at 09:00 (`DailyJob` `bill_nudges`, after the week summary's; a catch-up runs it once after sleep), each member's open periods of their nudged bills whose item is open and kept (`due`, its thing open, not past its end): one due **in two days**, one due **today**, and one **passed and unpaid** (a bill reminds until paid). One line per bill, its periods together ("за ноябрь и декабрь"). A member with none gets nothing; a day is queued once (`UNIQUE(person, day)`).
+- **The turn.** The reader issues a queued nudge after the person's week summary of the day is over and before a fresh filing, on the person's own reader peer, with `# Klepa bills` (the family's language) and the one tool `klepa__write_nudge`; any other tool is refused ("a nudge may only write the nudge"), and `write_nudge` anywhere else too ("only a nudge writes it"). Its message lists each period as `n<line> | bill | period | due <day> | due today / due in 2 days / N days late`. The write must name every line's id once ("ids: every listed id, each once, and no other"), at most 1,000 characters. One chance, like the week's: a reply without the write, a failed turn, 600 s, or a restart, and Core's template goes.
+- **Sending** (`Nudges.send_pending`, every 30 s, each person's on its own): never in quiet hours, never after its day (an unsent one is `dropped` the next day), and only once the person's week summary of the last seven days is sent. Each bill's periods are read again with the queue's own test of a kept bill (open, its thing open, within its end): a bill or period paid or no longer kept meanwhile is left out, and then Core's template («К оплате:», periods by name or day) of what is still open goes instead of the written text (which named it); a nudge with nothing left sends nothing. Under the message one «✅ <bill>» per bill, for 24 hours (`nudge_paid:<line>`).
+- **The ✅** (`Nudges.pressed`): only the person nudged; once. It closes exactly the periods its line stood for that are still open, as the person's own mark (`close_occurrence`, so any reminder firing of those periods is closed too), and the button is ticked. A press after the first answers «Уже оплачено.». A bill paid another way (a receipt's filing, «оплатил» in words) has its ✅ ticked on the next pass (`settle_lines`).
+- **In words.** `done` on a nudged bill with no row or date closes its **oldest** open period and says which it closed and which are still open; `plan` on a bill (made one now, or one left with reminders) cancels the item's reminders, since the bill now reminds each morning, and says how many it cancelled (#601).
+- Each step of the loop runs on its own (`nudges_failed` in the log); one that fails holds no other.
+
+```mermaid
+flowchart TD
+    J["09:00 daily job"] --> R{"open periods of the person's<br/>nudged bills: in 2 days, today, late?"}
+    R -- none --> X["nothing"]
+    R -- some --> Q["bill_nudge queued, one line per bill"]
+    Q --> W{"week summary of the day over?"}
+    W -- yes --> T["# Klepa bills on the person's reader:<br/>klepa__write_nudge"]
+    T -->|"written"| S
+    T -->|"no write, failed, 600 s, restart"| TPL["Core's template"]
+    TPL --> S{"quiet hours? its day passed?<br/>week summary sent?"}
+    S -- "send" --> M["one message, a ✅ per bill still open"]
+    S -- "day passed" --> D["dropped"]
+```
+
+```mermaid
+sequenceDiagram
+    participant P as person
+    participant TG as Telegram
+    participant C as Core (Nudges)
+    P->>TG: presses «✅ pay heating»
+    TG->>C: callback nudge_paid:<line>
+    C->>C: the presser is the nudged person? the button unused?
+    C->>C: close each still-open period of the line (close_occurrence)
+    C->>TG: tick the button
+    Note over C: a second press: «Уже оплачено.»
 ```
 
 ## This week

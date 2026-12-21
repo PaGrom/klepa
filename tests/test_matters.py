@@ -154,7 +154,7 @@ def old_firing(conn, reminder, occurrence="2027-02-03T09:00:00+01:00", *, done_b
 def migrated(conn):
     from klepa_core import db
 
-    assert db.migrate(conn) == 48
+    assert db.migrate(conn) == 49
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -695,7 +695,7 @@ def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
     conn = v45_seeded
     before = [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")]
     states = [tuple(row) for row in conn.execute("SELECT id, state FROM item ORDER BY id")]
-    assert db.migrate(conn) == 48
+    assert db.migrate(conn) == 49
     assert [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")] == before
     last = states[-1][0]
     assert [tuple(row) for row in conn.execute("SELECT id, state FROM item WHERE id <= ? ORDER BY id", (last,))] == (
@@ -715,3 +715,19 @@ def test_v46_carries_a_declined_offer_as_a_cancelled_item(v45_seeded):
     row = conn.execute("SELECT state, kind, source, on_date FROM item WHERE fact_key = 'fact:declined'").fetchone()
     assert tuple(row) == ("cancelled", "due", "document", "2027-02-10")
     assert conn.execute("SELECT COUNT(*) FROM item WHERE fact_key = 'fact:accepted'").fetchone()[0] == 1
+
+
+def test_bill_person_is_the_owner_the_member_or_the_creator(conn):
+    """PR 2b: the person a nudged bill reminds: the owner for the household's, its space's person for a personal one,
+    its creator for a person's own shared one."""
+
+    def bill(space, creator, source):
+        item = matters.new_item(conn, space_id=space, created_by=creator, text="pay", on_date=date(2027, 1, 20),
+                                rule=Rule("monthly", day=20), todo=True, kind="due", now=0.0,
+                                source=source)  # fmt: skip
+        matters.update_item(conn, item, 0.0, nudge=1)
+        return conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+
+    assert matters.bill_person(bill("shared", "member", "document"), "owner") == "owner"
+    assert matters.bill_person(bill("personal:member", "owner", "document"), "owner") == "member"
+    assert matters.bill_person(bill("shared", "member", "person"), "owner") == "member"

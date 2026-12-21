@@ -1912,3 +1912,59 @@ def test_matters_shows_rows_and_nudged(box):
     assert (row["due_on"], row["label"], row["state"]) == ("2027-01-22", "January", "open")
     assert row["row"].startswith("p")
     assert item["nudged"] == "two days before, then every morning until paid"
+
+
+# ---- bills PR 2b: «paid» on a bill, and a new bill's own reminders ----
+def test_done_on_a_bill_with_no_row_closes_its_oldest_open_period(box):
+    owner(box)
+    call(box, "plan", BILL | {"date": "2027-01-10", "repeat": {"kind": "monthly", "day": 10}, "nudge": True})
+    call(box, "plan", {"id": "i1", "period": {"due_on": "2026-12-10", "new": True}})
+    older, newer = [row[0] for row in rows(box[0].conn, "SELECT id FROM due_period ORDER BY due_on")]
+    answer = call(box, "done", {"id": "i1"})
+    states = dict(rows(box[0].conn, "SELECT id, state FROM due_period"))
+    assert (states[older], states[newer]) == ("done", "open")
+    assert answer["closed"] == f"p{older}"
+    assert answer["open"] == [f"p{newer}"]
+
+
+def test_done_on_a_bill_with_no_open_period_answers_as_before(box):
+    owner(box)
+    call(box, "plan", BILL | {"nudge": True})
+    period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
+    call(box, "done", {"id": "i1", "row": f"p{period}"})
+    with pytest.raises(ToolRefused, match="nothing of it waits to be done"):
+        call(box, "done", {"id": "i1"})
+
+
+def test_done_on_an_item_not_nudged_still_closes_the_latest(box):
+    owner(box)
+    call(box, "plan", BILL | {"date": "2026-12-10", "repeat": {"kind": "monthly", "day": 10}})
+    answer = call(box, "done", {"id": "i1"})
+    assert "closed" not in answer
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM due_period WHERE state = 'done'") == [(1,)]
+
+
+def test_making_an_item_a_bill_cancels_its_reminders(box):
+    owner(box)
+    call(box, "plan", BILL | {"remind": [{"days_before": 1, "part": "evening"}, {"days_before": 3, "part": "morning"}]})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(2,)]
+    answer = call(box, "plan", {"id": "i1", "nudge": True})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(0,)]
+    assert answer["cancelled_reminders"] == "cancelled 2: the bill reminds every morning until paid"
+
+
+def test_a_bill_left_with_reminders_loses_them_on_its_next_change(box):
+    """Review M3: a cancel cut short once is finished by the next plan of the bill."""
+    owner(box)
+    call(box, "plan", BILL | {"remind": [{"days_before": 1, "part": "evening"}]})
+    box[0].conn.execute("UPDATE item SET nudge = 1 WHERE id = 1")
+    answer = call(box, "plan", {"id": "i1", "text": "pay the heating"})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(0,)]
+    assert answer["cancelled_reminders"] == "cancelled 1: the bill reminds every morning until paid"
+
+
+def test_a_bill_with_no_reminders_says_nothing_of_them(box):
+    owner(box)
+    call(box, "plan", BILL)
+    answer = call(box, "plan", {"id": "i1", "nudge": True})
+    assert "cancelled_reminders" not in answer

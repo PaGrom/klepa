@@ -35,6 +35,7 @@ from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
 from ..notices import NO_ACTION, PAY_ACTION, Notices
+from ..nudges import NUDGE_ACTION, Nudges
 from ..processing.jobs import Jobs
 from ..reminders import ACTION as REMIND_ACTION
 from ..reminders import DONE as REMINDER_DONE
@@ -120,6 +121,7 @@ class Attachments:
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
         self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
         self.notices: Notices | None = None  # bills PR 2a: "Not needed" under a filing's message, and Yes/No
+        self.nudges: Nudges | None = None  # bills PR 2b: a ✅ per bill under the morning's bills
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
@@ -340,6 +342,8 @@ class Attachments:
         answer: str | None = self.locale.text("button_expired")
         if row is not None and str(row["action"]).startswith(NO_ACTION) and row["used_at"] is not None:
             answer = self.locale.text("filed_already")  # R5.5: a press after the first says it is gone already
+        if row is not None and str(row["action"]).startswith(NUDGE_ACTION) and row["used_at"] is not None:
+            answer = self.locale.text("nudge_already")  # bills PR 2b: paid already
         if (
             row is not None
             and row["used_at"] is None
@@ -378,6 +382,8 @@ class Attachments:
                 and self.notices.pay_pressed(row, c.person_id)
             ):
                 answer = None  # bills PR 2a: a payment placed, or left open
+            elif action.startswith(NUDGE_ACTION) and self.nudges is not None and self.nudges.pressed(row, c.person_id):
+                answer = None  # bills PR 2b: a bill's periods paid
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (
