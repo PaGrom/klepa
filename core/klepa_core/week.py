@@ -70,7 +70,7 @@ class WeekItem:
             "until": None if self.until is None else self.until.isoformat(),
             "times": list(self.times),
             "daily": self.daily,
-            "weekdays": list(self.weekdays),
+            "weekdays": [_WEEKDAYS[day] for day in self.weekdays],  # by name: the week tool shows them as they are
         }
 
     @staticmethod
@@ -85,7 +85,7 @@ class WeekItem:
             None if until is None else date.fromisoformat(str(until)),
             tuple(str(each) for each in _listed(data.get("times"))),
             bool(data.get("daily", False)),
-            tuple(int(str(each)) for each in _listed(data.get("weekdays"))),
+            tuple(_WEEKDAYS.index(str(each)) for each in _listed(data.get("weekdays")) if str(each) in _WEEKDAYS),
         )
 
 
@@ -111,7 +111,13 @@ def _often(rule: Rule) -> bool:
 
 def _weekly(rule: Rule) -> bool:
     """Every week: once at the top of a month, by its day in a week (#608)."""
-    return rule.kind in ("weekly", "weeks") and rule.every == 1
+    return (rule.kind in ("weekly", "weeks") and rule.every == 1) or (rule.kind == "days" and rule.every == OFTEN_DAYS)
+
+
+def _weekdays(rule: Rule, first: date) -> tuple[int, ...]:
+    """A weekly rule's days: a `weekly` rule's own, else its first day's (`weeks` and `days` step from the start and
+    ignore any weekdays they carry, the review of #608)."""
+    return tuple(rule.weekdays) if rule.kind == "weekly" and rule.weekdays else (first.weekday(),)
 
 
 def _daily(rule: Rule) -> bool:
@@ -179,14 +185,14 @@ class Week:
             return []
         if row["nudge"]:
             return self._bill(ident, text, start, end, left=left)
+        event = kind == "event"
         if rule is not None and rule.kind != "once" and (_often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)
-            if not days:
-                return []
-            weekdays = (rule.weekdays or (first.weekday(),)) if _weekly(rule) else ()
-            return [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule),
-                             tuple(weekdays))]  # fmt: skip
-        event = kind == "event"
+            weekdays = _weekdays(rule, first) if _weekly(rule) or rule.kind == "weekly" else ()
+            found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule),
+                              weekdays)] if days else []  # fmt: skip
+            return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
+                                      left=left and not event and month and not _often(rule))  # fmt: skip
         at = str(row["at_time"]) if event and row["at_time"] else None
         if (rule is None or rule.kind == "once") and last is not None and last > first:  # a span (§5.3.1)
             if first > end or last < start - timedelta(days=LEFT_DAYS):
@@ -204,11 +210,18 @@ class Week:
             for day in self._days(rule, first, start, end, last)
             if not self._done(ident, day)
         ]
-        if left and not event and (row["todo"] or kind == "due"):  # one per item, within 14 days (R5.1)
-            before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
-            if before and not self._done(ident, before[-1]):  # the latest time only: a newer one lapses an older
-                found.append(WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text))
-        return found
+        return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
+                                  left=left and not event)  # fmt: skip
+
+    def _left(self, ident: int, text: str, rule: Rule | None, first: date, start: date, last: date | None, *,
+              todo: bool, left: bool) -> list[WeekItem]:  # fmt: skip
+        """A to-do's latest time in the 14 days before, not done: left over, one per item (R5.1)."""
+        if not (left and todo):
+            return []
+        before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
+        if before and not self._done(ident, before[-1]):  # the latest time only: a newer one lapses an older
+            return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text)]
+        return []
 
     def _bill(self, ident: int, text: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
         """A nudged bill by its open periods: those of the time, and every earlier one unpaid (R2.6: no cut)."""

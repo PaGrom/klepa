@@ -372,3 +372,39 @@ def test_a_weekly_item_on_two_days_names_its_days_in_a_week(wk):
     assert only.weekdays == (0, 4)
     names = [name.strip().lower() for name in wk.locale.text("week_weekdays").split(",")]
     assert wk.template("owner", [only], MONDAY).splitlines()[2].endswith(f" — {names[0]}, {names[4]} 18:00")
+
+
+def test_a_weeks_rule_in_a_month_names_its_own_day_not_a_stray_weekday(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    item(week.conn, "pool", day="2027-03-01", rule={"kind": "weeks", "every": 1, "weekdays": [2]}, at="10:00")
+    [only] = week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True, month=True)
+    assert only.weekdays == (0,)  # 2027-03-01 is a Monday: a weeks rule steps 7 days from its start
+
+
+def test_every_seven_days_is_weekly_in_a_month(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    item(week.conn, "pool", day="2027-03-03", rule={"kind": "days", "every": 7}, at="10:00")
+    [only] = week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True, month=True)
+    assert (only.kind, only.weekdays) == ("often", (2,))
+
+
+def test_a_weekly_todo_missed_is_still_left_over_in_a_month(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    made = item(week.conn, "water the plants", kind="due", day="2027-03-01", rule={"kind": "weekly", "weekdays": [0]},
+                todo=True)  # fmt: skip
+    found = [(each.id, each.kind) for each in week.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True,
+                                                          month=True)]  # fmt: skip
+    assert found == [(f"f{made}", "often"), (f"l{made}@2027-03-29", "left")]
+
+
+def test_a_weekly_items_days_are_stored_by_name():
+    from klepa_core.week import WeekItem
+
+    made = WeekItem("f1", "often", date(2027, 4, 5), None, "gym", weekdays=(0, 4))
+    assert made.as_data()["weekdays"] == ["Monday", "Friday"]
+    assert WeekItem.from_data(made.as_data()) == made
+
+
+def test_an_often_todo_adds_no_left_over_line_in_a_week(wk):
+    made = item(wk.conn, "feed the fish", kind="due", day="2026-12-20", rule={"kind": "days", "every": 3}, todo=True)
+    assert [(each.id, each.kind) for each in wk.items("owner", MONDAY, SUNDAY, left=True)] == [(f"f{made}", "often")]
