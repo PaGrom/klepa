@@ -1819,3 +1819,12 @@ def test_done_row_and_date_together_are_refused(box):
     call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
     with pytest.raises(ToolRefused, match="row or date, not both"):
         call(box, "done", {"id": "i1", "row": "p1", "date": "2027-01-20"})
+
+
+def test_done_closes_any_row_it_has(box):
+    """Review I3: a row made 35 days ahead is closed by its id, past the 31 days a bare date looks at."""
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-17", "repeat": {"kind": "monthly", "day": 17}})
+    period = rows(box[0].conn, "SELECT id FROM due_period WHERE cycle = '2027-02-17'")[0][0]
+    answer = call(box, "done", {"id": "i1", "row": f"p{period}"})
+    assert (answer["status"], answer["occurrence"]) == ("done", "2027-02-17")

@@ -138,3 +138,56 @@ def test_a_move_takes_the_rules_rows_ahead_and_keeps_the_rest(conn):
     assert "2026-12-28" not in cycles  # the old rule's day ahead, made by the rule: gone
     assert {"2026-11-28", "2027-01-28"} <= set(cycles)  # the past one and the one a bill set stay
     assert filed in [row[0] for row in conn.execute("SELECT id FROM due_period")]
+
+
+def test_a_nudged_bills_rows_survive_a_move(conn):
+    """Review I1: a bill's rows keep their days when its rule moves (R3.1, R5.3); only a plain item's mirror goes."""
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    conn.execute("UPDATE item SET nudge = 1 WHERE id = ?", (item,))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    matters.update_item(conn, item, NOW, on_date="2027-02-25", rule=Rule("monthly", day=25).to_json())
+    periods.reanchored(conn, item, date(2026, 12, 21), ZONE, NOW)
+    assert ("2026-12-28", "2026-12-28", "open", "rule") in rows(conn, item)
+
+
+def test_no_row_past_the_items_end(conn):
+    """Review I2: the cycles stop at the item's last day."""
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28), end=date(2026, 12, 31))
+    periods.ensure_rows(conn, date(2026, 12, 25), ZONE, NOW)
+    assert [row[0] for row in rows(conn, item)] == ["2026-12-28"]
+
+
+def test_an_ended_plain_items_open_row_lapses(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28), end=date(2026, 12, 31))
+    periods.ensure_rows(conn, date(2026, 12, 25), ZONE, NOW)
+    periods.ensure_rows(conn, date(2027, 1, 2), ZONE, NOW)
+    assert rows(conn, item) == [("2026-12-28", "2026-12-28", "lapsed", "rule")]
+
+
+def test_rows_ahead_go_when_an_item_is_no_longer_due_and_come_back(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    matters.update_item(conn, item, NOW, kind="event")
+    periods.ensure_rows(conn, date(2026, 12, 22), ZONE, NOW)
+    assert rows(conn, item)[0][2] == "dropped"
+    matters.update_item(conn, item, NOW, kind="due")
+    periods.ensure_rows(conn, date(2026, 12, 22), ZONE, NOW)
+    assert rows(conn, item)[0][2] == "open"
+
+
+def test_rows_ahead_go_with_a_closed_thing(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    matter = matters.new_matter(conn, space_id="shared", title="the flat", notes="", created_by="owner", now=NOW)
+    matters.update_item(conn, item, NOW, matter_id=matter)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2026, 12, 22), ZONE, NOW)
+    assert rows(conn, item)[0][2] == "dropped"
+
+
+def test_one_broken_rule_stops_no_other_item(conn):
+    broken = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    conn.execute('UPDATE item SET rule = \'{"kind": "nonsense"}\' WHERE id = ?', (broken,))
+    item = monthly_due(conn, day=27, on=date(2026, 12, 27))
+    assert periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW) == 1
+    assert [row[0] for row in rows(conn, item)] == ["2026-12-27"]

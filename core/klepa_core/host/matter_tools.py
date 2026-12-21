@@ -961,7 +961,9 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         day = date.fromisoformat(str(period["cycle"]))
     evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
     try:
-        what = _reminders(box).done_item(caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence)
+        what = _reminders(box).done_item(
+            caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence, exact="row" in params
+        )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     status = "open" if undo else str(what.pop("status", "done"))

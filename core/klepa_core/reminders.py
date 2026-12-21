@@ -406,7 +406,7 @@ class Reminders:
 
     # ---- the item's done and drop (matters PR 2/4) -------------------------------------------------------------------
     def done_item(
-        self, person: str, item: int, day: date | None, *, undo: bool, evidence: str | None = None
+        self, person: str, item: int, day: date | None, *, undo: bool, evidence: str | None = None, exact: bool = False
     ) -> dict[str, object]:
         """Klepa marks the item's occurrence done when a file or the person's words show it (the owner, 2026-12-14:
         "she decides, and only tells me"): for a repeat, the latest open day up to today, else the next one within
@@ -449,7 +449,8 @@ class Reminders:
                     }
                 if row["state"] != "open":
                     raise ReminderRefused("nothing of it waits to be done")
-                occurrence, later = self._occurrence(row, day)
+                # a period's own day is closed as it is (final review I3), else the rule says which day
+                occurrence, later = (day.isoformat(), None) if exact and day else self._occurrence(row, day)
                 self.close_occurrence(item, occurrence, person, now, by_klepa=True, evidence=evidence)
         self.events.log("item_marked", {"item": item, "occurrence": occurrence, "kind": "open" if undo else "done"})
         latest = self._latest_sent(item, occurrence)
