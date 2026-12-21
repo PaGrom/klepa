@@ -1713,3 +1713,118 @@ def test_a_later_until_says_when_the_course_comes_again(box):
     at(box, 2027, 1, 22, 12, 0)
     answer = call(box, "plan", {"id": "i1", "until": "2027-01-24"})
     assert [entry["status"] for entry in answer["reminders"]] == ["rearmed"]
+
+
+def test_a_monthly_bill_planned_gets_its_rows(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    assert rows(box[0].conn, "SELECT cycle, state FROM due_period") == [("2027-01-20", "open")]
+
+
+def test_an_appointment_gets_no_rows(box):
+    owner(box)
+    call(box, "plan", {"text": "dentist", "date": "2027-01-20", "todo": False,
+                       "repeat": {"kind": "monthly", "day": 20}})  # fmt: skip
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM due_period") == [(0,)]
+
+
+def test_a_bill_moved_to_a_new_day_gets_the_new_days_rows(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "plan", {"id": "i1", "date": "2027-02-05"})
+    # the 20th was a day of the old rule only, still ahead and made by the rule: it goes with the move
+    assert rows(box[0].conn, "SELECT cycle FROM due_period ORDER BY cycle") == [("2027-02-05",)]
+
+
+def test_plan_keeps_the_kind_it_is_given_and_shows_it(box):
+    owner(box)
+    call(box, "plan", {"text": "take the pills", "date": "2027-01-20", "until": "2027-01-22", "time": "10:00",
+                       "repeat": {"kind": "daily"}, "todo": False, "kind": "event"})  # fmt: skip
+    assert loose(box)[0]["kind"] == "event"
+
+
+def test_plan_defaults_the_kind_from_todo(box):
+    owner(box)
+    call(box, "plan", {"text": "pay the bill", "date": "2027-01-20"})
+    call(box, "plan", {"text": "dentist", "date": "2027-01-21", "todo": False})
+    assert [item["kind"] for item in loose(box)] == ["due", "event"]
+
+
+def test_plan_id_changes_the_kind(box):
+    owner(box)
+    call(box, "plan", {"text": "buy a case", "date": "2027-01-20"})
+    call(box, "plan", {"id": "i1", "kind": "task"})
+    assert loose(box)[0]["kind"] == "task"
+
+
+def test_an_unknown_kind_is_refused(box):
+    owner(box)
+    with pytest.raises(ToolRefused, match="kind: event, due or task"):
+        call(box, "plan", {"text": "x", "date": "2027-01-20", "kind": "bill"})
+
+
+def test_done_with_a_row_closes_that_period(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "time": "10:00",
+                       "repeat": {"kind": "monthly", "day": 20}, "remind": [{}]})  # fmt: skip
+    period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
+    answer = call(box, "done", {"id": "i1", "row": f"p{period}"})
+    assert (answer["status"], answer["occurrence"]) == ("done", "2027-01-20")
+    assert rows(box[0].conn, "SELECT state FROM due_period") == [("done",)]
+
+
+def test_done_with_another_items_row_is_refused(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "plan", {"text": "pay power", "date": "2027-01-22", "repeat": {"kind": "monthly", "day": 22}})
+    other = rows(box[0].conn, "SELECT id FROM due_period WHERE item_id = 2")[0][0]
+    with pytest.raises(ToolRefused, match="no such period of this item"):
+        call(box, "done", {"id": "i1", "row": f"p{other}"})
+
+
+def test_done_on_a_done_day_is_already_done_and_keeps_the_evidence(box):
+    owner(box)
+    store(box[0].conn, "ev-receipt", "owner", "receipt.pdf")
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "done", {"id": "i1", "date": "2027-01-20"})
+    answer = call(box, "done", {"id": "i1", "date": "2027-01-20", "evidence": "ev-receipt"})
+    assert answer["status"] == "already done"
+    assert rows(box[0].conn, "SELECT evidence FROM item_done") == [("ev-receipt",)]
+
+
+def test_done_keeps_the_record_that_shows_it(box):
+    owner(box)
+    store(box[0].conn, "ev-receipt", "owner", "receipt.pdf")
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "done", {"id": "i1", "date": "2027-01-20", "evidence": "ev-receipt"})
+    assert rows(box[0].conn, "SELECT evidence FROM item_done") == [("ev-receipt",)]
+
+
+def test_done_with_a_record_it_cannot_see_is_refused(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    with pytest.raises(ToolRefused, match="no such record"):
+        call(box, "done", {"id": "i1", "date": "2027-01-20", "evidence": "ev-nowhere"})
+
+
+def test_done_before_the_item_began_says_so(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    with pytest.raises(ToolRefused, match="before this item began: nothing to close"):
+        call(box, "done", {"id": "i1", "date": "2026-12-20"})
+
+
+def test_done_row_and_date_together_are_refused(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    with pytest.raises(ToolRefused, match="row or date, not both"):
+        call(box, "done", {"id": "i1", "row": "p1", "date": "2027-01-20"})
+
+
+def test_done_closes_any_row_it_has(box):
+    """Review I3: a row made 35 days ahead is closed by its id, past the 31 days a bare date looks at."""
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-17", "repeat": {"kind": "monthly", "day": 17}})
+    period = rows(box[0].conn, "SELECT id FROM due_period WHERE cycle = '2027-02-17'")[0][0]
+    answer = call(box, "done", {"id": "i1", "row": f"p{period}"})
+    assert (answer["status"], answer["occurrence"]) == ("done", "2027-02-17")

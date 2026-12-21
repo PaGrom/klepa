@@ -364,8 +364,8 @@ class Week:
             if not items and mode == "skip_empty":
                 continue
             cursor = self.conn.execute(
-                "INSERT OR IGNORE INTO week_summary(person_id, week_start, items, template, state, queued_at) "
-                "VALUES (?, ?, ?, ?, 'queued', ?)",
+                "INSERT OR IGNORE INTO week_summary(person_id, period, week_start, items, template, state, queued_at) "
+                "VALUES (?, 'week', ?, ?, ?, 'queued', ?)",
                 (
                     person,
                     monday.isoformat(),

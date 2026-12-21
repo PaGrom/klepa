@@ -18,9 +18,17 @@ from .recurrence import Rule
 
 STATES = ("open", "done", "cancelled")
 SOURCES = ("person", "document", "import", "workflow")
+KINDS = ("event", "due", "task")  # what happens, what must be done by a day, a to-do with no real day (schema 46)
 
 # a firing `f` of reminder `r` whose item occurrence nobody marked done
 FIRING_OPEN = "NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence)"
+
+
+def default_kind(todo: bool, source: str) -> str:
+    """An item's kind when none was given: a workflow's lone reminder is a task, a to-do is due, else an event."""
+    if source == "workflow":
+        return "task"
+    return "due" if todo else "event"
 
 
 def new_item(
@@ -34,13 +42,17 @@ def new_item(
     todo: bool,
     source: str = "person",
     fact: tuple[str, int] | None = None,
+    kind: str | None = None,
     now: float,
 ) -> int:
     if source not in SOURCES:
         raise ValueError(f"source must be one of {', '.join(SOURCES)}")
+    kind = default_kind(todo, source) if kind is None else kind
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     cursor = conn.execute(
         "INSERT INTO item(space_id, created_by, text, on_date, rule, todo, state, fact_key, fact_version, source, "
-        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+        "created_at, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
         (
             space_id,
             created_by,
@@ -53,9 +65,38 @@ def new_item(
             source,
             now,
             now,
+            kind,
         ),
     )
     return int(cursor.lastrowid or 0)
+
+
+def carry_declined_offers(conn: sqlite3.Connection) -> int:
+    """Each deadline offer someone answered «No need» becomes a cancelled item with its fact, so a later filing of the
+    same deadline counts it as there (design R2.9); one any item has already is skipped. How many it made."""
+    rows = conn.execute(
+        "SELECT * FROM deadline_offer o WHERE o.state = 'declined' "
+        "AND NOT EXISTS (SELECT 1 FROM item i WHERE i.fact_key = o.fact_key) ORDER BY o.id"
+    ).fetchall()
+    made: set[str] = set()
+    for row in rows:
+        if row["fact_key"] in made:
+            continue
+        day = date.fromisoformat(str(row["deadline"]))
+        if row["repeat"] == "yearly":  # #429's words for a date that comes back (deadlines._rule)
+            rule = Rule("yearly", day=day.day, month=day.month)
+        elif row["repeat"] == "monthly":
+            rule = Rule("monthly", day=day.day)
+        else:
+            rule = Rule("once")
+        conn.execute(
+            "INSERT INTO item(space_id, created_by, text, on_date, rule, todo, state, fact_key, fact_version, source, "
+            "kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'cancelled', ?, ?, 'document', 'due', ?, ?)",
+            (row["space_id"], row["answered_by"] or "core", row["text"], row["deadline"], rule.to_json(),
+             row["fact_key"], row["fact_version"], row["created_at"], row["created_at"]),
+        )  # fmt: skip
+        made.add(str(row["fact_key"]))
+    return len(made)
 
 
 def _once(conn: sqlite3.Connection, item: int) -> bool:
@@ -73,10 +114,20 @@ def close(
     )
     if _once(conn, item):
         conn.execute("UPDATE item SET state = 'done', updated_at = ? WHERE id = ? AND state = 'open'", (now, item))
+    conn.execute(  # its period, when it has one, is done with it (schema 46)
+        "UPDATE due_period SET state = 'done', updated_at = ? WHERE item_id = ? AND cycle = ? "
+        "AND state IN ('open', 'lapsed')",
+        (now, item, occurrence),
+    )
 
 
 def reopen(conn: sqlite3.Connection, item: int, occurrence: str, now: float | None = None) -> None:
     conn.execute("DELETE FROM item_done WHERE item_id = ? AND occurrence = ?", (item, occurrence))
+    conn.execute(
+        "UPDATE due_period SET state = 'open', updated_at = COALESCE(?, updated_at) WHERE item_id = ? AND cycle = ? "
+        "AND state = 'done'",
+        (now, item, occurrence),
+    )
     if _once(conn, item):
         conn.execute("UPDATE item SET state = 'open' WHERE id = ? AND state = 'done'", (item,))
     if now is not None:  # #260
@@ -94,6 +145,14 @@ def set_state(conn: sqlite3.Connection, item: int, state: str, now: float) -> No
     if state not in STATES:
         raise ValueError(f"state must be one of {', '.join(STATES)}")
     conn.execute("UPDATE item SET state = ?, updated_at = ? WHERE id = ?", (state, now, item))
+    if state == "cancelled":  # its periods go with it, and come back with its undo (schema 46)
+        conn.execute(
+            "UPDATE due_period SET state = 'dropped', updated_at = ? WHERE item_id = ? AND state = 'open'", (now, item)
+        )
+    elif state == "open":
+        conn.execute(
+            "UPDATE due_period SET state = 'open', updated_at = ? WHERE item_id = ? AND state = 'dropped'", (now, item)
+        )
 
 
 def _iso(value: object) -> date | None:
@@ -417,9 +476,9 @@ _UNSET = object()
 
 def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: object) -> None:
     """Columns of the item, as given: text, on_date, at_time, end_date, rule, todo, matter_id, space_id, fact_key,
-    fact_version."""
+    fact_version, kind."""
     allowed = {"text", "on_date", "at_time", "end_date", "rule", "todo", "matter_id", "space_id", "fact_key",
-               "fact_version"}  # fmt: skip
+               "fact_version", "kind"}  # fmt: skip
     for column, value in fields.items():
         if column not in allowed:
             raise ValueError(f"no such item column: {column}")

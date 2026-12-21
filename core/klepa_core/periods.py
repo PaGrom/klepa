@@ -1,0 +1,204 @@
+"""Due periods (bills and summaries, design of 2026-12-21, R4.1, R5.1-R5.4): one row per rule cycle of a repeating
+`due` item. A row stands for one occurrence of the item's rule (its `cycle`, the key) and keeps its own due day
+(`due_on`, which a bill may move) and the period a record names (`label`, shown only). Rows are kept for the next
+`HORIZON_DAYS` by `ensure_rows`; for an item not nudged a row only mirrors `item_done` (matters.close and reopen)."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
+from datetime import time as time_of_day
+from zoneinfo import ZoneInfo
+
+from .db import transaction
+from .matters import done_row
+from .recurrence import Rule, next_occurrence, occurrences, place
+
+_log = logging.getLogger(__name__)
+HORIZON_DAYS = 35  # a month's summary on the 1st sees the whole month; a bill at a month's edge its two days before
+ENSURE_AT = time_of_day(8, 50)  # local: before the 09:00 jobs
+_NOON = time_of_day(12)  # a cycle is a day: noon keeps it clear of clock changes
+_LOOK_BACK = 800  # days: enough for any rule's previous cycle (yearly every 2 at most in practice)
+
+
+def _cycles(rule: Rule, anchor: date, first: date, last: date, zone: ZoneInfo) -> list[date]:
+    """The rule's days in [first, last]."""
+    after = place(first - timedelta(days=1), _NOON, zone)
+    return [moment.date() for moment in occurrences(rule, anchor, _NOON, zone, after, place(last, _NOON, zone))]
+
+
+def _around(rule: Rule, anchor: date, day: date, zone: ZoneInfo) -> tuple[date | None, date | None]:
+    """The rule's last day on or before `day`, and its first day after it."""
+    before = _cycles(rule, anchor, day - timedelta(days=_LOOK_BACK), day, zone)
+    following = next_occurrence(rule, anchor, _NOON, zone, place(day, _NOON, zone))
+    return (before[-1] if before else None), (None if following is None else following.date())
+
+
+def cycle_for(rule: Rule, anchor: date, day: date, zone: ZoneInfo) -> date:
+    """The rule's day nearest to `day` (the earlier on a tie); `day` itself when the rule has none."""
+    before, after = _around(rule, anchor, day, zone)
+    if before is None:
+        return after or day
+    if after is None or (day - before) <= (after - day):
+        return before
+    return after
+
+
+def half_gap(rule: Rule, anchor: date, cycle: date, zone: ZoneInfo) -> int:
+    """Half the days between `cycle` and its neighbouring cycles (the smaller gap), rounded down."""
+    if rule.kind == "once":
+        return _LOOK_BACK
+    before = _around(rule, anchor, cycle - timedelta(days=1), zone)[0]
+    following = _around(rule, anchor, cycle, zone)[1]
+    gaps = [(cycle - before).days] if before is not None else []
+    gaps += [(following - cycle).days] if following is not None else []
+    return max(0, min(gaps) // 2) if gaps else _LOOK_BACK
+
+
+def _item_rule(row: sqlite3.Row) -> tuple[Rule, date] | None:
+    if row["rule"] is None or row["on_date"] is None:
+        return None
+    return Rule.from_json(str(row["rule"])), date.fromisoformat(str(row["on_date"]))
+
+
+def nearest_row(conn: sqlite3.Connection, item: int, day: date, zone: ZoneInfo) -> sqlite3.Row | None:
+    """The item's row (not dropped) whose due day or cycle is within half a rule gap of `day`, the nearest first."""
+    row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
+    found = None if row is None else _item_rule(row)
+    if found is None:
+        return None
+    rule, anchor = found
+    half = half_gap(rule, anchor, cycle_for(rule, anchor, day, zone), zone)
+    best: tuple[int, sqlite3.Row] | None = None
+    for period in conn.execute("SELECT * FROM due_period WHERE item_id = ? AND state != 'dropped'", (item,)):
+        distance = min(
+            abs((date.fromisoformat(str(period["due_on"])) - day).days),
+            abs((date.fromisoformat(str(period["cycle"])) - day).days),
+        )
+        if distance <= half and (best is None or distance < best[0]):
+            best = (distance, period)
+    return None if best is None else best[1]
+
+
+def add_row(
+    conn: sqlite3.Connection, item: int, cycle: date, due_on: date, label: str | None, made_by: str, now: float
+) -> int:
+    """The item's row for `cycle`, made once: its id."""
+    state = "done" if done_row(conn, item, cycle.isoformat()) is not None else "open"
+    conn.execute(  # a row dropped when its item stopped being due comes back with it
+        "INSERT INTO due_period(item_id, cycle, due_on, label, state, made_by, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_id, cycle) DO UPDATE SET state = excluded.state, "
+        "updated_at = excluded.updated_at WHERE due_period.state = 'dropped'",
+        (item, cycle.isoformat(), due_on.isoformat(), label, state, made_by, now, now),
+    )
+    found = conn.execute(
+        "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (item, cycle.isoformat())
+    ).fetchone()
+    return int(found[0])
+
+
+def ensure_rows(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: float, horizon: int = HORIZON_DAYS) -> int:
+    """Rows for every cycle due within `horizon` days, up to its last day, of every open repeating `due` item that is
+    not over (not past its end, not in a closed thing), each made once and none beside a row already within half a gap
+    (R5.3); an open row ahead of an item no longer so goes (`dropped`, and comes back with it); for an item not
+    nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How many rows were made."""
+    made = 0
+    with transaction(conn):
+        _settle(conn, today, now)
+        items = conn.execute(
+            f"SELECT i.* FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE {_DUE}", (today.isoformat(),)
+        ).fetchall()
+        for item in items:
+            try:
+                made += _ensure_item(conn, item, today, zone, now, horizon)
+            except Exception:  # one item's broken rule stops no other, nor Core's start (final review M3)
+                _log.exception("due periods of item %s", item["id"])
+    return made
+
+
+# an item whose rows are kept: open, due, repeating, not past its end, in no closed thing
+_DUE = (
+    "i.state = 'open' AND i.kind = 'due' AND i.rule IS NOT NULL AND i.on_date IS NOT NULL "
+    "AND (i.end_date IS NULL OR i.end_date >= ?) AND (i.matter_id IS NULL OR m.state = 'open')"
+)
+
+
+def _settle(conn: sqlite3.Connection, today: date, now: float) -> None:
+    """Rows of items no longer kept (final review I2): one ahead, or past the item's end, is dropped; for an item not
+    nudged, one already passed lapses. A bill's past row stays open: it reminds until paid."""
+    gone = f"SELECT i.id FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE i.state = 'open' AND NOT ({_DUE})"
+    conn.execute(
+        f"UPDATE due_period SET state = 'dropped', updated_at = ? WHERE state = 'open' AND ("
+        f"(cycle > ? AND item_id IN ({gone})) OR cycle > (SELECT end_date FROM item WHERE id = item_id))",
+        (now, today.isoformat(), today.isoformat()),
+    )
+    conn.execute(
+        f"UPDATE due_period SET state = 'lapsed', updated_at = ? WHERE state = 'open' AND cycle <= ? "
+        f"AND item_id IN ({gone} AND i.nudge = 0)",
+        (now, today.isoformat(), today.isoformat()),
+    )
+
+
+def _ensure_item(
+    conn: sqlite3.Connection, item: sqlite3.Row, today: date, zone: ZoneInfo, now: float, horizon: int
+) -> int:
+    rule, anchor = Rule.from_json(str(item["rule"])), date.fromisoformat(str(item["on_date"]))
+    if rule.kind == "once":
+        return 0
+    created = datetime.fromtimestamp(float(item["created_at"]), zone).date()
+    last = today + timedelta(days=horizon)
+    if item["end_date"] is not None:
+        last = min(last, date.fromisoformat(str(item["end_date"])))
+    made = 0
+    for cycle in _cycles(rule, anchor, max(today, created, anchor), last, zone):
+        if nearest_row(conn, int(item["id"]), cycle, zone) is not None:
+            continue
+        add_row(conn, int(item["id"]), cycle, cycle, None, "rule", now)
+        made += 1
+    if not item["nudge"]:
+        latest = conn.execute(
+            "SELECT MAX(cycle) FROM due_period WHERE item_id = ? AND cycle <= ?", (item["id"], today.isoformat())
+        ).fetchone()[0]
+        if latest is not None:
+            conn.execute(
+                "UPDATE due_period SET state = 'lapsed', updated_at = ? WHERE item_id = ? AND state = 'open' "
+                "AND cycle < ?",
+                (now, item["id"], latest),
+            )
+    return made
+
+
+def reanchored(conn: sqlite3.Connection, item: int, today: date, zone: ZoneInfo, now: float) -> int:
+    """After the item's day or rule moved: for an item not nudged, its open rows still ahead that its rule made and the
+    new rule lacks go (they mirrored the old days only); a past row, one a bill set, and every row of a nudged bill
+    stay (R3.1, R5.3); then the new days' rows come."""
+    row = conn.execute("SELECT rule, on_date, nudge FROM item WHERE id = ?", (item,)).fetchone()
+    found = None if row is None else _item_rule(row)
+    with transaction(conn):
+        for period in conn.execute(
+            "SELECT id, cycle FROM due_period WHERE item_id = ? AND state = 'open' AND made_by = 'rule' AND cycle > ? "
+            "AND ?",  # a bill's rows keep their days and survive (R3.1, R5.3; final review I1): its mirror only
+            (item, today.isoformat(), row is not None and not row["nudge"]),
+        ).fetchall():
+            cycle = date.fromisoformat(str(period["cycle"]))
+            if found is None or cycle not in _cycles(found[0], found[1], cycle, cycle, zone):
+                conn.execute("DELETE FROM due_period WHERE id = ?", (period["id"],))
+    return ensure_rows(conn, today, zone, now)
+
+
+class Keeper:
+    """Keeps the rows: once when Core starts, then daily at ENSURE_AT."""
+
+    def __init__(self, conn: sqlite3.Connection, zone: ZoneInfo, *, clock: Callable[[], float] = time.time) -> None:
+        self.conn, self.zone, self.clock = conn, zone, clock
+
+    def run_now(self) -> int:
+        now = self.clock()
+        return ensure_rows(self.conn, datetime.fromtimestamp(now, self.zone).date(), self.zone, now)
+
+    async def daily(self, day: str) -> None:
+        del day  # the clock's own day: the same one, read where the rows are made
+        self.run_now()

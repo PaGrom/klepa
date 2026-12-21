@@ -14,7 +14,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .. import matters
+from .. import matters, periods
 from ..db import transaction
 from ..recurrence import (
     DEFAULT_TIME,
@@ -31,7 +31,7 @@ from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminde
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 
-KINDS = {"m": "a matter", "i": "an item"}
+KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
 MATTERS_SHOWN = 20
 ITEMS_PER_MATTER = 5
 LOOSE_SHOWN = 50
@@ -318,6 +318,7 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
             "until": item["end_date"],
             "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
             "todo": bool(item["todo"]),
+            "kind": item["kind"],
             "next": None if following is None else following.isoformat(),
             "waits_done": _waits(box.conn, int(item["id"])),
             "reminders": shown,
@@ -587,6 +588,15 @@ def _fact_day(box: ToolBox, fact: tuple[str, int] | None) -> date | None:
         return None
 
 
+def _kind(params: dict[str, Any]) -> str | None:
+    """What the item is (schema 46): Core's, said by the model; none given leaves the default."""
+    if "kind" not in params:
+        return None
+    if params["kind"] not in matters.KINDS:
+        raise ToolRefused("kind: event, due or task")
+    return str(params["kind"])
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _change(box, caller, params)
@@ -604,6 +614,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if until is not None and (day is None or until < day):
         raise ToolRefused("until is the last day of a span: on or after its date")
     todo = bool(params.get("todo", True))
+    kind = _kind(params)
     clock = _clock(params)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
@@ -633,7 +644,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         item = matters.new_item(
             box.conn, space_id=space, created_by=caller.person_id, text=text, on_date=day,
-            rule=None if day is None else rule, todo=todo, fact=fact, now=now,
+            rule=None if day is None else rule, todo=todo, fact=fact, kind=kind, now=now,
         )  # fmt: skip
         matters.update_item(
             box.conn, item, now,
@@ -641,6 +652,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             end_date=None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
         )  # fmt: skip
+    periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries]
     first = next((answer["reminder"] for answer in answers if "reminder" in answer), None)
     if fact is None and first is not None and box.deadlines is not None:  # #143 until PR 3 (the plan's ruling 8)
@@ -745,9 +757,14 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         fields |= {"matter_id": int(matter["id"]), "space_id": str(matter["space_id"])}
     if fact is not None:
         fields |= {"fact_key": fact[0], "fact_version": fact[1]}
+    kind = _kind(params)
+    if kind is not None:
+        fields["kind"] = kind
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
+    if fields["on_date"] != row["on_date"] or fields["rule"] != row["rule"]:  # its days moved: so do its periods
+        periods.reanchored(box.conn, item, reminders.zone_now().date(), reminders.zone, now)
     answers: list[dict[str, Any]] = []
     if day is not None and rule.kind != "once" and until is not None:  # a later end brings an ended course back
         answers += [  # (#586)
@@ -908,6 +925,12 @@ PLAN_TOOL = Tool(
         "until": {"type": "string", "description": "A span's last day"},
         "repeat": REPEAT_SCHEMA,
         "todo": {"type": "boolean"},
+        "kind": {
+            "type": "string",
+            "description": "event for what happens (a visit, a flight, a course of pills), due for what must be done "
+            "by a day (a bill, a renewal, a call on Thursday), task for a to-do with no real day; left out, due for a "
+            "to-do, else event",
+        },
         "fact": {"type": "string", "description": "The deadline's fact id"},
         "private": {"type": "boolean"},
         "again": {"type": "boolean"},
@@ -926,13 +949,26 @@ SAID_DONE_ITEM = "Done. Say it in your own words, in one line; Core adds nothing
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
+    if "row" in params and "date" in params:
+        raise ToolRefused("row or date, not both")
     day = _day(params["date"], "date") if "date" in params else None
+    if "row" in params:  # one of its periods (schema 46): the day it stands for
+        period = box.conn.execute(
+            "SELECT cycle FROM due_period WHERE id = ? AND item_id = ?", (_ident(params["row"], "p"), row["id"])
+        ).fetchone()
+        if period is None:
+            raise ToolRefused("no such period of this item")
+        day = date.fromisoformat(str(period["cycle"]))
+    evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
     try:
-        what = _reminders(box).done_item(caller.person_id, int(row["id"]), day, undo=undo)
+        what = _reminders(box).done_item(
+            caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence, exact="row" in params
+        )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    status = "open" if undo else str(what.pop("status", "done"))
     # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
-    return {"status": "open" if undo else "done", "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
+    return {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
 
 
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -959,9 +995,16 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: its latest day up to today, else its next; date names another of its days. undo opens Klepa's own mark "
-    "again.",
-    {"id": {"type": "string"}, "date": {"type": "string"}, "undo": {"type": "boolean"}},
+    "repeat: its latest day up to today, else its next; date names another of its days, row one of its periods (p12) "
+    "instead; evidence is the record that shows it. A day already done answers already done. undo opens Klepa's own "
+    "mark again.",
+    {
+        "id": {"type": "string"},
+        "date": {"type": "string"},
+        "row": {"type": "string", "description": "A period's id, like p12"},
+        "evidence": {"type": "string", "description": "The record that shows it done"},
+        "undo": {"type": "boolean"},
+    },
     ("id",),
     _done,
 )

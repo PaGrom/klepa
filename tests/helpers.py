@@ -300,17 +300,38 @@ def at_schema_30(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 46))]
+    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 47))]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
     try:
-        with mock.patch("klepa_core.matters.migrate_reminders", return_value=None):
+        with (
+            mock.patch("klepa_core.matters.migrate_reminders", return_value=None),
+            mock.patch("klepa_core.db._v46_data", return_value=None),
+        ):
             module.migrate(conn)
     finally:
         for name, statements in zip(names, saved, strict=True):
             setattr(module, name, statements)
     conn.execute("DELETE FROM schema_version WHERE version >= 31")
+    return conn
+
+
+def at_schema_45(path):
+    """A db migrated up to 45, before bills and summaries (schema 46)."""
+    from unittest import mock
+
+    import klepa_core.db as module
+
+    conn = module.connect(path)
+    saved = module.SCHEMA_V46
+    module.SCHEMA_V46 = ()
+    try:
+        with mock.patch("klepa_core.db._v46_data", return_value=None):
+            module.migrate(conn)
+    finally:
+        module.SCHEMA_V46 = saved
+    conn.execute("DELETE FROM schema_version WHERE version >= 46")
     return conn
 
 

@@ -1055,6 +1055,103 @@ def _v45(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (45)")
 
 
+# Bills and summaries (design 2026-12-21, PR 1): what an item is (`kind`, Core's, never shown as a choice), whether a
+# bill is nudged each morning (`nudge`, set from PR 2b on), one row per rule cycle of a repeating `due` item
+# (`due_period`, periods.py; for an item not nudged it only mirrors `item_done`), a document's filing turn (`filing`,
+# PR 2a), and the summary's period (a month's summary from PR 3), which joins the send log's key.
+SCHEMA_V46: tuple[str, ...] = (
+    "ALTER TABLE item ADD COLUMN kind TEXT NOT NULL DEFAULT 'due' CHECK (kind IN ('event', 'due', 'task'))",
+    "ALTER TABLE item ADD COLUMN nudge INTEGER NOT NULL DEFAULT 0 CHECK (nudge IN (0, 1))",
+    """CREATE TABLE due_period (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        cycle TEXT NOT NULL,
+        due_on TEXT NOT NULL,
+        label TEXT,
+        state TEXT NOT NULL CHECK (state IN ('open', 'done', 'dropped', 'lapsed')),
+        made_by TEXT NOT NULL CHECK (made_by IN ('rule', 'filing')),
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        UNIQUE (item_id, cycle))""",
+    "CREATE INDEX due_period_open ON due_period(state, due_on) WHERE state = 'open'",
+    """CREATE TABLE filing (
+        extraction_id INTEGER PRIMARY KEY REFERENCES extraction(id),
+        evidence_id TEXT NOT NULL REFERENCES evidence(id),
+        fresh INTEGER NOT NULL CHECK (fresh IN (0, 1)),
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        host_message_id INTEGER,
+        error TEXT,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL)""",
+    """CREATE TABLE week_summary_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        period TEXT NOT NULL DEFAULT 'week' CHECK (period IN ('week', 'month')),
+        week_start TEXT NOT NULL,
+        items TEXT NOT NULL,
+        template TEXT NOT NULL,
+        text TEXT,
+        state TEXT NOT NULL
+            CHECK (state IN ('queued', 'running', 'written', 'failed', 'cancelled', 'sent', 'dropped')),
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        sent_at REAL,
+        error TEXT,
+        UNIQUE (person_id, period, week_start))""",
+    "INSERT INTO week_summary_new(id, person_id, period, week_start, items, template, text, state, host_message_id, "
+    "attempts, uncounted, not_before, queued_at, started_at, ended_at, sent_at, error) SELECT id, person_id, 'week', "
+    "week_start, items, template, text, state, host_message_id, attempts, uncounted, not_before, queued_at, "
+    "started_at, ended_at, sent_at, error FROM week_summary",
+    "DROP TABLE week_summary",
+    "ALTER TABLE week_summary_new RENAME TO week_summary",
+)
+
+
+def _often(rule: str | None) -> bool:
+    """A rule that comes more often than weekly: a to-do on it is a task with no real day (design R2.1)."""
+    if rule is None:
+        return False
+    from .recurrence import Rule
+
+    parsed = Rule.from_json(rule)
+    return parsed.kind == "daily" or (parsed.kind == "days" and parsed.every < 7)
+
+
+def _v46_data(conn: sqlite3.Connection) -> None:
+    """The backfill of `kind`, by structure only, never by words (design R2.1), and the declined deadline offers kept
+    as cancelled items, so nothing sets them again (R2.9)."""
+    from . import matters
+
+    for row in conn.execute("SELECT id, todo, fact_key, rule FROM item").fetchall():
+        if not row["todo"]:
+            kind = "event"
+        elif row["fact_key"] is not None:
+            kind = "due"
+        elif _often(row["rule"]):
+            kind = "task"
+        else:
+            kind = "due"
+        conn.execute("UPDATE item SET kind = ? WHERE id = ?", (kind, row["id"]))
+    matters.carry_declined_offers(conn)
+
+
+def _v46(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V46:
+            conn.execute(statement)
+        _v46_data(conn)
+        conn.execute("INSERT INTO schema_version(version) VALUES (46)")
+
+
 # after the data moved: what moved to the item goes, so no old read survives unnoticed
 SCHEMA_V31_DROP: tuple[str, ...] = (
     "DROP INDEX reminder_fact",
@@ -1341,6 +1438,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 45:
         _v45(conn)
         current = 45
+    if current < 46:
+        _v46(conn)
+        current = 46
     return current
 
 
