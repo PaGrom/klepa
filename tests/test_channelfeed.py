@@ -35,7 +35,7 @@ def test_a_text_update_becomes_the_plugins_dispatch_facts(channel_feed):
 
 
 def test_the_feeds_keys_are_the_plugins(channel_feed, tmp_path):
-    dispatch = {"sender_id", "message_id", "session_key"} | plugin_keys("Object.assign(facts, {")
+    dispatch = plugin_keys("const facts: Record<string, Json | undefined> = {")
     press = plugin_keys('await link.send("press", {')
     text = facts_of(channel_feed.tg.add_text(MEMBER, "hi", message_thread_id=7))
     photo = facts_of(channel_feed.tg.add_photo(MEMBER, b"\xff\xd8jpeg"), inbound=tmp_path, files=channel_feed.tg.files)

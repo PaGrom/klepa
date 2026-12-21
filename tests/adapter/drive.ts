@@ -42,9 +42,11 @@ say("member_dispatch", await hook("before_dispatch")({ senderId: member, message
 say("probe_dispatch", await hook("before_dispatch")({ senderId: probe, messageId: "1", sessionKey: session(probe) }, {}));
 const ctx = { runId: "run-probe", chatId: probe, senderId: probe, sessionKey: session(probe) };
 say("probe_prompt_built", await hook("before_prompt_build")({}, ctx));
-say("probe_turn", await hook("before_agent_run")({}, ctx));
-const blocked = { text: "Your message could not be sent: the block (blocked by klepa-adapter)", isError: true };
-say("probe_reply", await hook("reply_payload_sending")({ payload: blocked, runId: "run-probe" }, {}));
+const refused = (await hook("before_agent_run")({}, ctx)) as { message: string };
+say("probe_turn", refused);
+// OpenClaw sends a block's text back wrapped: only one this plugin gave leaves
+const blocked = { text: `Your message could not be sent: ${refused.message} (blocked by klepa-adapter)`, isError: true };
+say("probe_reply", await hook("reply_payload_sending")({ payload: blocked, runId: "run-probe" }, ctx));
 const mine = { runId: "run-member", chatId: member, senderId: member, sessionKey: session(member) };
 say("member_prompt_built", await hook("before_prompt_build")({}, mine));
 say("member_turn", await hook("before_agent_run")({}, mine));
