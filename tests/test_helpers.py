@@ -42,3 +42,16 @@ def test_a_gateways_block_of_ports_is_free_and_apart_from_other_workers(monkeypa
     for low, high in itertools.pairwise(blocks):
         assert low + GATEWAY_PORTS <= high
     assert blocks[-1] + GATEWAY_PORTS < 49_152  # below what the system hands out
+
+
+def test_a_block_with_a_taken_port_is_skipped(monkeypatch):
+    import socket
+
+    from helpers import GATEWAY_PORTS, free_gateway_port
+
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw4")
+    monkeypatch.setattr("random.shuffle", lambda blocks: None)
+    first = free_gateway_port()
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", first + 5))
+        assert free_gateway_port() >= first + GATEWAY_PORTS

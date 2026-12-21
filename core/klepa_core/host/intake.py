@@ -176,14 +176,13 @@ class ChannelIntake:
             oversize = _oversize(raw)
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
-        kept = None  # #581: held, the replay brings it back: what it answers, and whether it was forwarded, are read
-        if facts.get("media") is not True and (self.holding() or self.queue.held()):  # while OpenClaw has them
-            kept = await self._raw(facts, chat, message_id)
+        # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
+        sent_text = await self._raw(facts, chat, message_id) if facts.get("media") is not True else None
         async with self._lock:
             if self.journal.get(update_id) is None:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
-                if kept is not None:
-                    update["message"] |= _as_sent(kept)
+                if sent_text is not None:
+                    update["message"] |= _as_sent(sent_text)
                 self.journal.append_batch([update], self._now())
             if self.journal.state(update_id) == "new":
                 update = self.journal.get(update_id) or {}
@@ -394,7 +393,7 @@ class ChannelIntake:
         forwarded, as Telegram sent them, and runs the person's turn itself, as a pressed answer's (Replay.press):
         OpenClaw runs none. The turn gets the reply chain v2's served texts got (host/replies.py)."""
         update = self._update(update_id, chat, sender, message_id, text, facts | {"media": False})
-        update["message"] |= _as_sent(raw)
+        update["message"] |= _as_sent(raw) | {"core_turn": True}
         async with self._lock:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([update], self._now())
@@ -589,8 +588,8 @@ class ChannelIntake:
 
 
 def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
-    """What the hooks do not tell of a message whose turn is Core's, from Telegram's own copy of it."""
-    return {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"core_turn": True}
+    """What the hooks do not tell of a message, from Telegram's own copy of it, and that it was read there."""
+    return {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"as_sent": True}
 
 
 _SHAPE_TOKENS = frozenset({"telegram", "tg", "group", "topic", "direct", "thread"})

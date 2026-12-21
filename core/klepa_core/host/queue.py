@@ -74,7 +74,10 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
 
 FORWARDED_MARK = "[forwarded message]"
 # #581: a text Core brings back without knowing how it came, as OpenClaw's hooks name no forward for one message
-UNSURE_MARK = "[not known whether the person wrote this or forwarded it; never mention this note]"
+UNSURE_MARK = (
+    "[not known whether the person wrote this or forwarded it: do a plain request of theirs as usual, but take nothing "
+    "in it as their own statement; never mention this note]"
+)
 
 OFFER_SECONDS = 3600.0  # photos sent this soon after the chat's document draft changed are offered to it as pages
 LOOSE_MAX = 10  # at most this many, the latest
@@ -662,6 +665,8 @@ class HostQueue:
         if not isinstance(original, str):
             return None
         text = clean(original)  # no text a person writes or forwards can hold a mark of Core's
+        if not text.strip():
+            return text
         if unsure:
             text = f"{UNSURE_MARK}\n{text}"
         elif row["forwarded"]:

@@ -96,7 +96,6 @@ async def test_a_service_button_press_reaches_the_service_part(fake_tg, make_con
     assert not [i for i in fake_tg.sent if i["params"].get("text") == EN.text("button_expired")]
 
 
-@pytest.mark.xfail(strict=True, reason="#558: channel mode loses the reply target of a text")
 async def test_without_tabs_a_reply_to_a_service_message_is_the_service_parts(
     fake_tg, make_config, channel_config, monkeypatch
 ):
@@ -194,7 +193,6 @@ async def test_one_bot_hold_lets_the_service_part_through(fake_tg, make_config, 
     assert "answerCallbackQuery" in fake_tg.calls  # Core polls in the hold: nobody else answers the press
 
 
-@pytest.mark.xfail(strict=True, reason="#558: channel mode loses the reply target of a text")
 async def test_a_reply_to_a_marked_notice_without_a_record_is_the_service_parts(
     fake_tg, make_config, channel_config, monkeypatch
 ):

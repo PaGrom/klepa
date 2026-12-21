@@ -1752,6 +1752,12 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
 - **The facts.** `message_received` comes first, and the plugin keeps what only it carries: the topic, Telegram's
   `update_id`, and the files OpenClaw saved (path, type, kind). `before_dispatch` sends Core the sender, the chat, the message id,
   the text, the date and those kept facts over the signed socket.
+- **What no hook tells.** Whether a text was forwarded, and what it replies to, are only in Telegram's own message. At
+  the dispatch Core reads the raw update from OpenClaw's `channel_ingress_events` (`host/ingress.read_update`,
+  read-only), which keeps it until the dispatch ends, and journals the two with the message. So a forwarded cancel word
+  cancels nothing (#363), a forward that joins a file's turn is marked (#561), and in one-bot mode without tabs the
+  owner's reply to a message of the service part goes to it (#558). Without the raw message (one spooled while Core was
+  away, or a table Core cannot read) the text goes on as the hooks told it.
 - **The gatekeeper.** Core rebuilds the update Telegram sent, journals it, and runs its own gatekeeper on it, so
   members, strangers, commands, unknown topics and the cancel word keep their rules. Core answers what it handles
   itself, and `before_dispatch` then claims the message: no run starts. A message with files is Core's (1b-5,
@@ -1861,9 +1867,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   row is marked forwarded first unless Core heard from the model of a run of it (its reply, or a tool call, which
   carry the plugin's forwarded mark; `host_run.reached_model_at`): a run blocked, never run, or killed before saying
   anything leaves its framing unknown, and a forward is never taken for the person's own words. The model is told that
-  it is not known (`UNSURE_MARK`, #581), and reads a forward it does know of under its mark. Where Telegram's own message
-  is at hand, nothing is lost: a text sent during a pause (Core reads the raw update at the dispatch) or in a restore's
-  hold (Core polled it itself) comes back with what it answers, as the person's own or as a forward. Each row is checked
+  it is not known (`UNSURE_MARK`, #581), and reads a forward it does know of under its mark. Where Core
+  had Telegram's own message (read at the dispatch, or polled in a restore's hold), the text comes back with what it
+  answers, as the person's own or as a forward: only one spooled while Core was away is not known. Each row is checked
   again right before its replay, since an earlier replay's call may have let a run take it; a replay of a row told
   lost meanwhile is refused. This
   happens only while the gateway runs with its channel open, for an open text row under ten minutes old with no live
@@ -2202,8 +2208,8 @@ sequenceDiagram
   sent before it that is still read (#342), whose turn then takes it. With no raw message (OpenClaw's table lost
   it, or an album's part) the message goes on as before.
 - **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through the
-  gatekeeper and cancels the reading. OpenClaw's hooks carry no forward facts for a single message, so a
-  forwarded cancel word is taken as the person's own (#363).
+  gatekeeper and cancels the reading. A forwarded one is somebody else's and cancels nothing (#363): Core reads the
+  forward from the raw message.
 
 ```mermaid
 sequenceDiagram

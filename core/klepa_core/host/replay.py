@@ -265,25 +265,28 @@ class Replay:
         boot = self.boot()
         update = self.journal.get(int(row["source_update_id"])) or {}
         press = update.get("callback_query")
+        unsure = False
         if isinstance(press, dict):  # 1b-8 (#350): a quick answer pressed, the person's word with the button's text
             message = press.get("message") or {}
             text = answer_text(self.conn, press)
         else:
             message = update.get("message") or {}
-            # Telegram's own message: Core took it raw for its quote's files (#550), or polled it itself in a restore's
-            # hold, where a sender has a first name. What the plugin's hooks told has none, and names no forward
-            raw = message.get("core_turn") is True or "first_name" in (message.get("from") or {})
+            # what Telegram's own message says is known: Core read it at the dispatch (`core_turn` alone in a journal of
+            # before #581), or polled it itself in a restore's hold, where a sender has a first name. What the plugin's
+            # hooks told, of a message spooled while Core was away, names no forward
+            raw = any(message.get(key) is True for key in ("as_sent", "core_turn"))
+            raw = raw or "first_name" in (message.get("from") or {})
             # forwarded or not is lost: never the person's own words, and the model is told (#581)
             unsure = not raw and not self._model_saw(int(row["id"]))
             text = message.get("text")
             if raw or unsure or row["forwarded"]:
                 text = self.intake.queue.served_text(row, unsure=unsure)
-            if unsure:
-                self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row["id"],))
         row_id = int(row["id"])
         self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))
         if boot is None or not isinstance(text, str) or not text:
             return  # nothing Core can say again: the ledger tells it lost
+        if unsure:
+            self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         run_id = f"{REPLAY_PREFIX}{row_id}"
         self.turns.preregister(run_id, boot, row_id)
         params = {

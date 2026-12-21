@@ -653,13 +653,15 @@ async def test_a_text_sent_during_a_pause_comes_back_as_it_was_sent(stand, forwa
     assert stand.row()["forwarded"] == int(forwarded)
 
 
-async def test_a_text_the_model_saw_before_keeps_what_is_known_of_it(stand):
+@pytest.mark.parametrize(("forwarded", "given"), [(False, "hello"), (True, f"{FORWARDED_MARK}\nhello")])
+async def test_a_text_the_model_saw_before_keeps_what_is_known_of_it(stand, forwarded, given):
     row_id = await stand.message()
+    stand.conn.execute("UPDATE host_message SET forwarded = ?", (int(forwarded),))
     stand.run("run-1", row_id, ended=True)
     stand.conn.execute("UPDATE host_run SET reached_model_at = ?", (stand.clock(),))
     stand.later(60)
     await stand.replay.tick()
-    assert [call["message"] for call in stand.calls] == ["hello"]
+    assert [call["message"] for call in stand.calls] == [given]
 
 
 async def test_a_text_core_polled_itself_is_the_persons_own(stand):
@@ -672,3 +674,39 @@ async def test_a_text_core_polled_itself_is_the_persons_own(stand):
     await stand.replay.tick()
     assert [call["message"] for call in stand.calls] == ["hello"]
     assert stand.row()["forwarded"] == 0
+
+
+async def test_a_held_text_comes_back_with_what_it_answers(stand):
+    stand.queue.replies = ReplyChain(stand.conn, stand.journal, stand.queue.members)
+    quoted = {"message_id": 9, "from": {"id": 2**40, "is_bot": True}, "text": "Which scan?"}
+
+    async def updates(_update_id):
+        return {"message_id": 10, "chat": {"id": MEMBER}, "text": "the blue one", "reply_to_message": quoted}
+
+    stand.intake.updates = updates
+    stand.intake.holding = lambda: True
+    await stand.intake.dispatch(facts("the blue one"))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    [call] = stand.calls
+    block, _, text = call["message"].rpartition(f"{CLOSING}\n")
+    assert "Which scan?" in block
+    assert text == "the blue one"
+
+
+async def test_an_ordinary_forward_is_known_at_the_dispatch(stand):
+    """#561: the turn is OpenClaw's, and Core knows of the forward before the run says so."""
+
+    async def updates(_update_id):
+        return {"message_id": 10, "chat": {"id": MEMBER}, "text": "hello", "forward_origin": {"type": "hidden_user"}}
+
+    stand.intake.updates = updates
+    assert await stand.intake.dispatch(facts("hello")) is False  # OpenClaw's turn goes on
+    assert stand.row()["forwarded"] == 1
+
+
+async def test_an_empty_text_gets_no_turn_of_the_note_alone(stand):
+    await stand.replay.take(facts(""))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert stand.calls == []
