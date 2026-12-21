@@ -152,8 +152,12 @@ class Week:
             "SELECT i.* FROM item i WHERE i.state = 'open' AND i.in_summary = 1 AND (i.matter_id IS NULL OR EXISTS "
             "(SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open')) ORDER BY i.id"
         ).fetchall():
-            if matters.item_visible(self.conn, person, row):
+            if not matters.item_visible(self.conn, person, row):
+                continue
+            try:  # one broken item leaves the rest of the summary (the final review's M2)
                 found += self._of_item(row, start, end, left=left)
+            except (ValueError, KeyError, TypeError) as exc:
+                self.events.log("week_item_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", each.id))
 
     def _of_item(self, row: sqlite3.Row, start: date, end: date, *, left: bool) -> list[WeekItem]:
@@ -161,7 +165,7 @@ class Week:
         first, last = _iso(row["on_date"]), _iso(row["end_date"])
         rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
         if kind == "task" or (row["todo"] and first is None):
-            return [WeekItem(f"o{ident}", "open", start, None, text)]
+            return [] if last is not None and last < start else [WeekItem(f"o{ident}", "open", start, None, text)]
         if first is None:
             return []
         if row["nudge"]:
@@ -173,18 +177,21 @@ class Week:
             return [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule))]
         event = kind == "event"
         at = str(row["at_time"]) if event and row["at_time"] else None
+        if (rule is None or rule.kind == "once") and last is not None and last > first:  # a span (§5.3.1)
+            if first > end or last < start:
+                return []
+            day = max(first, start)
+            mark = "e" if event else "d"
+            return [WeekItem(f"{mark}{ident}@{day.isoformat()}", "event" if event else "due", day,
+                             at if day == first else None, text, last)]  # fmt: skip
         found = [
             WeekItem(f"{'e' if event else 'd'}{ident}@{day.isoformat()}", "event" if event else "due", day, at, text)
             for day in self._days(rule, first, start, end, last)
             if not self._done(ident, day)
         ]
         if left and not event and (row["todo"] or kind == "due"):  # one per item, within 14 days (R5.1)
-            before = [
-                day
-                for day in self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
-                if not self._done(ident, day)
-            ]
-            if before:
+            before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
+            if before and not self._done(ident, before[-1]):  # the latest time only: a newer one lapses an older
                 found.append(WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text))
         return found
 
@@ -249,11 +256,15 @@ class Week:
         dated = [item for item in items if item.kind in ("event", "due")]
         weekdays = [name.strip() for name in self.locale.text("week_weekdays").split(",")]
         by_day = start + timedelta(days=6) if period == "week" or start.weekday() == 0 else start - timedelta(days=1)
+        rest = False  # the rest of a month, as dd.mm lines, stands apart from its head or its first week
         for day in sorted({item.day for item in dated}):
             those = [(self._line(item), True) for item in dated if item.day == day]
             if day <= by_day:  # a week, and a month's first week when the 1st is a Monday (R2.0.6), by day
                 lines += [("", False), (f"{weekdays[day.weekday()]}, {day.strftime('%d.%m')}", False), *those]
             else:
+                if not rest:
+                    lines.append(("", False))
+                    rest = True
                 lines += [(f"{day.strftime('%d.%m')} · {line}", True) for line, _ in those]
         left = [item for item in items if item.kind == "left"]
         if left:
@@ -275,9 +286,10 @@ class Week:
             else:
                 line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
             return f"{line} — {', '.join(item.times)}" if item.times else line
+        text = f"{item.text} — {item.until.strftime('%d.%m')}" if item.until is not None else item.text  # a span
         if item.kind == "due":
-            return self.locale.text("week_deadline").format(text=item.text)
-        return f"{item.time} · {item.text}" if item.time else item.text
+            return self.locale.text("week_deadline").format(text=text)
+        return f"{item.time} · {text}" if item.time else text
 
     # ---- the person's choice -----------------------------------------------------------------------------------------
     def mode(self, person: str) -> str:
@@ -304,8 +316,8 @@ class Week:
         queued = 0
         if today.day <= MONTH_LATE_DAYS:
             queued += self._queue("month", today.replace(day=1))
-        if today.weekday() == 0 and today.day != 1:
-            queued += self._queue("week", today)
+        if today.weekday() == 0 and today.day != 1:  # not beside a month sent late the same morning: one message
+            queued += self._queue("week", today, besides=today.replace(day=1) if today.day <= MONTH_LATE_DAYS else None)
         if queued:
             self.events.log("week_queued", {"summaries": queued})
         return queued
@@ -320,12 +332,21 @@ class Week:
             self.events.log("week_queued", {"summaries": queued})
         return queued
 
-    def _queue(self, period: str, start: date) -> int:
+    def _queue(self, period: str, start: date, *, besides: date | None = None) -> int:
         end = _month_end(start) if period == "month" else start + timedelta(days=6)
         queued = 0
         for person in self.members:
             mode = self.mode(person)
             if mode == "off":
+                continue
+            if (
+                besides is not None
+                and self.conn.execute(
+                    "SELECT 1 FROM week_summary WHERE person_id = ? AND period = 'month' AND week_start = ? "
+                    "AND state != 'dropped' AND queued_at >= ?",
+                    (person, besides.isoformat(), self.clock() - 86400),
+                ).fetchone()
+            ):
                 continue
             if self.conn.execute(
                 "SELECT 1 FROM week_summary WHERE person_id = ? AND period = ? AND week_start = ?",
@@ -396,6 +417,8 @@ class Week:
                 parts.append(f"{item.day.isoformat()} {item.day.strftime('%A')}")
                 if item.time:
                     parts.append(item.time)
+                if item.until is not None:
+                    parts.append(f"until {item.until.isoformat()}")
             parts.append(item.text)
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (

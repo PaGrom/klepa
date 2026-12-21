@@ -280,3 +280,52 @@ def test_the_month_turn_text_names_the_month(core_db):
     assert "The month of" in head
     assert "2027-04-01 to 2027-04-30" in head
     assert "Sent late, on 2027-04-02" in head
+
+
+# ---- the final review's fixes ----------------------------------------------------------------------------------------
+def test_a_todo_whose_latest_time_was_done_is_not_left_over(wk):
+    made = item(wk.conn, "water the plants", kind="due", day="2026-12-28", rule={"kind": "weeks", "every": 1},
+                todo=True)  # fmt: skip
+    matters.close(wk.conn, made, "2027-01-04", "owner", AT_NINE)  # 28.12 missed, 04.01 done
+    assert [each[1] for each in week_of(wk)] == ["due"]
+
+
+def test_a_span_that_began_before_the_period_shows_on_its_first_day_in_it_with_its_end(wk):
+    trip = item(wk.conn, "trip", day="2027-01-08", end="2027-01-15")
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert (only.id, only.day, only.until) == (f"e{trip}@2027-01-11", MONDAY, date(2027, 1, 15))
+    assert "trip — 15.01" in wk.template("owner", [only], MONDAY)
+    item(wk.conn, "old trip", day="2027-01-01", end="2027-01-10")
+    assert len(wk.items("owner", MONDAY, SUNDAY, left=True)) == 1
+
+
+def test_a_late_month_and_a_week_on_one_morning_send_only_the_month(core_db):
+    week = make_week(core_db, clock=nine("2027-08-02"))  # the 1st was a Sunday, the Mac asleep
+    assert week.queue_day("2027-08-02") == 2
+    assert {row[1] for row in rows_of(week.conn)} == {"month"}
+
+
+def test_one_broken_rule_leaves_the_rest_of_the_summary(wk):
+    broken = item(wk.conn, "broken", rule={"kind": "weeks", "every": 1})
+    wk.conn.execute('UPDATE item SET rule = \'{"kind": "nonsense"}\' WHERE id = ?', (broken,))
+    made = item(wk.conn, "dentist", at="14:30")
+    assert week_of(wk) == [(f"e{made}@2027-01-13", "event", "14:30")]
+
+
+def test_a_task_past_its_end_is_not_open(wk):
+    item(wk.conn, "stretch", kind="task", day="2026-12-01", rule={"kind": "daily"}, todo=True, end="2027-01-05")
+    assert week_of(wk) == []
+
+
+def test_the_rest_of_a_month_stands_apart_from_its_first_week(core_db):
+    week = make_week(core_db, clock=nine("2027-02-01"))
+    item(week.conn, "dentist", day="2027-02-03", at="14:30")
+    item(week.conn, "Nexgard", day="2027-02-20")
+    lines = week.template("owner", week.items("owner", date(2027, 2, 1), date(2027, 2, 28), left=True),
+                          date(2027, 2, 1), period="month").splitlines()  # fmt: skip
+    assert lines[lines.index("20.02 · Nexgard") - 1] == ""
+    week2 = make_week(core_db, clock=nine("2027-04-01"))
+    item(week2.conn, "vet", day="2027-04-11")
+    lines = week2.template("owner", week2.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True),
+                           date(2027, 4, 1), period="month").splitlines()  # fmt: skip
+    assert lines[1] == ""
