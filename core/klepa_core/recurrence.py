@@ -104,6 +104,17 @@ class Rule:
         return Rule(data["kind"], data["every"], tuple(data["weekdays"]), data["day"], data["month"])
 
 
+def anchored(rule: Rule, day: date) -> Rule:
+    """A repeat moved to a new day takes it as its day: monthly on that day, weekly on that weekday."""
+    if rule.kind == "weekly" and len(rule.weekdays) <= 1:
+        return Rule("weekly", rule.every, (day.weekday(),))
+    if rule.kind == "monthly":
+        return Rule("monthly", day=day.day)
+    if rule.kind == "yearly":
+        return Rule("yearly", day=day.day, month=day.month)
+    return rule
+
+
 def place(day: date, at: time, zone: ZoneInfo) -> datetime:
     """A local date and time as a moment: a skipped time moves forward, a repeated one is its first."""
     return datetime.combine(day, at).replace(tzinfo=zone, fold=0).astimezone(UTC).astimezone(zone)

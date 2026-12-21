@@ -17,7 +17,7 @@ from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
-from .recurrence import Rule, next_occurrence
+from .recurrence import Rule, anchored, next_occurrence
 from .reminders import ReminderRefused, Reminders
 
 ACTION = "fact_back:"
@@ -57,16 +57,16 @@ class FactMoves:
             old = self._shown(row)
             if old is None:
                 continue
-            self._shift(row, new - old)
+            dropped = self._shift(row, old, new)
             matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
             moved += 1
             if old != new:
-                self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}")
+                self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}", dropped)
             self.events.log("fact_moved", {"item": int(row["id"]), "days": (new - old).days})
         return moved
 
     def back_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """"Put back" by the item's creator: the item and its reminders go back to the day they stood on."""
+        """ "Put back" by the item's creator: the item and its reminders go back to the day they stood on."""
         parts = str(button["action"])[len(ACTION) :].split(":")
         if len(parts) != 2 or not parts[0].isdigit():
             return False
@@ -90,7 +90,7 @@ class FactMoves:
             return False
         chat = self.members[person].telegram_id
         self.outbox.retire_buttons(key, chat, self.outbox.button_of(key, ACTION))
-        self._shift(row, back - now)
+        self._shift(row, now, back)
         self.outbox.enqueue_text(
             f"fact_moved_back:{key}", chat,
             self.locale.text("fact_moved_back").format(date=back.strftime("%d.%m.%Y")),
@@ -116,33 +116,53 @@ class FactMoves:
         found = next_occurrence(rule, start, time(0), zone, after)
         return None if found is None else found.astimezone(zone).date()
 
-    def _shift(self, row: sqlite3.Row, delta: timedelta) -> None:
-        """The item and its active reminders by `delta`: each reminder keeps its lead; one Core cannot move (its time
-        passed, or quiet hours for an exact one) stays as it was; a repeat's rows follow."""
-        if not delta:
-            return
+    def _shift(self, row: sqlite3.Row, old: date, target: date) -> bool:
+        """The item from the day it stands on (`old`) to `target`: a one-off and its reminders by the gap, each
+        keeping its lead; a repeat on the new day itself, its rule anchored there and each reminder its lead before it
+        (the final review's I2, I3); a repeat's rows follow. A reminder Core cannot move stays, unless it would now
+        come after the item's day: then it goes (I4). Whether one went."""
+        if old == target:
+            return False
         item = int(row["id"])
-        on_date = date.fromisoformat(str(row["on_date"])) + delta
-        matters.update_item(self.conn, item, self.clock(), on_date=on_date.isoformat())
+        rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
+        repeat = rule is not None and rule.kind != "once"
+        fields: dict[str, object] = {"on_date": target.isoformat()}
+        if repeat:
+            assert rule is not None
+            fields["rule"] = anchored(rule, target).to_json()
+        matters.update_item(self.conn, item, self.clock(), **fields)
+        zone, dropped = self.reminders.zone, False
         for reminder in self.conn.execute(
-            "SELECT id, created_by, start_date FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id",
+            "SELECT id, created_by, start_date, days_before FROM reminder WHERE item_id = ? "
+            "AND state = 'active' ORDER BY id",
             (item,),
         ).fetchall():
-            start = date.fromisoformat(str(reminder["start_date"])) + delta
+            lead = int(reminder["days_before"])
+            if repeat:
+                start = target - timedelta(days=lead)
+            else:
+                start = date.fromisoformat(str(reminder["start_date"])) + (target - old)
             try:
                 self.reminders.move(str(reminder["created_by"]), int(reminder["id"]), start, None)
             except ReminderRefused:  # QuietHours too
-                self.events.log("fact_move_reminder_kept", {"reminder": int(reminder["id"])})
-        if row["rule"] is not None and Rule.from_json(str(row["rule"])).kind != "once":
-            periods.reanchored(self.conn, item, self._today(), self.reminders.zone, self.clock())
+                if date.fromisoformat(str(reminder["start_date"])) > target:  # it would come after the day
+                    creator = str(reminder["created_by"])
+                    self.reminders.cancel(creator, int(reminder["id"]), item_too=False, by=creator)
+                    dropped = True
+                self.events.log("fact_move_reminder_kept", {"reminder": int(reminder["id"]), "dropped": dropped})
+        if repeat:
+            periods.reanchored(self.conn, item, self._today(), zone, self.clock())
+        return dropped
 
-    def _tell(self, row: sqlite3.Row, old: date, new: date, key: str) -> None:
+    def _tell(self, row: sqlite3.Row, old: date, new: date, key: str, dropped: bool) -> None:
         creator = self.members.get(str(row["created_by"]))
         if creator is None:
             return
         token = secrets.token_hex(16)
         label = self.locale.text("fact_back_button")
         text = self.locale.text("fact_moved").format(text=row["text"], date=new.strftime("%d.%m.%Y"))
+        if dropped:  # a reminder that would have come after the new day went (the final review's I4)
+            text += "\n" + self.locale.text("fact_reminder_dropped")
         markup = {"inline_keyboard": [[{"text": label, "callback_data": callback_data(token)}]]}
         with transaction(self.conn):
             if not self.outbox.enqueue_text(key, creator.telegram_id, text, reply_markup=markup):
