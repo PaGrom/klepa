@@ -2934,6 +2934,20 @@ flowchart LR
     M["plan i5: the 5th from now"] -->|"rule-made rows ahead go"| R2g["p12 removed"]
     M --> R3["p13 · cycle 5 Jan · open"]
 ```
+
+What a period's row goes through:
+
+```mermaid
+stateDiagram-v2
+    [*] --> open: its day is within 35 days, or a document names it
+    [*] --> done: that occurrence is done already
+    open --> done: ✅, "paid" in words, or a receipt
+    done --> open: the done is undone
+    open --> lapsed: a newer cycle came (never a nudged bill's)
+    lapsed --> open: a document gives its day again
+    open --> dropped: the item cancelled, its thing closed, past its end
+    dropped --> open: the item is kept again
+```
 - **Until done** (stage 4b, the owner's choice of 2026-12-04): each occurrence comes with «✅ Done» and «⏰ In an hour» (Core's buttons, one use, the recipient's own chat and message) and comes again an hour later while nobody marked it done, at most three times (the last without ⏰); a repeat due in quiet hours waits for their end. A repeat leaves the message before it in sight, its buttons disabled, none marked. ✅ by any recipient closes the occurrence for all (an `item_done` row for the reminder's item and the occurrence, `done_by` the presser): every recipient's last message keeps its buttons, disabled, ✅ marked green, "✓ Done" for the presser and "✓ <name>" for the others. ⏰ puts the next repeat an hour from the press and counts among its times. A cancel or move (a new version), or the reminder's next occurrence, ends an occurrence's repeats. The model sets `todo` false only when the person's `reminding` habit says so (learnt from their words like any habit), so each person can teach Klepa to repeat less.
 - **Marked done by Klepa** (the owner, 2026-12-14: "she decides, and only tells me; if it is wrong, I will say"): `klepa__matters` shows each item with what still waits for ✅ (`waits_done`: the latest time only, of a reminder "until done", not cancelled; older unmarked times of a repeat are over and stand for nothing). When a file or the person's words show a thing done (a payment confirmation with its amount or payee, "paid"), the model calls `klepa__done {id}` on its own and says so in a line, from the tool's answer (`text`, `occurrence`, `came`). Core closes that occurrence exactly as a ✅ press would, for every reminder of the item: no more repeats, the buttons spent, a repeat not yet sent withdrawn, each recipient's message marked "✓ <name>"; a reminder still to come for it passes it over. Anyone who sees the item may mark it. `item_done.done_by` keeps Klepa's marks as `klepa:<person>`, so `undo: true` opens only what Klepa marked, never a person's ✅; the opened time comes again an hour later with its button. It is no removal (no one-per-turn cap): it can be undone, and one receipt may close several things.
 
