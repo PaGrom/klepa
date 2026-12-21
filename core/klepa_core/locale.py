@@ -64,6 +64,7 @@ TEXT_KEYS = (
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "fact_back_button",
     "fact_moved_back",
+    "fact_reminder_dropped",
     "interim_listening",
     "interim_reading",
     "interim_listened",

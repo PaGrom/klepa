@@ -20,6 +20,7 @@ from ..recurrence import (
     DEFAULT_TIME,
     FLEXIBLE,
     Rule,
+    anchored,
     in_quiet_hours,
     next_occurrence,
     occurrence_for,
@@ -879,15 +880,7 @@ def _actor(caller: Caller, reminder: sqlite3.Row) -> str:
     return str(reminder["created_by"])
 
 
-def _anchor(rule: Rule, day: date) -> Rule:
-    """A repeat moved to a new day takes it as its day: monthly on that day, weekly on that weekday."""
-    if rule.kind == "weekly" and len(rule.weekdays) <= 1:
-        return Rule("weekly", rule.every, (day.weekday(),))
-    if rule.kind == "monthly":
-        return Rule("monthly", day=day.day)
-    if rule.kind == "yearly":
-        return Rule("yearly", day=day.day, month=day.month)
-    return rule
+_anchor = anchored  # moved to recurrence (bills PR 2a: fact moves use it too)
 
 
 def _reconciled(

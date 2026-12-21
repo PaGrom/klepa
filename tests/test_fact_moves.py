@@ -151,3 +151,41 @@ def periods_today():
     from datetime import datetime
 
     return datetime.fromtimestamp(NOW, ZONE).date()
+
+
+def monthly_item(scene, day, anchor, start):
+    rule = Rule("monthly", day=day)
+    scene.conn.execute("UPDATE reminder SET rule = ?, start_date = ? WHERE item_id = ?",
+                       (rule.to_json(), start, scene.item))  # fmt: skip
+    scene.conn.execute("UPDATE item SET rule = ?, on_date = ?, kind = 'due' WHERE id = ?",
+                       (rule.to_json(), anchor, scene.item))  # fmt: skip
+    periods.ensure_rows(scene.conn, periods_today(), ZONE, NOW)
+
+
+def test_a_repeating_item_without_reminders_moves_its_own_rule(scene):
+    """Final review I2: a bill (nudged, no reminders of its own) moves its day too, not only its anchor."""
+    monthly_item(scene, 10, "2027-01-10", "2027-01-09")
+    scene.conn.execute("UPDATE reminder SET state = 'cancelled' WHERE item_id = ?", (scene.item,))
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-15")
+    assert Rule.from_json(item(scene)["rule"]) == Rule("monthly", day=15)
+    days = [row[0] for row in scene.conn.execute("SELECT due_on FROM due_period WHERE state = 'open'")]
+    assert days == ["2027-02-15"]
+
+
+def test_a_repeat_moved_across_a_month_end_lands_on_the_new_day(scene):
+    """Final review I3: the gap between next days never lands on the anchor of a month of another length."""
+    monthly_item(scene, 28, "2026-11-28", "2026-11-27")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-03")
+    assert Rule.from_json(item(scene)["rule"]) == Rule("monthly", day=3)
+    rules = {row[0] for row in scene.conn.execute("SELECT rule FROM reminder WHERE state = 'active'")}
+    assert {Rule.from_json(rule) for rule in rules} == {Rule("monthly", day=3)}  # the day; its lead is a day
+
+
+def test_a_reminder_that_would_come_after_the_new_day_goes_and_is_told(scene):
+    """Final review I4: the deadline came forward past its reminders' time: they go, and the creator hears so."""
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-01-15")
+    assert item(scene)["on_date"] == "2027-01-15"
+    active = scene.conn.execute("SELECT COUNT(*) FROM reminder WHERE item_id = ? AND state = 'active'", (scene.item,))
+    assert active.fetchone()[0] == 0
+    told = sent(scene)[-1][1]
+    assert scene.locale.text("fact_reminder_dropped") in told
