@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -561,22 +561,59 @@ def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry:
     return None
 
 
+def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
+    """A reminder for another person after a record (spec 6.3). A filing's go: its notice tells them."""
+    others = any(person != caller.person_id for person in entry.recipients)
+    return others and caller.filing is None and _saw_a_record(box, caller)
+
+
+def _kept_for_the_press(box: ToolBox, caller: Caller, plan: dict[str, Any]) -> dict[int, list[sqlite3.Row]]:
+    """#612: a reminder whose replacement waits for the creator's button stays until the press, else a button nobody
+    presses leaves the item with none. By the waiting one's number in plan["new"]: those it takes the place of, all of
+    its day (at its own time first), but not one whose people that day's entries set at once serve and no waiting one
+    does; one with none of its day takes another day's."""
+
+    def served(old: sqlite3.Row, places: list[int]) -> bool:
+        return set(json.loads(old["recipients"])) <= {who for nth in places for who in plan["new"][nth].recipients}
+
+    asked = [nth for nth, entry in enumerate(plan["new"]) if _waits_for_the_press(box, caller, entry)]
+    kept: dict[int, list[sqlite3.Row]] = {nth: [] for nth in asked}
+    left = []
+    for old in plan["gone"]:
+        that_day = [nth for nth, new in enumerate(plan["new"]) if new.days_before == int(old["days_before"])]
+        same_day = [nth for nth in that_day if nth in kept]
+        if not same_day:
+            left.append(old)
+            continue
+        if served(old, [nth for nth in that_day if nth not in kept]) and not served(old, same_day):
+            continue
+        at_its_time = [nth for nth in same_day if plan["new"][nth].at.strftime("%H:%M") == str(old["at_time"])]
+        kept[at_its_time[0] if at_its_time else min(same_day, key=lambda nth: len(kept[nth]))].append(old)
+    for nth in asked:
+        if not kept[nth] and left:
+            kept[nth].append(left.pop(0))
+    return kept
+
+
 def _add(
-    box: ToolBox, caller: Caller, item: int, text: str, rule: Rule, entry: _Entry, private: bool
-) -> dict[str, Any]:
+    box: ToolBox, caller: Caller, item: int, text: str, rule: Rule, entry: _Entry, private: bool,
+    *, replaces: Sequence[sqlite3.Row] = (),
+) -> dict[str, Any]:  # fmt: skip
     reminders = _reminders(box)
     first = entry.first or entry.start
-    others = any(person != caller.person_id for person in entry.recipients)
-    if others and caller.filing is None and _saw_a_record(box, caller):  # a filing's go: its notice tells them
+    if _waits_for_the_press(box, caller, entry):
         payload = {"recipients": entry.recipients, "text": text, "rule": rule.to_json(),
                    "start": entry.start.isoformat(), "at": entry.at.strftime("%H:%M"), "exact": entry.exact,
                    "night_ok": entry.night_ok, "private": private, "run_id": caller.run_id,
                    "first": (entry.first_at or first).isoformat(),
                    "first_at": None if entry.first_at is None else entry.first_at.isoformat(),
                    "until_done": entry.until_done, "fact": None, "again_every": entry.every,
-                   "again_times": entry.times, "item": item, "days_before": entry.days_before}  # fmt: skip
+                   "again_times": entry.times, "item": item, "days_before": entry.days_before,
+                   "replaces": [int(old["id"]) for old in replaces]}  # fmt: skip
         reminders.ask(caller.person_id, caller.chat_id, caller.message_id, payload)
         say = "Not set: Core adds its button under your answer for the person to press; never say it is set"
+        if replaces:
+            say += ". Until the press the reminder it replaces stays as it was"
         return {"status": "waits_for_the_persons_button", "say": say}
     try:
         created = reminders.create(
@@ -928,7 +965,13 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if todo != bool(row["todo"]) and wanted is None:  # to do or not: how its reminders come again follows
             for reminder in reminders.on_item(item):
                 answers.append(_cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS))
-        for reminder in [*plan["gone"], *replaced]:
+        until_press = _kept_for_the_press(box, caller, plan)
+        waiting = {int(old["id"]): old for kept in until_press.values() for old in kept}
+        if wanted is not None:  # the whole set, named anew: what an earlier call asked is off (the review of #612)
+            reminders.forget_asked(caller.person_id, item)
+        for reminder in waiting.values() if todo != bool(row["todo"]) else ():
+            _cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS)
+        for reminder in [*(gone for gone in plan["gone"] if int(gone["id"]) not in waiting), *replaced]:
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=caller.person_id)
         for reminder, entry in plan["cadence"]:
             answers.append(
@@ -936,7 +979,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    answers += [_add(box, caller, item, text, rule, entry, False) for entry in plan["new"]]
+    answers += [
+        _add(box, caller, item, text, rule, entry, False, replaces=until_press.get(nth, ()))
+        for nth, entry in enumerate(plan["new"])
+    ]
     changed: dict[str, Any] = {
         "status": "changed", "id": f"i{item}", "reminders": answers,
         "matter": None if row["matter_id"] is None and matter is None
