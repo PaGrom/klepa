@@ -331,6 +331,15 @@ def test_a_reminder_set_at_once_never_takes_the_one_a_button_waits_to_replace(bo
     ]
 
 
+def test_a_reminder_whose_people_are_served_at_once_does_not_wait_for_anothers_button(box):
+    """The re-review's A: "me at 12, the other one at 10": the owner is never reminded at both."""
+    for_both_after_a_letter(box, [{"time": "12:00"}, {"for": "member"}])
+    assert rows(box[0].conn, "SELECT id, at_time, state FROM reminder ORDER BY id") == [
+        (1, "10:00", "cancelled"),
+        (2, "12:00", "active"),
+    ]
+
+
 def test_each_button_of_one_day_replaces_the_reminder_of_its_own_time(box):
     _, buttons = for_both_after_a_letter(
         box, [{"time": "18:00", "for": "both"}, {"for": "both"}], before=({}, {"time": "18:00"})

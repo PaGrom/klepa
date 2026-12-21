@@ -570,14 +570,22 @@ def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
 def _kept_for_the_press(box: ToolBox, caller: Caller, plan: dict[str, Any]) -> dict[int, list[sqlite3.Row]]:
     """#612: a reminder whose replacement waits for the creator's button stays until the press, else a button nobody
     presses leaves the item with none. By the waiting one's number in plan["new"]: those it takes the place of, all of
-    its day (at its own time first); one with none of its day takes another day's."""
+    its day (at its own time first), but not one whose people that day's entries set at once serve and no waiting one
+    does; one with none of its day takes another day's."""
+
+    def served(old: sqlite3.Row, places: list[int]) -> bool:
+        return set(json.loads(old["recipients"])) <= {who for nth in places for who in plan["new"][nth].recipients}
+
     asked = [nth for nth, entry in enumerate(plan["new"]) if _waits_for_the_press(box, caller, entry)]
     kept: dict[int, list[sqlite3.Row]] = {nth: [] for nth in asked}
     left = []
     for old in plan["gone"]:
-        same_day = [nth for nth in asked if plan["new"][nth].days_before == int(old["days_before"])]
+        that_day = [nth for nth, new in enumerate(plan["new"]) if new.days_before == int(old["days_before"])]
+        same_day = [nth for nth in that_day if nth in kept]
         if not same_day:
             left.append(old)
+            continue
+        if served(old, [nth for nth in that_day if nth not in kept]) and not served(old, same_day):
             continue
         at_its_time = [nth for nth in same_day if plan["new"][nth].at.strftime("%H:%M") == str(old["at_time"])]
         kept[at_its_time[0] if at_its_time else min(same_day, key=lambda nth: len(kept[nth]))].append(old)
