@@ -127,7 +127,7 @@ def test_a_silent_filing_sets_no_soon_moment(fb):
     store(conn, "r1", "owner", "pills.pdf")
     filing_run(conn, "r1", fresh=False)
     answer = fcall(fb, "plan", {"text": "give the dog its pill", "date": "2027-01-15",
-                                "repeat": {"kind": "weekly", "weekdays": [4]}, "kind": "task",
+                                "repeat": {"kind": "weekly", "weekdays": ["fri"]}, "kind": "task",
                                 "remind": [{"days_before": 0, "part": "morning"}]})  # fmt: skip
     assert answer["reminders"][0]["status"] == "set"
     first_at, start = conn.execute("SELECT first_at, start_date FROM reminder").fetchone()
@@ -141,7 +141,7 @@ def test_a_fresh_filing_keeps_its_soon_moment(fb):
     store(conn, "r1", "owner", "pills.pdf")
     filing_run(conn, "r1", fresh=True)
     fcall(fb, "plan", {"text": "give the dog its pill", "date": "2027-01-15",
-                       "repeat": {"kind": "weekly", "weekdays": [4]}, "kind": "task",
+                       "repeat": {"kind": "weekly", "weekdays": ["fri"]}, "kind": "task",
                        "remind": [{"days_before": 0, "part": "morning"}]})  # fmt: skip
     assert conn.execute("SELECT first_at FROM reminder").fetchone()[0] is not None
 
