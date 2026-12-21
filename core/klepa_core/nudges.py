@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time as _time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, timedelta
 from datetime import time as time_of_day
 
@@ -18,6 +18,7 @@ from .config import Member
 from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
+from .host.served import clean
 from .locale import Locale
 from .reminders import Reminders
 
@@ -27,6 +28,10 @@ NUDGE_TURN_SECONDS = 600.0  # the model's text, or the template after this
 BUTTON_SECONDS = 24 * 3600.0  # the next morning brings a new message
 NUDGE_ACTION = "nudge_paid:"
 TEXT_CHARS = 1000
+
+
+class NudgeRefused(Exception):
+    """A nudge's write the turn must fix: the message says what."""
 
 
 class Nudges:
@@ -44,6 +49,7 @@ class Nudges:
         self.conn, self.outbox, self.locale, self.members = conn, outbox, locale, members
         self.reminders, self.events, self.clock = reminders, events, clock
         self.owner = next(person for person, member in members.items() if member.role == "owner")
+        self.turns = False  # a reader writes the text; without one Core's template goes at once
 
     # ---- the morning's nudges ----------------------------------------------------------------------------------------
     def due_rows(self, person: str, today: date) -> dict[int, list[sqlite3.Row]]:
@@ -107,3 +113,55 @@ class Nudges:
             return str(self.locale.text("nudge_line").format(text=text))
         named = self.locale.text("nudge_and").join(str(row["label"] or row["due_on"]) for row in rows)
         return str(self.locale.text("nudge_periods").format(text=text, periods=named))
+
+    # ---- the turn ----------------------------------------------------------------------------------------------------
+    def _lines(self, nudge: int) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM bill_nudge_line WHERE nudge_id = ? ORDER BY id", (nudge,)).fetchall()
+
+    def turn_text(self, nudge: int) -> str:
+        """The nudge turn's message: each bill by id with its periods and how they stand today, as data, cleaned of
+        Core's and the gateway's marks."""
+        row = self.conn.execute("SELECT * FROM bill_nudge WHERE id = ?", (nudge,)).fetchone()
+        if row is None:
+            return ""
+        today = date.fromisoformat(str(row["day"]))
+        member = self.members.get(str(row["person_id"]))
+        name = clean(member.name) if member is not None else "the person"
+        lines = []
+        for line in self._lines(nudge):
+            for ident in json.loads(line["row_ids"]):
+                period = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (ident,)).fetchone()
+                if period is None:
+                    continue
+                due = date.fromisoformat(str(period["due_on"]))
+                when = "due today" if due == today else (
+                    f"due in {(due - today).days} days" if due > today else f"{(today - due).days} days late"
+                )  # fmt: skip
+                parts = [f"n{line['id']}", str(line["text"]), str(period["label"] or due.isoformat()),
+                         f"due {due.isoformat()}", when]  # fmt: skip
+                lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
+        head = (
+            f"The bills {name} pays, this morning ({today.isoformat()} {today.strftime('%A')}). A line per period; "
+            "lines with one id are one bill. Write the message and call klepa__write_nudge with it and every id, "
+            "each once, then answer with the one word: done."
+        )
+        return head + "\n\n" + "\n".join(lines)
+
+    def write(self, nudge: int, text: str, ids: Sequence[str]) -> None:
+        """The turn's text, kept only when it names exactly the nudge's bills."""
+        row = self.conn.execute("SELECT state FROM bill_nudge WHERE id = ?", (nudge,)).fetchone()
+        if row is None or row["state"] != "running":
+            raise NudgeRefused(
+                "the nudge is written" if row is not None and row["state"] == "written" else "the nudge is over"
+            )
+        listed = {f"n{line['id']}" for line in self._lines(nudge)}
+        if set(ids) != listed or len(ids) != len(listed):
+            raise NudgeRefused("ids: every listed id, each once, and no other")
+        text = text.strip()
+        if not text or len(text) > TEXT_CHARS:
+            raise NudgeRefused(f"text: the message, at most {TEXT_CHARS} characters")
+        self.conn.execute(
+            "UPDATE bill_nudge SET state = 'written', text = ?, ended_at = ? WHERE id = ? AND state = 'running'",
+            (text, self.clock(), nudge),
+        )
+        self.events.log("nudge_written", {})

@@ -99,6 +99,7 @@ FIXED: dict[str, Any] = {
         "klepa__week",
         "klepa__week_summary",
         "klepa__workflows",
+        "klepa__write_nudge",
         "klepa__write_week",
     ],
     # never through /tools/invoke
@@ -129,6 +130,7 @@ FIXED: dict[str, Any] = {
         "klepa__week",
         "klepa__week_summary",
         "klepa__workflows",
+        "klepa__write_nudge",
         "klepa__write_week",
     ],
     # OpenClaw 2026.12's minimal profile holds session_status and gateway, and a channel turn adds message and

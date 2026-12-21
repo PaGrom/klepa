@@ -44,6 +44,7 @@ from .instruction import (
     FILING_TOOLS,
     FLUSH_TOOLS,
     MEMBER_EXTRA,
+    NUDGE_TOOLS,
     READER_TOOLS,
     REMINDER_TOOLS,
     REVIEW_TOOLS,
@@ -53,6 +54,7 @@ from .instruction import (
     extractor_instruction,
     filing_instruction,
     internal_instruction,
+    nudge_instruction,
     reader_instruction,
     reminder_instruction,
     week_instruction,
@@ -418,6 +420,9 @@ class AdapterServer:
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
                 return {"ok": True, "instruction": week_instruction(self.locale.code),
                         "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
+            if kind == "nudge":  # bills PR 2b: the morning's bills to pay, in Klepa's words
+                return {"ok": True, "instruction": nudge_instruction(self.locale.code),
+                        "tools_allow": list(NUDGE_TOOLS), "failure": ""}  # fmt: skip
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip

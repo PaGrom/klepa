@@ -126,6 +126,7 @@ class HostQueue:
         self.digests: dict[int, list[tuple[str, int]]] = {}
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
+        self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
@@ -271,6 +272,13 @@ class HostQueue:
         """A Monday summary's message (stage 4b part 3): a background turn of the person's reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE week_summary SET host_message_id=? WHERE id=?", (message, summary_id))
+        self.wake()
+        return message
+
+    def add_nudge(self, nudge_id: int, peer: int) -> int:
+        """A morning's bill nudge's message (bills PR 2b): a background turn of the person's reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE bill_nudge SET host_message_id=? WHERE id=?", (message, nudge_id))
         self.wake()
         return message
 
@@ -722,6 +730,11 @@ class HostQueue:
         ).fetchone()
         if week is not None and self.week_text is not None:
             return self.week_text(int(week["id"]))
+        nudge = self.conn.execute(  # bills PR 2b: or a morning's bill nudge
+            "SELECT id FROM bill_nudge WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if nudge is not None and self.nudge_text is not None:
+            return self.nudge_text(int(nudge["id"]))
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:

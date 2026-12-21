@@ -26,6 +26,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..merge import reindex, resolve
+from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
@@ -66,6 +67,7 @@ EXTRACTOR_TOOLS = (
 ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may call (#412)
 FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")  # a filing's turn (bills PR 2a)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
+NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 SAY_CHARS = 1000
 READ_LATER = (
@@ -164,6 +166,7 @@ class Caller:
     reading: tuple[str, int] | None = None  # a background reading's turn (stage 2c-2): its record and page
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
+    nudge: int | None = None  # a morning's bill nudge's turn (bills PR 2b): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     filing: tuple[int, str, str, bool] | None = (
@@ -271,6 +274,7 @@ class ToolBox:
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.week: Week | None = None  # stage 4b part 3: what's on this week
+        self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
@@ -293,6 +297,12 @@ class ToolBox:
                 raise ToolRefused("a reminder's turn may only say it")
             raise ToolRefused("only a reminder's turn says it")
         if caller.reminder is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.nudge is not None) != (name in NUDGE_TOOLS):  # before the parameters say anything (bills PR 2b)
+            if caller.nudge is not None:
+                raise ToolRefused("a nudge may only write the nudge")
+            raise ToolRefused("only a nudge writes it")
+        if caller.nudge is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
             if caller.week is not None:
@@ -539,13 +549,29 @@ class ToolBox:
             "JOIN week_summary w ON w.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # #412: the background turn may be an imported group's
-            return self._arrange(run_id, chat_id, message_id)
+        if row is None:  # bills PR 2b: the background turn may be a morning's bill nudge
+            return self._nudge(run_id, chat_id, message_id)
         if row["state"] != "running":
             raise ToolRefused("the summary is over")
         person = str(row["person_id"])
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, week=int(row["id"]))
+
+    def _nudge(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A morning's bill nudge's turn (bills PR 2b) acts for its person and may only write the nudge; one that ended
+        may do nothing."""
+        row = self.conn.execute(
+            "SELECT n.id, n.person_id, n.state FROM host_run h "
+            "JOIN bill_nudge n ON n.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:  # #412: the background turn may be an imported group's
+            return self._arrange(run_id, chat_id, message_id)
+        if row["state"] != "running":
+            raise ToolRefused("the nudge is over")
+        person = str(row["person_id"])
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, nudge=int(row["id"]))
 
     def _arrange(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """An imported group's turn (#412) acts for its sender, in its space, on its photos alone; one that ended, or a
@@ -967,6 +993,16 @@ def _write_week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     try:
         box.week.write(caller.week, str(params["text"]), [str(item) for item in params["ids"]])
     except WeekRefused as exc:
+        raise ToolRefused(str(exc)) from None
+    return {"status": "written"}
+
+
+def _write_nudge(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.nudges is None or caller.nudge is None:
+        raise ToolRefused("no nudge here")
+    try:
+        box.nudges.write(caller.nudge, str(params["text"]), [str(item) for item in params["ids"]])
+    except NudgeRefused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "written"}
 
@@ -1661,6 +1697,16 @@ TOOLS: tuple[Tool, ...] = (
         },
         ("text", "ids"),
         _write_week,
+    ),
+    Tool(
+        "write_nudge",
+        "The morning's bills to pay, written for the person; Core sends it with a button per bill.",
+        {
+            "text": {"type": "string", "description": "The message, plain text"},
+            "ids": {"type": "array", "items": {"type": "string"}, "description": "Every listed id"},
+        },
+        ("text", "ids"),
+        _write_nudge,
     ),
     Tool(
         "week",
