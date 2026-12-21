@@ -26,7 +26,6 @@ from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
 from .config import NO_HOST, Config, ConfigError, bot_id, read_service_token, read_token, set_model
-from .deadlines import Deadlines
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -1370,16 +1369,6 @@ async def run_service(
                     cfg.reminders_for_others,
                     events,
                 )
-                deadlines = Deadlines(  # stage 4b part 2: the archive's deadlines, offered once per space
-                    conn,
-                    outbox,
-                    cfg.locale,
-                    {member.person_id: member for member in cfg.members},
-                    ZoneInfo(cfg.timezone),
-                    cfg.quiet_hours,
-                    reminders,
-                    events,
-                )
                 week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00
                     conn,
                     outbox,
@@ -1402,12 +1391,7 @@ async def run_service(
                 if host is not None and host.adapter is not None and host.adapter.channel and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
                 if host is not None:
-                    host.tools.reminders, host.tools.deadlines = reminders, deadlines
-                    host.queue.digest_text = deadlines.digest_text
-                    if host.tools.knowledge is not None:  # a deadline that moved asks before its reminder moves
-                        host.tools.knowledge.date_changed = deadlines.fact_changed
-                    if host.reader is not None:
-                        host.reader.deadlines = deadlines
+                    host.tools.reminders = reminders
                     # quick answers: buttons under the model's question, a press its person's message (2026-12-04)
                     answers = QuickAnswers(conn, outbox, host.queue)
                     host.tools.answers, host.queue.answered = answers, answers.withdraw
@@ -1434,7 +1418,7 @@ async def run_service(
                         attachments.answers = answers
                         attachments.workflow_buttons = workflow_buttons
                 if attachments is not None:
-                    attachments.reminders, attachments.deadlines = reminders, deadlines
+                    attachments.reminders = reminders
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),

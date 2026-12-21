@@ -28,6 +28,7 @@ from .recurrence import REPEATS, date_parts, next_date
 from .search import fold, plain
 
 QUOTE_MAX = 300
+ASKED_REMINDER_KINDS = "date:reminder%"  # a date someone asked to be reminded of: no deadline
 HABIT_MAX = 120
 HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding")
 ENTITY_TYPES = ("person", "pet", "vehicle", "place", "document", "organization", "other")

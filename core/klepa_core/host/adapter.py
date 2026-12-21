@@ -40,7 +40,6 @@ from .agents import MAIN
 from .instruction import (
     ARRANGE_TOOLS,
     CHANNEL_TOOLS,
-    DIGEST_TOOLS,
     EXTRACTOR_TOOLS,
     FLUSH_TOOLS,
     MEMBER_EXTRA,
@@ -50,7 +49,6 @@ from .instruction import (
     TOOLS,
     WEEK_TOOLS,
     arrange_instruction,
-    digest_instruction,
     extractor_instruction,
     internal_instruction,
     reader_instruction,
@@ -418,9 +416,6 @@ class AdapterServer:
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
                 return {"ok": True, "instruction": week_instruction(self.locale.code),
                         "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
-            if kind == "digest":  # stage 4b part 2: the archive's deadlines, offered once
-                return {"ok": True, "instruction": digest_instruction(self.locale.code),
-                        "tools_allow": list(DIGEST_TOOLS), "failure": ""}  # fmt: skip
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip

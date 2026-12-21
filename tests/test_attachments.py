@@ -914,21 +914,10 @@ def test_a_stop_after_the_hand_off_leaves_a_reading_another_batch_waits_for(bg):
 
 
 @pytest.mark.parametrize("action", ["deadline:me:1", "fact_change:keep:1:k:2"])
-async def test_a_press_under_a_deadline_offer_or_question_goes_to_the_deadlines(setup, action):
-    """Stage 4b part 2: Core's buttons under a deadline's offer and under a changed deadline's question."""
+async def test_old_deadline_and_fact_change_buttons_answer_gone(setup, action):
+    """Bills PR 2a: the digest's offers and the fact-change question are gone; a press on an old one says the button
+    no longer works, its buttons go, and nothing else changes."""
     attachments, _queue, conn, clock, api, _ = setup
-    seen = []
-
-    class Deadlines:
-        def pressed(self, row, person):
-            seen.append(("pressed", row["action"], person))
-            return True
-
-        def changed_pressed(self, row, person):
-            seen.append(("changed", row["action"], person))
-            return True
-
-    attachments.deadlines = Deadlines()
     attachments.outbox.enqueue_text("deadline_offer:1:owner", OWNER, "line", reply_markup={"inline_keyboard": [[
         {"text": "Remind me", "callback_data": "d" * 32}]]})  # fmt: skip
     conn.execute(
@@ -936,9 +925,14 @@ async def test_a_press_under_a_deadline_offer_or_question_goes_to_the_deadlines(
         ("d" * 32, action, OWNER, "deadline_offer:1:owner", clock() + 3600),
     )
     confirm(conn, "deadline_offer:1:owner", 777)
+    items = conn.execute("SELECT COUNT(*) FROM item").fetchone()[0]
     await attachments.press(dataclasses.replace(press_of(conn, "deadline_offer:1:owner", 777), person_id="owner"))
-    assert api.answered == [("cb", None)]
-    assert seen == [("changed" if action.startswith("fact") else "pressed", action, "owner")]
+    assert api.answered == [("cb", attachments.locale.text("button_expired"))]
+    assert conn.execute("SELECT used_at IS NOT NULL FROM button_action").fetchone()[0] == 1
+    assert (
+        conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0] == 1
+    )  # its buttons retired
+    assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == items
 
 
 # ---- 1b-7b-3 (#319): in channel mode OpenClaw answered the callback already; Core's word goes in the chat ----

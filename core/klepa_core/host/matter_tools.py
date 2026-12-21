@@ -654,9 +654,6 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )  # fmt: skip
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries]
-    first = next((answer["reminder"] for answer in answers if "reminder" in answer), None)
-    if fact is None and first is not None and box.deadlines is not None:  # #143 until PR 3 (the plan's ruling 8)
-        box.deadlines.bind_new(int(first))
     return {"status": "planned", "id": f"i{item}", "matter": None if matter is None else f"m{matter['id']}",
             "reminders": answers, "say": SAID_SET}  # fmt: skip
 
