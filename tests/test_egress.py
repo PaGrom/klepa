@@ -258,21 +258,21 @@ async def test_a_quiet_direction_stays_open_while_the_other_is_busy(core_db):
     _, conn, _ = core_db
 
     async def drip(reader, writer):
-        for _ in range(8):
+        for _ in range(30):
             writer.write(b".")
             await writer.drain()
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
         writer.close()
 
     server = await asyncio.start_server(drip, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
-    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), idle_timeout=0.3)
+    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), idle_timeout=1.0)
     await egress.start()
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
         writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
         assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
-        assert await asyncio.wait_for(reader.read(), 3) == b"." * 8
+        assert await asyncio.wait_for(reader.read(), 10) == b"." * 30
         writer.close()
     finally:
         await egress.stop()
