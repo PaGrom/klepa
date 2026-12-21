@@ -1321,15 +1321,16 @@ async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model
 
 
 def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
-    """The adapter cancels OpenClaw's own notices after a gateway restart by their exact text: the pinned OpenClaw
-    must still say them so, or a notice would reach the person and be taken for an answer (found running the live
-    suite on four workers, 2026-12-05)."""
+    """The adapter cancels OpenClaw's own notices about a restart or a lost delivery by how they start: the pinned
+    OpenClaw must still say them so, or a notice would reach the person and be taken for an answer (found running
+    the live suite on four workers, 2026-12-05)."""
     import re as _re
 
     adapter = (Path(host.__file__).parent / "openclaw" / "adapter" / "index.ts").read_text(encoding="utf-8")
-    block = adapter[adapter.index("RECOVERY_NOTICES") : adapter.index("];", adapter.index("RECOVERY_NOTICES"))]
-    notices = [json.loads(f'"{text}"') for text in _re.findall(r'^  "(.*)",$', block, _re.M)]
-    assert len(notices) == 2
+    block = adapter[adapter.index("export const NOTICES") : adapter.index("];", adapter.index("export const NOTICES"))]
+    # the typographic twin of a notice is a guard of ours: OpenClaw writes the plain apostrophe
+    notices = [text for text in _re.findall(r"^  /\^(.*)/,$", block, _re.M) if "\\u2019" not in text]
+    assert len(notices) == 3
     dist = Path(os.environ["KLEPA_TEST_RUNTIME"]).glob(
         f"openclaw-{rt.OPENCLAW_VERSION}-*/node_modules/openclaw/dist/*.mjs"
     )

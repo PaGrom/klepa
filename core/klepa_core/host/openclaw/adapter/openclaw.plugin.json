@@ -1,7 +1,7 @@
 {
   "id": "klepa-adapter",
   "name": "Klepa adapter",
-  "description": "Links the gateway to Klepa Core: the turn gate, the heartbeat and the stage-1 replies.",
+  "description": "Links the gateway to Klepa Core: the turn gate, the heartbeat and what may be sent.",
   "version": "0.1.0",
   "activation": {
     "onStartup": true
@@ -33,7 +33,6 @@
       "mode": {
         "type": "string",
         "enum": [
-          "fake_api",
           "channel"
         ]
       },

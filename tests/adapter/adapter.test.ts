@@ -20,7 +20,6 @@ import {
   FILE_STRIP,
   HOOKS,
   NOTICES,
-  RECOVERY_NOTICES,
   Retries,
   Spool,
   TOOL_DOMAIN,
@@ -82,7 +81,7 @@ function fakeCore(answer: (message: Record<string, unknown>) => Record<string, u
 function link(post: Post, boot: Boot = newBoot()): { link: CoreLink; cleanup: () => void } {
   const { dir, path } = keyFile();
   return {
-    link: new CoreLink({ socket: "/unused", keyFile: path, policy: [], mode: "fake_api" }, post, boot),
+    link: new CoreLink({ socket: "/unused", keyFile: path, policy: [] }, post, boot),
     cleanup: () => rmSync(dir, { recursive: true }),
   };
 }
@@ -102,10 +101,10 @@ test("the config needs the socket, the key file and the policy keys", () => {
     socket: "/s",
     keyFile: "/k",
     policy: ["a.b"],
-    mode: "fake_api",
   });
-  assert.equal(readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel" }).mode, "channel");
-  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "both" }), /mode/);
+  // #442: the only mode; a config of the release before still names it, and v2's is refused
+  assert.deepEqual(readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "channel" }), { socket: "/s", keyFile: "/k", policy: [] });
+  assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], mode: "fake_api" }), /mode/);
   assert.throws(() => readConfig(undefined), /missing/);
   assert.throws(() => readConfig({ keyFile: "/k", policy: [] }), /socket/);
   assert.throws(() => readConfig({ socket: "/s", policy: [] }), /keyFile/);
@@ -244,7 +243,7 @@ test("the turn hooks report the run and pass on Core's decision", async () => {
   const core = fakeCore(() => answers.shift() ?? {});
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {});
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
     const ctx = { runId: "run-1", chatId: "222222", senderId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
     assert.deepEqual(await hooks.before_prompt_build({}, ctx), { systemPrompt: "I", toolsAllow: [] });
     assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "block", reason: "klepa", message: "not now" });
@@ -279,7 +278,7 @@ test("before_agent_run reports its prompt's digest and length to Core, never its
   const core = fakeCore(() => answers.shift() ?? { outcome: "pass" });
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {});
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
     const ctx = { runId: "run-1", chatId: "222222", senderId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
     const prompt = "caf\u00e9 \u{1F600}";
     await hooks.before_prompt_build({}, ctx);
@@ -369,7 +368,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
     on() {},
     registerService() {},
   };
-  const fields = heartbeatFields(api, { socket: "/s", keyFile: "/k", policy: ["tools.profile", "tools.missing"], mode: "fake_api" }, ["before_dispatch"], "f".repeat(64));
+  const fields = heartbeatFields(api, { socket: "/s", keyFile: "/k", policy: ["tools.profile", "tools.missing"] }, ["before_dispatch"], "f".repeat(64));
   assert.deepEqual(fields, {
     registrations: ["before_dispatch"],
     plugin_sha256: "f".repeat(64),
@@ -412,14 +411,15 @@ test("register arms the hooks and a heartbeat service that beats at once", async
   };
   try {
     register(api, core.post, source);
-    assert.deepEqual(hooks, [...HOOKS]);
+    assert.deepEqual(hooks, [...HOOKS, ...CHANNEL_HOOKS, "before_model_request", "model_call_ended"]);
     assert.equal(services.length, 1);
     services[0]?.start();
     await new Promise((resolve) => setImmediate(resolve));
     services[0]?.stop();
     const beat = core.seen[0];
     assert.equal(beat?.type, "heartbeat");
-    assert.deepEqual(beat?.registrations, [...HOOKS]);
+    // no press handler and no renderer in this stub: each is listed only when it is there
+    assert.deepEqual(beat?.registrations, [...HOOKS, ...CHANNEL_HOOKS, "transforms:files"]);
     assert.equal(beat?.plugin_sha256, createHash("sha256").update("// the plugin\n").digest("hex"));
   } finally {
     rmSync(dir, { recursive: true });
@@ -454,6 +454,8 @@ test("a hook OpenClaw refuses to register is left out of the heartbeat", async (
       "before_tool_call",
       "reply_payload_sending",
       "message_sending",
+      ...CHANNEL_HOOKS,
+      "transforms:files",
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -642,12 +644,12 @@ test("before_prompt_build hands over Core's instruction and only its tool names"
   }
 });
 
-test("a reply leaves as text: no media, Core's words for a failed turn, Core's text alone for a blocked one", async () => {
+test("a reply leaves as text: no media and Core's words for a failed turn", async () => {
   const answers: Record<string, unknown>[] = [{ ok: true, instruction: "I", tools_allow: [], failure: "Sorry." }];
   const core = fakeCore((message) => (message.type === "turn_start" ? { outcome: "pass" } : (answers.shift() ?? { ok: true })));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {});
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
     const ctx = { runId: "run-9", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
     await hooks.before_prompt_build({}, ctx);
     assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" });
@@ -656,10 +658,6 @@ test("a reply leaves as text: no media, Core's words for a failed turn, Core's t
     const failed = { text: "⚠️ a/b request failed (authentication failed, HTTP 401).", isError: true };
     assert.deepEqual(hooks.reply_payload_sending({ payload: failed, runId: "run-9" }, {}), {
       payload: { text: "Sorry.", isError: true },
-    });
-    const blocked = { text: "Your message could not be sent: on hold (blocked by klepa-adapter)", isError: true };
-    assert.deepEqual(hooks.reply_payload_sending({ payload: blocked, runId: "other" }, {}), {
-      payload: { text: "on hold", isError: true },
     });
     assert.equal(hooks.reply_payload_sending({ payload: { text: "fine" }, runId: "run-9" }, {}), undefined);
     await new Promise((resolve) => setImmediate(resolve));
@@ -705,25 +703,15 @@ test("a failure is named by its kind, never by its text", () => {
   assert.equal(failureKind(undefined), "other");
 });
 
-test("OpenClaw's own notices after a restart never reach the person, so Core never takes one for an answer", () => {
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {});
-  for (const notice of RECOVERY_NOTICES) {
-    assert.deepEqual(hooks.message_sending({ content: notice, to: "telegram:1" }, {}), { cancel: true });
-    assert.deepEqual(hooks.message_sending({ content: `  ${notice}\n`, to: "telegram:1" }, {}), { cancel: true });
-  }
-  assert.equal(hooks.message_sending({ content: "STUB: recovered", to: "telegram:1" }, {}), undefined);
-  assert.equal(hooks.message_sending({ content: undefined, to: "telegram:1" }, {}), undefined);
-});
-
-// ---- channel mode (v3 phase 1b-2) ---------------------------------------------------------------------------------
+// ---- what OpenClaw read (v3 phase 1b-2) ---------------------------------------------------------------------------------
 
 const MEMBER_SESSION = "agent:main:telegram:direct:222222";
 
-test("channel mode: dispatch carries the text, the chat, and the topic and update id message_received saw", async () => {
+test("dispatch carries the text, the chat, and the topic and update id message_received saw", async () => {
   const core = fakeCore(() => ({ handled: false }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const topic = `${MEMBER_SESSION}:thread:222222:77`;
     hooks.message_received(
       { messageId: "9", threadId: 77, providerUpdate: { id: "1004", kind: "message", messageId: "9" } },
@@ -741,11 +729,11 @@ test("channel mode: dispatch carries the text, the chat, and the topic and updat
   }
 });
 
-test("channel mode: a message's files are handed to Core at dispatch, in their order", async () => {
+test("a message's files are handed to Core at dispatch, in their order", async () => {
   const core = fakeCore(() => ({ handled: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const photo = { path: "/in/file_4---a.jpg", url: "/in/file_4---a.jpg", contentType: "image/jpeg", kind: "image" };
     const second = { path: "/in/file_5---b.jpg", contentType: "image/jpeg", kind: "image" };
     const voice = { path: "/in/file_6---c.ogg", contentType: "audio/ogg", kind: "audio" };
@@ -775,11 +763,11 @@ test("channel mode: a message's files are handed to Core at dispatch, in their o
   }
 });
 
-test("channel mode: media with no path of its own is marked media and hands no file", async () => {
+test("media with no path of its own is marked media and hands no file", async () => {
   const core = fakeCore(() => ({ handled: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const chat = { conversationId: "telegram:222222" };
     hooks.message_received({ messageId: "12", originalMedia: [{ url: "https://x.invalid/a" }], mediaStagingPending: true }, chat);
     hooks.message_received({ messageId: "14", media: [{ path: 7, contentType: "image/jpeg" }] }, chat);
@@ -792,11 +780,11 @@ test("channel mode: media with no path of its own is marked media and hands no f
   }
 });
 
-test("channel mode: a dispatch no message_received came before sends no topic and no update id", async () => {
+test("a dispatch no message_received came before sends no topic and no update id", async () => {
   const core = fakeCore(() => ({ handled: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const event = { messageId: "10", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hi" };
     assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
     assert.equal(core.seen[0]?.thread_id, undefined);
@@ -806,27 +794,15 @@ test("channel mode: a dispatch no message_received came before sends no topic an
   }
 });
 
-test("fake_api mode sends Core no text at dispatch", async () => {
-  const core = fakeCore(() => ({ handled: false }));
-  const { link: one, cleanup } = link(core.post);
-  try {
-    const hooks = hookHandlers(one, () => {});
-    await hooks.before_dispatch({ messageId: "1", senderId: "5", content: "secret" }, {});
-    assert.equal(core.seen[0]?.text, undefined);
-  } finally {
-    cleanup();
-  }
-});
-
 function runtimeContext(text: string): unknown[] {
   return [{ role: "custom", customType: "openclaw.runtime-context", content: text }];
 }
 
-test("channel mode: a run the model is told is a forward signs its tool calls as forwarded", () => {
+test("a run the model is told is a forward signs its tool calls as forwarded", () => {
   const core = fakeCore(() => ({}));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const forward = 'Conversation info: x\n\nForwarded message context: \u27e6openclaw:ctx\u27e7 {"from":"Other"}';
     hooks.llm_input({ runId: "run-f", prompt: "words", historyMessages: runtimeContext(forward) }, {});
     hooks.llm_input({ runId: "run-b", prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords", historyMessages: [] }, {});
@@ -849,11 +825,11 @@ test("channel mode: a run the model is told is a forward signs its tool calls as
   }
 });
 
-test("channel mode: two chats' messages of one id keep their own topic and media", async () => {
+test("two chats' messages of one id keep their own topic and media", async () => {
   const core = fakeCore(() => ({ handled: false }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     hooks.message_received({ messageId: "7", threadId: 77, media: [{ path: "/x" }] }, { conversationId: "telegram:111111" });
     hooks.message_received({ messageId: "7", threadId: 88 }, { conversationId: "telegram:222222" });
     await hooks.before_dispatch({ messageId: "7", senderId: "111111", content: "a" }, { conversationId: "111111" });
@@ -867,11 +843,11 @@ test("channel mode: two chats' messages of one id keep their own topic and media
   }
 });
 
-test("channel mode: a run told of a forward says so to Core when it replies and when it ends", async () => {
+test("a run told of a forward says so to Core when it replies and when it ends", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     hooks.llm_input({ runId: "run-f", prompt: "[Forwarded from Other at 2023-11-14T22:13:20.000Z]\nwords" }, {});
     await hooks.agent_end({ success: true }, { runId: "run-f", sessionKey: MEMBER_SESSION });
     await hooks.agent_end({ success: true }, { runId: "run-own", sessionKey: MEMBER_SESSION });
@@ -889,11 +865,11 @@ test("a forwarded signature adds one line to what is signed, and nothing else ch
   assert.equal(toolSignature(KEY, "run-1", "call-1", "search", { query: "x" }, true), signed.digest("hex"));
 });
 
-test("channel mode: agent_end tells Core how the run ended", async () => {
+test("agent_end tells Core how the run ended", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     await hooks.agent_end({ runId: "r1", success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
     await hooks.agent_end({ runId: "r2", success: false, error: "boom" }, { runId: "r2", sessionKey: MEMBER_SESSION });
     const limited = { runId: "r3", success: false, error: "HTTP 429: rate limit for the words of a record" };
@@ -913,11 +889,11 @@ test("channel mode: agent_end tells Core how the run ended", async () => {
   }
 });
 
-test("channel mode: a job whose provider call failed ends as a failure of its kind, whatever agent_end says", async () => {
+test("a job whose provider call failed ends as a failure of its kind, whatever agent_end says", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const failed = (errorMessage: string) => ({
       success: true, // OpenClaw's agent_end: no prompt error, so success (1b-4 review C1)
       messages: [
@@ -945,15 +921,13 @@ test("channel mode: a job whose provider call failed ends as a failure of its ki
   }
 });
 
-test("channel mode registers the channel hooks too; fake_api mode does not", () => {
+test("every hook is registered, whether the config still names the mode or not", () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
   writeFileSync(source, "x");
   try {
-    for (const [mode, expected] of [
-      ["fake_api", [...HOOKS]],
-      ["channel", [...HOOKS, ...CHANNEL_HOOKS, "before_model_request", "model_call_ended"]],
-    ] as const) {
+    const expected = [...HOOKS, ...CHANNEL_HOOKS, "before_model_request", "model_call_ended"];
+    for (const mode of [undefined, "channel"]) {
       const hooks: string[] = [];
       const api = {
         config: {},
@@ -988,11 +962,11 @@ test("the config may name a spool folder", () => {
   assert.throws(() => readConfig({ socket: "/s", keyFile: "/k", policy: [], spoolDir: 3 }), /spoolDir/);
 });
 
-test("channel mode: a send is reported to Core by its run, failed or not, without its text", async () => {
+test("a send is reported to Core by its run, failed or not, without its text", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
     await hooks.message_sent({ content: "words", success: false, runId: "r1", error: "x" }, {});
     await hooks.message_sent({ content: "words", success: true, runId: "r2" }, {});
     assert.deepEqual(
@@ -1007,11 +981,11 @@ test("channel mode: a send is reported to Core by its run, failed or not, withou
   }
 });
 
-test("channel mode: a sent answer names its Telegram message, for the quick answers Core puts on it (#350)", async () => {
+test("a sent answer names its Telegram message, for the quick answers Core puts on it (#350)", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
     await hooks.message_sent({ content: "Set it?", success: true, runId: "r3", messageId: "4321" }, {});
     await hooks.message_sent({ content: "words", success: true, runId: "r4" }, {});
     assert.deepEqual(
@@ -1026,13 +1000,13 @@ test("channel mode: a sent answer names its Telegram message, for the quick answ
   }
 });
 
-test("channel mode: a run OpenClaw resumes after a restart says so when its prompt is built and at the gate", async () => {
+test("a run OpenClaw resumes after a restart says so when its prompt is built and at the gate", async () => {
   const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const masker = new Masker();
     masker.setTable([]); // Core's heartbeat answer came (1b-6)
-    const hooks = hookHandlers(one, () => {}, "channel", { masker });
+    const hooks = hookHandlers(one, () => {}, { masker });
     const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
       inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
     const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
@@ -1066,7 +1040,7 @@ test("a turn's end Core missed is resent as the same message until Core has it, 
   const { link: one, cleanup } = link(flaky);
   try {
     const retries = new Retries(() => {}, Date.now, false);
-    const hooks = hookHandlers(one, () => {}, "channel", { retries });
+    const hooks = hookHandlers(one, () => {}, { retries });
     await hooks.agent_end({ success: true }, { runId: "r1", sessionKey: MEMBER_SESSION });
     assert.equal(retries.size, 1);
     await retries.flush();
@@ -1126,14 +1100,14 @@ function spoolDir(): string {
   return mkdtempSync(join(tmpdir(), "klepa-spool-"));
 }
 
-test("channel mode: a message Core did not take is spooled once, by its chat and id, for Core alone", async () => {
+test("a message Core did not take is spooled once, by its chat and id, for Core alone", async () => {
   const dir = spoolDir();
   const down: Post = async () => {
     throw new Error("connect ENOENT");
   };
   const { link: one, cleanup } = link(down);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir) });
     const event = { messageId: "9", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello", timestamp: 5 };
     assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
     assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
@@ -1148,14 +1122,14 @@ test("channel mode: a message Core did not take is spooled once, by its chat and
   }
 });
 
-test("channel mode: a spooled message keeps its files, which wait in OpenClaw's folder for Core, and runs no turn", async () => {
+test("a spooled message keeps its files, which wait in OpenClaw's folder for Core, and runs no turn", async () => {
   const dir = spoolDir();
   const down: Post = async () => {
     throw new Error("connect ENOENT");
   };
   const { link: one, cleanup } = link(down);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir) });
     const file = { path: "/in/scan---a.pdf", contentType: "application/pdf", kind: "document" };
     hooks.message_received({ messageId: "9", media: [file] }, { conversationId: "telegram:222222" });
     const event = { messageId: "9", senderId: "222222", sessionKey: MEMBER_SESSION, content: "the lease" };
@@ -1184,7 +1158,7 @@ test("a spooled message is pushed to Core after a call that went through, and de
     const spool = new Spool(dir);
     spool.write({ chat_id: "222222", message_id: "9", text: "a" });
     spool.write({ chat_id: "222222", message_id: "10", text: "b" });
-    const hooks = hookHandlers(one, () => {}, "channel", { spool });
+    const hooks = hookHandlers(one, () => {}, { spool });
     await hooks.before_dispatch({ messageId: "11", senderId: "222222", content: "c" }, { conversationId: "222222" });
     await spool.idle();
     assert.deepEqual(readdirSync(dir), ["222222-10.json"]);
@@ -1232,11 +1206,11 @@ test("a resend Core calls stale was never taken: it is not delivered", async () 
   }
 });
 
-test("channel mode: a failed send with no run is told by the run whose reply it was, else not at all", async () => {
+test("a failed send with no run is told by the run whose reply it was, else not at all", async () => {
   const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
     await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     hooks.reply_payload_sending(
       { payload: { text: "the first part. the second part." } },
@@ -1254,13 +1228,13 @@ test("channel mode: a failed send with no run is told by the run whose reply it 
   }
 });
 
-test("channel mode: a failed send is matched only to a reply in its own chat", async () => {
+test("a failed send is matched only to a reply in its own chat", async () => {
   const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const retries = new Retries(() => {}, Date.now, false);
-    const first = hookHandlers(one, () => {}, "channel", { retries });
-    const second = hookHandlers(one, () => {}, "channel", { retries }); // OpenClaw registers the plugin twice
+    const first = hookHandlers(one, () => {}, { retries });
+    const second = hookHandlers(one, () => {}, { retries }); // OpenClaw registers the plugin twice
     const session = (chat: number) => `agent:main:telegram:direct:${chat}`;
     first.reply_payload_sending({ payload: { text: "Done." } }, { runId: "rb", sessionKey: session(7) });
     first.reply_payload_sending({ payload: { text: "Done. Added milk." } }, { runId: "ra", sessionKey: session(42) });
@@ -1273,12 +1247,12 @@ test("channel mode: a failed send is matched only to a reply in its own chat", a
   }
 });
 
-test("channel mode: a failed send of Core's failure text is told by the run whose error it replaced", async () => {
+test("a failed send of Core's failure text is told by the run whose error it replaced", async () => {
   const answers: Record<string, unknown>[] = [{ ok: true, instruction: "I", tools_allow: [], failure: "Sorry." }];
   const core = fakeCore((message) => (message.type === "turn_start" ? { outcome: "pass" } : (answers.shift() ?? { ok: true })));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false), masker: tableMasker() });
     const ctx = { runId: "run-9", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
     await hooks.before_prompt_build({}, ctx);
     await hooks.before_agent_run({}, ctx);
@@ -1306,7 +1280,7 @@ const PRESS_CTX = {
   respond: {},
 };
 
-test("channel mode: a press of Core's button goes to Core and never to the model", async () => {
+test("a press of Core's button goes to Core and never to the model", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
@@ -1321,7 +1295,7 @@ test("channel mode: a press of Core's button goes to Core and never to the model
   }
 });
 
-test("channel mode: a press is handled even when Core is away", async () => {
+test("a press is handled even when Core is away", async () => {
   const down: Post = async () => {
     throw new Error("connect ENOENT");
   };
@@ -1333,11 +1307,11 @@ test("channel mode: a press is handled even when Core is away", async () => {
   }
 });
 
-test("channel mode: an old bare button's press is a press, not a message", async () => {
+test("an old bare button's press is a press, not a message", async () => {
   const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : { ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
     const ctx = { conversationId: "222222", sessionKey: "agent:main:telegram:direct:222222" };
     const bare = { messageId: "cb2", senderId: "222222", content: "callback_data: " + "b".repeat(32) };
     assert.deepEqual(await hooks.before_dispatch(bare, ctx), { handled: true });
@@ -1359,11 +1333,11 @@ test("channel mode: an old bare button's press is a press, not a message", async
   }
 });
 
-test("channel mode: an old bare button's press in a topic names its chat and topic", async () => {
+test("an old bare button's press in a topic names its chat and topic", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
     const ctx = { conversationId: "222222:topic:77", sessionKey: "agent:main:telegram:direct:222222:thread:222222:77" };
     const pressed = { messageId: "cb4", senderId: "222222", content: "callback_data: " + "d".repeat(32) };
     assert.deepEqual(await hooks.before_dispatch(pressed, ctx), { handled: true });
@@ -1389,7 +1363,7 @@ test("the heartbeat names the press handler among the registrations only when Op
       let service: { start(): void; stop(): void } | undefined;
       const api = {
         config: {},
-        pluginConfig: { socket: "/s", keyFile: path, policy: [], mode: "channel" },
+        pluginConfig: { socket: "/s", keyFile: path, policy: [] },
         logger: { warn() {} },
         on() {},
         registerService(s: { start(): void; stop(): void }) {
@@ -1408,15 +1382,12 @@ test("the heartbeat names the press handler among the registrations only when Op
   }
 });
 
-test("channel mode registers the klepa press handler; fake_api mode does not", () => {
+test("the klepa press handler is registered", () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
   writeFileSync(source, "x");
   try {
-    for (const [mode, expected] of [
-      ["fake_api", []],
-      ["channel", [["telegram", "klepa"]]],
-    ] as const) {
+    for (const mode of [undefined, "channel"]) {
       const registered: [string, string][] = [];
       const api = {
         config: {},
@@ -1429,14 +1400,14 @@ test("channel mode registers the klepa press handler; fake_api mode does not", (
         },
       };
       register(api, fakeCore(() => ({})).post, source);
-      assert.deepEqual(registered, expected);
+      assert.deepEqual(registered, [["telegram", "klepa"]]);
     }
   } finally {
     rmSync(dir, { recursive: true });
   }
 });
 
-test("channel mode: a reply never carries buttons of its own, so the model cannot forge a press", async () => {
+test("a reply never carries buttons of its own, so the model cannot forge a press", async () => {
   const { hooks, admit, cleanup } = sending();
   try {
     await admit("btn-1", "333010"); // a run that passed the gate: only its payloads leave at all (1b-6)
@@ -1451,18 +1422,16 @@ test("channel mode: a reply never carries buttons of its own, so the model canno
     assert.deepEqual(hooks.reply_payload_sending({ payload: forged }, ctx), {
       payload: { text: "press it", channelData: { other: 1 } },
     });
-    const fake = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "fake_api");
-    assert.equal(fake.reply_payload_sending({ payload: { text: "fine" } }, { runId: "r1" }), undefined);
   } finally {
     cleanup();
   }
 });
 
-test("channel mode: a message in a topic names its chat and topic, as OpenClaw writes a topic's conversation", async () => {
+test("a message in a topic names its chat and topic, as OpenClaw writes a topic's conversation", async () => {
   const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : { ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
     const session = "agent:main:telegram:direct:44941651:thread:44941651:1256386";
     for (const conversationId of ["44941651:topic:1256386", "telegram:44941651:topic:1256386"]) {
       await hooks.before_dispatch(
@@ -1555,15 +1524,12 @@ test("OpenClaw's note for a file it could not read is stripped alone", () => {
   assert.ok(out.endsWith("\nnext"));
 });
 
-test("channel mode guards model requests (#485); fake_api mode does not", () => {
+test("model requests are guarded (#485)", () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
   writeFileSync(source, "x");
   try {
-    for (const [mode, expected] of [
-      ["fake_api", false],
-      ["channel", true],
-    ] as const) {
+    for (const mode of [undefined, "channel"]) {
       const on: string[] = [];
       const core = fakeCore(() => ({ ok: true }));
       let service: { start(): void; stop(): void } | undefined;
@@ -1582,10 +1548,10 @@ test("channel mode guards model requests (#485); fake_api mode does not", () => 
       register(api, core.post, source);
       service?.start();
       service?.stop();
-      assert.equal(on.includes("before_model_request"), expected);
-      assert.equal(on.includes("model_call_ended"), expected);
+      assert.ok(on.includes("before_model_request"));
+      assert.ok(on.includes("model_call_ended"));
       const beat = core.seen.find((m) => m.type === "heartbeat");
-      assert.equal((beat?.registrations as string[]).includes("transforms:files"), expected);
+      assert.ok((beat?.registrations as string[]).includes("transforms:files"));
     }
   } finally {
     rmSync(dir, { recursive: true });
@@ -1607,7 +1573,7 @@ function sending(blocked?: string, table: unknown[] = []) {
   const masker = new Masker();
   masker.setTable(table);
   const keeping = { retries: new Retries(() => {}, Date.now, false), approvals, masker };
-  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  const hooks = hookHandlers(one, () => {}, keeping);
   const admit = async (runId: string, chat: string) => {
     const ctx = { runId, senderId: chat, sessionKey: `agent:main:telegram:direct:${chat}` };
     await hooks.before_prompt_build({}, ctx);
@@ -1618,7 +1584,7 @@ function sending(blocked?: string, table: unknown[] = []) {
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-test("channel mode: an admitted run's reply leaves once, though OpenClaw rewrote its markers between the hooks", async () => {
+test("an admitted run's reply leaves once, though OpenClaw rewrote its markers between the hooks", async () => {
   const { clock, hooks, admit, cleanup } = sending();
   try {
     assert.deepEqual(await admit("ok-1", "333001"), { outcome: "pass" });
@@ -1635,7 +1601,7 @@ test("channel mode: an admitted run's reply leaves once, though OpenClaw rewrote
   }
 });
 
-test("channel mode: a chat stays open for its run's parts until 5 s after agent_end, then closes", async () => {
+test("a chat stays open for its run's parts until 5 s after agent_end, then closes", async () => {
   const { clock, hooks, admit, cleanup } = sending();
   try {
     await admit("ok-2", "333002");
@@ -1660,7 +1626,7 @@ test("an internal run passes but opens no chat for sends, and its reply is cance
   const masker = new Masker();
   masker.setTable([]);
   const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(() => clock.now), masker };
-  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  const hooks = hookHandlers(one, () => {}, keeping);
   try {
     // a Workshop review inherits the parent's chat and sender (spike round 3, V5)
     const ctx = { runId: "skill-workshop-review:1", senderId: "333010", chatId: "333010", sessionKey: "agent:m1:internal-session-effects:skill-workshop-review_1" };
@@ -1685,7 +1651,7 @@ test("an internal run Core refuses is blocked with no text let out for its chat 
   const masker = new Masker();
   masker.setTable([]);
   const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(() => clock.now), masker };
-  const hooks = hookHandlers(one, () => {}, "channel", keeping);
+  const hooks = hookHandlers(one, () => {}, keeping);
   try {
     const ctx = { runId: "run-7", trigger: "user", senderId: "333011", chatId: "333011", sessionKey: "agent:m1:internal-session-effects:y" };
     await hooks.before_prompt_build({}, ctx);
@@ -1698,12 +1664,13 @@ test("an internal run Core refuses is blocked with no text let out for its chat 
   }
 });
 
-test("channel mode: OpenClaw's notices are cancelled first, even while the chat is open", async () => {
+test("OpenClaw's notices are cancelled first, even while the chat is open", async () => {
   const { hooks, admit, cleanup } = sending();
   try {
     await admit("ok-3", "333003");
     const samples = [
-      ...RECOVERY_NOTICES,
+      "I couldn't deliver my reply. Please ask again.",
+      "  I couldn't deliver my reply because of a network problem. Please ask again.\n",
       "The Gateway restarted, but this run could not resume. boom Resolve this error, then send a new message to continue.",
       "I couldn\u2019t deliver my reply. Please ask again.",
       "Follow-up completed, but OpenClaw could not deliver it to the originating channel.",
@@ -1717,7 +1684,7 @@ test("channel mode: OpenClaw's notices are cancelled first, even while the chat 
   }
 });
 
-test("channel mode: a payload of no admitted run is cancelled, an error too, and Core hears the kind, never the text", async () => {
+test("a payload of no admitted run is cancelled, an error too, and Core hears the kind, never the text", async () => {
   const { core, hooks, cleanup } = sending();
   try {
     const ctx = { conversationId: "telegram:333004" };
@@ -1742,7 +1709,7 @@ test("channel mode: a payload of no admitted run is cancelled, an error too, and
   }
 });
 
-test("channel mode: a blocked turn's text leaves only if this plugin gave it", async () => {
+test("a blocked turn's text leaves only if this plugin gave it", async () => {
   const { hooks, admit, cleanup } = sending("Klepa is on hold.");
   try {
     const decision = await admit("held-1", "333005");
@@ -1758,12 +1725,6 @@ test("channel mode: a blocked turn's text leaves only if this plugin gave it", a
   } finally {
     cleanup();
   }
-});
-
-test("fake_api mode keeps OpenClaw's sends as they were", () => {
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "fake_api");
-  assert.equal(hooks.reply_payload_sending({ payload: { text: "anything" } }, {}), undefined);
-  assert.equal(hooks.message_sending({ content: "anything", to: "telegram:1" }, {}), undefined);
 });
 
 // ---- masks (v3 phase 1b-6) ----------------------------------------------------------------------------------------
@@ -1786,7 +1747,7 @@ function persisting(table: unknown[] | undefined) {
   const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(), masker };
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
-  return { hooks: hookHandlers(one, () => {}, "channel", keeping), cleanup };
+  return { hooks: hookHandlers(one, () => {}, keeping), cleanup };
 }
 
 test("a person's message is stored with stand-ins; its role, ids and order are kept", () => {
@@ -1960,7 +1921,7 @@ test("masks: a table that is not a list of members is ignored", () => {
   assert.equal(masker.mask("222222"), "member1");
 });
 
-test("channel mode: no turn reaches the model before Core's mask table came", async () => {
+test("no turn reaches the model before Core's mask table came", async () => {
   const core = fakeCore((message) => {
     if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [], failure: "Sorry." };
     return message.type === "turn_start" ? { outcome: "pass" } : { ok: true };
@@ -1969,7 +1930,7 @@ test("channel mode: no turn reaches the model before Core's mask table came", as
   try {
     const masker = new Masker();
     const keeping = { retries: new Retries(() => {}, Date.now, false), approvals: new Approvals(), masker };
-    const hooks = hookHandlers(one, () => {}, "channel", keeping);
+    const hooks = hookHandlers(one, () => {}, keeping);
     const ctx = { runId: "m-1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
     await hooks.before_prompt_build({}, ctx);
     const decision = (await hooks.before_agent_run({}, ctx)) as { outcome: string; message?: string };
@@ -1984,10 +1945,10 @@ test("channel mode: no turn reaches the model before Core's mask table came", as
   }
 });
 
-test("channel mode: message_received teaches the masks a member's name and username as Telegram has them", () => {
+test("message_received teaches the masks a member's name and username as Telegram has them", () => {
   const masker = new Masker();
   masker.setTable([ROW]);
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", { masker });
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, { masker });
   const metadata = { senderId: "222222", senderName: "Zorka Newlast", senderUsername: "newnick" };
   hooks.message_received({ messageId: "1", senderId: "222222", metadata }, { conversationId: "telegram:222222" });
   assert.equal(masker.mask("Zorka Newlast (@newnick)"), "Member (@user1)");
@@ -2003,7 +1964,7 @@ test("the heartbeat answer's table reaches the masks the model-request guard use
     const core = fakeCore((m) => (m.type === "heartbeat" ? { ok: true, problems: [], mask: [ROW] } : { ok: true }));
     const api = {
       config: {},
-      pluginConfig: { socket: "/s", keyFile: path, policy: [], mode: "channel" },
+      pluginConfig: { socket: "/s", keyFile: path, policy: [] },
       logger: { warn() {} },
       on(name: string, handler: (event: never, ctx: never) => unknown) {
         handlers.set(name, handler as (event: unknown, ctx: unknown) => unknown);
@@ -2038,7 +1999,7 @@ test("the heartbeat answer's table reaches the masks the model-request guard use
 
 // ---- the final review's fixes (1b-6) ------------------------------------------------------------------------------
 
-test("channel mode: Core's instruction is masked too, as OpenClaw never transforms a hook's system prompt", async () => {
+test("Core's instruction is masked too, as OpenClaw never transforms a hook's system prompt", async () => {
   const core = fakeCore((m) =>
     m.type === "prompt_built" ? { ok: true, instruction: "Last sent to 222222: Quaxley's form", tools_allow: [] } : { ok: true },
   );
@@ -2046,18 +2007,15 @@ test("channel mode: Core's instruction is masked too, as OpenClaw never transfor
   try {
     const masker = new Masker();
     masker.setTable([ROW]);
-    const channel = hookHandlers(one, () => {}, "channel", { masker });
+    const channel = hookHandlers(one, () => {}, { masker });
     const built = (await channel.before_prompt_build({}, { runId: "sp-1" })) as { systemPrompt: string };
     assert.equal(built.systemPrompt, "Last sent to member1: Surname1's form");
-    const fake = hookHandlers(one, () => {}, "fake_api", { masker });
-    const plain = (await fake.before_prompt_build({}, { runId: "sp-2" })) as { systemPrompt: string };
-    assert.equal(plain.systemPrompt, "Last sent to 222222: Quaxley's form");
   } finally {
     cleanup();
   }
 });
 
-test("channel mode: an admitted run's reply whose chat the hook does not name still leaves", async () => {
+test("an admitted run's reply whose chat the hook does not name still leaves", async () => {
   const { clock, hooks, admit, cleanup } = sending();
   try {
     await admit("nochat-1", "333020");
@@ -2071,7 +2029,7 @@ test("channel mode: an admitted run's reply whose chat the hook does not name st
   }
 });
 
-test("channel mode: an approval waits ten minutes for a slow send", async () => {
+test("an approval waits ten minutes for a slow send", async () => {
   const { clock, hooks, admit, cleanup } = sending();
   try {
     await admit("slow-1", "333021");
@@ -2084,7 +2042,7 @@ test("channel mode: an approval waits ten minutes for a slow send", async () => 
   }
 });
 
-test("channel mode: a cancelled send of an admitted run's reply reopens its message in Core", async () => {
+test("a cancelled send of an admitted run's reply reopens its message in Core", async () => {
   const { clock, core, hooks, admit, cleanup } = sending();
   try {
     await admit("lost-1", "333022");
@@ -2101,7 +2059,7 @@ test("channel mode: a cancelled send of an admitted run's reply reopens its mess
   }
 });
 
-test("channel mode: a second send of a reply that already left is cancelled, and its message stays answered", async () => {
+test("a second send of a reply that already left is cancelled, and its message stays answered", async () => {
   const { clock, core, hooks, admit, cleanup } = sending();
   try {
     await admit("twice-1", "333025");
@@ -2118,7 +2076,7 @@ test("channel mode: a second send of a reply that already left is cancelled, and
   }
 });
 
-test("channel mode: a block text given for one chat does not leave in another, and spaces around it do not count", async () => {
+test("a block text given for one chat does not leave in another, and spaces around it do not count", async () => {
   const { hooks, admit, cleanup } = sending("Klepa is on hold.");
   try {
     await admit("held-2", "333023");
@@ -2163,7 +2121,7 @@ test("defuse: record ids go, with the bracket that names them", () => {
   assert.equal(defuse(`Your scan (record ${id}) is saved. Also ${id}.`), "Your scan is saved. Also.");
 });
 
-test("channel mode: an admitted run's reply leaves defused, and its approval is for what leaves", async () => {
+test("an admitted run's reply leaves defused, and its approval is for what leaves", async () => {
   const { hooks, admit, cleanup } = sending();
   try {
     await admit("link-1", "333030");
@@ -2178,20 +2136,9 @@ test("channel mode: an admitted run's reply leaves defused, and its approval is 
   }
 });
 
-test("fake_api mode: a reply is not defused by the plugin (Core's fake Bot API sanitizes it)", async () => {
-  const core = fakeCore(() => ({ ok: true }));
-  const { link: one, cleanup } = link(core.post);
-  try {
-    const hooks = hookHandlers(one, () => {}, "fake_api");
-    assert.equal(hooks.reply_payload_sending({ payload: { text: "see https://x.invalid/a" }, runId: "f-1" }, {}), undefined);
-  } finally {
-    cleanup();
-  }
-});
-
 // ---- 1b-7a (F2, F3): each answer replies to its own message; Core hears when it really left ------------------------
 
-test("channel mode: a reply names the message its run answers, as Core said at turn_start", async () => {
+test("a reply names the message its run answers, as Core said at turn_start", async () => {
   const core = fakeCore((message) => {
     if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [] };
     if (message.type === "turn_start") return { outcome: "pass", reply_to: 4711 };
@@ -2201,7 +2148,7 @@ test("channel mode: a reply names the message its run answers, as Core said at t
   try {
     const masker = new Masker();
     masker.setTable([]);
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false), masker });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false), masker });
     const ctx = { runId: "rt-1", senderId: "333040", sessionKey: "agent:main:telegram:direct:333040" };
     await hooks.before_prompt_build({}, ctx);
     assert.deepEqual(await hooks.before_agent_run({}, ctx), { outcome: "pass" }); // OpenClaw gets the outcome alone
@@ -2216,7 +2163,7 @@ test("channel mode: a reply names the message its run answers, as Core said at t
   }
 });
 
-test("channel mode: a reply Telegram took is told to Core, so what waits for the answer comes after it", async () => {
+test("a reply Telegram took is told to Core, so what waits for the answer comes after it", async () => {
   const { core, hooks, admit, cleanup } = sending();
   try {
     await admit("sent-1", "333041");
@@ -2225,19 +2172,6 @@ test("channel mode: a reply Telegram took is told to Core, so what waits for the
     await hooks.message_sent({ success: true, content: "the answer", to: "333041" }, ctx);
     await settle();
     assert.ok(core.seen.some((m) => m.type === "turn_sent" && m.run_id === "sent-1" && m.success === true));
-  } finally {
-    cleanup();
-  }
-});
-
-test("fake_api mode: a send that worked is told to no one", async () => {
-  const core = fakeCore(() => ({ ok: true }));
-  const { link: one, cleanup } = link(core.post);
-  try {
-    const hooks = hookHandlers(one, () => {}, "fake_api");
-    await hooks.message_sent({ success: true, content: "x", runId: "f-2" }, {});
-    await settle();
-    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
   } finally {
     cleanup();
   }
@@ -2444,11 +2378,11 @@ test("defuse: the renderer register() gives loads at its first use, and a failed
   ); // CRLF: the fence closes
 });
 
-test("channel mode: the heartbeat names the renderer only when it loaded", () => {
+test("the heartbeat names the renderer only when it loaded", () => {
   assert.equal(RENDER_REGISTRATION, "render:telegram");
 });
 
-test("channel mode: a run passed again without a target keeps no old one (the final review's M3)", async () => {
+test("a run passed again without a target keeps no old one (the final review's M3)", async () => {
   let target: number | undefined = 4711;
   const core = fakeCore((message) => {
     if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [] };
@@ -2459,7 +2393,7 @@ test("channel mode: a run passed again without a target keeps no old one (the fi
   try {
     const masker = new Masker();
     masker.setTable([]);
-    const hooks = hookHandlers(one, () => {}, "channel", { retries: new Retries(() => {}, Date.now, false), masker });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false), masker });
     const ctx = { runId: "rt-9", senderId: "333042", sessionKey: "agent:main:telegram:direct:333042" };
     await hooks.before_prompt_build({}, ctx);
     await hooks.before_agent_run({}, ctx);
@@ -2481,14 +2415,14 @@ function failingDispatch(core: { post: Post }, down = false): Post {
   };
 }
 
-test("channel mode: the turn of a message the plugin spooled tells Core so, and only that turn", async () => {
+test("the turn of a message the plugin spooled tells Core so, and only that turn", async () => {
   const dir = spoolDir();
   const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "held" }));
   const { link: one, cleanup } = link(failingDispatch(core));
   try {
     const masker = new Masker();
     masker.setTable([]);
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir), masker });
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir), masker });
     const session = "agent:main:telegram:direct:222222:thread:222222:3"; // its own: no other test's marks
     const event = { messageId: "4242", senderId: "222222", sessionKey: session, content: "hello", timestamp: 5 };
     assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
@@ -2507,12 +2441,12 @@ test("channel mode: the turn of a message the plugin spooled tells Core so, and 
   }
 });
 
-test("channel mode: with Core down, the turn of a message the plugin spooled shows Core's last spooled text", async () => {
+test("with Core down, the turn of a message the plugin spooled shows Core's last spooled text", async () => {
   const dir = spoolDir();
   const { link: one, cleanup } = link(failingDispatch(fakeCore(() => ({})), true));
   try {
     setSpooledText("SAVED, answer soon");
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir) });
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir) });
     const session = "agent:main:telegram:direct:222222:thread:222222:4";
     const event = { messageId: "4243", senderId: "222222", sessionKey: session, content: "hello", timestamp: 5 };
     await hooks.before_dispatch(event, { conversationId: "222222" });
@@ -2532,11 +2466,11 @@ test("channel mode: with Core down, the turn of a message the plugin spooled sho
 });
 
 // ---- 1b-7b-2 (#331): the conversation ids OpenClaw's targets take, and a topic's seen facts ----
-test("channel mode: every conversation id shape OpenClaw's targets take names its chat and topic", async () => {
+test("every conversation id shape OpenClaw's targets take names its chat and topic", async () => {
   const core = fakeCore(() => ({ handled: false }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const shapes: [string, string, string | undefined][] = [
       ["222222", "222222", undefined],
       ["telegram:222222", "222222", undefined],
@@ -2561,11 +2495,11 @@ test("channel mode: every conversation id shape OpenClaw's targets take names it
   }
 });
 
-test("channel mode: message_received's telegram:<chat> and a topic's <chat>:topic:<n> are one message", async () => {
+test("message_received's telegram:<chat> and a topic's <chat>:topic:<n> are one message", async () => {
   const core = fakeCore(() => ({ handled: false }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel");
+    const hooks = hookHandlers(one, () => {});
     const voice = { path: "/in/file_9---v.ogg", contentType: "audio/ogg", kind: "audio" };
     hooks.message_received(
       { messageId: "5201", threadId: 77, media: [voice], providerUpdate: { id: "1104", kind: "message", messageId: "5201" } },
@@ -2608,14 +2542,14 @@ test("a failed turn reads the failure text Core gave its own run, not the last o
   }
 });
 
-test("channel mode: a message the spool could not keep is not told it was saved", async () => {
+test("a message the spool could not keep is not told it was saved", async () => {
   const dir = spoolDir();
   const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
   const { link: one, cleanup } = link(failingDispatch(core));
   try {
     const masker = new Masker();
     masker.setTable([]);
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir), masker });
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir), masker });
     const session = "agent:main:telegram:direct:222222:thread:222222:5"; // its own session: no other test's mark
     const event = { messageId: "5301", senderId: "222222", sessionKey: session, content: "hello", timestamp: 5 };
     await hooks.before_dispatch(event, { conversationId: "not-a-chat" }); // no name the spool can write
@@ -2630,14 +2564,14 @@ test("channel mode: a message the spool could not keep is not told it was saved"
   }
 });
 
-test("channel mode: two messages spooled in one session each tell their own turn", async () => {
+test("two messages spooled in one session each tell their own turn", async () => {
   const dir = spoolDir();
   const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
   const { link: one, cleanup } = link(failingDispatch(core));
   try {
     const masker = new Masker();
     masker.setTable([]);
-    const hooks = hookHandlers(one, () => {}, "channel", { spool: new Spool(dir), masker });
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir), masker });
     const session = "agent:main:telegram:direct:222222:thread:222222:6";
     for (const id of ["5401", "5402", "5401"]) { // the first dispatched again: still one mark
       await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: id, timestamp: 5 }, { conversationId: "222222" });
@@ -2729,7 +2663,7 @@ test("guard: tool-call arguments that are not JSON are masked but not stripped",
 test("guard: before_model_request fails closed without a table, after marking its run", async () => {
   const masker = new Masker();
   const witness = new Witness();
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", { masker, witness });
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, { masker, witness });
   await assert.rejects(async () => await hooks.before_model_request({ payload: { input: "x" } }, { runId: "g-1" }));
   assert.ok(witness.saw("g-1"));
   masker.setTable([ROW]);
@@ -2744,7 +2678,7 @@ test("guard: model_call_ended counts a miss only for a request that reached the 
   const witness = new Witness();
   let misses = 0;
   witness.onMiss = () => misses++;
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", {
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, {
     masker: tableMasker(),
     witness,
   });
@@ -2771,11 +2705,11 @@ test("unmaskDeep: stand-ins in nested tool params get their real values back", (
   assert.equal(unmaskDeep(plain, tableMasker()), plain);
 });
 
-test("channel mode: a tool call is signed over its real values, as the model's stand-ins are unmasked first", () => {
+test("a tool call is signed over its real values, as the model's stand-ins are unmasked first", () => {
   const core = fakeCore(() => ({}));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, "channel", { masker: tableMasker() });
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
     const ctx = { runId: "run-sign", toolCallId: "call-1" };
     const out = hooks.before_tool_call({ toolName: "klepa__remember", params: { text: "Surname1's form" } }, ctx) as unknown as {
       params: { text: string; _klepa: { sig: string } };
@@ -2843,7 +2777,7 @@ test("masks: a reply names the member, a tool call's params keep the id (#494)",
   assert.equal(masker.unmask("ask member1"), "ask 222222");
 });
 
-test("channel mode: a reply that names a member's stand-in reaches the person with the member's name", async () => {
+test("a reply that names a member's stand-in reaches the person with the member's name", async () => {
   const { hooks, admit, cleanup } = sending(undefined, [ROW]);
   try {
     await admit("um-2", "333011");
@@ -2860,7 +2794,7 @@ test("channel mode: a reply that names a member's stand-in reaches the person wi
   }
 });
 
-test("channel mode: a reply's stand-ins are unmasked before it is approved, and message_sending agrees", async () => {
+test("a reply's stand-ins are unmasked before it is approved, and message_sending agrees", async () => {
   const { hooks, admit, cleanup } = sending(undefined, [ROW]);
   try {
     await admit("um-1", "333011");
@@ -2885,14 +2819,11 @@ test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 20
   );
   const { link: one, cleanup } = link(core.post);
   try {
-    for (const mode of ["channel", "fake_api"] as const) {
-      const hooks = hookHandlers(one, () => {}, mode, { masker: tableMasker() });
-      const runId = `ta-${mode}`;
-      await hooks.before_prompt_build({}, { runId });
-      const ctx = { runId, toolCallId: "call-1" };
-      assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx)?.block, true);
-      assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx)?.block, undefined);
-    }
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "ta-1" });
+    const ctx = { runId: "ta-1", toolCallId: "call-1" };
+    assert.equal(hooks.before_tool_call({ toolName: "klepa__say_reminder", params: {} }, ctx)?.block, true);
+    assert.equal(hooks.before_tool_call({ toolName: "klepa__search", params: { query: "x" } }, ctx)?.block, undefined);
   } finally {
     cleanup();
   }
@@ -2924,7 +2855,7 @@ test("guard: a compaction's request marks its session, and its model_call_ended 
   const witness = new Witness();
   let misses = 0;
   witness.onMiss = () => misses++;
-  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, "channel", {
+  const hooks = hookHandlers(link(fakeCore(() => ({ ok: true })).post).link, () => {}, {
     masker: tableMasker(),
     witness,
   });
