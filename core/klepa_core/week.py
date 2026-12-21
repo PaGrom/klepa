@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -121,7 +122,17 @@ def _weekdays(rule: Rule, first: date) -> tuple[int, ...]:
 
 
 def _daily(rule: Rule) -> bool:
-    return rule.kind == "daily" or (rule.kind == "days" and rule.every == 1)
+    return (
+        rule.kind == "daily"
+        or (rule.kind == "days" and rule.every == 1)
+        or (rule.kind == "weekly" and rule.every == 1 and len(set(rule.weekdays)) == 7)
+    )
+
+
+def _made(item_id: str) -> int:
+    """The number in an item's id: those of one moment stand in the order they were made."""
+    found = re.search(r"\d+", item_id)
+    return int(found[0]) if found else 0
 
 
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -173,7 +184,7 @@ class Week:
                 found += self._of_item(row, start, end, left=left, month=month)
             except (ValueError, KeyError, TypeError) as exc:
                 self.events.log("week_item_failed", {"item": int(row["id"]), "error": type(exc).__name__})
-        return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", each.id))
+        return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", _made(each.id)))
 
     def _of_item(self, row: sqlite3.Row, start: date, end: date, *, left: bool, month: bool) -> list[WeekItem]:
         ident, text, kind = int(row["id"]), clean(str(row["text"])), str(row["kind"])
@@ -188,7 +199,7 @@ class Week:
         event = kind == "event"
         if rule is not None and rule.kind != "once" and (_often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)
-            weekdays = _weekdays(rule, first) if _weekly(rule) or rule.kind == "weekly" else ()
+            weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule),
                               weekdays)] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
@@ -273,44 +284,61 @@ class Week:
         return tuple(sorted(times))
 
     # ---- the template ------------------------------------------------------------------------------------------------
-    def template(self, person: str, items: Sequence[WeekItem], start: date, *, period: str = "week") -> str:
-        """Core's own text: what goes when no turn could write it. At most 40 lines, cut by whole lines."""
+    def _today(self) -> date:
+        return datetime.fromtimestamp(self.clock(), self.zone).date()
+
+    def template(
+        self, person: str, items: Sequence[WeekItem], start: date, *, period: str = "week", late: bool = False
+    ) -> str:
+        """Core's own text: what goes when no turn could write it. At most 40 lines and one message's length, cut by
+        whole lines; `late`: a month sent after its 1st (R2.7)."""
         if not items:
             return self.locale.text("month_empty" if period == "month" else "week_empty")
-        lines: list[tuple[str, bool]] = [(self.locale.text("month_head" if period == "month" else "week_head"), False)]
+        head = "week_head" if period != "month" else "month_head_late" if late else "month_head"
+        lines: list[tuple[str, int]] = [(self.locale.text(head), 0)]  # each with how many things it names
         often = [item for item in items if item.kind == "often"]
         if often:
-            lines += [("", False), *((self._line(item), True) for item in often)]
+            lines += [("", 0), *((self._line(item), 1) for item in often)]
         dated = [item for item in items if item.kind in ("event", "due")]
         weekdays = [name.strip() for name in self.locale.text("week_weekdays").split(",")]
         by_day = start + timedelta(days=6) if period == "week" or start.weekday() == 0 else start - timedelta(days=1)
         rest = False  # the rest of a month, as dd.mm lines, stands apart from its head or its first week
         for day in sorted({item.day for item in dated}):
-            those = [(self._line(item), True) for item in dated if item.day == day]
+            those = [(self._line(item), 1) for item in dated if item.day == day]
             if day <= by_day:  # a week, and a month's first week when the 1st is a Monday (R2.0.6), by day
-                lines += [("", False), (f"{weekdays[day.weekday()]}, {day.strftime('%d.%m')}", False), *those]
+                lines += [("", 0), (f"{weekdays[day.weekday()]}, {day.strftime('%d.%m')}", 0), *those]
             else:
                 if not rest:
-                    lines.append(("", False))
+                    lines.append(("", 0))
                     rest = True
-                lines += [(f"{day.strftime('%d.%m')} · {line}", True) for line, _ in those]
+                lines += [(f"{day.strftime('%d.%m')} · {line}", 1) for line, _ in those]
         left = [item for item in items if item.kind == "left"]
         if left:
-            lines += [("", False), (self.locale.text("week_left_head"), False)]
-            lines += [(f"{item.day.strftime('%d.%m')} · {item.text}", True) for item in left]
+            lines += [("", 0), (self.locale.text("week_left_head"), 0)]
+            lines += [(f"{item.day.strftime('%d.%m')} · {item.text}", 1) for item in left]
         opened = [item.text for item in items if item.kind == "open"]
         if opened:
-            lines += [("", False), (self.locale.text("summary_open").format(items=", ".join(opened)), True)]
-        if len(lines) > LINES:
-            hidden = sum(1 for _, counted in lines[LINES:] if counted)
-            lines = [*lines[:LINES], (self.locale.text("summary_more").format(n=hidden), False)]
-        return "\n".join(line for line, _ in lines)
+            lines += [("", 0), (self.locale.text("summary_open").format(items=", ".join(opened)), len(opened))]
+        return self._fitted(lines)
+
+    def _fitted(self, lines: list[tuple[str, int]]) -> str:
+        """The lines one message holds, never ending on a blank or a heading, then how many things are left out."""
+
+        def text(kept: int) -> str:
+            hidden = sum(named for _, named in lines[kept:])
+            more = [self.locale.text("summary_more").format(n=hidden)] if hidden else []
+            return "\n".join([*(line for line, _ in lines[:kept]), *more])
+
+        kept = min(len(lines), LINES)
+        while kept > 1 and (not lines[kept - 1][1] or len(text(kept)) > TEMPLATE_CHARS):
+            kept -= 1
+        return _cut(text(kept))
 
     def _line(self, item: WeekItem) -> str:
         if item.kind == "often":
-            if item.daily and item.until is not None:
-                line = self.locale.text("summary_every_day_until").format(end=item.until.strftime("%d.%m"),
-                                                                          text=item.text)  # fmt: skip
+            if item.until is not None:
+                key = "summary_every_day_until" if item.daily else "summary_often_until"
+                line = self.locale.text(key).format(end=item.until.strftime("%d.%m"), text=item.text)
             else:
                 line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
             weekdays = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
@@ -338,7 +366,7 @@ class Week:
         )
         self.events.log("week_mode_set", {"mode": mode})
 
-    # ---- the Monday summary ------------------------------------------------------------------------------------------
+    # ---- the summaries, queued ---------------------------------------------------------------------------------------
     def queue_day(self, day: str) -> int:
         """The daily job at 09:00 (R2.0.5-9): on the 1st to the 3rd, the month for each person who has none yet (a Mac
         asleep on the 1st catches up once); on a Monday that is not the 1st, the week. A Monday the 1st gets the month
@@ -351,16 +379,6 @@ class Week:
             queued += len(month)
         if today.weekday() == 0 and today.day != 1:  # not beside a month queued late this same morning: one message
             queued += len(self._queue("week", today, besides=month))
-        if queued:
-            self.events.log("week_queued", {"summaries": queued})
-        return queued
-
-    def queue_monday(self, day: str) -> int:
-        """The week's part of `queue_day`, kept for its callers."""
-        monday = date.fromisoformat(day)
-        if monday.weekday() != 0:
-            return 0
-        queued = len(self._queue("week", monday))
         if queued:
             self.events.log("week_queued", {"summaries": queued})
         return queued
@@ -399,7 +417,7 @@ class Week:
                     period,
                     start.isoformat(),
                     json.dumps([item.as_data() for item in items], ensure_ascii=False),
-                    self.template(person, items, start, period=period),
+                    self.template(person, items, start, period=period, late=self._today() > start),
                     self.clock(),
                 ),
             )
@@ -409,10 +427,6 @@ class Week:
 
     async def on_day(self, day: str) -> None:
         """The daily job's form of `queue_day`."""
-        self.queue_day(day)
-
-    async def on_monday(self, day: str) -> None:
-        """The old name of `on_day`, kept for its callers."""
         self.queue_day(day)
 
     def summary_items(self, summary: int) -> list[WeekItem]:
@@ -492,9 +506,9 @@ class Week:
 
     def send_pending(self) -> int:
         """Summaries ready to go: written ones as written, the others as Core's template; never in quiet hours, and
-        never after their Monday. How many were queued."""
+        never after their day (a month's: the 3rd). How many were queued."""
         now = self.clock()
-        today = datetime.fromtimestamp(now, self.zone).date().isoformat()
+        today = self._today().isoformat()
         dropped = self.conn.execute(
             "UPDATE week_summary SET state = 'dropped', ended_at = ? WHERE sent_at IS NULL "
             "AND state NOT IN ('sent', 'dropped') AND ((period = 'week' AND week_start < ?) "

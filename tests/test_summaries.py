@@ -135,7 +135,7 @@ def test_no_reminder_time_reaches_the_items(wk):
     made = item(wk.conn, "renew the permit", kind="due", todo=True)
     remind(wk.conn, made, "10:30")
     wk.set_mode("member", "off")
-    wk.queue_monday("2027-01-11")
+    wk.queue_day("2027-01-11")
     summary = wk.conn.execute("SELECT id, template FROM week_summary").fetchone()
     assert "10:30" not in wk.turn_text(summary[0])
     assert "10:30" not in summary[1]
@@ -408,3 +408,64 @@ def test_a_weekly_items_days_are_stored_by_name():
 def test_an_often_todo_adds_no_left_over_line_in_a_week(wk):
     made = item(wk.conn, "feed the fish", kind="due", day="2026-12-20", rule={"kind": "days", "every": 3}, todo=True)
     assert [(each.id, each.kind) for each in wk.items("owner", MONDAY, SUNDAY, left=True)] == [(f"f{made}", "often")]
+
+
+# ---- the review's minors (#605) ----
+
+
+def test_a_month_sent_late_says_so_in_the_template(core_db):
+    week = make_week(core_db, clock=nine("2027-02-02"))
+    item(week.conn, "dentist", day="2027-02-10")
+    week.queue_day("2027-02-02")
+    template = week.conn.execute("SELECT template FROM week_summary WHERE person_id = 'owner'").fetchone()[0]
+    assert template.splitlines()[0] == week.locale.text("month_head_late")
+
+
+def test_the_cap_never_ends_on_a_heading(wk):
+    for number in range(35):
+        item(wk.conn, f"visit {number}", day="2027-01-12")
+    item(wk.conn, "dentist", day="2027-01-13")  # its heading would be the 40th line
+    items = wk.items("owner", MONDAY, SUNDAY, left=True)
+    lines = wk.template("owner", items, MONDAY).splitlines()
+    assert lines[-1] == wk.locale.text("summary_more").format(n=1)
+    assert lines[-2] == "visit 34"
+
+
+def test_a_hidden_open_line_counts_each_of_its_todos(wk):
+    for number in range(39):
+        item(wk.conn, f"visit {number}", day="2027-01-12")
+    for name in ("find a vet", "call the bank", "buy a lamp"):
+        item(wk.conn, name, kind="due", day=None, todo=True)
+    lines = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY).splitlines()
+    shown = sum(line.startswith("visit") for line in lines)
+    assert lines[-1] == wk.locale.text("summary_more").format(n=39 - shown + 3)
+
+
+def test_a_long_template_is_cut_by_whole_lines(wk):
+    for number in range(20):
+        item(wk.conn, f"{number} " + "x" * 400, day="2027-01-12")
+    text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
+    lines = text.splitlines()
+    assert len(text) <= 4000
+    assert all(len(line) > 400 for line in lines[3:-1])
+    assert lines[-1] == wk.locale.text("summary_more").format(n=20 - len(lines[3:-1]))
+
+
+def test_a_weekly_rule_on_all_seven_days_is_every_day(wk):
+    item(wk.conn, "walk the dog", day="2027-01-11", rule={"kind": "weekly", "weekdays": [0, 1, 2, 3, 4, 5, 6]})
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    assert (only.daily, only.weekdays) == (True, ())
+    assert wk.locale.text("summary_every_day").format(text="walk the dog") in wk.template("owner", [only], MONDAY)
+
+
+def test_a_frequent_item_with_an_end_names_it(wk):
+    item(wk.conn, "drops", day="2027-01-11", rule={"kind": "days", "every": 2}, end="2027-01-20")
+    [only] = wk.items("owner", MONDAY, SUNDAY, left=True)
+    expected = wk.locale.text("summary_often_until").format(end="20.01", text="drops")
+    assert expected in wk.template("owner", [only], MONDAY)
+
+
+def test_items_of_one_moment_stand_in_the_order_they_were_made(wk):
+    for number in range(11):
+        item(wk.conn, f"visit {number}")
+    assert [each.text for each in wk.items("owner", MONDAY, SUNDAY, left=True)] == [f"visit {n}" for n in range(11)]

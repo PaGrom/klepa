@@ -2126,7 +2126,7 @@ sequenceDiagram
 #### Background work in channel mode
 
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
-reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a Monday summary and a morning's
+reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, as in fake_api mode.
 They are queued, issued one at a time, and given the same instruction and tools. Only the way a unit reaches
 OpenClaw differs:
