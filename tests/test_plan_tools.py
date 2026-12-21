@@ -243,6 +243,84 @@ def test_plan_for_another_after_a_record_waits_for_the_press_on_the_item(box):
     assert box[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
 
 
+def for_both_after_a_letter(box, remind, *, before=({},)):
+    """An item with the owner's own reminders, then, after a record, a change of who gets them; Core's buttons."""
+    owner(box)
+    call(box, "plan", {"text": "birthday", "date": "2027-02-20", "time": "10:00", "remind": list(before)})
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    answer = call(box, "plan", {"id": "i1", "remind": remind})
+    box[0].reminders.say_unsaid(older_than=0)
+    return answer, box[0].conn.execute("SELECT * FROM button_action ORDER BY rowid").fetchall()
+
+
+STATES = "SELECT id, days_before, recipients, state FROM reminder ORDER BY id"
+
+
+def test_a_reminder_stays_until_the_button_of_its_replacement_is_pressed(box):
+    """#612: the old one was cancelled at once, so a button nobody pressed left the item with no reminder."""
+    answer, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    asked = answer["reminders"][0]
+    assert asked["status"] == "waits_for_the_persons_button"
+    assert "the reminder it replaces stays" in asked["say"]
+    conn = box[0].conn
+    assert rows(conn, STATES) == [(1, 0, '["owner"]', "active")]
+    assert box[0].reminders.pressed(buttons[0], "owner")
+    assert rows(conn, STATES) == [(1, 0, '["owner"]', "cancelled"), (2, 0, '["owner", "member"]', "active")]
+
+
+def test_a_replacement_refused_at_the_press_leaves_the_old_reminder(box):
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    conn = box[0].conn
+    conn.execute("UPDATE pending_reminder SET payload = json_set(payload, '$.start', '2027-01-14')")
+    assert box[0].reminders.pressed(buttons[0], "owner")
+    assert rows(conn, STATES) == [(1, 0, '["owner"]', "active")]
+
+
+def test_each_button_replaces_the_reminder_of_its_own_day(box):
+    _, buttons = for_both_after_a_letter(
+        box, [{"for": "both"}, {"days_before": 1, "for": "both"}], before=({"days_before": 1}, {})
+    )
+    conn = box[0].conn
+    assert box[0].reminders.pressed(buttons[0], "owner")  # the one on the day itself
+    assert rows(conn, "SELECT days_before, recipients FROM reminder WHERE state = 'active' ORDER BY id") == [
+        (1, '["owner"]'),
+        (0, '["owner", "member"]'),
+    ]
+
+
+def test_a_reminder_with_no_replacement_waiting_goes_at_once(box):
+    """Two of the owner's own, one for both wanted: the button's stays, the other was taken off by the person."""
+    for_both_after_a_letter(box, [{"for": "both"}], before=({"days_before": 3}, {}))
+    assert rows(box[0].conn, STATES) == [(1, 3, '["owner"]', "cancelled"), (2, 0, '["owner"]', "active")]
+
+
+def test_a_reminder_set_at_once_takes_the_place_of_its_own_day(box):
+    """The new one of the same day needs no button, so the old one goes; the other day's waits for its button."""
+    for_both_after_a_letter(
+        box, [{"time": "12:00"}, {"days_before": 1, "for": "both"}], before=({}, {"days_before": 1})
+    )
+    assert rows(box[0].conn, STATES) == [
+        (1, 0, '["owner"]', "cancelled"),
+        (2, 1, '["owner"]', "active"),
+        (3, 0, '["owner"]', "active"),
+    ]
+
+
+def test_a_replacement_asked_again_takes_the_first_buttons_place(box):
+    """The same change asked twice: one button sets it, the other does nothing, so nobody is reminded twice."""
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    call(box, "plan", {"id": "i1", "remind": [{"time": "12:00", "for": "both"}]})
+    box[0].reminders.say_unsaid(older_than=0)
+    last = box[0].conn.execute("SELECT * FROM button_action ORDER BY rowid DESC").fetchone()
+    assert not box[0].reminders.pressed(buttons[0], "owner")
+    assert box[0].reminders.pressed(last, "owner")
+    assert rows(box[0].conn, "SELECT at_time, recipients FROM reminder WHERE state = 'active'") == [
+        ("12:00", '["owner", "member"]')
+    ]
+
+
 def test_another_member_cannot_change_a_loose_item_set_for_themselves(box):
     owner(box)
     call(box, "plan", {"text": "my pills", "date": "2027-01-20", "remind": [{}]})

@@ -18,6 +18,7 @@ while its reminder is still wanted; one a crash cut is never sent again by itsel
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import sqlite3
@@ -828,6 +829,10 @@ class Reminders:
         button = self.locale.text("reminder_button")
         markup = {"inline_keyboard": [[{"text": button, "callback_data": callback_data(action_id)}]]}
         with transaction(self.conn):
+            if payload.get("replaces") is not None:  # asked again: the earlier button would set a second one (#612)
+                self.conn.execute(
+                    "DELETE FROM pending_reminder WHERE json_extract(payload, '$.replaces') = ?", (payload["replaces"],)
+                )
             self.conn.execute(
                 "INSERT INTO pending_reminder(action_id, run_id, person_id, chat_id, payload, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -836,6 +841,12 @@ class Reminders:
         self.tell(
             key, chat_id, line, reply_to, markup, alone
         )  # under the model's answer: one message (the owner, 2026-12-04)
+
+    def _replaced(self, reminder: int, person: str) -> None:
+        """The reminder a pressed button's one took the place of; one cancelled meanwhile stays as it is."""
+        row = self.conn.execute("SELECT created_by FROM reminder WHERE id = ?", (reminder,)).fetchone()
+        with contextlib.suppress(ReminderRefused):
+            self.cancel(str(row["created_by"]), reminder, item_too=False, by=person)
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """The creator's own press sets the reminder that waited; anyone else's does nothing."""
@@ -877,6 +888,8 @@ class Reminders:
                 f"reminder_not_set:{action_id}", int(pending["chat_id"]), self.locale.text("reminder_not_set")
             )
             return True
+        if payload.get("replaces") is not None:  # after the new one is set, so the item is never without (#612)
+            self._replaced(int(payload["replaces"]), person)
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(
             when=self.when(created.first), who=self.who(person, payload["recipients"])
