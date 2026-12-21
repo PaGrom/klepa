@@ -1761,3 +1761,61 @@ def test_an_unknown_kind_is_refused(box):
     owner(box)
     with pytest.raises(ToolRefused, match="kind: event, due or task"):
         call(box, "plan", {"text": "x", "date": "2027-01-20", "kind": "bill"})
+
+
+def test_done_with_a_row_closes_that_period(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "time": "10:00",
+                       "repeat": {"kind": "monthly", "day": 20}, "remind": [{}]})  # fmt: skip
+    period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
+    answer = call(box, "done", {"id": "i1", "row": f"p{period}"})
+    assert (answer["status"], answer["occurrence"]) == ("done", "2027-01-20")
+    assert rows(box[0].conn, "SELECT state FROM due_period") == [("done",)]
+
+
+def test_done_with_another_items_row_is_refused(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "plan", {"text": "pay power", "date": "2027-01-22", "repeat": {"kind": "monthly", "day": 22}})
+    other = rows(box[0].conn, "SELECT id FROM due_period WHERE item_id = 2")[0][0]
+    with pytest.raises(ToolRefused, match="no such period of this item"):
+        call(box, "done", {"id": "i1", "row": f"p{other}"})
+
+
+def test_done_on_a_done_day_is_already_done_and_keeps_the_evidence(box):
+    owner(box)
+    store(box[0].conn, "ev-receipt", "owner", "receipt.pdf")
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "done", {"id": "i1", "date": "2027-01-20"})
+    answer = call(box, "done", {"id": "i1", "date": "2027-01-20", "evidence": "ev-receipt"})
+    assert answer["status"] == "already done"
+    assert rows(box[0].conn, "SELECT evidence FROM item_done") == [("ev-receipt",)]
+
+
+def test_done_keeps_the_record_that_shows_it(box):
+    owner(box)
+    store(box[0].conn, "ev-receipt", "owner", "receipt.pdf")
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "done", {"id": "i1", "date": "2027-01-20", "evidence": "ev-receipt"})
+    assert rows(box[0].conn, "SELECT evidence FROM item_done") == [("ev-receipt",)]
+
+
+def test_done_with_a_record_it_cannot_see_is_refused(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    with pytest.raises(ToolRefused, match="no such record"):
+        call(box, "done", {"id": "i1", "date": "2027-01-20", "evidence": "ev-nowhere"})
+
+
+def test_done_before_the_item_began_says_so(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    with pytest.raises(ToolRefused, match="before this item began: nothing to close"):
+        call(box, "done", {"id": "i1", "date": "2026-12-20"})
+
+
+def test_done_row_and_date_together_are_refused(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    with pytest.raises(ToolRefused, match="row or date, not both"):
+        call(box, "done", {"id": "i1", "row": "p1", "date": "2027-01-20"})

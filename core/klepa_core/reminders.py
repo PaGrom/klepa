@@ -256,11 +256,13 @@ class Reminders:
         ).fetchone()
         self.close_occurrence(int(row["item_id"]), str(row["item_occurrence"]), person, now, by_klepa=by_klepa)
 
-    def close_occurrence(self, item: int, occurrence: str, person: str, now: float, *, by_klepa: bool) -> None:
+    def close_occurrence(
+        self, item: int, occurrence: str, person: str, now: float, *, by_klepa: bool, evidence: str | None = None
+    ) -> None:
         """The item's occurrence done (matters PR 2/4): every firing of every reminder of the item that stands for it
         comes no more, its buttons spent, each one's message says who did it; sends not yet left are withdrawn. Runs
         in the caller's transaction."""
-        matters.close(self.conn, item, occurrence, BY_KLEPA + person if by_klepa else person, now)
+        matters.close(self.conn, item, occurrence, BY_KLEPA + person if by_klepa else person, now, evidence)
         for row in self.conn.execute(
             "SELECT f.id, f.repeats, r.id AS reminder, r.recipients FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.item_occurrence = ?",
@@ -403,7 +405,9 @@ class Reminders:
         )
 
     # ---- the item's done and drop (matters PR 2/4) -------------------------------------------------------------------
-    def done_item(self, person: str, item: int, day: date | None, *, undo: bool) -> dict[str, object]:
+    def done_item(
+        self, person: str, item: int, day: date | None, *, undo: bool, evidence: str | None = None
+    ) -> dict[str, object]:
         """Klepa marks the item's occurrence done when a file or the person's words show it (the owner, 2026-12-14:
         "she decides, and only tells me"): for a repeat, the latest open day up to today, else the next one within
         31 days, never one before the item existed (§5.9.3). `undo` opens Klepa's own mark, never a person's ✅, and
@@ -429,10 +433,24 @@ class Reminders:
                         (now + REPEAT_SECONDS, latest["id"]),
                     )
             else:
+                done = None if day is None else self._done(item, day.isoformat())
+                if day is not None and done is not None:  # a day already done (a receipt again): only its proof
+                    if evidence is not None and done["evidence"] is None:
+                        self.conn.execute(
+                            "UPDATE item_done SET evidence = ? WHERE item_id = ? AND occurrence = ?",
+                            (evidence, item, day.isoformat()),
+                        )
+                    return {
+                        "status": "already done",
+                        "text": str(row["text"]),
+                        "occurrence": day.isoformat(),
+                        "done_by": str(done["done_by"]),
+                        "done_at": float(done["done_at"]),
+                    }
                 if row["state"] != "open":
                     raise ReminderRefused("nothing of it waits to be done")
                 occurrence, later = self._occurrence(row, day)
-                self.close_occurrence(item, occurrence, person, now, by_klepa=True)
+                self.close_occurrence(item, occurrence, person, now, by_klepa=True, evidence=evidence)
         self.events.log("item_marked", {"item": item, "occurrence": occurrence, "kind": "open" if undo else "done"})
         latest = self._latest_sent(item, occurrence)
         came = None if latest is None else self._local(float(latest["due_at"])).isoformat()
@@ -463,6 +481,8 @@ class Reminders:
         ]  # fmt: skip
         open_days = [d for d in days if self._done(int(row["id"]), d.isoformat()) is None]
         if day is not None:
+            if day < first:
+                raise ReminderRefused("before this item began: nothing to close")  # bills R2.2
             if day not in days:
                 raise ReminderRefused("that day is not one of its days")
             if day not in open_days:

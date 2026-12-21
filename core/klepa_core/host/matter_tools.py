@@ -31,7 +31,7 @@ from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminde
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 
-KINDS = {"m": "a matter", "i": "an item"}
+KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
 MATTERS_SHOWN = 20
 ITEMS_PER_MATTER = 5
 LOOSE_SHOWN = 50
@@ -949,13 +949,24 @@ SAID_DONE_ITEM = "Done. Say it in your own words, in one line; Core adds nothing
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
+    if "row" in params and "date" in params:
+        raise ToolRefused("row or date, not both")
     day = _day(params["date"], "date") if "date" in params else None
+    if "row" in params:  # one of its periods (schema 46): the day it stands for
+        period = box.conn.execute(
+            "SELECT cycle FROM due_period WHERE id = ? AND item_id = ?", (_ident(params["row"], "p"), row["id"])
+        ).fetchone()
+        if period is None:
+            raise ToolRefused("no such period of this item")
+        day = date.fromisoformat(str(period["cycle"]))
+    evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
     try:
-        what = _reminders(box).done_item(caller.person_id, int(row["id"]), day, undo=undo)
+        what = _reminders(box).done_item(caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence)
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    status = "open" if undo else str(what.pop("status", "done"))
     # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
-    return {"status": "open" if undo else "done", "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
+    return {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
 
 
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -982,9 +993,16 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: its latest day up to today, else its next; date names another of its days. undo opens Klepa's own mark "
-    "again.",
-    {"id": {"type": "string"}, "date": {"type": "string"}, "undo": {"type": "boolean"}},
+    "repeat: its latest day up to today, else its next; date names another of its days, row one of its periods (p12) "
+    "instead; evidence is the record that shows it. A day already done answers already done. undo opens Klepa's own "
+    "mark again.",
+    {
+        "id": {"type": "string"},
+        "date": {"type": "string"},
+        "row": {"type": "string", "description": "A period's id, like p12"},
+        "evidence": {"type": "string", "description": "The record that shows it done"},
+        "undo": {"type": "boolean"},
+    },
     ("id",),
     _done,
 )
