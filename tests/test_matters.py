@@ -154,7 +154,7 @@ def old_firing(conn, reminder, occurrence="2027-02-03T09:00:00+01:00", *, done_b
 def migrated(conn):
     from klepa_core import db
 
-    assert db.migrate(conn) == 45
+    assert db.migrate(conn) == 46
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -628,3 +628,89 @@ def test_cancel_without_the_item_leaves_it_open(setup):  # noqa: F811
     reminders.cancel("owner", made[0].id, item_too=False)
     assert conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "open"
     assert conn.execute("SELECT state FROM reminder WHERE id = ?", (made[0].id,)).fetchone()[0] == "cancelled"
+
+
+@pytest.fixture
+def v45_seeded(tmp_path, make_config):
+    """A db at schema 45, before bills and summaries, with one item of each shape a family has."""
+    from helpers import at_schema_45
+    from klepa_core import db
+
+    conn = at_schema_45(tmp_path / "v45.db")
+    db.seed(conn, make_config())
+    daily, monthly = Rule("daily").to_json(), Rule("monthly", day=28).to_json()
+    once = Rule("once").to_json()
+    items = [  # text, on_date, rule, todo, state, fact_key, source
+        ("visit", "2027-01-20", once, 0, "open", None, "person"),
+        ("renew permit", "2027-03-01", once, 1, "open", "fact:permit", "document"),
+        ("take pills", "2026-12-21", daily, 1, "open", None, "person"),
+        ("pay rent", "2026-12-28", monthly, 1, "open", None, "person"),
+        ("old bill", "2026-11-01", once, 1, "done", None, "person"),
+        ("idea", None, None, 1, "cancelled", None, "person"),
+        ("odd", None, monthly, 1, "open", None, "import"),
+        ("accepted deadline", "2027-02-01", once, 1, "open", "fact:accepted", "document"),
+    ]
+    for text, on, rule, todo, state, key, source in items:
+        conn.execute(
+            "INSERT INTO item(space_id, created_by, text, on_date, rule, todo, state, fact_key, fact_version, source, "
+            "created_at, updated_at) VALUES ('shared', 'owner', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)",
+            (text, on, rule, todo, state, key, None if key is None else 1, source),
+        )
+    pills = conn.execute("SELECT id FROM item WHERE text = 'take pills'").fetchone()[0]
+    conn.execute(
+        "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+        "state, created_at, fired_until, next_due, until_done, item_id) VALUES ('shared', 'owner', '[\"owner\"]', "
+        "'take pills', ?, '2026-12-21', '07:00', 1, 0, 'active', 1, 1, 2, 1, ?)",
+        (daily, pills),
+    )
+    digest = conn.execute(
+        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('shared', 'done', '[]', 1)"
+    ).lastrowid
+    for key, state in (("fact:declined", "declined"), ("fact:accepted", "accepted")):
+        conn.execute(
+            "INSERT INTO deadline_offer(digest_id, space_id, fact_key, fact_version, line, text, remind_date, "
+            "remind_time, deadline, state, answered_by, created_at) VALUES (?, 'shared', ?, 1, 'a line', ?, "
+            "'2027-02-09', '09:00', '2027-02-10', ?, 'owner', 5)",
+            (digest, key, f"pay {key}", state),
+        )
+    return conn
+
+
+def test_v46_backfills_kind_by_structure(v45_seeded):
+    from klepa_core import db
+
+    conn = v45_seeded
+    db.migrate(conn)
+    kinds = dict(conn.execute("SELECT text, kind FROM item WHERE fact_key IS NOT 'fact:declined'").fetchall())
+    assert kinds["visit"] == "event"
+    assert kinds["renew permit"] == "due"
+    assert kinds["take pills"] == "task"
+    assert kinds["pay rent"] == "due"
+    assert kinds["odd"] == "due"
+
+
+def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
+    from klepa_core import db
+
+    conn = v45_seeded
+    before = [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")]
+    states = [tuple(row) for row in conn.execute("SELECT id, state FROM item ORDER BY id")]
+    assert db.migrate(conn) == 46
+    assert [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")] == before
+    last = states[-1][0]
+    assert [tuple(row) for row in conn.execute("SELECT id, state FROM item WHERE id <= ? ORDER BY id", (last,))] == (
+        states
+    )
+    assert conn.execute("SELECT COUNT(*) FROM due_period").fetchone()[0] == 0  # rows come from ensure_rows
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_v46_carries_a_declined_offer_as_a_cancelled_item(v45_seeded):
+    from klepa_core import db
+
+    conn = v45_seeded
+    db.migrate(conn)
+    row = conn.execute("SELECT state, kind, source, on_date FROM item WHERE fact_key = 'fact:declined'").fetchone()
+    assert tuple(row) == ("cancelled", "due", "document", "2027-02-10")
+    assert conn.execute("SELECT COUNT(*) FROM item WHERE fact_key = 'fact:accepted'").fetchone()[0] == 1
+    assert matters.carry_declined_offers(conn) == 0  # twice is once
