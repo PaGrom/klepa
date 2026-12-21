@@ -1000,6 +1000,10 @@ class Reminders:
             self._advance(int(row["id"]), now, following)
             return 0
         latest = due[-1]
+        # the times before the stored next one were never promised: a rule may have come to name days it skipped when
+        # that was stored (#616). A next time after the latest is only the quiet hours' wait
+        promised = float(row["next_due"])
+        missed = sum(1 for moment in due[:-1] if promised > latest.timestamp() or moment.timestamp() >= promised)
         # a soon firing stands for the day that was current when it was set, even when the night pushed it past that
         # day (#265's final review M1); until it comes, fired_until is the moment it was set
         soon = row["first_at"] is not None and latest == self._local(float(row["first_at"]))
@@ -1031,7 +1035,7 @@ class Reminders:
                     row["version"],
                     latest.isoformat(),
                     latest.timestamp(),
-                    len(due) - 1,
+                    missed,
                     state,
                     now.timestamp(),
                     occurrence,
@@ -1043,7 +1047,7 @@ class Reminders:
                 self._end_repeats(int(row["id"]), fired_id, int(row["item_id"]), occurrence)
                 for person in json.loads(row["recipients"]):
                     if person in self.members:
-                        self._deliver(row, fired_id, 0, person, late, len(due) - 1, row["until_done"])
+                        self._deliver(row, fired_id, 0, person, late, missed, row["until_done"])
                 if row["until_done"]:
                     self.conn.execute(
                         "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",

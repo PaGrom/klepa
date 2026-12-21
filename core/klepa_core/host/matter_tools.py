@@ -1168,7 +1168,7 @@ PLAN_TOOL = Tool(
         "date": {
             "type": "string",
             "description": "YYYY-MM-DD. None given: ask when, once, with offer_answers by day (Tonight / Tomorrow / "
-            "At the weekend); never ask for an hour the thing does not have",
+            "At the weekend); never ask for an hour the thing does not have. With a new repeat: the day it starts",
         },
         "time": {
             "type": "string",
