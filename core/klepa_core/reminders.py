@@ -602,12 +602,13 @@ class Reminders:
         exact: bool | None = None,
         night_ok: bool = False,
         first_at: datetime | None = None,
+        rule: Rule | None = None,
     ) -> tuple[datetime, int]:
         """The reminder on a new date (and time, kept when none is given): a weekly, monthly or yearly rule takes the
-        new date as its anchor (the final review's I3). A first-today moment ahead of the rule's first comes first
-        (#217). The new moment, and the reminder's new version."""
+        new date as its anchor (the final review's I3); `rule` is a new repeat, taken as it is (#597). A first-today
+        moment ahead of the rule's first comes first (#217). The new moment, and the reminder's new version."""
         row = self._own(person, reminder)
-        rule, when, precise = self.planned(person, reminder, start, at, exact)
+        rule, when, precise = self.planned(person, reminder, start, at, exact, rule)
         now = self._now()
         lead = int(row["days_before"])
         first = next_occurrence(rule, start, when, self.zone, now, lead)
@@ -649,16 +650,19 @@ class Reminders:
         return first, int(row["version"]) + 1
 
     def planned(
-        self, person: str, reminder: int, start: date, at: time_of_day | None, exact: bool | None
-    ) -> tuple[Rule, time_of_day, bool]:
-        """What a move would make of the person's reminder: its rule anchored on the new date, its time and whether
-        that is exact (kept when none is given)."""
+        self, person: str, reminder: int, start: date, at: time_of_day | None, exact: bool | None,
+        new: Rule | None = None,
+    ) -> tuple[Rule, time_of_day, bool]:  # fmt: skip
+        """What a move would make of the person's reminder: its rule anchored on the new date (or `new`, as it is), its
+        time and whether that is exact (kept when none is given)."""
         row = self._own(person, reminder)
-        rule = Rule.from_json(row["rule"])
+        rule = Rule.from_json(row["rule"]) if new is None else new
         day = start + timedelta(days=int(row["days_before"]))  # a repeat's day, its lead ahead (#265)
-        if rule.kind == "weekly":
+        if new is not None or start == date.fromisoformat(row["start_date"]):  # a new repeat, or a new time alone
+            pass
+        elif rule.kind == "weekly":
             if len(rule.weekdays) > 1:
-                raise ReminderRefused("a weekly reminder on several days: cancel it and set a new one")
+                raise ReminderRefused("it comes on several days of the week: name its new days in repeat")
             rule = Rule("weekly", rule.every, (day.weekday(),))
         elif rule.kind == "monthly":
             rule = Rule("monthly", day=day.day)
