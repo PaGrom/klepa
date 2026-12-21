@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import errno
 import json
 import socket
 
@@ -218,6 +219,65 @@ async def test_an_idle_tunnel_is_closed(core_db, upstream):
         writer.close()
     finally:
         await egress.stop()
+
+
+async def test_a_connection_that_died_with_a_timeout_closes_its_tunnel(core_db, upstream):
+    """#491: a socket that dies with ETIMEDOUT raises the TimeoutError an idle read raises, and raises it again at
+    once at every read: the copy loop spun on it without yielding, and Core's whole event loop stood still."""
+    _, conn, _ = core_db
+    port, _ = upstream
+    opened = []
+    looks = []
+
+    async def connect(address, port_):
+        opened.append(await open_tcp("127.0.0.1", port))
+        return opened[-1]
+
+    def mono():
+        looks.append(None)
+        if len(looks) > 100:  # the spin, ended here so that the test fails and does not hang
+            raise RuntimeError("the copy loop spins")
+        return 0.0
+
+    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), connect=connect, mono=mono)
+    await egress.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
+        writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+        opened[0][0].set_exception(TimeoutError(errno.ETIMEDOUT, "Operation timed out"))  # as the transport does
+        assert await asyncio.wait_for(reader.read(), 3) == b""
+        assert len(looks) < 10
+        writer.close()
+    finally:
+        await egress.stop()
+
+
+async def test_a_quiet_direction_stays_open_while_the_other_is_busy(core_db):
+    """The reason the copy loop goes on after a timeout: a long answer with nothing sent the other way."""
+    _, conn, _ = core_db
+
+    async def drip(reader, writer):
+        for _ in range(8):
+            writer.write(b".")
+            await writer.drain()
+            await asyncio.sleep(0.1)
+        writer.close()
+
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), idle_timeout=0.3)
+    await egress.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
+        writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+        assert await asyncio.wait_for(reader.read(), 3) == b"." * 8
+        writer.close()
+    finally:
+        await egress.stop()
+        server.close()
+        await server.wait_closed()
 
 
 async def test_a_failing_or_hanging_resolver_gets_502(core_db, monkeypatch):
