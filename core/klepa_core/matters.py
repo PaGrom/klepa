@@ -371,6 +371,15 @@ def household_bill(item: sqlite3.Row) -> bool:
     return bool(item["space_id"] == "shared" and item["nudge"] and item["source"] == "document")
 
 
+def bill_person(item: sqlite3.Row, owner: str) -> str:
+    """The person a nudged bill reminds and asks (R2.0.1): the owner for the household's, its space's person for a
+    personal one, its creator for a person's own shared one (bills PR 2b)."""
+    if household_bill(item):
+        return owner
+    space = str(item["space_id"])
+    return space.removeprefix("personal:") if space.startswith("personal:") else str(item["created_by"])
+
+
 def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     """§5.9 call 1: a shared matter's items are the family's; a personal matter's are its owner's; a loose item is its
     creator's and its reminders' recipients'; a household bill (shared and nudged, the owner's by Core's rule) is the

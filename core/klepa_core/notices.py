@@ -128,8 +128,8 @@ class Notices:
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         if row is None:
             return set()
-        if matters.household_bill(row):  # a household bill reminds the owner (R2.0.1)
-            return {self.owner}
+        if row["nudge"]:  # a bill reminds its one person (R2.0.1)
+            return {matters.bill_person(row, self.owner)}
         people = {
             person
             for (recipients,) in self.conn.execute(
