@@ -1953,6 +1953,16 @@ def test_making_an_item_a_bill_cancels_its_reminders(box):
     assert answer["cancelled_reminders"] == "cancelled 2: the bill reminds every morning until paid"
 
 
+def test_a_bill_left_with_reminders_loses_them_on_its_next_change(box):
+    """Review M3: a cancel cut short once is finished by the next plan of the bill."""
+    owner(box)
+    call(box, "plan", BILL | {"remind": [{"days_before": 1, "part": "evening"}]})
+    box[0].conn.execute("UPDATE item SET nudge = 1 WHERE id = 1")
+    answer = call(box, "plan", {"id": "i1", "text": "pay the heating"})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(0,)]
+    assert answer["cancelled_reminders"] == "cancelled 1: the bill reminds every morning until paid"
+
+
 def test_a_bill_with_no_reminders_says_nothing_of_them(box):
     owner(box)
     call(box, "plan", BILL)

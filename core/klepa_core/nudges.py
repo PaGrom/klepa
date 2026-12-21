@@ -35,6 +35,11 @@ NUDGE_ACTION = "nudge_paid:"
 TEXT_CHARS = 1000
 BUTTON_TEXT = 40  # a bill's name on its button
 TICK_SECONDS = 30.0
+KEPT = (  # a bill still nudged and kept: open, its thing open, the period within its end (queue and send alike)
+    "r.state = 'open' AND i.state = 'open' AND i.nudge = 1 AND i.kind = 'due' "
+    "AND (i.end_date IS NULL OR r.due_on <= i.end_date) "
+    "AND (i.matter_id IS NULL OR EXISTS (SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open'))"
+)
 
 
 class NudgeRefused(Exception):
@@ -65,10 +70,7 @@ class Nudges:
         found: dict[int, list[sqlite3.Row]] = {}
         for row in self.conn.execute(
             "SELECT r.*, i.space_id, i.nudge, i.source, i.created_by FROM due_period r JOIN item i ON i.id = r.item_id "
-            "LEFT JOIN matter m ON m.id = i.matter_id "
-            "WHERE r.state = 'open' AND i.state = 'open' AND i.nudge = 1 AND i.kind = 'due' "
-            "AND (i.end_date IS NULL OR r.due_on <= i.end_date) AND (i.matter_id IS NULL OR m.state = 'open') "
-            "AND (r.due_on <= ? OR r.due_on = ?) ORDER BY r.item_id, r.due_on, r.cycle",
+            f"WHERE {KEPT} AND (r.due_on <= ? OR r.due_on = ?) ORDER BY r.item_id, r.due_on, r.cycle",
             (today.isoformat(), (today + timedelta(days=LEAD_DAYS)).isoformat()),
         ):
             if matters.bill_person(row, self.owner) == person:
@@ -118,7 +120,9 @@ class Nudges:
         """Core's line for a bill: its text, and its periods when it has several or a named one."""
         if len(rows) == 1 and not rows[0]["label"]:
             return str(self.locale.text("nudge_line").format(text=text))
-        named = self.locale.text("nudge_and").join(str(row["label"] or row["due_on"]) for row in rows)
+        named = self.locale.text("nudge_and").join(
+            str(row["label"] or f"{date.fromisoformat(str(row['due_on'])):%d.%m}") for row in rows
+        )
         return str(self.locale.text("nudge_periods").format(text=text, periods=named))
 
     # ---- the turn ----------------------------------------------------------------------------------------------------
@@ -180,8 +184,7 @@ class Nudges:
             int(ident)
             for ident in json.loads(line["row_ids"])
             if self.conn.execute(
-                "SELECT 1 FROM due_period r JOIN item i ON i.id = r.item_id WHERE r.id = ? AND r.state = 'open' "
-                "AND i.state = 'open' AND i.nudge = 1",
+                f"SELECT 1 FROM due_period r JOIN item i ON i.id = r.item_id WHERE r.id = ? AND {KEPT}",
                 (ident,),
             ).fetchone()
         ]
@@ -219,14 +222,20 @@ class Nudges:
             "AND NOT EXISTS (SELECT 1 FROM week_summary w WHERE w.person_id = n.person_id AND w.sent_at IS NULL "
             "AND w.state NOT IN ('sent', 'dropped') AND w.week_start > date(n.day, '-7 days')) ORDER BY id"
         ).fetchall()
-        return sum(self._send(row, now) for row in rows)
+        sent = 0
+        for row in rows:  # each person's on its own: one that fails holds no other
+            try:
+                sent += self._send(row, now)
+            except Exception as exc:  # logged by its kind, tried again next pass
+                self.events.log("nudges_failed", {"step": "send", "error": type(exc).__name__})
+        return sent
 
     def _send(self, nudge: sqlite3.Row, now: float) -> int:
         member = self.members.get(str(nudge["person_id"]))
         lines = self._lines(int(nudge["id"]))
         live = {int(line["id"]): self._live(line) for line in lines}
         kept = [line for line in lines if live[int(line["id"])]]
-        whole = len(kept) == len(lines)
+        whole = all(live[int(line["id"])] == [int(i) for i in json.loads(line["row_ids"])] for line in lines)
         if nudge["state"] == "written" and whole:
             text = str(nudge["text"])
         else:

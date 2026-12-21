@@ -325,3 +325,65 @@ def test_a_stale_week_summary_holds_no_nudge(scene):
         (NOW,),
     )
     assert scene.nudges.send_pending() == 1
+
+
+# ---- the final review's fixes ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("how", ["matter closed", "past its end"])
+def test_a_bill_no_longer_kept_after_queueing_is_left_out(scene, how):
+    """Review I1: the send reads the same "kept" as the queue."""
+    electricity, _december, _january, _water = two_bills(scene)
+    written(scene)
+    if how == "matter closed":
+        matter = matters.new_matter(scene.conn, space_id="shared", title="flat", notes="", created_by="owner", now=NOW)
+        scene.conn.execute("UPDATE item SET matter_id = ? WHERE id = ?", (matter, electricity))
+        scene.conn.execute("UPDATE matter SET state = 'closed' WHERE id = ?", (matter,))
+    else:
+        scene.conn.execute("UPDATE item SET end_date = '2026-12-01' WHERE id = ?", (electricity,))
+    scene.nudges.send_pending()
+    [(_, _, labels)] = messages(scene)
+    assert labels == [scene.locale.text("nudge_paid_button").format(text="pay water")]
+
+
+def test_a_partly_paid_bill_gives_way_to_the_template(scene):
+    """Review M8: the written text named December; only January is left."""
+    _electricity, december, _january, _water = two_bills(scene)
+    written(scene)
+    scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (december,))
+    scene.nudges.send_pending()
+    [(_, text, _)] = messages(scene)
+    assert text.splitlines()[0] == scene.locale.text("nudge_header")
+    assert "December" not in text
+
+
+def test_periods_without_a_name_read_as_days(scene):
+    item = bill(scene, "pay gas")
+    row(scene, item, "2026-12-28")
+    row(scene, item, "2027-01-15")
+    scene.nudges.queue(TODAY.isoformat())
+    scene.clock.now = NOW + 601
+    scene.nudges.send_pending()
+    [(_, text, _)] = messages(scene)
+    assert "28.12" in text
+    assert "2026-12-28" not in text
+
+
+def test_one_broken_nudge_holds_no_other(scene, monkeypatch):
+    """Review M2: each person's nudge goes on its own."""
+    two_bills(scene)
+    member_bill = bill(scene, "pay phone", space="personal:member", creator="member")
+    row(scene, member_bill, "2027-01-15")
+    scene.conn.execute("DELETE FROM bill_nudge_line")
+    scene.conn.execute("DELETE FROM bill_nudge")
+    scene.nudges.queue(TODAY.isoformat())
+    scene.conn.execute("UPDATE bill_nudge SET state = 'cancelled'")
+    real = scene.nudges._send
+
+    def send(nudge, now):
+        if nudge["person_id"] == "owner":
+            raise RuntimeError("x")
+        return real(nudge, now)
+
+    monkeypatch.setattr(scene.nudges, "_send", send)
+    assert scene.nudges.send_pending() == 1
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
+    assert "nudges_failed" in EventLog(scene.conn).kinds()

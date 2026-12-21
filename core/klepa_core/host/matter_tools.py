@@ -845,7 +845,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
     moves: list[tuple[sqlite3.Row, _Entry]] = []
-    becomes_bill = bool(params.get("nudge")) and not row["nudge"]  # its own reminders go (#601, R4.4 M5)
+    becomes_bill = bool(params.get("nudge", row["nudge"]))  # a bill has no reminders of its own: any go (#601)
     replaced = list(reminders.on_item(item, ("active",))) if becomes_bill else []
     for reminder in reminders.on_item(item) if day is not None and not becomes_bill else []:
         assert day is not None
