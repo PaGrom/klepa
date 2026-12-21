@@ -1245,7 +1245,7 @@ def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 ASK_PAYMENT_TOOL = Tool(
     "ask_payment",
-    "A payment the record shows when its bill or period is not clear: one question to the person, Да/Нет, once a "
+    "A payment the record shows when its bill or period is not clear: one yes-or-no question to the person, once a "
     "record. item, and row (p12) or date of the period.",
     {
         "item": {"type": "string"},
