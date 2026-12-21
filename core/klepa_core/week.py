@@ -23,10 +23,10 @@ from zoneinfo import ZoneInfo
 from .aio import sleep_or_stop
 from .config import Member
 from .db import transaction
-from .deadlines import ASKED_REMINDER_KINDS
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
+from .knowledge import ASKED_REMINDER_KINDS
 from .locale import Locale
 from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, occurrence_for, occurrences, place

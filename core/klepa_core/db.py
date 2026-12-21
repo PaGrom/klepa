@@ -1116,6 +1116,14 @@ SCHEMA_V46: tuple[str, ...] = (
 )
 
 
+# Bills PR 2a: the deadline digest, its offers and what it considered go (a document is filed instead), child first.
+SCHEMA_V47: tuple[str, ...] = (
+    "DROP TABLE deadline_considered",
+    "DROP TABLE deadline_offer",
+    "DROP TABLE deadline_digest",
+)
+
+
 def _often(rule: str | None) -> bool:
     """A rule that comes more often than weekly: a to-do on it is a task with no real day (design R2.1)."""
     if rule is None:
@@ -1142,6 +1150,13 @@ def _v46_data(conn: sqlite3.Connection) -> None:
             kind = "due"
         conn.execute("UPDATE item SET kind = ? WHERE id = ?", (kind, row["id"]))
     matters.carry_declined_offers(conn)
+
+
+def _v47(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V47:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (47)")
 
 
 def _v46(conn: sqlite3.Connection) -> None:
@@ -1441,6 +1456,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 46:
         _v46(conn)
         current = 46
+    if current < 47:
+        _v47(conn)
+        current = 47
     return current
 
 

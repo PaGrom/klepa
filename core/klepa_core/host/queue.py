@@ -125,7 +125,6 @@ class HostQueue:
         # An attachment's mark may change before a repeat, so each serving's digest is kept.
         self.digests: dict[int, list[tuple[str, int]]] = {}
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
-        self.digest_text: Callable[[int], str] | None = None  # stage 4b part 2: a deadline digest's message
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
@@ -257,13 +256,6 @@ class HostQueue:
         """An imported group's message (#412): a background turn of the reader peer, as an extraction's."""
         message = self._background(peer)
         self.conn.execute("UPDATE import_group SET host_message_id=? WHERE id=?", (message, group_id))
-        self.wake()
-        return message
-
-    def add_digest(self, digest_id: int, peer: int) -> int:
-        """A deadline digest's message (stage 4b part 2): a background turn of the reader peer, as an extraction's."""
-        message = self._background(peer)
-        self.conn.execute("UPDATE deadline_digest SET host_message_id=? WHERE id=?", (message, digest_id))
         self.wake()
         return message
 
@@ -680,8 +672,8 @@ class HostQueue:
         return max(int(last) + 1, int(now))
 
     def background_text(self, host_message_id: int) -> str | None:
-        """A background unit's text (a reading, an extraction, a deadline digest or a Monday summary), as the fake Bot
-        API serves it and as channel mode hands it to the gateway's agent RPC (1b-4); None for anything else."""
+        """A background unit's text (a reading, an extraction, an imported group, a reminder or a Monday summary), as
+        the fake Bot API serves it and as channel mode hands it to the gateway's agent RPC (1b-4); None otherwise."""
         reading = self.conn.execute(
             "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (host_message_id,)
         ).fetchone()
@@ -715,11 +707,6 @@ class HostQueue:
         ).fetchone()
         if week is not None and self.week_text is not None:
             return self.week_text(int(week["id"]))
-        digest = self.conn.execute(  # stage 4b part 2: or a deadline digest
-            "SELECT id FROM deadline_digest WHERE host_message_id=?", (host_message_id,)
-        ).fetchone()
-        if digest is not None and self.digest_text is not None:
-            return self.digest_text(int(digest["id"]))
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:

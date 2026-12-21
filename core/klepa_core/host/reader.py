@@ -18,7 +18,6 @@ many the reading is held and the owner told. A reading no reader serves waits fo
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
@@ -28,7 +27,6 @@ from typing import Protocol
 
 from ..alerts import Alerts
 from ..db import transaction
-from ..deadlines import DIGEST_EVERY_DAYS, Deadlines
 from ..events import EventLog
 from ..knowledge import Knowledge
 from ..week import WEEK_TURN_SECONDS, Week
@@ -75,14 +73,13 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction", "digest", "week" or "arrange" (#412)
+    kind: str = "reading"  # "reading", "extraction", "week" or "arrange" (#412)
     launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
 
     @property
     def table(self) -> str:
         return {
             "extraction": "extraction",
-            "digest": "deadline_digest",
             "week": "week_summary",
             "arrange": "import_group",
         }.get(self.kind, "reading")
@@ -121,7 +118,6 @@ class Reader:
         self._backoffs: dict[tuple[str, int], int] = {}  # a unit's back-offs in a row; a restart starts them anew
         self.wake = asyncio.Event()
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
-        self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once per space
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         # channel mode (1b-4): no fake chat serves a unit, so Core starts each one as a job of the gateway's agent RPC
         self.launch: Launch | None = None
@@ -199,13 +195,6 @@ class Reader:
             "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",
             (NO_READER,),
         )
-        for row in self.conn.execute("SELECT host_message_id FROM deadline_digest WHERE state = 'running'").fetchall():
-            if row["host_message_id"] is not None:
-                self.queue.retire(int(row["host_message_id"]))
-        self.conn.execute(
-            "UPDATE deadline_digest SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
-            "not_before = 0 WHERE state = 'running'"
-        )
         for row in self.conn.execute("SELECT host_message_id FROM week_summary WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
                 self.queue.retire(int(row["host_message_id"]))
@@ -220,7 +209,7 @@ class Reader:
         return self.current is not None and host_message_id == self.current.message_id
 
     def current_kind(self, peer: int | None) -> str | None:
-        """What the peer's running background turn is: "reading", "extraction", "digest", or None."""
+        """What the peer's running background turn is: "reading", "extraction", "week", "arrange", or None."""
         if self.current is None or peer != self.current.peer:
             return None
         return self.current.kind
@@ -249,8 +238,6 @@ class Reader:
             self.backfill()
             extraction.backfill(self.conn, self.clock)
             self._next_backfill = self.clock() + BACKFILL_SECONDS
-        if self.deadlines is not None:
-            self.deadlines.send_pending()  # a digest that ended in quiet hours, or whose send a stop cut off
         if self.current is not None:
             self._settle()
         if self.current is not None:
@@ -311,7 +298,7 @@ class Reader:
             if current.reply is not None or current.running_seconds >= WEEK_TURN_SECONDS:
                 self._end(current, "failed")
             return
-        if current.kind in ("extraction", "digest", "arrange"):  # each ends with its turn's reply
+        if current.kind in ("extraction", "arrange"):  # each ends with its turn's reply
             self._settle_extraction(current, reading)
             return
         if current.reply is not None:
@@ -453,18 +440,12 @@ class Reader:
                 }
                 if row is not None:
                     self.knowledge.retire_extracted(str(row["evidence_id"]), keep, current.reading_id)
-                    if self.deadlines is not None:  # #143: a reminder set from this record binds to its deadline
-                        self.deadlines.bind_found(str(row["evidence_id"]))
             self.conn.execute(
                 f"UPDATE {current.table} SET state = ?, attempts = COALESCE(?, attempts), "
                 "uncounted = COALESCE(?, uncounted), not_before = ?, ended_at = ?, "
                 "host_message_id = CASE WHEN ? = 'done' THEN host_message_id END WHERE id = ?",
                 (state, attempts, uncounted, not_before, self.clock(), state, current.reading_id),
             )
-            if current.kind == "digest" and state == "done" and self.deadlines is not None:
-                self.deadlines.considered(current.reading_id)  # never a failed one: its candidates stay open
-        if current.kind == "digest" and state in ("done", "failed") and self.deadlines is not None:
-            self.deadlines.send(current.reading_id)  # what it offered, also when its last attempt failed
         outcome = "done" if state == "done" else "failed" if state == "failed" else "retried"
         self.events.log(f"{current.kind}_{outcome}", {})
         if state != "queued" or not_before == 0.0:
@@ -581,16 +562,11 @@ class Reader:
             row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet, people_only=True)
             return row is not None and self._start_extraction(row)
         if not self._archive_room():  # #419: the rest of the archive waits for the next hour's room
-            if extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet) is None and (
-                arrange.next_ready(self.conn, self.clock()) is None
-            ):
-                self._issue_digest()  # nothing of the archive waits: its deadlines are no archive turn
             return False
         if self._issue_arrange():  # #412: the old Klepa's photos of one document, before their facts
             return True
         row = extraction.next_ready(self.conn, self.clock(), album_quiet=self.album_quiet)
         if row is None:
-            self._issue_digest()  # stage 4b part 2: once the archive is read, its deadlines
             return False
         return self._start_extraction(row)
 
@@ -644,75 +620,6 @@ class Reader:
         self.current = _Current(int(row["id"]), message, peer, kind="arrange")
         self.events.log("arrange_issued", {"photos": len(arrange.records(self.conn, int(row["id"])))})
         return True
-
-    def _issue_digest(self) -> None:
-        """Each reader space's deadlines, each month with what is new (#429): after the archive's extraction is done,
-        never in quiet hours. A space with nothing to offer is marked done without a turn."""
-        if self.deadlines is None or self.deadlines.quiet_now():
-            return
-        pending = self.conn.execute("SELECT 1 FROM extraction WHERE state IN ('queued', 'running') LIMIT 1")
-        if pending.fetchone() is not None:
-            return
-        peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
-        row = self.conn.execute(
-            "SELECT id, space_id FROM deadline_digest WHERE state = 'queued' AND not_before <= ? ORDER BY id LIMIT 1",
-            (self.clock(),),
-        ).fetchone()
-        if row is None:
-            since = self.clock() - DIGEST_EVERY_DAYS * 86400
-            done = {  # a space whose newest digest is less than a month old waits
-                str(item[0])
-                for item in self.conn.execute(
-                    "SELECT space_id FROM deadline_digest GROUP BY space_id HAVING MAX(queued_at) > ?", (since,)
-                )
-            }
-            read = {  # a space whose archive was never read (a fresh install) waits for its first facts
-                str(item[0])
-                for item in self.conn.execute("SELECT DISTINCT space_id FROM fact WHERE source_kind = 'record'")
-            }
-            ordered = sorted(peers, key=lambda s: (s != "shared", s))
-            space = next((s for s in ordered if s not in done and s in read), None)
-            if space is None:
-                return
-            candidates = self.deadlines.candidates(space)
-            cursor = self.conn.execute(
-                "INSERT INTO deadline_digest(space_id, state, candidates, queued_at, ended_at) VALUES (?, ?, ?, ?, ?)",
-                (space, "queued" if candidates else "done", json.dumps(candidates), self.clock(),
-                 None if candidates else self.clock()),
-            )  # fmt: skip
-            if not candidates:
-                self.deadlines.considered(int(cursor.lastrowid or 0))  # nothing listed: nothing to keep
-                self.events.log("digest_done", {"offers": 0})
-                return
-            digest, space = int(cursor.lastrowid or 0), space
-        else:
-            digest, space = int(row["id"]), str(row["space_id"])
-            if not self.deadlines.remaining(digest):  # a rerun with everything offered: no turn, its offers sent
-                self.conn.execute(
-                    "UPDATE deadline_digest SET state = 'done', ended_at = ? WHERE id = ?", (self.clock(), digest)
-                )
-                self.deadlines.considered(digest)
-                self.deadlines.send(digest)
-                return
-        peer = peers.get(space)
-        if peer is None:  # its reader is gone since (a member removed): never offered
-            self.conn.execute(
-                "UPDATE deadline_digest SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
-                (self.clock(), NO_READER, digest),
-            )
-            return
-        with transaction(self.conn):
-            self.conn.execute(
-                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
-                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
-                (peer,),
-            )
-            self.conn.execute(
-                "UPDATE deadline_digest SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), digest)
-            )
-        message = self.queue.add_digest(digest, peer)
-        self.current = _Current(digest, message, peer, kind="digest")
-        self.events.log("digest_issued", {})
 
     def _issue_week(self) -> bool:
         """A queued Monday summary, before anything else: on the person's own reader, who may see all its items.

@@ -334,7 +334,6 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "matter",
         "matters",
         "offer_answers",
-        "offer_deadline",
         "offer_workflow",
         "plan",
         "recall",
@@ -885,15 +884,13 @@ class KindReader:
 
 
 # 1b-4: in channel mode a background unit is an agent-RPC job on its own session; its hooks name no chat or sender
-@pytest.mark.parametrize("kind", ["reading", "extraction", "digest", "week"])
+@pytest.mark.parametrize("kind", ["reading", "extraction", "week"])
 async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instruction_and_tools(channel, kind):
     from helpers import reader_of
     from klepa_core.host.instruction import (
-        DIGEST_TOOLS,
         EXTRACTOR_TOOLS,
         READER_TOOLS,
         WEEK_TOOLS,
-        digest_instruction,
         extractor_instruction,
         reader_instruction,
         week_instruction,
@@ -909,7 +906,6 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
     instruction, tools = {
         "reading": (reader_instruction(), READER_TOOLS),
         "extraction": (extractor_instruction(), EXTRACTOR_TOOLS),
-        "digest": (digest_instruction(adapter_server.locale.code), DIGEST_TOOLS),
         "week": (week_instruction(adapter_server.locale.code), WEEK_TOOLS),
     }[kind]
     assert (built["instruction"], built["tools_allow"]) == (instruction, list(tools))

@@ -392,23 +392,6 @@ def test_an_extraction_the_snapshot_queued_is_cancelled_for_a_hidden_fact(scene)
     assert extraction.next_ready(conn, T0 + 10**7) is None
 
 
-def test_a_digest_unsent_in_the_snapshot_is_never_sent(scene):
-    """The final review's I2: a digest that ended unsent in the snapshot may have gone out since; one queued or
-    running would offer again what went out since. Neither goes (D22, no repeats)."""
-    conn = scene.conn
-    conn.execute(
-        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at, ended_at) VALUES ('shared', 'done', "
-        "'[]', 1, 2)"
-    )
-    conn.execute(
-        "INSERT INTO deadline_digest(space_id, state, candidates, queued_at) VALUES ('personal:owner', 'queued', "
-        "'[]', 1)"
-    )
-    conn, _ = restore(scene, snapshot(scene))
-    rows = conn.execute("SELECT space_id, state, sent_at IS NOT NULL AS sent FROM deadline_digest ORDER BY id")
-    assert [tuple(row) for row in rows] == [("shared", "done", 1), ("personal:owner", "cancelled", 0)]
-
-
 def test_a_failed_restore_puts_the_old_db_back(scene, monkeypatch):
     """The final review's I1: a restore that breaks after the swap leaves the db as it was, and nothing set aside."""
     from klepa_core import restore as module

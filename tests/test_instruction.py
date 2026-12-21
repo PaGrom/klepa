@@ -22,7 +22,6 @@ def test_the_instruction_is_english_and_short_in_every_language_of_the_install()
 def test_the_instruction_names_exactly_cores_tools():
     """A person's turn gets every tool but save_text, which only a background reading has (stage 2c-2)."""
     from klepa_core.host.instruction import (
-        DIGEST_TOOLS,
         EXTRACTOR_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
@@ -33,7 +32,7 @@ def test_the_instruction_names_exactly_cores_tools():
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    assert sorted({*TOOLS, *READER_TOOLS, *DIGEST_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS}) == sorted(
+    assert sorted({*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS}) == sorted(
         f"klepa__{tool.name}" for tool in CORE_TOOLS
     )
     reader = reader_instruction()
@@ -248,7 +247,6 @@ def test_each_background_turn_stays_within_the_token_budget_too():
     turns = [
         (ins.reader_instruction(), ins.READER_TOOLS),
         (ins.extractor_instruction(), ins.EXTRACTOR_TOOLS),
-        (ins.digest_instruction("en"), ins.DIGEST_TOOLS),
         (ins.week_instruction("en"), ins.WEEK_TOOLS),
         (ins.arrange_instruction(), ins.ARRANGE_TOOLS),
         (ins.reminder_instruction("en"), ins.REMINDER_TOOLS),
@@ -256,15 +254,3 @@ def test_each_background_turn_stays_within_the_token_budget_too():
     for text, names in turns:
         described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in names])
         assert tokens(text) + tokens(described) <= TOKEN_BUDGET
-
-
-def test_digest_instruction_says_if_not_paid_yet_and_the_household_rule():
-    """#429: a payment's line says it may be paid already; a birthday is offered for relatives who live apart."""
-    from klepa_core.host.instruction import digest_instruction
-
-    text = digest_instruction("Russian")
-    assert "if not paid yet" in text
-    assert "spouse or a child" in text
-    assert "parents, grandparents" in text
-    assert "birth, issue" not in text
-    assert "every year or every month: the text names no weekday, month or year" in text  # the final review's I3

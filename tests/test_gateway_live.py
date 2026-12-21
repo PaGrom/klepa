@@ -1900,11 +1900,9 @@ async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, f
         assert len(jobs) <= 1  # only the last unit's, deleted before the next one
 
 
-async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_by_jobs(
-    stand_args, fake_model, tmp_path
-):
-    """1b-4: extraction and the deadline digest run as jobs of the agent RPC with their own instructions and tools;
-    Core sends the offer itself."""
+async def test_channel_a_documents_facts_are_extracted_by_a_job(stand_args, fake_model, tmp_path):
+    """1b-4: extraction runs as a job of the agent RPC with its own instruction and tools; its reply reaches nobody
+    (the deadline digest that followed it went in bills PR 2a)."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -1912,11 +1910,10 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
     deadline = now.date() + timedelta(days=60)
     quote = f"Policy 4512 is valid until {deadline:%d.%m.%Y}."
     quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
-    seen, extractor = [], []
+    extractor = []
 
     def script(request):
         extraction = re.search(r"Find the facts of record (ev\w+)", request.human)
-        digest = re.search(r"fact:(\w+)", request.human) if "Deadlines found" in request.human else None
         if extraction is not None:
             extractor.append(request.system)
             if not request.tool_results:
@@ -1927,15 +1924,6 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
                      "field": "date", "what": "expiry", "value": deadline.isoformat()},
                 )  # fmt: skip
             return fakemodel.Say("done")
-        if digest is not None:
-            seen.append(request.system)
-            if not request.tool_results:
-                return fakemodel.Call(
-                    "klepa__offer_deadline",
-                    {"fact": f"fact:{digest.group(1)}", "line": "Policy 4512 ends soon.", "text": "renew the policy",
-                     "date": (deadline - timedelta(days=30)).isoformat()},
-                )  # fmt: skip
-            return fakemodel.Say("done")
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
@@ -1943,21 +1931,13 @@ async def test_channel_a_documents_facts_are_extracted_and_its_deadline_offered_
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
-        await wait_until(
-            lambda: query(live.cfg, "SELECT COUNT(*) AS n FROM deadline_digest WHERE state = 'done'")[0]["n"] >= 1,
-            timeout=300,
-        )
-        [offer] = query(live.cfg, "SELECT line, state FROM deadline_offer")
-        assert (offer["line"], offer["state"]) == ("Policy 4512 ends soon.", "offered")
-        assert seen
-        assert all("# Klepa deadlines" in system for system in seen)
+        await wait_until(lambda: "extraction_done" in events(live.cfg), timeout=300)
         assert extractor
         assert all("# Klepa extractor" in system for system in extractor)
         [fact] = query(live.cfg, "SELECT status, derived_under_external, quote FROM fact")
         assert (fact["status"], fact["derived_under_external"], fact["quote"]) == ("extracted", 1, quote)
-        await wait_until(lambda: "Policy 4512 ends soon." in live.sent(), timeout=60)
         assert "done" not in live.sent()  # a job's own reply reaches nobody
-        assert {"extraction_done", "digest_done", "job_launched"} <= set(events(live.cfg))
+        assert "job_launched" in events(live.cfg)
 
 
 async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model, tmp_path):

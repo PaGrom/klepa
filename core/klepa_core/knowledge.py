@@ -28,6 +28,7 @@ from .recurrence import REPEATS, date_parts, next_date
 from .search import fold, plain
 
 QUOTE_MAX = 300
+ASKED_REMINDER_KINDS = "date:reminder%"  # a date someone asked to be reminded of: no deadline
 HABIT_MAX = 120
 HABIT_KINDS = ("language", "length", "format", "naming", "tone", "reminding")
 ENTITY_TYPES = ("person", "pet", "vehicle", "place", "document", "organization", "other")
@@ -188,7 +189,7 @@ class Knowledge:
         self.clock = clock
         self.zone = zone  # the family's: `since` is a date there (the final review's M8)
         # stage 4b part 2: (old key, old version, new key, new version, new date) of a deadline that moved
-        self.date_changed: Callable[[str, int, str, int, str], None] | None = None
+        self.date_changed: Callable[[str, int, str, int, str], object] | None = None
 
     # ---- facts ------------------------------------------------------------------------------------------------------
     def remember(

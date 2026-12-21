@@ -83,7 +83,7 @@ def carry_declined_offers(conn: sqlite3.Connection) -> int:
         if row["fact_key"] in made:
             continue
         day = date.fromisoformat(str(row["deadline"]))
-        if row["repeat"] == "yearly":  # #429's words for a date that comes back (deadlines._rule)
+        if row["repeat"] == "yearly":  # #429's words for a date that comes back
             rule = Rule("yearly", day=day.day, month=day.month)
         elif row["repeat"] == "monthly":
             rule = Rule("monthly", day=day.day)

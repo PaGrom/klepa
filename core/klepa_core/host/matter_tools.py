@@ -20,6 +20,7 @@ from ..recurrence import (
     DEFAULT_TIME,
     FLEXIBLE,
     Rule,
+    anchored,
     in_quiet_hours,
     next_occurrence,
     occurrence_for,
@@ -654,9 +655,6 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )  # fmt: skip
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries]
-    first = next((answer["reminder"] for answer in answers if "reminder" in answer), None)
-    if fact is None and first is not None and box.deadlines is not None:  # #143 until PR 3 (the plan's ruling 8)
-        box.deadlines.bind_new(int(first))
     return {"status": "planned", "id": f"i{item}", "matter": None if matter is None else f"m{matter['id']}",
             "reminders": answers, "say": SAID_SET}  # fmt: skip
 
@@ -823,15 +821,7 @@ def _actor(caller: Caller, reminder: sqlite3.Row) -> str:
     return str(reminder["created_by"])
 
 
-def _anchor(rule: Rule, day: date) -> Rule:
-    """A repeat moved to a new day takes it as its day: monthly on that day, weekly on that weekday."""
-    if rule.kind == "weekly" and len(rule.weekdays) <= 1:
-        return Rule("weekly", rule.every, (day.weekday(),))
-    if rule.kind == "monthly":
-        return Rule("monthly", day=day.day)
-    if rule.kind == "yearly":
-        return Rule("yearly", day=day.day, month=day.month)
-    return rule
+_anchor = anchored  # moved to recurrence (bills PR 2a: fact moves use it too)
 
 
 def _reconciled(

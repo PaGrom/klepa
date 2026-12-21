@@ -28,9 +28,9 @@ from typing import Any
 
 from ..buttons import callback_data, used_lately
 from ..db import transaction
-from ..deadlines import ACTION as DEADLINE_ACTION
-from ..deadlines import FACT_ACTION, Deadlines
 from ..events import EventLog, utc_now_iso
+from ..fact_moves import ACTION as BACK_ACTION
+from ..fact_moves import FactMoves
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
@@ -66,6 +66,7 @@ _UNITS = (
     "AND NOT EXISTS (SELECT 1 FROM scan_page s WHERE s.evidence_id = j.evidence_id)"
 )
 _RECORDINGS = frozenset({"voice", "audio", "video"})  # records whose reading is listening
+_GONE = ("deadline:", "fact_change:")  # the buttons of the digest's offers and of a changed deadline's question
 _CANCEL = "cancel:"
 
 
@@ -116,7 +117,7 @@ class Attachments:
         # (#319): Core's word goes in the chat instead
         self.channel = False
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
-        self.deadlines: Deadlines | None = None  # stage 4b part 2: offers of the archive's deadlines, and questions
+        self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
@@ -358,17 +359,13 @@ class Attachments:
             ):
                 answer = None  # stage 4b: a recipient marked the reminder done, or put it off an hour
             elif (
-                action.startswith(DEADLINE_ACTION)
-                and self.deadlines is not None
-                and self.deadlines.pressed(row, c.person_id)
+                action.startswith(BACK_ACTION)
+                and self.fact_moves is not None
+                and self.fact_moves.back_pressed(row, c.person_id)
             ):
-                answer = None  # stage 4b part 2: an offer of a deadline's reminder answered
-            elif (
-                action.startswith(FACT_ACTION)
-                and self.deadlines is not None
-                and self.deadlines.changed_pressed(row, c.person_id)
-            ):
-                answer = None  # stage 4b part 2: move or keep a reminder whose deadline changed
+                answer = None  # bills PR 2a: a moved deadline put back where it was
+            elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
+                self._gone(row)
             elif (
                 action.startswith(WORKFLOW_ACTION)
                 and self.workflow_buttons is not None
@@ -413,6 +410,14 @@ class Attachments:
         self.outbox.enqueue_text(
             f"expired:{c.chat_id}:{c.message_id}", c.chat_id, answer, reply_to=c.message_id, thread=c.thread_id
         )
+
+    def _gone(self, row: sqlite3.Row) -> None:
+        """A button of a kind Core no longer has: spent, and its message's buttons retired; the person is told it no
+        longer works."""
+        key = str(row["outbound_key"])
+        self.conn.execute("UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
+                          (str(self.clock()), key))  # fmt: skip
+        self.outbox.retire_buttons(key, int(row["chat_id"]))
 
     def _cancel_pressed(self, row: sqlite3.Row, c: Classified) -> bool:
         """A cancel button: it and the others on its message are spent, and its batches cancelled, in one transaction

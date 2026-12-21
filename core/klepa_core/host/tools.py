@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..db import transaction
-from ..deadlines import Deadlines, OfferRefused
 from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
@@ -64,7 +63,6 @@ EXTRACTOR_TOOLS = (
     "remember",
     "offer_workflow",
 )  # what an extraction may call (stage 3b), on its own record
-DIGEST_TOOLS = ("offer_deadline",)
 ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may call (#412)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
@@ -73,7 +71,7 @@ READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
     "then. You saw it: answer from what view_page showed, and never tell the person it is not read. A reminder for "
     "a deadline on it: remind without fact"
-)  # what a deadline digest may call (stage 4b part 2)
+)
 EXTRACT_FACTS = 30  # stage 3b: the facts one extraction's turn may remember
 READER_ONLY = ("save_text",)  # what no person's turn may call: only a reading writes a page's text
 # What a person's turn writes or sends: done once for a message, however many runs answer it (1b-2b, spec 7 review N3)
@@ -164,7 +162,6 @@ class Caller:
     message_id: int | None = None  # the person's message the turn answers
     reading: tuple[str, int] | None = None  # a background reading's turn (stage 2c-2): its record and page
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
-    digest: tuple[int, str] | None = None  # a deadline digest's turn (stage 4b part 2): its id and its space
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
@@ -269,7 +266,6 @@ class ToolBox:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): None where Core keeps none
         self.messages: OwnMessages | None = None  # a person's own messages, sources of memory (stage 3a)
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
-        self.deadlines: Deadlines | None = None  # stage 4b part 2: the archive's deadlines, offered once
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
@@ -288,12 +284,6 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
-        if (caller.digest is not None) != (name in DIGEST_TOOLS):  # before the parameters say anything
-            if caller.digest is not None:
-                raise ToolRefused("a deadline digest may only offer deadlines")
-            raise ToolRefused("only a deadline digest offers deadlines")
-        if caller.digest is not None:
-            return tool.run(self, caller, tool.check(params))
         if (caller.reminder is not None) != (name in REMINDER_TOOLS):  # before the parameters say anything
             if caller.reminder is not None:
                 raise ToolRefused("a reminder's turn may only say it")
@@ -477,8 +467,8 @@ class ToolBox:
             "WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # stage 4b part 2: the background turn may be a deadline digest
-            return self._digest(run_id, chat_id, message_id)
+        if row is None:  # stage 4b part 3: the background turn may be a Monday summary
+            return self._week(run_id, chat_id, message_id)
         if row["state"] != "running":
             raise ToolRefused("the extraction is over")
         owner = str(row["authenticated_subject"])
@@ -491,23 +481,6 @@ class ToolBox:
             mid,
             extraction=(int(row["id"]), str(row["evidence_id"])),
         )
-
-    def _digest(self, run_id: str, chat_id: int, message_id: object) -> Caller:
-        """A deadline digest's turn (stage 4b part 2) acts for its space and may only offer its deadlines; one that
-        ended, or an attempt a newer one superseded, may do nothing."""
-        row = self.conn.execute(
-            "SELECT d.id, d.space_id, d.state FROM host_run h "
-            "JOIN deadline_digest d ON d.host_message_id = h.host_message_id WHERE h.run_id = ?",
-            (run_id,),
-        ).fetchone()
-        if row is None:  # stage 4b part 3: the background turn may be a Monday summary
-            return self._week(run_id, chat_id, message_id)
-        if row["state"] != "running":
-            raise ToolRefused("the digest is over")
-        space = str(row["space_id"])
-        mid = None if message_id is None else int(str(message_id))
-        return Caller(run_id, space.removeprefix("personal:") if space != "shared" else "", chat_id, (space,), mid,
-                      digest=(int(row["id"]), space))  # fmt: skip
 
     def _arranged(self, arrange: tuple[int, tuple[str, ...]], name: str, checked: dict[str, Any]) -> None:
         """What an imported group's turn may do (#412): look at its photos, and make a new document of two or more of
@@ -647,7 +620,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
     """What a person's turn was given, for the session's flags (stage 3a); a background reading or extraction is no
     person's (the final review's I1)."""
-    if box.knowledge is not None and caller.reading is None and caller.extraction is None and caller.digest is None:
+    if box.knowledge is not None and caller.reading is None and caller.extraction is None:
         box.knowledge.disclose(
             person=caller.person_id, run_id=caller.run_id, tool=tool, kind=kind, item=item, space=space
         )
@@ -947,25 +920,6 @@ def _reminders_of(box: ToolBox) -> Reminders:
     if box.reminders is None:
         raise ToolRefused("Klepa keeps no reminders here")
     return box.reminders
-
-
-def _offer_deadline(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-    if box.deadlines is None or caller.digest is None:
-        raise ToolRefused("no deadlines here")
-    try:
-        box.deadlines.offer(
-            caller.digest[0],
-            str(params["fact"]),
-            str(params["line"]),
-            str(params["text"]),
-            str(params["date"]),
-            None if params.get("time") is None else str(params["time"]),
-            [str(item) for item in params.get("also", [])],
-            bool(params.get("todo", True)),
-        )
-    except OfferRefused as exc:
-        raise ToolRefused(str(exc)) from None
-    return {"status": "offered"}
 
 
 def _say_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1666,21 +1620,6 @@ TOOLS: tuple[Tool, ...] = (
         {"workflow": {"type": "integer"}, "fills": FILLS_SCHEMA | {"description": "The fill-ins, from the record"}},
         ("workflow",),
         _offer_workflow,
-    ),
-    Tool(
-        "offer_deadline",
-        "Offer the family a reminder for one listed deadline; Core sends it with its buttons.",
-        {
-            "fact": {"type": "string"},
-            "line": {"type": "string", "description": "One line, what ends when"},
-            "text": {"type": "string", "description": "What to remind of"},
-            "date": {"type": "string", "description": "YYYY-MM-DD, when to remind"},
-            "time": {"type": "string", "description": "HH:MM, else 09:00"},
-            "also": {"type": "array", "items": {"type": "string"}, "description": "The same deadline's other facts"},
-            "todo": {"type": "boolean"},
-        },
-        ("fact", "line", "text", "date"),
-        _offer_deadline,
     ),
     Tool(
         "say_reminder",

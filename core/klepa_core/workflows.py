@@ -21,10 +21,9 @@ from typing import Any
 
 from .config import Member
 from .db import transaction
-from .deadlines import ASKED_REMINDER_KINDS
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
-from .knowledge import Knowledge
+from .knowledge import ASKED_REMINDER_KINDS, Knowledge
 from .locale import Locale
 from .merge import reindex, resolve
 from .names import sanitize_original_name

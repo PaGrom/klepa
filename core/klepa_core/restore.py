@@ -554,15 +554,6 @@ def _restore_db(
                 (RESTORE_MARK, str(epoch)),
             )
             conn.execute("UPDATE reader_peer SET needs_reset = 1")
-            # a digest unsent in the snapshot may have gone out since; one queued or running would offer it again
-            conn.execute(
-                "UPDATE deadline_digest SET sent_at = ? WHERE state IN ('done', 'failed') AND sent_at IS NULL", (now,)
-            )
-            conn.execute(
-                "UPDATE deadline_digest SET state = 'cancelled', ended_at = ?, error = 'restore' "
-                "WHERE state IN ('queued', 'running')",
-                (now,),
-            )
             report.reminders_skipped = skip_through(conn, zone, now, events)
             _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
