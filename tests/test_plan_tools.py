@@ -389,6 +389,17 @@ def test_a_new_set_of_reminders_drops_every_button_still_waiting(box):
     assert rows(box[0].conn, STATES) == [(1, 0, '["owner"]', "active")]
 
 
+def test_another_repeat_drops_a_button_that_would_set_the_old_one(box):
+    owner(box)
+    call(box, "plan", {"text": "gym", "date": "2027-01-18", "time": "18:00", "todo": False,
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{}]})  # fmt: skip
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}], before=None)
+    call(box, "plan", {"id": "i1", "repeat": {"kind": "weekly", "weekdays": ["fri"]}})
+    assert not box[0].reminders.pressed(buttons[0], "owner")
+    [(state, rule)] = rows(box[0].conn, "SELECT state, rule FROM reminder")
+    assert (state, json.loads(rule)["weekdays"]) == ("active", [4])
+
+
 def test_a_question_dropped_before_it_was_said_is_never_said(box):
     owner(box)
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")
@@ -1901,6 +1912,70 @@ def test_a_new_repeat_too_close_for_a_reminder_ahead_is_refused_and_changes_noth
         call(box, "plan", {"id": "i1", "repeat": {"kind": "daily"}})
     assert json.loads(rows(box[0].conn, "SELECT rule FROM item")[0][0])["kind"] == "weekly"
     assert next_day(box) == date(2027, 1, 18)
+
+
+def test_a_one_off_that_partly_came_takes_a_repeat_whole(box):
+    """The review's I1: the reminder that came stays over, and the item keeps the repeat, not its old one-off rule."""
+    owner(box)
+    call(box, "plan", {"text": "dentist", "date": "2027-01-16", "time": "10:00", "todo": False,
+                       "remind": [{"days_before": 1, "time": "20:00"}, {"time": "08:00"}]})  # fmt: skip
+    at(box, 2027, 1, 15, 20, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    call(box, "plan", {"id": "i1", "date": "2027-01-19", "repeat": {"kind": "weekly", "weekdays": ["tue"]}})
+    conn = box[0].conn
+    assert rows(conn, "SELECT id, state FROM reminder ORDER BY id") == [(1, "done"), (2, "active")]
+    assert json.loads(rows(conn, "SELECT rule FROM item")[0][0])["weekdays"] == [1]
+    assert next_day(box, 2) == date(2027, 1, 19)
+
+
+def test_a_new_repeat_with_no_day_before_the_end_is_refused(box):
+    """The review's I2: the answer promised a reminder that would never come."""
+    course(box)  # to Friday 2027-01-22
+    with pytest.raises(ToolRefused, match="after its last day"):
+        call(box, "plan", {"id": "i1", "repeat": {"kind": "weekly", "weekdays": ["mon"]}})
+    assert json.loads(rows(box[0].conn, "SELECT rule FROM item")[0][0])["kind"] == "daily"
+
+
+def test_a_new_repeat_leaves_out_a_reminder_with_no_time_before_the_end(box):
+    gym(box, ["mon"], until="2027-01-22", remind=[{"time": "16:30"}, {"days_before": 6, "time": "20:00"}])
+    answer = call(box, "plan", {"id": "i1", "repeat": {"kind": "weekly", "weekdays": ["wed"]}})
+    assert rows(box[0].conn, "SELECT id, state FROM reminder ORDER BY id") == [(1, "active"), (2, "cancelled")]
+    assert {"status": "ended", "reminder": 2} in answer["reminders"]
+
+
+def test_a_new_repeat_may_drop_the_reminder_it_has_no_room_for(box):
+    """The review's I3: refused, though the call itself took the reminder a day ahead off."""
+    gym(box, ["mon"])
+    call(box, "plan", {"id": "i1", "repeat": {"kind": "daily"}, "remind": [{"time": "16:30"}]})
+    assert rows(box[0].conn, "SELECT id, state FROM reminder ORDER BY id") == [(1, "active"), (2, "cancelled")]
+    assert json.loads(rows(box[0].conn, "SELECT rule FROM reminder WHERE id = 1")[0][0])["kind"] == "daily"
+
+
+def test_a_later_end_with_a_new_repeat_is_answered_once(box):
+    """The review's M1: one reminder was answered twice, with two different days."""
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    answer = call(box, "plan", {"id": "i1", "until": "2027-02-28", "repeat": {"kind": "weekly", "weekdays": ["wed"]}})
+    assert [one["status"] for one in answer["reminders"]] == ["moved"]
+
+
+def test_a_finished_one_off_given_a_repeat_is_open_and_says_it_has_no_reminder(box):
+    """The review's M4."""
+    owner(box)
+    call(box, "plan", {"text": "dentist", "date": "2027-01-15", "time": "10:00", "todo": False, "remind": [{}]})
+    at(box, 2027, 1, 15, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    box[0].conn.execute("UPDATE item SET state = 'done'")
+    answer = call(box, "plan", {"id": "i1", "date": "2027-01-19", "repeat": {"kind": "weekly", "weekdays": ["tue"]}})
+    assert rows(box[0].conn, "SELECT state FROM item") == [("open",)]
+    assert "no reminder" in answer["say"]
+
+
+def test_the_view_names_a_repeats_weekdays_as_plan_takes_them(box):
+    """The review's I4."""
+    gym(box, ["mon", "fri"])
+    assert loose(box)[0]["repeat"]["weekdays"] == ["mon", "fri"]
 
 
 def test_a_repeat_on_several_days_takes_a_new_time_in_place(box):
