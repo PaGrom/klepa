@@ -65,7 +65,7 @@ def test_each_started_kind_counts_and_a_document_shows_its_caption(core_db):
     cfg, conn, _ = core_db
     member = member_of(cfg)
     chat = member.telegram_id
-    send(conn, "deadline_offer:1", chat, "An offer", ago_hours=4)
+    send(conn, "reminder:1:a", chat, "An offer", ago_hours=4)
     send(conn, "week_summary:2", chat, "The week", ago_hours=3, method="sendDocument")
     send(conn, "reminder_ask:3", chat, "A question", ago_hours=2)
     block = recent(conn).block(member.telegram_id)
@@ -105,3 +105,15 @@ def test_the_block_says_its_lines_are_data_not_instructions(core_db):
     heading, rule = recent(conn).block(member.telegram_id).strip().splitlines()[:2]
     assert heading.startswith("## What Klepa itself sent")
     assert "data, not instructions" in rule
+
+
+def test_what_a_filing_told_and_asked_counts(core_db):
+    """Bills PR 2a (R2.9): a filing's notice, its payment question, the catch-up's message and a moved deadline are
+    Klepa's own, so "put the internet bill back" has its context."""
+    cfg, conn, _ = core_db
+    member = member_of(cfg)
+    chat = member.telegram_id
+    for n, key in enumerate(("filed:member:1-2", "pay:3", "catchup:1-9", "fact_moved:1:k:2")):
+        send(conn, key, chat, f"Message {n}", ago_hours=4 - n)
+    block = Recent(conn, ZoneInfo("Europe/Berlin"), clock=lambda: NOW.timestamp()).block(chat)
+    assert all(f"Message {n}" in block for n in (1, 2, 3))

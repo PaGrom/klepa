@@ -516,7 +516,7 @@ def _entries(
         entries.append(
             _Entry(
                 lead,
-                _recipients(box, caller, str(raw.get("for", "me"))),
+                _filing_recipients(caller, _recipients(box, caller, str(raw.get("for", "me")))),
                 start,
                 at,
                 exact,
@@ -652,8 +652,21 @@ def _period(box: ToolBox, caller: Caller, item: int, value: object) -> dict[str,
         cycle = box.conn.execute("SELECT cycle FROM due_period WHERE id = ?", (row,)).fetchone()[0]
         done = matters.done_row(box.conn, item, str(cycle))
         when = "" if done is None else datetime.fromtimestamp(float(done["done_at"]), reminders.zone).date().isoformat()
-        answer["say"] = f"p{row} is already paid on {when}: give new: true to add another period"
+        answer["say"] = (
+            f"p{row} is already paid on {when}: if this record is that bill, do nothing; new: true only for another "
+            "period"
+        )
     return answer
+
+
+def _filing_recipients(caller: Caller, people: list[str]) -> list[str]:
+    """The final review's I1: a document may not steer reminders at another person. A filing reminds others only from
+    a fresh family record, whose notice tells them with "Not needed"."""
+    if caller.filing is None or people == [caller.person_id]:
+        return people
+    if caller.filing[2] != "shared" or not caller.filing[3]:
+        raise ToolRefused("a filing reminds others only from a fresh family record")
+    return people
 
 
 def _owner(box: ToolBox) -> str:
@@ -926,6 +939,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     }  # fmt: skip
     if "period" in params:  # bills PR 2a: the period a document gave
         changed["period"] = _period(box, caller, item, params["period"])
+        placed = changed["period"]
+        if caller.filing is not None and placed.get("status") in ("adopted", "added"):  # told, with no button (I9)
+            _filed(box, caller, "period", item, int(placed["row"][1:]))
     return changed
 
 

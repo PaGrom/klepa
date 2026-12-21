@@ -409,8 +409,9 @@ class Reader:
             "WHERE e.channel != 'telegram' AND x.started_at > ?) "
             "+ (SELECT COUNT(*) FROM import_group WHERE started_at > ?) "
             "+ (SELECT COUNT(*) FROM reading r JOIN evidence e ON e.id = r.evidence_id "
-            "WHERE e.channel = 'vault' AND r.started_at > ?)",
-            (since, since, since),
+            "WHERE e.channel = 'vault' AND r.started_at > ?) "
+            "+ (SELECT COUNT(*) FROM filing WHERE fresh = 0 AND started_at > ?)",  # the catch-up's (final review I3)
+            (since, since, since, since),
         ).fetchone()
         return int(row[0]) < self.archive_per_hour
 
@@ -632,7 +633,7 @@ class Reader:
             "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
             "LIMIT 1"
         ).fetchone()
-        if waiting is None and not self.quiet():
+        if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)
 
     def _issue_filing(self, *, fresh_only: bool) -> bool:

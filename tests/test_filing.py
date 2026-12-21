@@ -232,3 +232,20 @@ def test_the_catchup_runs_at_ten_and_a_restore_knows_it(core_db):
     assert conn.execute("SELECT 1 FROM job_run WHERE name = 'catchup'").fetchone() is None
     _settle_daily_jobs(conn, cfg, zone, NOW + 3600 + 60)
     assert conn.execute("SELECT last_day FROM job_run WHERE name = 'catchup'").fetchone()[0] == "2027-01-15"
+
+
+def test_silent_filings_keep_the_archive_pace(worker):  # noqa: F811
+    """The final review's I3: the catch-up counts in the archive's turns an hour (#419); what people send does not."""
+    reader, conn, clock, _, _, _, _ = worker
+    reader.archive_per_hour = 1
+    queued_filing(conn, "s1", fresh=False, message_id=50, received=clock() - 30 * 86400)
+    queued_filing(conn, "s2", fresh=False, message_id=51, received=clock() - 30 * 86400)
+    asyncio.run(reader.step())
+    message = conn.execute("SELECT host_message_id FROM filing WHERE state = 'running'").fetchone()[0]
+    reader.on_reply(message, ok=True, kind=None)
+    asyncio.run(reader.step())
+    asyncio.run(reader.step())
+    assert sorted(state for _, _, state in filings(conn)) == ["done", "queued"]
+    queued_filing(conn, "f1", fresh=True, message_id=52, received=clock())
+    asyncio.run(reader.step())
+    assert ("f1", 1, "running") in filings(conn)

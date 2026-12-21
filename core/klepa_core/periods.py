@@ -205,7 +205,15 @@ def reanchored_in(conn: sqlite3.Connection, item: int, today: date, zone: ZoneIn
     ).fetchall():
         cycle = date.fromisoformat(str(period["cycle"]))
         if found is None or cycle not in _cycles(found[0], found[1], cycle, cycle, zone):
-            conn.execute("DELETE FROM due_period WHERE id = ?", (period["id"],))
+            named = conn.execute(  # a row a filing or its question names is dropped, never deleted (final review M5)
+                "SELECT 1 FROM filing_effect WHERE row_id = ? "
+                "UNION ALL SELECT 1 FROM payment_question WHERE row_id = ?",
+                (period["id"], period["id"]),
+            ).fetchone()
+            if named is None:
+                conn.execute("DELETE FROM due_period WHERE id = ?", (period["id"],))
+            else:
+                conn.execute("UPDATE due_period SET state = 'dropped' WHERE id = ?", (period["id"],))
     return ensure_rows_in(conn, today, zone, now, HORIZON_DAYS)
 
 

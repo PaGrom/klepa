@@ -21,9 +21,11 @@ from .served import clean
 KEEP = 3  # this many of the latest
 WITHIN = timedelta(hours=24)
 TEXT_MAX = 400  # characters of each message's text, in whole lines
-# What Klepa starts herself (the idempotency key's kind): a reminder and its repeats, its question, a deadline offer
-# and digest, the week summary. Replies, hold and loss notices and confirmations are answers, not messages she starts.
-STARTED = frozenset({"reminder", "reminder_ask", "deadline_offer", "deadline_digest", "week_summary"})
+# What Klepa starts herself (the idempotency key's kind): a reminder and its repeats, its question, the week summary,
+# and since bills PR 2a (R2.9) a filing's notice, its payment question, the catch-up's message and a moved deadline
+# (the digest and its offers went). Replies, hold and loss notices and confirmations are answers, not messages she
+# starts.
+STARTED = frozenset({"reminder", "reminder_ask", "week_summary", "filed", "pay", "catchup", "fact_moved"})
 
 
 def _text(payload: str) -> str:

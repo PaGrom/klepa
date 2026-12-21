@@ -134,12 +134,13 @@ names. Make what the record means for the family's dates and bills, with {matter
 - Add as items only dates someone must act on: a payment due, an appointment, an expiry or renewal within a year. \
 Never issue dates, past dates or other people's birth dates. A birth date of the family (the people named, their \
 children, the dog) is a yearly event with no reminder.
-- Never add what an open or cancelled item already covers, even one a person made with no link to the record: link \
-the record to its thing instead. A cancelled item was declined: never make it again.
+- Never add what an open, done or cancelled item already covers, even one a person made with no link to the record: \
+link the record to its thing instead. A cancelled item was declined: never make it again.
 - A bill is one repeating item, never one a month: kind due, its repeat by the usual due day, nudge true, its period \
 (due_on, and a label such as the month) and no remind; Core reminds it until paid. A bill already there: plan with \
 its id and this record's period only; another due day for that period is its due_on.
-- Other dates by their sense, by part of the day: an appointment the evening before, a renewal a month before.
+- Other dates by their sense, by part of the day: an appointment the evening before, a renewal a month before; for \
+the sender only, unless a fresh family record concerns both.
 - A record that shows a payment (a receipt, a bank confirmation, a bill marked paid): find the bill and the period it \
 pays by supplier and period. Clear: {done} with the item and its row or date; two months paid, {done} once for each. \
 Not clear: {ask_payment} once, its question one short sentence in {language}. A payment with no bill yet: link the \

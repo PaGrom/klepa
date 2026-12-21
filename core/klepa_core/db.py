@@ -1130,7 +1130,7 @@ SCHEMA_V48: tuple[str, ...] = (
     """CREATE TABLE filing_effect (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         filing_id INTEGER NOT NULL REFERENCES filing(extraction_id),
-        kind TEXT NOT NULL CHECK (kind IN ('added', 'closed', 'asked')),
+        kind TEXT NOT NULL CHECK (kind IN ('added', 'period', 'closed', 'asked')),
         item_id INTEGER NOT NULL REFERENCES item(id),
         row_id INTEGER REFERENCES due_period(id),
         line TEXT,

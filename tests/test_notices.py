@@ -54,7 +54,8 @@ def filed(scene, sender, *, private=False, fresh=True, said=None, ended=NOW - 20
 
 def bill(scene, text="pay heating", *, space="shared", creator="owner"):
     item = matters.new_item(scene.conn, space_id=space, created_by=creator, text=text, on_date=date(2027, 1, 20),
-                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW)  # fmt: skip
+                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW,
+                            source="document")  # fmt: skip
     matters.update_item(scene.conn, item, NOW, nudge=1)
     periods.ensure_rows(scene.conn, date(2027, 1, 15), ZONE, NOW)
     row = scene.conn.execute("SELECT id FROM due_period WHERE item_id = ? ORDER BY cycle", (item,)).fetchone()[0]
@@ -334,11 +335,15 @@ def test_catchup_message_is_capped_at_40_lines(scene):
 
 
 def test_catchup_message_names_likely_doubles(scene):
-    for title in ("Electricity bills", "Bills for electricity", "Car insurance"):
-        matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
+    """I8: things the catch-up touched, by words of letters only (a year is no shared word)."""
+    first = None
+    for title in ("Electricity bills", "Bills for electricity", "Car insurance 2026", "Tax 2026"):
+        made = matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
+        first = first or made
     matters.new_matter(scene.conn, space_id="personal:member", title="Electricity at the cottage", notes="",
                        created_by="member", now=NOW)  # fmt: skip
     item, row = bill(scene)
+    matters.update_item(scene.conn, item, NOW, matter_id=first)
     effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
     scene.notices.catchup_done()
     [(_, text, _)] = messages(scene)
@@ -350,3 +355,83 @@ def test_a_catchup_that_changed_nothing_says_nothing(scene):
     filed(scene, "owner", fresh=False)
     assert not scene.notices.catchup_done()
     assert messages(scene) == []
+
+
+def test_catchup_doubles_are_capped_and_only_of_things_it_touched(scene):
+    """I8: an untouched pair is left out; at most five pairs, then "and N more"."""
+    matters.new_matter(scene.conn, space_id="shared", title="Garden fence", notes="", created_by="owner", now=NOW)
+    matters.new_matter(scene.conn, space_id="shared", title="Fence repair", notes="", created_by="owner", now=NOW)
+    filing = filed(scene, "owner", fresh=False)
+    for n in range(4):
+        one = matters.new_matter(scene.conn, space_id="shared", title=f"Water bill {n}", notes="", created_by="owner",
+                                 now=NOW)  # fmt: skip
+        item, row = bill(scene, f"pay water {n}")
+        matters.update_item(scene.conn, item, NOW, matter_id=one)
+        effect(scene, filing, "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    last = text.splitlines()[-1]
+    assert "Fence" not in last
+    assert last.count(" / ") == 5
+    assert last.endswith(scene.locale.text("filed_more").format(n=1))
+
+
+def test_a_personal_records_own_line_never_reaches_another_person(scene):
+    """I7: a member's personal receipt closed a household bill: the owner hears Core's plain line, not the model's
+    line about the member's record."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member", private=True, said="Paid from the member's own account."), "closed", item, row)
+    scene.notices.send_due()
+    sent = {chat: text for chat, text, _ in messages(scene)}
+    assert sent[MEMBER] == "Paid from the member's own account."
+    assert sent[OWNER] == scene.locale.text("filed_closed").format(text="pay heating")
+
+
+def test_a_new_period_is_told_without_a_button(scene):
+    """I9: next month's bill of a bill already there."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "period", item, row)
+    scene.notices.send_due()
+    [(_, text, buttons)] = messages(scene)
+    label = scene.conn.execute("SELECT due_on FROM due_period WHERE id = ?", (row,)).fetchone()[0]
+    assert text == scene.locale.text("filed_period").format(text="pay heating", period=label)
+    assert buttons == []
+
+
+def test_a_delayed_copy_leaves_out_what_the_other_person_dropped(scene):
+    """M2: the owner's copy waited out the night; the member dropped the item meanwhile."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member"), "added", item, row)
+    filed_at = scene.conn.execute("SELECT MAX(id) FROM filing_effect").fetchone()[0]
+    scene.conn.execute(
+        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+        "VALUES ('member', 'fresh', ?, 'k', 'sent', ?, ?)",
+        (json.dumps([filed_at]), NOW, NOW),
+    )
+    matters.set_state(scene.conn, item, "cancelled", NOW)
+    scene.notices.send_due()
+    assert messages(scene) == []
+
+
+def test_one_bad_row_holds_no_other_step(scene):
+    """M8: a question asked of someone no longer in the family lapses all the same, and holds no other step."""
+    item, row = bill(scene)
+    gone = question(scene, filed(scene, "owner"), item, row, person="member")
+    scene.conn.execute("UPDATE payment_question SET state = 'asked', outbound_key = 'pay:x' WHERE id = ?", (gone,))
+    scene.notices.members = {person: m for person, m in scene.notices.members.items() if person != "member"}
+    scene.clock.now = NOW + 8 * 86400
+    scene.notices.tick()
+    assert scene.conn.execute("SELECT state FROM payment_question").fetchone()[0] == "lapsed"
+
+
+def test_a_row_a_question_names_survives_a_new_rule(scene):
+    """M5: a rule-made row ahead that a question or a filing names is dropped, never deleted, when the rule moves."""
+    item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay rent",
+                            on_date=date(2027, 1, 20), rule=Rule("monthly", day=20), todo=True, kind="due",
+                            now=NOW)  # fmt: skip
+    periods.ensure_rows(scene.conn, date(2027, 1, 15), ZONE, NOW)
+    row = scene.conn.execute("SELECT id FROM due_period WHERE item_id = ? ORDER BY cycle", (item,)).fetchone()[0]
+    question(scene, filed(scene, "owner"), item, row)
+    matters.update_item(scene.conn, item, NOW, rule=Rule("monthly", day=25).to_json(), on_date="2027-01-25")
+    periods.reanchored_in(scene.conn, item, date(2027, 1, 15), ZONE, NOW)
+    assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "dropped"

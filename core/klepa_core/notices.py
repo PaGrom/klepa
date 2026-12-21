@@ -35,6 +35,10 @@ QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
 EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
 NO_BUTTONS = 8
 CATCHUP_LINES = 40  # the catch-up's message, capped like the summary (R2.7)
+DOUBLES = 5  # pairs named, then "and N more" (the final review's I8)
+MESSAGE_CHARS = 4000  # under Telegram's 4096
+TOLD = ("added", "period", "closed")
+_TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 BUTTON_TEXT = 40
 LOOP_SECONDS = 30.0
 
@@ -58,10 +62,16 @@ class Notices:
     async def run(self, stop: asyncio.Event) -> None:
         """Tells what settled and lapses old questions, also after quiet hours."""
         while not stop.is_set():
-            self.send_due()
-            self.catchup_done()
-            self.lapse()
+            self.tick()
             await sleep_or_stop(stop, LOOP_SECONDS)
+
+    def tick(self) -> None:
+        """Each step on its own: one that fails holds no other (the final review's M8)."""
+        for step in (self.send_due, self.catchup_done, self.lapse):
+            try:
+                step()
+            except Exception as exc:
+                self.events.log("notices_failed", {"step": step.__name__, "error": type(exc).__name__})
 
     # ---- sending -----------------------------------------------------------------------------------------------------
     def send_due(self) -> int:
@@ -69,7 +79,7 @@ class Notices:
         question each. The messages sent."""
         now = self.clock()
         rows = self.conn.execute(
-            "SELECT e.*, ev.authenticated_subject AS sender, f.said FROM filing_effect e "
+            "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said FROM filing_effect e "
             "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
             "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ? ORDER BY e.id",
             (now - EFFECT_SECONDS,),
@@ -86,6 +96,8 @@ class Notices:
                 for person in self._concerned(row, sender):
                     people.setdefault(person, []).append(row)
             for person, theirs in people.items():
+                if person not in self.members:
+                    continue
                 untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
                 if not untold or (person != sender and self._quiet(now)):
                     continue
@@ -171,30 +183,47 @@ class Notices:
     def _lines(
         self, person: str, sender: str | None, effects: list[sqlite3.Row]
     ) -> tuple[list[str], list[sqlite3.Row]]:
-        """The filings' own lines, or Core's plain ones; another person's copy takes a filing's own line only when all
-        the filing did concerns them, so a personal record's other news stays its sender's."""
+        """The filings' own lines, or Core's plain ones. Another person's copy takes a filing's own line only when the
+        record is the family's and all the filing did concerns them, so a personal record stays its sender's (the final
+        review's I7). An added item someone dropped since is left out (M2); a new period is told with no button (I9)."""
         lines: list[str] = []
         added: list[sqlite3.Row] = []
         by_filing: dict[int, list[sqlite3.Row]] = {}
         for row in effects:
-            if row["kind"] in ("added", "closed"):
+            if row["kind"] in TOLD:
                 by_filing.setdefault(int(row["filing_id"]), []).append(row)
         for filing, rows in by_filing.items():
-            said = rows[0]["said"]
-            mine = person == (sender or rows[0]["sender"])
+            items = {
+                int(row["item_id"]): self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
+                for row in rows
+            }
+            kept = [row for row in rows if row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open"]
             everything = self.conn.execute(
-                "SELECT COUNT(*) FROM filing_effect WHERE filing_id = ? AND kind IN ('added', 'closed')", (filing,)
+                f"SELECT COUNT(*) FROM filing_effect WHERE filing_id = ? AND kind IN ({_TOLD_SQL})", (filing,)
             ).fetchone()[0]
-            if said and (mine or len(rows) == everything):
+            mine = person == (sender or rows[0]["sender"])
+            said = rows[0]["said"]
+            family = rows[0]["record_space"] == "shared" and len(rows) == everything
+            own = bool(said) and len(kept) == len(rows) and (mine or family)
+            if own:
                 lines.append(str(said))
-            for row in rows:
-                item = self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
-                if not (said and (mine or len(rows) == everything)):
-                    key = "filed_added" if row["kind"] == "added" else "filed_closed"
-                    lines.append(self.locale.text(key).format(text=item["text"]))
-                if row["kind"] == "added" and item["state"] == "open":
+            for row in kept:
+                item = items[int(row["item_id"])]
+                if not own:
+                    lines.append(self._plain(row, item))
+                if row["kind"] == "added":
                     added.append(item)
         return lines, added
+
+    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row) -> str:
+        if effect["kind"] == "period":
+            period = self.conn.execute(
+                "SELECT COALESCE(label, due_on) FROM due_period WHERE id = ?", (effect["row_id"],)
+            ).fetchone()
+            named = "" if period is None else str(period[0])
+            return str(self.locale.text("filed_period").format(text=item["text"], period=named))
+        key = "filed_added" if effect["kind"] == "added" else "filed_closed"
+        return str(self.locale.text(key).format(text=item["text"]))
 
     def _ask(self, person: str, chat: int, effects: list[sqlite3.Row], now: float) -> int:
         """The oldest question among these effects, if none of them was asked yet; the others are never asked."""
@@ -252,9 +281,10 @@ class Notices:
         rows = [
             row
             for row in self.conn.execute(
-                "SELECT e.*, ev.authenticated_subject AS sender, f.said FROM filing_effect e "
-                "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
-                "WHERE f.fresh = 0 AND f.state = 'done' AND e.kind IN ('added', 'closed') ORDER BY e.id"
+                "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said "
+                "FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
+                "JOIN evidence ev ON ev.id = f.evidence_id "
+                f"WHERE f.fresh = 0 AND f.state = 'done' AND e.kind IN ({_TOLD_SQL}) ORDER BY e.id"
             )
             if int(row["id"]) not in told
         ]
@@ -269,10 +299,10 @@ class Notices:
                 shown = lines[:CATCHUP_LINES]
                 if len(lines) > CATCHUP_LINES:
                     shown.append(self.locale.text("filed_more").format(n=len(lines) - CATCHUP_LINES))
-                doubles = self._doubles()
+                doubles = self._doubles(rows)
                 if doubles:
                     shown.append(self.locale.text("catchup_doubles").format(pairs=doubles))
-                text = "\n".join([self.locale.text("catchup_header"), *shown])
+                text = "\n".join([self.locale.text("catchup_header"), *shown])[:MESSAGE_CHARS]
                 sent = self.outbox.enqueue_text(key, self.members[self.owner].telegram_id, text)
             self.conn.execute(  # all of them told, the ones that are not the owner's too: never told after
                 "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
@@ -282,22 +312,39 @@ class Notices:
         self.events.log("catchup_told", {"effects": len(rows), "told": len(ours)})
         return sent
 
-    def _doubles(self) -> str:
-        """Open things of one space the owner sees whose titles share a word of four letters or more."""
-        pairs = []
-        spaces: dict[str, list[str]] = {}
-        for space, title in self.conn.execute(
-            "SELECT space_id, title FROM matter WHERE state = 'open' AND space_id IN ('shared', ?) ORDER BY id",
+    def _doubles(self, effects: list[sqlite3.Row]) -> str:
+        """Open things of one space the owner sees whose titles share a word of four letters or more (no digits), at
+        least one of them touched by what is told: at most five pairs, then "and N more" (the final review's I8)."""
+        items = [int(row["item_id"]) for row in effects]
+        filings = [int(row["filing_id"]) for row in effects]
+        touched = {
+            int(matter)
+            for (matter,) in self.conn.execute(
+                f"SELECT matter_id FROM item WHERE matter_id IS NOT NULL AND id IN ({', '.join('?' * len(items))}) "
+                "UNION SELECT r.matter_id FROM matter_record r JOIN filing f ON f.evidence_id = r.evidence_id "
+                f"WHERE f.extraction_id IN ({', '.join('?' * len(filings))})",
+                (*items, *filings),
+            )
+        }
+        spaces: dict[str, list[tuple[int, str]]] = {}
+        for ident, space, title in self.conn.execute(
+            "SELECT id, space_id, title FROM matter WHERE state = 'open' AND space_id IN ('shared', ?) ORDER BY id",
             (f"personal:{self.owner}",),
         ):
-            spaces.setdefault(str(space), []).append(str(title))
-        for titles in spaces.values():
-            words = [set(re.findall(r"\w{4,}", title.lower())) for title in titles]
-            for i, first in enumerate(titles):
-                for j in range(i + 1, len(titles)):
-                    if words[i] & words[j]:
-                        pairs.append(f"{first} / {titles[j]}")
-        return "; ".join(pairs)
+            spaces.setdefault(str(space), []).append((int(ident), str(title)))
+        pairs = []
+        for things in spaces.values():
+            words = [set(re.findall(r"[^\W\d_]{4,}", title.lower())) for _, title in things]
+            for i, (first, title) in enumerate(things):
+                for j in range(i + 1, len(things)):
+                    if words[i] & words[j] and (first in touched or things[j][0] in touched):
+                        pairs.append(f"{title} / {things[j][1]}")
+        if not pairs:
+            return ""
+        shown = "; ".join(pairs[:DOUBLES])
+        if len(pairs) > DOUBLES:
+            shown += " " + self.locale.text("filed_more").format(n=len(pairs) - DOUBLES)
+        return shown
 
     # ---- presses -----------------------------------------------------------------------------------------------------
     def no_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
@@ -387,10 +434,9 @@ class Notices:
                         "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
                         (str(self.clock()), question["outbound_key"]),
                     )
-            if question["outbound_key"] is not None:
-                self.outbox.retire_buttons(
-                    str(question["outbound_key"]), self.members[question["person_id"]].telegram_id
-                )
+            member = self.members.get(str(question["person_id"]))
+            if question["outbound_key"] is not None and member is not None:
+                self.outbox.retire_buttons(str(question["outbound_key"]), member.telegram_id)
         return len(old)
 
 

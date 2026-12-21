@@ -128,6 +128,11 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
 _LINKED_DAYS = 62  # R2.3: the facts of a thing's other records linked lately, so a bill born after its receipt closes
 _LINKED_RECORDS = 3
 _DONE_SHOWN = 3
+# open items, and done or cancelled ones of the last 62 days (the final review's I4, M10): a second letter about a
+# paid one-off adds it again never, and the turn's text does not grow with history
+_SHOWN = (
+    "(state = 'open' OR (state IN ('done', 'cancelled') AND COALESCE(on_date, date(updated_at, 'unixepoch')) >= ?))"
+)
 
 
 def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
@@ -142,8 +147,8 @@ def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str,
     rule = f", repeats {item['rule']}" if item["rule"] and '"once"' not in str(item["rule"]) else ""
     head = f"{indent}i{item['id']} {item['text']} ({item['kind']}, {when}{rule}"
     head += ", nudged)" if item["nudge"] else ")"
-    if item["state"] == "cancelled":
-        head += " cancelled"
+    if item["state"] in ("cancelled", "done"):
+        head += f" {item['state']}"
     lines = [head]
     rows = conn.execute(
         "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'open' UNION ALL "
@@ -187,6 +192,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
     if row is None:
         return ""
     sender, space = str(row["authenticated_subject"]), str(row["space_id"])
+    since = (today - timedelta(days=_LINKED_DAYS)).isoformat()
     lines = [
         f"Filing record {row['id']} ({row['name']}), sent by {names.get(sender, sender)}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
@@ -212,8 +218,8 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
         shown += 1
         lines.append(f"- m{matter['id']} {matter['title']}" + (" (family)" if matter["space_id"] == "shared" else ""))
         for item in conn.execute(
-            "SELECT * FROM item WHERE matter_id = ? AND state IN ('open', 'cancelled') ORDER BY on_date, id",
-            (matter["id"],),
+            f"SELECT * FROM item WHERE matter_id = ? AND {_SHOWN} ORDER BY on_date, id",
+            (matter["id"], since),
         ):
             lines += _item_lines(conn, item, names, "  ")
         for linked in conn.execute(
@@ -237,9 +243,9 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
     loose = [
         item
         for item in conn.execute(
-            "SELECT * FROM item WHERE matter_id IS NULL AND state IN ('open', 'cancelled') "
+            f"SELECT * FROM item WHERE matter_id IS NULL AND {_SHOWN} "
             "AND space_id IN ('shared', ?) ORDER BY on_date, id",
-            (f"personal:{sender}",),
+            (since, f"personal:{sender}"),
         )
         if _visible(conn, sender, item)
     ]

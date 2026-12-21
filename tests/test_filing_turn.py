@@ -168,7 +168,8 @@ def test_filing_done_needs_a_period(fb):
 def test_a_personal_receipt_closes_a_shared_bill(fb):
     conn = fb[0].conn
     item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay heating", on_date=date(2027, 1, 20),
-                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW)  # fmt: skip
+                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW,
+                            source="document")  # fmt: skip
     matters.update_item(conn, item, NOW, nudge=1)  # a household bill: the family's, whoever pays it
     periods.ensure_rows(conn, date(2027, 1, 15), ZONE, NOW)
     row = conn.execute("SELECT id FROM due_period WHERE item_id = ?", (item,)).fetchone()[0]
@@ -234,7 +235,8 @@ def test_filing_text_shows_items_rows_and_cancelled(fb):
     conn = tools.conn
     matter = matters.new_matter(conn, space_id="shared", title="Heating", notes="", created_by="owner", now=NOW)
     bill = matters.new_item(conn, space_id="shared", created_by="owner", text="pay heating", on_date=date(2027, 1, 20),
-                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW)  # fmt: skip
+                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW,
+                            source="document")  # fmt: skip
     matters.update_item(conn, bill, NOW, matter_id=matter)
     gone = matters.new_item(conn, space_id="shared", created_by="owner", text="pay gas", on_date=date(2027, 2, 1),
                             rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
@@ -262,10 +264,86 @@ def test_a_household_bill_is_every_members(fb):
     owner's without it stays the owner's."""
     conn = fb[0].conn
     bill = matters.new_item(conn, space_id="shared", created_by="owner", text="pay heating", on_date=date(2027, 1, 20),
-                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW)  # fmt: skip
+                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW,
+                            source="document")  # fmt: skip
     note = matters.new_item(conn, space_id="shared", created_by="owner", text="buy a present",
                             on_date=date(2027, 2, 1), rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
     assert not matters.item_visible(conn, "member", conn.execute("SELECT * FROM item WHERE id = ?", (bill,)).fetchone())
     matters.update_item(conn, bill, NOW, nudge=1)
     assert matters.item_visible(conn, "member", conn.execute("SELECT * FROM item WHERE id = ?", (bill,)).fetchone())
     assert not matters.item_visible(conn, "member", conn.execute("SELECT * FROM item WHERE id = ?", (note,)).fetchone())
+
+
+# ---- the final review's fix pass ----
+def test_a_filing_reminds_others_only_from_a_fresh_family_record(fb):
+    """I1: a document's text may not steer reminders at another person: a personal record's, or a silent filing's,
+    are its sender's alone; a fresh family record's notice tells the others."""
+    conn = fb[0].conn
+    store(conn, "mine", "owner", "visit.pdf", private=True)
+    filing_run(conn, "mine")
+    entry = {"days_before": 1, "part": "evening", "for": "both"}
+    with pytest.raises(ToolRefused, match=r"^a filing reminds others only from a fresh family record$"):
+        fcall(fb, "plan", {"text": "dentist", "date": "2027-02-01", "todo": False, "remind": [entry]})
+    store(conn, "old", "owner", "letter.pdf")
+    filing_run(conn, "old", fresh=False, run_id="fil-2")
+    with pytest.raises(ToolRefused, match=r"^a filing reminds others only from a fresh family record$"):
+        fcall(fb, "plan", {"text": "school play", "date": "2027-02-01", "todo": False, "remind": [entry]},
+              run_id="fil-2")  # fmt: skip
+    store(conn, "new", "owner", "invite.pdf")
+    filing_run(conn, "new", run_id="fil-3")
+    answer = fcall(fb, "plan", {"text": "school play", "date": "2027-02-01", "todo": False, "remind": [entry]},
+                   run_id="fil-3")  # fmt: skip
+    assert answer["status"] == "planned"
+
+
+def test_a_persons_own_shared_nudged_item_stays_theirs(fb):
+    """I2: only a household bill a document made is every member's; a person's own stays theirs."""
+    conn = fb[0].conn
+    own = matters.new_item(conn, space_id="shared", created_by="owner", text="pay my loan", on_date=date(2027, 1, 20),
+                           rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW)  # fmt: skip
+    matters.update_item(conn, own, NOW, nudge=1)
+    assert not matters.item_visible(conn, "member", conn.execute("SELECT * FROM item WHERE id = ?", (own,)).fetchone())
+
+
+def test_a_new_period_of_a_bill_already_there_is_told(fb):
+    """I9: next month's bill for a bill already there: the notice says so, with no button (the bill stays)."""
+    conn = fb[0].conn
+    store(conn, "bill", "owner", "bill.pdf")
+    filing_run(conn, "bill")
+    item = fcall(fb, "plan", BILL)["id"]
+    store(conn, "next", "owner", "next.pdf")
+    filing_run(conn, "next", run_id="fil-2")
+    answer = fcall(fb, "plan", {"id": item, "period": {"due_on": "2027-02-20", "label": "February"}}, run_id="fil-2")
+    assert answer["period"]["status"] in ("adopted", "added")
+    row = int(answer["period"]["row"][1:])
+    assert effects(conn)[-1] == ("period", int(item[1:]), row)
+
+
+def test_a_paid_period_tells_the_turn_to_leave_it(fb):
+    """M1: a re-filed paid bill must not grow a new period."""
+    conn = fb[0].conn
+    store(conn, "bill", "owner", "bill.pdf")
+    filing_run(conn, "bill")
+    item = fcall(fb, "plan", BILL | {"period": {"due_on": "2027-01-20", "label": "January"}})["id"]
+    fcall(fb, "done", {"id": item, "date": "2027-01-20"})
+    again = fcall(fb, "plan", {"id": item, "period": {"due_on": "2027-01-20", "label": "January"}})
+    assert again["period"]["status"] == "paid"
+    assert "do nothing" in again["period"]["say"]
+
+
+def test_filing_text_shows_recent_done_items_and_leaves_out_old_cancelled_ones(fb):
+    """I4, M10: a done one-off of the last 62 days is shown, so a second letter adds it again never; a cancelled item
+    long past is left out, so the text does not grow with history."""
+    conn = fb[0].conn
+    store(conn, "r1", "owner", "tax.pdf")
+    extraction = filing_run(conn, "r1")
+    paid = matters.new_item(conn, space_id="shared", created_by="owner", text="pay tax", on_date=date(2027, 1, 10),
+                            rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
+    matters.set_state(conn, paid, "done", NOW)
+    gone = matters.new_item(conn, space_id="shared", created_by="owner", text="renew old permit",
+                            on_date=date(2026, 3, 1), rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
+    matters.set_state(conn, gone, "cancelled", NOW)
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15))
+    assert f"i{paid} pay tax" in text
+    assert " done" in text
+    assert "renew old permit" not in text

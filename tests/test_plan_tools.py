@@ -1875,7 +1875,9 @@ def test_period_on_a_paid_row_says_so(box):
     answer = call(box, "plan", {"id": "i1", "period": {"due_on": "2027-01-21"}})
     assert answer["period"]["status"] == "paid"
     assert answer["period"]["say"].startswith(f"p{period} is already paid on ")
-    assert answer["period"]["say"].endswith(": give new: true to add another period")
+    assert answer["period"]["say"].endswith(
+        ": if this record is that bill, do nothing; new: true only for another period"
+    )
     assert len(periods_of(box)) == 1
     added = call(box, "plan", {"id": "i1", "period": {"due_on": "2027-01-21", "new": True}})
     assert added["period"]["status"] == "added"
