@@ -645,7 +645,7 @@ async def test_a_text_left_new_by_a_stop_or_a_hold_is_the_replays_after_settle(c
 
 
 async def test_a_text_never_overtakes_one_that_still_waits_behind_a_file(ch, monkeypatch):
-    """The re-review: the file is kept, but the text after it waits for the file loop's pass; a newer one goes behind."""
+    """The file is kept, but the text after it waits for the file loop's pass; a newer one goes behind."""
     intake, conn, _journal, inbound, _ = ch
     failing_store(intake, monkeypatch, 1)
     photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
