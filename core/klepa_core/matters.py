@@ -114,10 +114,20 @@ def close(
     )
     if _once(conn, item):
         conn.execute("UPDATE item SET state = 'done', updated_at = ? WHERE id = ? AND state = 'open'", (now, item))
+    conn.execute(  # its period, when it has one, is done with it (schema 46)
+        "UPDATE due_period SET state = 'done', updated_at = ? WHERE item_id = ? AND cycle = ? "
+        "AND state IN ('open', 'lapsed')",
+        (now, item, occurrence),
+    )
 
 
 def reopen(conn: sqlite3.Connection, item: int, occurrence: str, now: float | None = None) -> None:
     conn.execute("DELETE FROM item_done WHERE item_id = ? AND occurrence = ?", (item, occurrence))
+    conn.execute(
+        "UPDATE due_period SET state = 'open', updated_at = COALESCE(?, updated_at) WHERE item_id = ? AND cycle = ? "
+        "AND state = 'done'",
+        (now, item, occurrence),
+    )
     if _once(conn, item):
         conn.execute("UPDATE item SET state = 'open' WHERE id = ? AND state = 'done'", (item,))
     if now is not None:  # #260
@@ -135,6 +145,14 @@ def set_state(conn: sqlite3.Connection, item: int, state: str, now: float) -> No
     if state not in STATES:
         raise ValueError(f"state must be one of {', '.join(STATES)}")
     conn.execute("UPDATE item SET state = ?, updated_at = ? WHERE id = ?", (state, now, item))
+    if state == "cancelled":  # its periods go with it, and come back with its undo (schema 46)
+        conn.execute(
+            "UPDATE due_period SET state = 'dropped', updated_at = ? WHERE item_id = ? AND state = 'open'", (now, item)
+        )
+    elif state == "open":
+        conn.execute(
+            "UPDATE due_period SET state = 'open', updated_at = ? WHERE item_id = ? AND state = 'dropped'", (now, item)
+        )
 
 
 def _iso(value: object) -> date | None:

@@ -1,0 +1,117 @@
+"""Due periods (bills and summaries, PR 1): one row per rule cycle of a repeating due item, kept for 35 days ahead;
+for an item not nudged a row only mirrors its done (design of 2026-12-21, R4.1, R5.1-R5.4)."""
+
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from klepa_core import matters, periods
+from klepa_core.recurrence import Rule
+
+ZONE = ZoneInfo("Europe/Berlin")
+NOW = datetime(2026, 12, 21, 9, tzinfo=ZONE).timestamp()
+
+
+@pytest.fixture
+def conn(core_db):
+    return core_db[1]
+
+
+def monthly_due(conn, *, day, on, kind="due", state="open", end=None, matter_state=None, created=date(2026, 12, 1)):
+    stamp = datetime(created.year, created.month, created.day, 9, tzinfo=ZONE).timestamp()
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay rent", on_date=on,
+                            rule=Rule("monthly", day=day), todo=True, kind=kind, now=stamp)  # fmt: skip
+    if end is not None:
+        matters.update_item(conn, item, stamp, end_date=end.isoformat())
+    if matter_state is not None:
+        matter = matters.new_matter(conn, space_id="shared", title="the flat", notes="", created_by="owner", now=stamp)
+        matters.update_item(conn, item, stamp, matter_id=matter)
+        matters.update_matter(conn, matter, state=matter_state, now=stamp)
+    if state != "open":
+        matters.set_state(conn, item, state, stamp)
+    return item
+
+
+def rows(conn, item):
+    return [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT cycle, due_on, state, made_by FROM due_period WHERE item_id = ? ORDER BY cycle", (item,)
+        )
+    ]
+
+
+def test_cycles_of_a_31st_rule_are_the_rules_own_days():
+    """A 31st follows only the months that have it, as its reminders do (test_recurrence): no row the rule lacks."""
+    rule = Rule("monthly", day=31)
+    assert periods.cycle_for(rule, date(2027, 1, 31), date(2027, 2, 27), ZONE) == date(2027, 1, 31)
+    assert periods.cycle_for(rule, date(2027, 1, 31), date(2027, 3, 2), ZONE) == date(2027, 3, 31)
+
+
+def test_ensure_rows_makes_the_next_35_days_once(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    assert periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW) == 1  # 12-28 only; 01-28 is day 38
+    assert periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW) == 0
+    assert periods.ensure_rows(conn, date(2026, 12, 25), ZONE, NOW) == 1  # 01-28 is now within 35 days
+    assert rows(conn, item) == [
+        ("2026-12-28", "2026-12-28", "open", "rule"),
+        ("2027-01-28", "2027-01-28", "open", "rule"),
+    ]
+
+
+def test_a_cycle_done_before_its_row_is_born_done(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    matters.close(conn, item, "2026-12-28", "owner", NOW)
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    assert rows(conn, item) == [("2026-12-28", "2026-12-28", "done", "rule")]
+
+
+def test_done_and_reopen_mirror_into_the_row(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    matters.close(conn, item, "2026-12-28", "owner", NOW)
+    assert rows(conn, item)[0][2] == "done"
+    matters.reopen(conn, item, "2026-12-28", NOW)
+    assert rows(conn, item)[0][2] == "open"
+
+
+def test_rows_follow_drop_and_undo(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    matters.set_state(conn, item, "cancelled", NOW)
+    assert rows(conn, item)[0][2] == "dropped"
+    matters.set_state(conn, item, "open", NOW)
+    assert rows(conn, item)[0][2] == "open"
+
+
+def test_ensure_rows_skips_what_is_over(conn):
+    cancelled = monthly_due(conn, day=28, on=date(2026, 12, 28), state="cancelled")
+    ended = monthly_due(conn, day=28, on=date(2026, 10, 28), end=date(2026, 11, 30))
+    closed = monthly_due(conn, day=28, on=date(2026, 12, 28), matter_state="closed")
+    event = monthly_due(conn, day=28, on=date(2026, 12, 28), kind="event")
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    assert all(rows(conn, item) == [] for item in (cancelled, ended, closed, event))
+
+
+def test_a_moved_rule_keeps_old_rows_and_adds_none_beside_them(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    matters.update_item(conn, item, NOW, on_date="2026-12-25", rule=Rule("monthly", day=25).to_json())
+    periods.ensure_rows(conn, date(2026, 12, 22), ZONE, NOW)
+    # 12-25 is within half a gap of the 12-28 row: none beside it; January follows the new day
+    assert [row[0] for row in rows(conn, item)] == ["2026-12-28", "2027-01-25"]
+
+
+def test_an_unmarked_older_cycle_lapses_for_a_plain_item(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 11, 28), created=date(2026, 11, 1))
+    periods.ensure_rows(conn, date(2026, 11, 21), ZONE, NOW)
+    periods.ensure_rows(conn, date(2026, 12, 28), ZONE, NOW)
+    assert [(row[0], row[2]) for row in rows(conn, item)][:2] == [("2026-11-28", "lapsed"), ("2026-12-28", "open")]
+
+
+def test_nearest_row_finds_a_row_within_half_a_gap_only(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    assert periods.nearest_row(conn, item, date(2027, 1, 2), ZONE)["cycle"] == "2026-12-28"
+    assert periods.nearest_row(conn, item, date(2027, 1, 20), ZONE) is None
