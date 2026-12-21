@@ -435,3 +435,38 @@ def test_a_row_a_question_names_survives_a_new_rule(scene):
     matters.update_item(scene.conn, item, NOW, rule=Rule("monthly", day=25).to_json(), on_date="2027-01-25")
     periods.reanchored_in(scene.conn, item, date(2027, 1, 15), ZONE, NOW)
     assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "dropped"
+
+
+def test_a_members_own_shared_bill_closed_is_theirs_alone(scene):
+    """Re-review N2: a person-made nudged item, though shared, is its creator's: the owner hears nothing of it."""
+    item = matters.new_item(scene.conn, space_id="shared", created_by="member", text="pay my loan",
+                            on_date=date(2027, 1, 20), rule=Rule("monthly", day=20), todo=True, kind="due",
+                            now=NOW)  # fmt: skip
+    matters.update_item(scene.conn, item, NOW, nudge=1)
+    periods.ensure_rows(scene.conn, date(2027, 1, 15), ZONE, NOW)
+    row = scene.conn.execute("SELECT id FROM due_period WHERE item_id = ?", (item,)).fetchone()[0]
+    effect(scene, filed(scene, "member", private=True), "closed", item, row)
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
+
+
+def test_a_catchup_whose_items_were_all_dropped_says_nothing(scene):
+    """Re-review: no header-only message."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
+    matters.set_state(scene.conn, item, "cancelled", NOW)
+    assert not scene.notices.catchup_done()
+    assert messages(scene) == []
+
+
+def test_a_long_catchup_message_keeps_whole_lines_under_the_limit(scene):
+    """Re-review: lines are kept whole; the ones left out are counted in "and N more"."""
+    for n in range(30):
+        item, row = bill(scene, f"pay bill {n}")
+        effect(scene, filed(scene, "owner", fresh=False, said=f"{n:02d} " + "x" * 250), "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    assert len(text) <= 4000
+    lines = text.splitlines()
+    shown = [line for line in lines if line.endswith("x" * 250)]
+    assert lines[-1] == scene.locale.text("filed_more").format(n=30 - len(shown))

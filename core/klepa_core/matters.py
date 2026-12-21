@@ -365,6 +365,12 @@ def matter_visible(row: sqlite3.Row | None, person: str) -> bool:
     return row is not None and str(row["space_id"]) in visible_spaces(person)
 
 
+def household_bill(item: sqlite3.Row) -> bool:
+    """A bill of the household's: shared, nudged and made from a document; it is the owner's, every member sees it, and
+    the owner is the one it reminds and asks (bills PR 2a). A person's own nudged item, though shared, stays theirs."""
+    return bool(item["space_id"] == "shared" and item["nudge"] and item["source"] == "document")
+
+
 def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     """§5.9 call 1: a shared matter's items are the family's; a personal matter's are its owner's; a loose item is its
     creator's and its reminders' recipients'; a household bill (shared and nudged, the owner's by Core's rule) is the
@@ -372,9 +378,7 @@ def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bo
     if item["matter_id"] is not None:
         matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
         return matter_visible(matter, person)
-    if item["created_by"] == person or (
-        item["space_id"] == "shared" and item["nudge"] and item["source"] == "document"
-    ):
+    if item["created_by"] == person or household_bill(item):
         return True
     return any(
         person in json.loads(row[0])

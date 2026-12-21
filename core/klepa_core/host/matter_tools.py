@@ -1237,7 +1237,10 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.conn.execute("SELECT 1 FROM payment_question WHERE filing_id = ?", (caller.filing[0],)).fetchone():
         raise ToolRefused("one question per record")
     space = str(item["space_id"])
-    person = _owner(box) if space == "shared" else space.removeprefix("personal:")
+    if matters.household_bill(item):  # the person the bill reminds (re-review N2)
+        person = _owner(box)
+    else:
+        person = str(item["created_by"]) if space == "shared" else space.removeprefix("personal:")
     with transaction(box.conn):
         box.conn.execute(
             "INSERT INTO payment_question(filing_id, item_id, row_id, person_id, question, state, created_at) "

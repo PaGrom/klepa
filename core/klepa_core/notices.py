@@ -18,6 +18,7 @@ import time as _time
 from collections.abc import Callable, Mapping
 from datetime import datetime
 
+from . import matters
 from .aio import sleep_or_stop
 from .buttons import callback_data
 from .config import Member
@@ -37,6 +38,7 @@ NO_BUTTONS = 8
 CATCHUP_LINES = 40  # the catch-up's message, capped like the summary (R2.7)
 DOUBLES = 5  # pairs named, then "and N more" (the final review's I8)
 MESSAGE_CHARS = 4000  # under Telegram's 4096
+MORE_ROOM = 40  # kept for the "and N more" line
 TOLD = ("added", "period", "closed")
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 BUTTON_TEXT = 40
@@ -126,7 +128,7 @@ class Notices:
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         if row is None:
             return set()
-        if row["space_id"] == "shared" and row["nudge"]:  # a household bill reminds the owner (R2.0.4)
+        if matters.household_bill(row):  # a household bill reminds the owner (R2.0.1)
             return {self.owner}
         people = {
             person
@@ -296,14 +298,9 @@ class Notices:
             sent = False
             if ours:
                 lines, _ = self._lines(self.owner, None, ours)
-                shown = lines[:CATCHUP_LINES]
-                if len(lines) > CATCHUP_LINES:
-                    shown.append(self.locale.text("filed_more").format(n=len(lines) - CATCHUP_LINES))
-                doubles = self._doubles(rows)
-                if doubles:
-                    shown.append(self.locale.text("catchup_doubles").format(pairs=doubles))
-                text = "\n".join([self.locale.text("catchup_header"), *shown])[:MESSAGE_CHARS]
-                sent = self.outbox.enqueue_text(key, self.members[self.owner].telegram_id, text)
+                if lines:  # all of it dropped since: nothing to say (re-review)
+                    text = self._catchup_text(lines, rows)
+                    sent = self.outbox.enqueue_text(key, self.members[self.owner].telegram_id, text)
             self.conn.execute(  # all of them told, the ones that are not the owner's too: never told after
                 "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
                 "VALUES (?, 'catchup', ?, ?, 'sent', ?, ?)",
@@ -311,6 +308,23 @@ class Notices:
             )
         self.events.log("catchup_told", {"effects": len(rows), "told": len(ours)})
         return sent
+
+    def _catchup_text(self, lines: list[str], rows: list[sqlite3.Row]) -> str:
+        """The header, whole lines while they fit (40 at most, under Telegram's limit), "and N more" for the rest, and
+        the doubles line."""
+        header = self.locale.text("catchup_header")
+        doubles = self._doubles(rows)
+        tail = [self.locale.text("catchup_doubles").format(pairs=doubles)] if doubles else []
+        room = MESSAGE_CHARS - len(header) - sum(len(line) + 1 for line in tail) - MORE_ROOM
+        shown: list[str] = []
+        for line in lines[:CATCHUP_LINES]:
+            if len(line) + 1 > room:
+                break
+            shown.append(line)
+            room -= len(line) + 1
+        if len(lines) > len(shown):
+            shown.append(self.locale.text("filed_more").format(n=len(lines) - len(shown)))
+        return "\n".join([header, *shown, *tail])[:MESSAGE_CHARS]
 
     def _doubles(self, effects: list[sqlite3.Row]) -> str:
         """Open things of one space the owner sees whose titles share a word of four letters or more (no digits), at

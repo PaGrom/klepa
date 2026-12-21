@@ -128,10 +128,12 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
 _LINKED_DAYS = 62  # R2.3: the facts of a thing's other records linked lately, so a bill born after its receipt closes
 _LINKED_RECORDS = 3
 _DONE_SHOWN = 3
-# open items, and done or cancelled ones of the last 62 days (the final review's I4, M10): a second letter about a
-# paid one-off adds it again never, and the turn's text does not grow with history
+# open items, and done or cancelled ones of the last 62 days (the final review's I4, M10): a second letter about a paid
+# one-off adds it again never, and the turn's text does not grow with history; by the later of an item's day and its
+# last change, so a bill declined last week whose anchor is months old stays in sight (re-review N1)
 _SHOWN = (
-    "(state = 'open' OR (state IN ('done', 'cancelled') AND COALESCE(on_date, date(updated_at, 'unixepoch')) >= ?))"
+    "(state = 'open' OR (state IN ('done', 'cancelled') "
+    "AND MAX(COALESCE(on_date, ''), date(updated_at, 'unixepoch')) >= ?))"
 )
 
 

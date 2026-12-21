@@ -342,8 +342,40 @@ def test_filing_text_shows_recent_done_items_and_leaves_out_old_cancelled_ones(f
     matters.set_state(conn, paid, "done", NOW)
     gone = matters.new_item(conn, space_id="shared", created_by="owner", text="renew old permit",
                             on_date=date(2026, 3, 1), rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
-    matters.set_state(conn, gone, "cancelled", NOW)
+    matters.set_state(conn, gone, "cancelled", NOW - 300 * 86400)  # declined long ago
     text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15))
     assert f"i{paid} pay tax" in text
     assert " done" in text
     assert "renew old permit" not in text
+
+
+def test_a_declined_repeating_bill_and_a_late_paid_one_off_stay_in_sight(fb):
+    """Re-review N1: the window goes by the later of the item's day and its last change: a bill declined last week
+    whose anchor is months old, and a one-off paid late, are still shown."""
+    conn = fb[0].conn
+    store(conn, "r1", "owner", "bill.pdf")
+    extraction = filing_run(conn, "r1")
+    declined = matters.new_item(conn, space_id="shared", created_by="owner", text="pay old club",
+                                on_date=date(2026, 6, 20), rule=Rule("monthly", day=20), todo=True, kind="due",
+                                now=NOW)  # fmt: skip
+    matters.set_state(conn, declined, "cancelled", NOW)
+    late = matters.new_item(conn, space_id="shared", created_by="owner", text="pay old fine", on_date=date(2026, 11, 1),
+                            rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
+    matters.set_state(conn, late, "done", NOW)
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15))
+    assert "pay old club" in text
+    assert "pay old fine" in text
+
+
+def test_a_persons_own_shared_bill_is_asked_of_its_creator(fb):
+    """Re-review N2: a member's own nudged item is no household bill: a question about it goes to the member."""
+    conn = fb[0].conn
+    own = matters.new_item(conn, space_id="shared", created_by="member", text="pay my loan", on_date=date(2027, 1, 20),
+                           rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW)  # fmt: skip
+    matters.update_item(conn, own, NOW, nudge=1)
+    periods.ensure_rows(conn, date(2027, 1, 15), ZONE, NOW)
+    store(conn, "receipt", "member", "receipt.pdf")
+    filing_run(conn, "receipt")
+    answer = fcall(fb, "ask_payment", {"item": f"i{own}", "date": "2027-01-20", "question": "Loan, January?"})
+    assert answer == {"status": "will ask"}
+    assert conn.execute("SELECT person_id FROM payment_question").fetchone()[0] == "member"
