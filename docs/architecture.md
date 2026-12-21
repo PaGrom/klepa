@@ -3567,7 +3567,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
 | 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback: on a document, a pack on request, a yearly summary, names by a pattern (**done**). Auto-run without a press waits. |
-| 6 | Migration of existing data. |
+| 6 | The move from the old Klepa: its reminders, habits, facts and archive, in one evening, with a way back for a week. **Done.** |
 | 7 | Maintenance agent. |
 | 8 | Setup and settings dialog for other families. |
 | 9 | Metrics (Prometheus, Grafana). |
