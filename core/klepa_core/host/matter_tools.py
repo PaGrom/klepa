@@ -290,6 +290,8 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     rule = Rule.from_json(item["rule"]) if item["rule"] else Rule("once")
     on_date = None if item["on_date"] is None else date.fromisoformat(str(item["on_date"]))
     following = None if on_date is None else _next(rule, on_date, today, reminders.zone)
+    if following is not None and rule.kind != "once" and item["end_date"] is not None:
+        following = None if following > date.fromisoformat(str(item["end_date"])) else following  # #586
     shown = []
     for row in box.conn.execute(
         "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY days_before DESC, id", (item["id"],)
@@ -741,6 +743,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
+    if day is not None and rule.kind != "once" and until is not None:
+        reminders.rearm(item)  # a later end brings an ended course back (#586)
     answers: list[dict[str, Any]] = []
     try:
         for reminder, entry in moves:
