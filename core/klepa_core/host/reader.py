@@ -36,15 +36,10 @@ from . import arrange, extraction
 from .queue import HostQueue
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
-EXTRACT_SECONDS = 300.0  # stage 3b: an extraction's turn reads a whole record and remembers its facts
-CHANNEL_JOB_SECONDS = 900.0  # channel mode: a job's end is reported, so its time only catches a lost end (#427)
-# v2 only, where no end is reported (#427): a turn's tools quiet this long take it as over
-SAVE_IDLE_SECONDS = 20.0  # a reading saved, and its tools quiet this long
-THINK_IDLE_SECONDS = 120.0  # an extraction, digest or arrange turn thinks between calls (a refused fact is
-# retried after a while, #424)
+JOB_SECONDS = 900.0  # a job's end is reported, so its time only catches a lost end (#427)
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
-LAUNCH_ALERT_AFTER = 3  # channel mode: launches in a row the gateway refused, before the owner hears of it
+LAUNCH_ALERT_AFTER = 3  # launches in a row the gateway refused, before the owner hears of it
 BACKOFF_SECONDS = (60.0, 300.0, 1800.0)  # after the provider said it is busy
 # #419: after a background turn met a busy provider, no background turn for this long, longer each time in a row: a
 # usage limit lasts hours, and each unit trying it in turn spent a call every few minutes all the while
@@ -65,7 +60,7 @@ class Gate(Protocol):
 
 
 Reset = Callable[[int], Awaitable[bool]]
-Launch = Callable[[int], Awaitable[bool]]  # channel mode: start a unit's job by its message id; False if not started
+Launch = Callable[[int], Awaitable[bool]]  # start a unit's job by its message id; False if not started
 
 
 @dataclass
@@ -76,7 +71,7 @@ class _Current:
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
     kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a) or "nudge" (2b)
-    launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
+    launched: bool = False  # Core started its job through the gateway's agent RPC (1b-4)
 
     @property
     def table(self) -> str:
@@ -104,6 +99,7 @@ class Reader:
         queue: HostQueue,
         gate: Gate,
         reset: Reset,
+        launch: Launch,
         events: EventLog,
         *,
         alerts: Alerts | None = None,
@@ -115,6 +111,7 @@ class Reader:
         self.queue = queue
         self.gate = gate
         self.reset = reset
+        self.launch = launch  # each unit is a job of the gateway's agent RPC (1b-4)
         self.events = events
         self.alerts = alerts
         self.album_quiet = album_quiet
@@ -133,8 +130,6 @@ class Reader:
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
-        # channel mode (1b-4): no fake chat serves a unit, so Core starts each one as a job of the gateway's agent RPC
-        self.launch: Launch | None = None
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
     def queue_reading(self, evidence_id: str, page: int) -> None:
@@ -279,7 +274,7 @@ class Reader:
         if self._may_issue():
             self._issue()
         current = self.current
-        if current is not None and self.launch is not None and not current.launched:
+        if current is not None and not current.launched:
             current.launched = True
             if await self.launch(current.message_id):
                 self._launch_failures = 0
@@ -306,7 +301,7 @@ class Reader:
             self.alerts.raise_("jobs_not_starting")
 
     def _not_started(self, current: _Current) -> None:
-        """Channel mode: the gateway did not take the unit's job. A turn the gateway never started, counted apart and
+        """The gateway did not take the unit's job. A turn the gateway never started, counted apart and
         backed off; a week and a nudge have their one chance (Core's template goes)."""
         if current.kind in ONE_CHANCE:
             self._end(current, "failed")
@@ -349,10 +344,6 @@ class Reader:
             else:
                 attempts = int(reading["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif self.launch is None and self._saved(current.reading_id) and self._idle(current) >= SAVE_IDLE_SECONDS:
-            # v2: saved, then quiet: a model may end with no words, and then no reply comes (the final review's I2);
-            # in channel mode its end is reported, and a model thinking between saved parts is not cut off (#448)
-            self._end(current, "done")
         elif current.running_seconds >= READ_SECONDS:
             if self._saved(current.reading_id):  # still saving past its time: an attempt; its text is kept at the end
                 attempts = int(reading["attempts"]) + 1
@@ -368,10 +359,9 @@ class Reader:
 
     def _settle_extraction(self, current: _Current, row: sqlite3.Row) -> None:
         """An extraction ends with its turn's reply: done whatever it remembered (a record may hold nothing worth
-        keeping); a busy provider backs it off without an attempt; past its time, it counts apart. In channel mode
-        the job's end is always reported, so only that ends it: tools quiet for minutes is a model thinking, and a
+        keeping); a busy provider backs it off without an attempt; past its time, it counts apart. The
+        job's end is always reported, so only that ends it: tools quiet for minutes is a model thinking, and a
         turn with no end by its time is tried again, never done (#427), since done retires what it did not re-find."""
-        guessed = self.launch is None  # v2: no end is reported, so a turn whose tools fell quiet is taken as over
         if current.reply is not None:
             ok, kind = current.reply
             if ok:
@@ -381,16 +371,7 @@ class Reader:
             else:
                 attempts = int(row["attempts"]) + 1
                 self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
-        elif guessed and self._called(current) and self._idle(current) >= THINK_IDLE_SECONDS:  # they think (#424)
-            self._end(current, "done")  # its tools quiet: a model may end with no words (the final review's I5)
-        elif (
-            guessed
-            and current.running_seconds >= EXTRACT_SECONDS
-            and self._called(current)
-            and (self._idle(current) >= SAVE_IDLE_SECONDS)
-        ):
-            self._end(current, "done")  # out of time, its tools quiet: it is over, not cut off (review of #426)
-        elif current.running_seconds >= (EXTRACT_SECONDS if guessed else CHANNEL_JOB_SECONDS):
+        elif current.running_seconds >= JOB_SECONDS:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
 
@@ -430,22 +411,6 @@ class Reader:
             (since, since, since, since),
         ).fetchone()
         return int(row[0]) < self.archive_per_hour
-
-    def _called(self, current: _Current) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM host_tool_call t JOIN host_run r ON r.run_id = t.run_id WHERE r.host_message_id = ? LIMIT 1",
-            (current.message_id,),
-        ).fetchone()
-        return row is not None
-
-    def _idle(self, current: _Current) -> float:
-        """Seconds since the reading's turn last called a tool."""
-        row = self.conn.execute(
-            "SELECT MAX(t.used_at) FROM host_tool_call t JOIN host_run r ON r.run_id = t.run_id "
-            "WHERE r.host_message_id = ?",
-            (current.message_id,),
-        ).fetchone()
-        return 0.0 if row[0] is None else self.clock() - float(row[0])
 
     def _saved(self, reading_id: int) -> bool:
         """The current attempt saved a part: text an earlier attempt left never ends this one (#94 M2)."""
@@ -788,8 +753,3 @@ class Reader:
             await asyncio.wait({stopped, woken}, timeout=TICK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
             for task in (stopped, woken):
                 task.cancel()
-
-
-def session_key(peer: int) -> str:
-    """The gateway's session of a reader peer's chat (dmScope per-channel-peer; turns.session_of)."""
-    return f"agent:main:telegram:direct:{peer}"

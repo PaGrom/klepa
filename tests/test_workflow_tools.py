@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import namedtuple
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -34,7 +35,7 @@ def wf(core_db, tmp_path):
     box = ToolBox(conn, KEY, persons, names, outbox, tmp_path, clock=lambda: NOW)
     box.knowledge = Knowledge(conn, events, clock=lambda: NOW)
     box.messages = OwnMessages(conn, journal)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     flows = Workflows(conn, events, owner="owner", members=names, clock=lambda: NOW)
     runner = Runner(conn, flows, outbox, None, box.knowledge, tmp_path, members, cfg.locale, tz=ZONE,
                     clock=lambda: NOW)  # fmt: skip
@@ -72,17 +73,21 @@ def press(wf, data, person):
     return box.workflow_buttons.pressed(row, person)
 
 
+Said = namedtuple("Said", "text markup")
+
+
 def placed(wf, chat, reply_to):
-    """The model's answer to the message is sent: Core's addendum joins it and its buttons are registered."""
+    """OpenClaw sent the model's answer to the message: Core's lines and cards for it go under the message. The last
+    one, as sent; None when there is nothing to say."""
     box = wf[0]
-    extra = box.workflow_buttons.addendum(chat, reply_to)
-    if extra is None:
+    before = box.conn.execute("SELECT COALESCE(MAX(id), 0) FROM outbound").fetchone()[0]
+    box.workflow_buttons.say_now(chat, reply_to, 501)
+    row = box.conn.execute("SELECT payload FROM outbound WHERE id > ? ORDER BY id DESC", (before,)).fetchone()
+    if row is None:
         return None
-    key = extra.key or "host:test"
-    box.outbox.enqueue_text(key, chat, "answer\n\n" + extra.text, reply_markup=extra.markup)
-    if extra.placed is not None:
-        extra.placed(key)
-    return extra
+    payload = json.loads(row[0])
+    assert payload["reply_to"] == reply_to
+    return Said(payload["text"], payload.get("reply_markup"))
 
 
 def test_a_proposal_needs_the_persons_own_words(wf):
@@ -294,7 +299,6 @@ def test_the_offer_shows_what_the_run_applies(wf):
 def test_a_quick_answer_keeps_the_workflow_button_on_its_message(wf):
     """The final review's I3: answering the question on the same message leaves «Do it» in sight and working."""
     from klepa_core.host.answers import QuickAnswers
-    from klepa_core.host.outbox import joined
 
     box, queue, _ = wf
     wid = approve(wf)
@@ -303,15 +307,13 @@ def test_a_quick_answer_keeps_the_workflow_button_on_its_message(wf):
     answers = QuickAnswers(box.conn, box.outbox, queue, clock=lambda: NOW)
     answers.offer(OWNER, 40, ["Yes", "No"])
     call(wf, "workflows", {"action": "offer", "workflow": wid, "record": "r1"})
-    extra = joined(box.workflow_buttons.addendum, answers.addendum)(OWNER, 40)
-    box.outbox.enqueue_text("host:a", OWNER, "answer\n\n" + extra.text, reply_markup=extra.markup)
-    extra.placed("host:a")
-    box.conn.execute(
-        "UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 99 WHERE idempotency_key = 'host:a'"
-    )
+    answers.attach(OWNER, 40, 99)  # OpenClaw's answer takes the quick answers, Core's card goes under the message
+    card = placed(wf, OWNER, 40)
+    assert "Do it" in json.dumps(card.markup, ensure_ascii=False)
     answers.withdraw(OWNER)
-    edit = box.conn.execute("SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()
-    assert "Do it" in json.dumps(json.loads(edit[0])["reply_markup"], ensure_ascii=False)
+    spent = [row[0] for row in box.conn.execute("SELECT action FROM button_action WHERE used_at IS NOT NULL")]
+    assert spent
+    assert all(action.startswith("answer:") for action in spent)  # the card's button works still
 
 
 def test_a_pressed_card_greys_its_buttons_and_ticks_the_choice(wf):
@@ -336,7 +338,7 @@ def test_a_press_that_found_the_workflow_changed_greys_without_a_tick(wf):
     turn(wf, OWNER, "run-1", "here is the bill", 40)
     call(wf, "workflows", {"action": "offer", "workflow": wid, "record": "r1"})
     extra = placed(wf, OWNER, 40)
-    box.conn.execute("UPDATE outbound SET telegram_message_id = 701 WHERE idempotency_key = 'host:test'")
+    box.conn.execute("UPDATE outbound SET telegram_message_id = 701 WHERE id = (SELECT MAX(id) FROM outbound)")
     _, v2 = box.workflows.propose("owner", "shared", "bills", "document", None, [{"kind": "label", "text": "New"}])
     box.workflows.decide(wid, v2, "owner", True)
     button = extra.markup["inline_keyboard"][0][0]
@@ -356,7 +358,7 @@ def test_channel_the_card_goes_as_soon_as_openclaw_sent_the_answer(wf):
     assert set(buttons_of(box.conn, OWNER)) == {"✅ Turn on", "✖️ No"}
     payload = json.loads(box.conn.execute("SELECT payload FROM outbound ORDER BY id DESC").fetchone()[0])
     assert payload["reply_to"] == 10
-    assert box.workflow_buttons.addendum(OWNER, 10) is None  # said once
+    assert placed(wf, OWNER, 10) is None  # said once
     on = buttons_of(box.conn, OWNER)["✅ Turn on"]
     assert press(wf, on, "owner") is True
 

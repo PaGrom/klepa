@@ -25,9 +25,9 @@ SESSION = f"agent:main:telegram:direct:{MEMBER}"
 def intake(core_db):
     cfg, conn, journal = core_db
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     outbox = Outbox(conn, None, events)
-    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    batcher = ReceiptBatcher(journal, 0.0, host=queue)
     gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
     return ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW), conn, queue, gatekeeper
 
@@ -148,7 +148,7 @@ def test_the_channel_session_is_the_senders_own_chat_or_one_of_its_topics():
 
 async def test_a_channel_run_on_the_senders_session_claims_the_row_by_its_prompt_digest(intake):
     channel, conn, queue, _ = intake
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
     await channel.dispatch(facts("first", message_id=10, update_id="5001"))
     await channel.dispatch(facts("second", message_id=11, update_id="5002"))
     turns.prompt_built("run-2", "boot", MEMBER, MEMBER)
@@ -161,7 +161,7 @@ async def test_a_channel_run_on_the_senders_session_claims_the_row_by_its_prompt
 
 async def test_a_channel_run_on_another_persons_session_is_refused(intake):
     channel, conn, queue, _ = intake
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
     await channel.dispatch(facts())
     turns.prompt_built("run-1", "boot", MEMBER, MEMBER)
     turn = turns.start("run-1", "boot", MEMBER, MEMBER, f"agent:main:telegram:direct:{STRANGER}")
@@ -178,7 +178,7 @@ async def test_a_channel_photo_is_answered_unsupported_and_handled(intake):
 
 async def test_after_a_restart_a_run_claims_its_own_row_not_an_older_open_one(intake):
     channel, conn, queue, _ = intake
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
     await channel.dispatch(facts("first", message_id=10, update_id="5001"))  # its run was blocked: still open
     queue.digests.clear()  # Core restarted: what it kept in memory is gone
     await channel.dispatch(facts("second", message_id=11, update_id="5002"))
@@ -190,7 +190,7 @@ async def test_after_a_restart_a_run_claims_its_own_row_not_an_older_open_one(in
 
 async def test_after_a_restart_the_older_rows_text_is_still_known(intake):
     channel, conn, queue, _ = intake
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
     await channel.dispatch(facts("first", message_id=10, update_id="5001"))
     await channel.dispatch(facts("second", message_id=11, update_id="5002"))
     queue.digests.clear()
@@ -202,7 +202,7 @@ async def test_after_a_restart_the_older_rows_text_is_still_known(intake):
 
 async def test_a_missed_row_is_never_claimed_and_a_joined_prompt_takes_the_newest(intake):
     channel, conn, queue, _ = intake
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True)
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
     await channel.dispatch(facts("first", message_id=10, update_id="5001"))
     await channel.dispatch(facts("second", message_id=11, update_id="5002"))
     await channel.dispatch(facts("third", message_id=12, update_id="5003"))
@@ -295,9 +295,9 @@ async def test_a_press_without_an_id_or_a_chat_is_dropped(pressed):
 async def test_paused_a_members_text_is_kept_for_after_resume_and_never_starts_a_turn(core_db):
     cfg, conn, journal = core_db
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     outbox = Outbox(conn, None, events)
-    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    batcher = ReceiptBatcher(journal, 0.0, host=queue)
     gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
     channel = ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW, holding=lambda: True)
     assert await channel.dispatch(facts("hello")) is True
@@ -406,7 +406,7 @@ async def test_the_system_tab_has_no_turns_whatever_the_dispatch_did(intake, pur
     channel, conn, queue, gatekeeper = intake
     topics = gatekeeper.journal.conn  # Topics keeps its table beside the journal, not in core.db (the test Klepa)
     topic_table(topics, *([(MEMBER, purpose, 77)] if purpose is not None else []))
-    turns = TurnRegistry(conn, queue, clock=lambda: NOW, channel=True, topics=topics)
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW, topics=topics)
     await channel.dispatch(facts("hello", thread_id="77"))
     if purpose != "chat":  # as if the System tab's text had come through as a chat's
         conn.execute("UPDATE host_message SET answered_at = NULL")
@@ -420,7 +420,7 @@ async def test_the_system_tab_has_no_turns_whatever_the_dispatch_did(intake, pur
         assert turn.reason == "topic"
 
 
-async def test_in_channel_mode_a_failure_of_the_service_part_still_stops_core(intake):
+async def test_a_failure_of_the_service_part_still_stops_core(intake):
     import asyncio
 
     _, _, _, gatekeeper = intake
@@ -470,10 +470,10 @@ async def test_while_a_restores_forget_waits_a_members_text_is_kept_and_starts_n
     them, a text is kept for the replay, as while paused."""
     cfg, conn, journal = core_db
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     queue.held = lambda: True
     outbox = Outbox(conn, None, events)
-    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    batcher = ReceiptBatcher(journal, 0.0, host=queue)
     gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
     channel = ChannelIntake(gatekeeper, journal, queue, clock=lambda: NOW)
     assert await channel.dispatch(facts("hello")) is True

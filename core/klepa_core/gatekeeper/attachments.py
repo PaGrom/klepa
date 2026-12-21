@@ -41,7 +41,6 @@ from ..reminders import ACTION as REMIND_ACTION
 from ..reminders import DONE as REMINDER_DONE
 from ..reminders import LATER as REMINDER_LATER
 from ..reminders import Reminders
-from ..telegram.client import Ambiguous, BotApi, NotSent, TelegramError
 from ..workflow_buttons import ACTION as WORKFLOW_ACTION
 from ..workflow_buttons import WorkflowButtons
 from .intake import Classified
@@ -90,7 +89,6 @@ class Attachments:
         conn: sqlite3.Connection,
         queue: HostQueue,
         outbox: Outbox,
-        api: BotApi,
         locale: Locale,
         events: EventLog,
         *,
@@ -103,7 +101,6 @@ class Attachments:
         self.conn = conn
         self.queue = queue
         self.outbox = outbox
-        self.api = api
         self.locale = locale
         self.events = events
         self.jobs = jobs  # None: nothing is read here, and nothing is waited for
@@ -115,9 +112,6 @@ class Attachments:
         # The family may write in any of the languages Klepa speaks: a cancel word of each of them counts.
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self.wake = asyncio.Event()
-        # v3 channel mode: OpenClaw answers every callback before Core sees the press, and Telegram takes one answer
-        # (#319): Core's word goes in the chat instead
-        self.channel = False
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
         self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
         self.notices: Notices | None = None  # bills PR 2a: "Not needed" under a filing's message, and Yes/No
@@ -201,7 +195,6 @@ class Attachments:
         """After the cancel's transaction: the worker stops the readers, and the queue and the ticks look again."""
         if running and self.stop_reading is not None:
             self.stop_reading(running)
-        self.queue.wake()
         self.wake.set()
 
     def _cancel_readings(self, records: Collection[str], now: float, *, error: str | None = None) -> int:
@@ -334,7 +327,7 @@ class Attachments:
         row = self.conn.execute("SELECT action FROM button_action WHERE id=?", (c.data,)).fetchone()
         return row is not None and str(row["action"]).startswith(ANSWER)
 
-    async def press(self, c: Classified, update_id: int | None = None, *, answered: bool = False) -> None:
+    async def press(self, c: Classified, update_id: int | None = None) -> None:
         """A press of one of Core's buttons in the family bot: one use, its own chat and message, before it expires
         (scenario 45). A cancel button cancels at once; any other press, a draft's sheet's from before 2026-10-27
         too, says the button no longer works."""
@@ -399,17 +392,8 @@ class Attachments:
                 and self.answers.pressed(row, c, update_id)
             ):
                 answer = None  # a quick answer: the person's message with its text
-        if answered:  # the poller answered its callback when it put the press behind the chat's queue
-            return
-        if self.channel:
-            if answer is not None:
-                self._tell_in_chat(row, c, answer)
-            return
-        try:
-            assert c.callback_id is not None
-            await self.api.answer_callback_query(c.callback_id, answer)
-        except (TelegramError, NotSent, Ambiguous) as exc:
-            self.events.log("press_answer_failed", {"error": type(exc).__name__})
+        if answer is not None:  # OpenClaw answered the press's callback already (#319)
+            self._tell_in_chat(row, c, answer)
 
     def _tell_in_chat(self, row: sqlite3.Row | None, c: Classified, answer: str) -> None:
         """#319: a press that is no good, told as a short reply to its message, once per message. An expired button's

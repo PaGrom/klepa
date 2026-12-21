@@ -300,7 +300,7 @@ def world(make_config, tmp_path, short_dir):
     token.chmod(0o600)
 
     def make(*, own_gateway=False, **kwargs):
-        text = with_host(BASE_CONFIG, short_dir / "a.sock", 1, 2, gateway="launchd") if own_gateway else None
+        text = with_host(BASE_CONFIG, short_dir / "a.sock", 2) if own_gateway else None
         cfg = dataclasses.replace(make_config(text=text), service_token_file=token)
         return World(cfg, tmp_path, **kwargs)
 

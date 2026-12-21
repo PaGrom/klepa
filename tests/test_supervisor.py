@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from gatefakes import FakeChannel, FakeControl
 from helpers import Clock, host_peers, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host import supervisor as module
@@ -38,55 +39,12 @@ class FakeAlerts:
         return True
 
 
-class FakeControl:
-    """Core's control of the gateway. Managed: Core starts it and watches its process, as with launchd."""
-
-    def __init__(self, ready=None, *, managed=False, start=None):
-        self.answer = ready
-        self.managed = managed
-        self.start_answer = start
-        self.stops = 0
-        self.starts = 0
-        self.running = None
-        self.login = None  # host login: "busy" while it runs, "stopped" once it stopped the gateway and finished
-
-    def login_state(self):
-        state = self.login
-        if state == "stopped":
-            self.login = None  # read once, as the mark is removed
-        return state
-
-    async def start(self):
-        self.starts += 1
-        if isinstance(self.start_answer, Exception):
-            raise self.start_answer
-        if self.start_answer is None and self.running is None:
-            self.running = f"process-{self.starts}"
-        return self.start_answer
-
-    async def ready(self):
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return self.answer
-
-    async def stop(self):
-        self.stops += 1
-        self.running = None
-
-    async def process(self):
-        if self.running == "unknown":
-            raise module.GatewayUnknown("launchctl print failed")
-        return self.running
-
-
 @pytest.fixture
 def make(core_db):
     cfg, conn, journal = core_db
 
-    def build(*, mono=None, control=None, timing=None, on_hold=None, channel=None, fake_api_probe=False):
-        """The gate probes through the agent RPC, as channel mode does (#442); `fake_api_probe`: v2's probe, a message
-        of the probe peer served by the fake Bot API (v2: goes in PR 3b)."""
-        queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER))
+    def build(*, mono=None, control=None, timing=None, on_hold=None, channel=None):
+        queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
         alerts = FakeAlerts()
         supervisor = Supervisor(
             conn,
@@ -97,15 +55,21 @@ def make(core_db):
             timing=timing
             or HostTiming(first_heartbeat=1.0, probe=1.0, model_probe=1.0, tick=0.01, model_retries=(0.05, 0.05)),
             on_hold=on_hold,
-            channel=channel,
+            channel=channel or FakeChannel(),
             **({"mono": mono} if mono is not None else {}),
         )
-        if not fake_api_probe:
-            probes = AgentProbes()
-            supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+        probes = AgentProbes()
+        supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
         return supervisor, alerts, queue
 
     return build
+
+
+def outlived():
+    """A gateway that runs already: it outlived the last Core."""
+    control = FakeControl()
+    control.running = "process-0"
+    return control
 
 
 def managed(**changes):
@@ -204,10 +168,7 @@ async def test_the_start_gate_runs_the_live_probe(make):
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
         await wait_until(lambda: supervisor.probe_id is not None)
-        probe = supervisor.probe_id
-        assert supervisor.may_serve(probe, "probe")
-        assert not supervisor.may_serve(1, "text")
-        supervisor.on_probe_turn(probe)
+        supervisor.on_probe_turn(supervisor.probe_id)
         supervisor.on_probe_blocked()
         await model_answers(supervisor)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
@@ -272,10 +233,8 @@ async def test_silence_holds_and_the_same_boot_brings_running_back(make):
     supervisor, alerts, _ = make(mono=mono)
     async with running(supervisor):
         await gate(supervisor)
-        assert supervisor.may_serve(1, "text")
         mono.advance(16)
         assert not supervisor.may_release()  # sends wait at once (spec 4.2)
-        assert not supervisor.may_serve(1, "text")  # and so do new messages
         assert supervisor.state is GatewayState.RUNNING  # a short pause is no alarm
         mono.advance(165)
         await wait_until(lambda: supervisor.state is GatewayState.HOLD)
@@ -329,21 +288,6 @@ async def test_pause_holds_until_resume_even_across_restarts(make):
     assert (again.state, again.paused) == (GatewayState.STARTING, False)
 
 
-async def test_a_host_that_stops_polling_raises_an_alert(make):
-    mono = Clock(1000.0)
-    supervisor, alerts, _ = make(mono=mono, timing=HostTiming(tick=0.01, not_polling=300))
-    async with running(supervisor):
-        await gate(supervisor)
-        supervisor.on_poll()
-        mono.advance(200)
-        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
-        await asyncio.sleep(0.05)
-        assert alerts.raised == []
-        mono.advance(101)
-        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
-        await wait_until(lambda: ("host_not_polling", {}) in alerts.raised)
-
-
 async def test_people_get_the_hold_reply_while_the_host_is_on_hold(make):
     calls = []
     supervisor, _, _ = make(on_hold=lambda: calls.append(1), timing=HostTiming(first_heartbeat=0.1, tick=0.01))
@@ -360,13 +304,13 @@ def test_describe_names_a_service_text(make):
 
 
 async def test_core_starts_its_own_gateway_and_a_failed_start_stops_it(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await wait_until(lambda: control.starts == 1)
         await gate(supervisor)
     assert supervisor.gated_process == "process-1"
-    broken = FakeControl(managed=True, start="config: not installed")
+    broken = FakeControl(start="config: not installed")
     supervisor, alerts, _ = make(control=broken, timing=managed())
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -376,7 +320,7 @@ async def test_core_starts_its_own_gateway_and_a_failed_start_stops_it(make):
 async def test_a_start_that_raises_is_a_failed_start_the_owner_hears_of(make):
     """A full disk or a folder with the wrong mode inside the start: STOPPED with an alert, never a loop that dies
     and leaves the host STARTING in silence."""
-    control = FakeControl(managed=True, start=OSError(28, "No space left on device"))
+    control = FakeControl(start=OSError(28, "No space left on device"))
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -385,7 +329,7 @@ async def test_a_start_that_raises_is_a_failed_start_the_owner_hears_of(make):
 
 
 async def test_a_readiness_check_that_raises_fails_the_gate(make):
-    control = FakeControl(PermissionError(13, "Permission denied"), managed=True)
+    control = FakeControl(PermissionError(13, "Permission denied"))
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -394,33 +338,31 @@ async def test_a_readiness_check_that_raises_fails_the_gate(make):
 
 
 async def test_a_gateway_that_exits_is_started_again_and_gated_again(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
         control.running = None  # a clean exit: launchd leaves it down
         await wait_until(lambda: control.starts == 2)
         assert supervisor.state is GatewayState.STARTING
-        assert not supervisor.may_serve(1, "text")
         await gate(supervisor, boot="boot-bbbbbbbb")
     assert ("host_exited", {}) in alerts.raised
     assert supervisor.gated_process == "process-2"
 
 
 async def test_a_new_gateway_process_is_gated_before_its_first_heartbeat(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
         control.running = "process-crashed-and-restarted"  # launchd brought it back within a second
         await wait_until(lambda: supervisor.state is GatewayState.STARTING)
         assert supervisor.reason == "new_process"
-        assert not supervisor.may_serve(1, "text")
     assert alerts.raised == []
 
 
 async def test_a_gateway_core_stopped_stays_down_until_resume(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed(first_heartbeat=0.2))
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -433,7 +375,7 @@ async def test_a_gateway_core_stopped_stays_down_until_resume(make):
 
 
 async def test_a_gateway_that_exits_while_paused_comes_back_paused(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
@@ -447,7 +389,7 @@ async def test_a_gateway_that_exits_while_paused_comes_back_paused(make):
 
 
 async def test_an_unreadable_launchd_answer_never_restarts_the_gateway(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
@@ -460,7 +402,7 @@ async def test_an_unreadable_launchd_answer_never_restarts_the_gateway(make):
 async def test_an_unreadable_process_after_the_probe_passes_the_gate_and_gates_the_next_answer(make):
     """The probe proved the hooks; only the process could not be read. The gate passes, and the next readable answer
     is a process the gate has not seen, so it runs once more."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await wait_until(lambda: control.starts == 1)
@@ -481,7 +423,7 @@ async def test_an_unreadable_process_after_the_probe_passes_the_gate_and_gates_t
 
 async def test_a_gateway_that_keeps_exiting_is_stopped(make):
     """Each time it passes the gate and then exits by itself; the third time in ten minutes Core stops it."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         for boot in ("boot-aaaaaaaa", "boot-bbbbbbbb", "boot-cccccccc"):
@@ -507,8 +449,6 @@ async def test_the_gate_asks_the_model_once_and_runs_only_on_its_answer(make):
     async with running(supervisor):
         await hook_probe_passes(supervisor)
         assert supervisor.state is GatewayState.STARTING
-        assert supervisor.may_serve(supervisor.model_probe_id, "model_probe")
-        assert not supervisor.may_serve(1, "text")
         supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
     assert alerts.raised == []
@@ -608,7 +548,7 @@ def test_the_default_budget_outlasts_openclaws_own_retries():
 async def test_a_gateway_the_owners_login_stopped_comes_back_without_an_alert(make):
     """OpenClaw 2026.10 stores a token only while no gateway runs, so host login stops it: Core waits while login
     holds its lock, then starts the gateway again and gates it, and tells the owner nothing he did not do himself."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
@@ -625,7 +565,7 @@ async def test_a_gateway_the_owners_login_stopped_comes_back_without_an_alert(ma
 
 async def test_a_login_during_the_start_gate_restarts_quietly(make):
     """The gate fails because login stopped the gateway under it: that is no failure of the gateway."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=managed(first_heartbeat=0.3))
     async with running(supervisor):
         await wait_until(lambda: control.starts == 1)
@@ -670,7 +610,7 @@ def repairing(**changes):
 
 
 async def test_a_stopped_gateway_is_repaired_and_the_owner_hears_it_worked(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=repairing())
     async with running(supervisor):
         await wait_until(lambda: control.starts == 2)
@@ -680,7 +620,7 @@ async def test_a_stopped_gateway_is_repaired_and_the_owner_hears_it_worked(make)
 
 
 async def test_repair_gives_up_after_its_attempts(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=repairing(repair_attempts=2))
     async with running(supervisor):
         await wait_until(lambda: alerts.raised and alerts.raised[-1][0] == "repair_gave_up")
@@ -694,7 +634,7 @@ async def test_repair_gives_up_after_its_attempts(make):
 
 
 async def test_a_silent_adapter_is_repaired(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=repairing(hold_after=1.0, hold_repair_after=0.1))
     async with running(supervisor):
         await gate(supervisor)
@@ -706,7 +646,7 @@ async def test_a_silent_adapter_is_repaired(make):
 
 
 async def test_a_refused_model_token_is_not_repaired(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=repairing())
     async with running(supervisor):
         await wait_until(lambda: control.starts == 1)
@@ -719,7 +659,7 @@ async def test_a_refused_model_token_is_not_repaired(make):
 
 
 async def test_a_paused_gateway_is_not_repaired(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=repairing(repair_delay=0.2))
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -728,18 +668,8 @@ async def test_a_paused_gateway_is_not_repaired(make):
         assert control.starts == 1
 
 
-async def test_an_external_gateway_is_not_repaired(make):
-    control = FakeControl()
-    supervisor, _, _ = make(control=control, timing=repairing())
-    async with running(supervisor):
-        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
-        await asyncio.sleep(0.3)
-        assert control.starts == 0
-        assert supervisor.state is GatewayState.STOPPED
-
-
 async def test_a_gateway_that_keeps_exiting_is_repaired_once_the_delay_passed(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=repairing(first_heartbeat=1.0, repair_delay=0.2))
     async with running(supervisor):
         for boot in ("boot-aaaaaaaa", "boot-bbbbbbbb", "boot-cccccccc"):
@@ -770,7 +700,7 @@ class SlowStop(FakeControl):
 
 async def test_a_pause_during_a_repair_wins(make):
     """Final review C1."""
-    control = SlowStop(managed=True)
+    control = SlowStop()
     supervisor, _, _ = make(control=control, timing=repairing())
     async with running(supervisor):
         await wait_until(lambda: control.stops == 1 and supervisor.state is GatewayState.STOPPED)
@@ -785,7 +715,7 @@ async def test_a_pause_during_a_repair_wins(make):
 
 async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make):
     """Final review I1: host login holds OpenClaw's state; a missing token needs the owner, not a restart."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     # A repair 0.5 s after the stop: time to mark the login busy first, also on a slow CI runner (a 50 ms delay let
     # the repair start before the login was marked, 2026-12-09).
     supervisor, _, _ = make(control=control, timing=repairing(repair_delay=0.5))
@@ -796,7 +726,7 @@ async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make
         assert control.starts == 1
         control.login = None
         await wait_until(lambda: control.starts == 2)
-    control = FakeControl(managed=True, start="no model token: run klepa host login")
+    control = FakeControl(start="no model token: run klepa host login")
     supervisor, _, _ = make(control=control, timing=repairing())
     async with running(supervisor):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -806,7 +736,7 @@ async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make
 
 async def test_a_new_failure_waits_its_own_delay(make):
     """Final review I2: held for silence, then stopped by a bad heartbeat: the stop's delay counts from the stop."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=repairing(hold_after=0.3, hold_repair_after=0.4, repair_delay=1.0))
     async with running(supervisor):
         await gate(supervisor)
@@ -821,7 +751,7 @@ async def test_a_new_failure_waits_its_own_delay(make):
 
 async def test_after_giving_up_a_recovery_arms_repair_again_without_a_false_report(make):
     """Final review I3 and M1."""
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=repairing(repair_attempts=1))
     async with running(supervisor):
         await wait_until(lambda: alerts.raised and alerts.raised[-1][0] == "repair_gave_up")
@@ -837,7 +767,7 @@ async def test_a_give_up_names_the_latest_reason(make):
     """#161: the attempts were spent on one failure, then another came; the owner hears the one that is there now."""
     from collections import deque
 
-    supervisor, alerts, _ = make(control=FakeControl(managed=True), timing=repairing(repair_attempts=2))
+    supervisor, alerts, _ = make(control=FakeControl(), timing=repairing(repair_attempts=2))
     now = supervisor.mono()
     supervisor.state, supervisor.reason = GatewayState.STOPPED, "boot_refused"
     supervisor._repairing = "no_heartbeat"  # what the first attempt repaired
@@ -891,7 +821,7 @@ async def test_a_probe_that_fails_while_the_model_is_offered_is_a_gateway_failur
 
 
 async def test_a_gateway_stopped_for_its_model_is_not_repaired(make):
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=repairing(probe=0.2))
     supervisor.on_model_gone = lambda: None
     supervisor.model_offered = lambda: False
@@ -904,40 +834,9 @@ async def test_a_gateway_stopped_for_its_model_is_not_repaired(make):
         assert supervisor.reason == "model"
 
 
-class FakeChannel:
-    """Channel mode's gate on the family bot's token (host/channel.py), as the supervisor drives it."""
-
-    def __init__(self, *, closes=True):
-        self.is_open = False
-        self.opens = 0
-        self.closes = 0
-        self.scrubs = 0
-        self.close_answer = closes
-        self.open_answer = True
-        self.stuck_open = False  # a failed start whose stop nobody confirmed: still open, as far as Core knows
-        self.status = True
-        self.quiet = False
-
-    def scrub(self):
-        self.scrubs += 1
-
-    async def open(self):
-        self.opens += 1
-        self.is_open = self.open_answer or self.stuck_open
-        return self.open_answer
-
-    async def close(self):
-        self.closes += 1
-        self.is_open = False
-        return self.close_answer
-
-    async def running(self):
-        return self.status
-
-
-async def test_channel_mode_closes_the_channel_at_cores_start(make):
+async def test_the_channel_is_closed_at_cores_start(make):
     channel = FakeChannel()
-    supervisor, _, _ = make(channel=channel)
+    supervisor, _, _ = make(control=outlived(), channel=channel)
     async with running(supervisor):
         await wait_until(lambda: channel.closes == 1)
     assert channel.opens == 0
@@ -946,7 +845,7 @@ async def test_channel_mode_closes_the_channel_at_cores_start(make):
 async def test_channel_opens_on_running_and_closes_when_the_heartbeat_goes_stale(make):
     mono = Clock(1000.0)
     channel = FakeChannel()
-    supervisor, _, _ = make(mono=mono, channel=channel)
+    supervisor, _, _ = make(control=outlived(), mono=mono, channel=channel)
     async with running(supervisor):
         await gate(supervisor)
         await wait_until(lambda: channel.is_open)
@@ -991,7 +890,7 @@ async def test_a_paused_core_opens_the_channel_on_a_fresh_heartbeat_and_closes_i
 async def test_a_channel_lost_while_paused_keeps_the_pause(make):
     mono = Clock(1000.0)
     channel = FakeChannel()
-    supervisor, _, _ = make(mono=mono, channel=channel)
+    supervisor, _, _ = make(control=outlived(), mono=mono, channel=channel)
     supervisor.pause()
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -1032,18 +931,13 @@ async def test_a_stop_that_cannot_be_confirmed_stops_the_gateway(make):
     assert ("host_failed", {"reason": "channel_stop_unconfirmed"}) in alerts.raised
 
 
-async def test_channel_mode_watches_the_channel_instead_of_the_polls(make):
+async def test_a_channel_that_stopped_by_itself_is_noticed(make):
     mono = Clock(1000.0)
     channel = FakeChannel()
-    supervisor, alerts, _ = make(mono=mono, channel=channel, timing=HostTiming(tick=0.01, not_polling=300))
+    supervisor, _, _ = make(mono=mono, channel=channel, timing=HostTiming(tick=0.01))
     async with running(supervisor):
         await gate(supervisor)
         await wait_until(lambda: channel.is_open)
-        for _ in range(4):  # six minutes without a poll of the fake API: no alarm in channel mode
-            mono.advance(100)
-            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
-            await asyncio.sleep(0.03)
-        assert ("host_not_polling", {}) not in alerts.raised
         channel.status = False  # the channel stopped by itself
         mono.advance(31)
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -1074,7 +968,7 @@ class AgentProbes:
         self.forgotten.append(key)
 
 
-async def test_channel_mode_probes_through_the_agent_rpc_never_the_fake_api(make):
+async def test_the_gate_probes_through_the_agent_rpc(make):
     supervisor, _, queue = make()
     probes = AgentProbes()
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
@@ -1161,7 +1055,7 @@ def test_a_channel_model_probes_failure_without_a_status_is_silence(error):
 
 async def test_a_model_probe_rpc_that_fails_otherwise_is_asked_again(make):
     """Not every failed run is a refused token: a provider error without one is asked again, and then the host runs
-    with the owner told the provider refuses, as in fake_api mode."""
+    with the owner told the provider refuses."""
     supervisor, alerts, _ = make()
     probes = AgentProbes(model_error=REFUSED_TOKEN.replace("| 401", "| 529"))
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
@@ -1204,7 +1098,7 @@ async def test_an_unconfirmed_stop_at_cores_start_restarts_the_gateway_quietly(m
     # At Core's start the gateway is often not running yet, so nobody confirms the stop (live run of 1b-1): one that
     # outlived Core may still hold the token in memory, so it is stopped, and started again, without an alarm.
     channel = FakeChannel(closes=False)
-    control = FakeControl(managed=True)
+    control = FakeControl()
     control.running = "process-old"  # a gateway that outlived Core
     supervisor, alerts, _ = make(channel=channel, control=control, timing=managed())
     async with running(supervisor):
@@ -1218,7 +1112,7 @@ async def test_an_unconfirmed_stop_at_cores_start_restarts_the_gateway_quietly(m
 async def test_core_start_with_no_gateway_running_only_scrubs(make):
     # review I2 / minor 4: nothing to confirm when no gateway runs; the launcher deletes the file at its start anyway
     channel = FakeChannel(closes=False)
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(channel=channel, control=control, timing=managed())
     async with running(supervisor):
         await wait_until(lambda: control.starts == 1)
@@ -1230,7 +1124,7 @@ async def test_a_gateway_that_died_needs_no_confirmed_stop(make):
     # review I2: the token died with the process, and the launcher deletes the file before the next one
     mono = Clock(1000.0)
     channel = FakeChannel(closes=False)
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, alerts, _ = make(mono=mono, channel=channel, control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
@@ -1254,8 +1148,8 @@ async def test_a_channel_that_will_not_start_backs_off_then_stops_the_host(make)
         await wait_until(lambda: channel.opens == 1)
         await asyncio.sleep(0.1)
         assert channel.opens == 1  # backed off
-        for _ in range(4):
-            mono.advance(400)
+        for _ in range(4):  # past each back-off, and never so long that the heartbeat holds the host
+            mono.advance(30)
             supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
             await asyncio.sleep(0.05)
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -1289,7 +1183,7 @@ async def test_a_channel_lost_again_and_again_stops_the_host(make):
 async def test_cores_stop_closes_the_channel(make):
     # review I4: while Core is down nothing polls the family bot; its messages wait at Telegram
     channel = FakeChannel()
-    supervisor, _, _ = make(channel=channel)
+    supervisor, _, _ = make(control=outlived(), channel=channel)
     async with running(supervisor):
         await gate(supervisor)
         await wait_until(lambda: channel.is_open)
@@ -1301,7 +1195,7 @@ async def test_a_failed_start_in_a_new_process_is_never_taken_for_a_gone_gateway
     # re-review of 1b-1: the process is the one of the latest start, not of an earlier, crashed one
     mono = Clock(1000.0)
     channel = FakeChannel(closes=False)
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(mono=mono, channel=channel, control=control, timing=managed())
     async with running(supervisor):
         await gate(supervisor)
@@ -1336,7 +1230,7 @@ def test_resume_starts_the_replay_window_of_what_the_pause_held(make, core_db):
 async def test_with_no_gateway_at_cores_start_the_channel_is_quiet(make):
     channel = FakeChannel()
     channel.quiet = False
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
     async with running(supervisor):
         await wait_until(lambda: channel.scrubs >= 1)
@@ -1348,7 +1242,7 @@ async def test_a_channel_whose_gateway_is_gone_is_quiet(make):
     channel = FakeChannel(closes=False)  # a stop nobody confirms
     channel.quiet = False
     channel.is_open = True
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
     control.running = None  # the gateway that held the token died
     assert await supervisor._close_channel() is True
@@ -1361,7 +1255,7 @@ async def test_a_closed_channel_whose_gateway_was_stopped_becomes_quiet(make):
     peeked."""
     channel = FakeChannel()
     channel.quiet = False
-    control = FakeControl(managed=True)
+    control = FakeControl()
     supervisor, _, _ = make(control=control, timing=managed(), channel=channel)
     control.running = "process-1"
     await supervisor._sync_channel()

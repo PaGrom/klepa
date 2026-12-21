@@ -1,5 +1,5 @@
-"""An own Bot API server in use (part b of #137, 2026-12-05): switched to and away from on the owner's command; watched
-by Core, which falls back to the cloud after 15 minutes without it and comes back to it by itself (the owner)."""
+"""An own Bot API server in use (part b of #137, 2026-12-05): switched to on the owner's command and watched
+by Core, which tells of one that is down and never moves the bot."""
 
 import asyncio
 
@@ -20,129 +20,25 @@ class Alerts:
 
 
 class Server:
-    """The own server as Core's probes see it."""
+    """The own server as Core's probes see it: "up"; "down" (nothing listens, a dropped request, a refusal); "unsure"
+    (slow, 5xx)."""
 
     def __init__(self):
-        self.state = "up"  # "up"; "down" (nothing listens, a dropped request, a refusal); "unsure" (slow, 5xx)
-        self.takes_bot = True  # getMe with the bot's token, once the bot is on it
-        self.logged_out = []
-        self.agent = []
+        self.state = "up"
 
     async def probe(self):
-        if self.state == "up" and not self.takes_bot:
-            return "down"
         return self.state
-
-    async def listening(self):
-        return self.state != "down"
-
-    async def log_out_cloud(self):
-        self.logged_out.append("cloud")
-        return True
-
-    def set_agent(self, enabled):
-        self.agent.append(enabled)
-
-
-async def no_pause(seconds):
-    return None
 
 
 @pytest.fixture
 def watch(core_db):
-    cfg, conn, _ = core_db
-    cfg = cfg.__class__(**{**{f: getattr(cfg, f) for f in cfg.__dataclass_fields__}, "bot_api": "local"})
+    _, conn, _ = core_db
     clock, alerts, server = Clock(), Alerts(), Server()
-    botapi.set_mode(conn, "local", "use")
-    w = botapi.Watch(
-        cfg, conn, alerts, EventLog(conn),
-        probe=server.probe, listening=server.listening, log_out_cloud=server.log_out_cloud,
-        set_agent=server.set_agent, clock=clock, pause=no_pause,
-    )  # fmt: skip
-    return w, conn, clock, alerts, server
+    return botapi.Watch(alerts, EventLog(conn), probe=server.probe, clock=clock), clock, alerts, server
 
 
 def step(w):
     return asyncio.run(w.step())
-
-
-def test_a_dead_server_alerts_then_falls_back_after_15_minutes(watch):
-    w, conn, clock, alerts, server = watch
-    server.state = "down"
-    assert not step(w)
-    clock.advance(121)
-    assert not step(w)
-    assert alerts.raised == ["botapi_down"]
-    clock.advance(780)
-    assert step(w)  # Core restarts on the cloud
-    assert botapi.mode(conn) == "cloud"
-    assert server.agent == [False]
-    assert alerts.raised == ["botapi_down", "botapi_fallback"]
-
-
-def test_a_server_that_answers_starts_no_fallback(watch):
-    w, conn, clock, alerts, server = watch
-    server.state = "unsure"
-    for _ in range(40):
-        clock.advance(30)
-        assert not step(w)
-    assert botapi.mode(conn) == "local"
-    assert "botapi_fallback" not in alerts.raised
-
-
-def test_a_fallback_survives_a_restart(watch, core_db):
-    w, conn, clock, _alerts, server = watch
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    assert step(w)
-    cfg = w.cfg
-    assert botapi.family_root(cfg, conn) == (cfg.api_root, None)  # the next start is on the cloud
-    server.state = "up"
-    assert not step(w)  # not yet time to try again
-    assert server.agent == [False]
-
-
-def test_klepa_comes_back_when_the_server_stays_up(watch):
-    w, conn, clock, alerts, server = watch
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    step(w)
-    server.state = "up"
-    clock.advance(3601)
-    assert step(w)
-    assert server.agent == [False, True]
-    assert server.logged_out == ["cloud"]
-    assert botapi.mode(conn) == "local"
-    assert alerts.raised[-1] == "botapi_back"
-
-
-def test_a_server_that_does_not_stay_up_is_not_switched_to(watch):
-    w, conn, clock, _alerts, server = watch
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    step(w)
-    clock.advance(3601)
-    assert not step(w)  # it never answered: the bot stays on the cloud, never logged out of it
-    assert server.logged_out == []
-    assert server.agent == [False, True, False]
-    assert botapi.mode(conn) == "cloud"
-    clock.advance(3601)
-    assert not step(w)  # the next try is two hours after the last
-    assert server.agent == [False, True, False]
-    clock.advance(3600)
-    step(w)
-    assert server.agent == [False, True, False, True, False]
-
-
-def test_the_owners_leave_means_no_coming_back(watch):
-    w, conn, clock, _alerts, server = watch
-    botapi.set_mode(conn, "cloud", "leave")
-    clock.advance(10 * 3600)
-    assert not step(w)
-    assert server.agent == []
 
 
 def test_use_logs_out_of_the_cloud_only_after_the_server_answers(make_config):
@@ -318,70 +214,34 @@ def test_the_service_bot_never_uses_the_local_root(make_config):
 def test_a_server_that_drops_requests_while_it_restarts_is_down(watch):
     """The final review's I1: launchd restarts a server that crashes on each request; probes see it gone or dropping
     the request, never an answer, and the clock runs on."""
-    w, conn, clock, alerts, server = watch
-    for state in ["down", "unsure"] * 16:
+    w, clock, alerts, server = watch
+    for state in ["down", "unsure"] * 3:
         server.state = state
         step(w)
         clock.advance(30)
-    assert botapi.mode(conn) == "cloud"
-    assert "botapi_fallback" in alerts.raised
+    assert alerts.raised == ["botapi_down"]
 
 
-def test_coming_back_checks_the_server_takes_the_bot(watch):
-    """The final review's I2: it listened two minutes but refuses the bot's token: the bot stays on the cloud."""
-    w, conn, clock, alerts, server = watch
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    step(w)
-    server.state, server.takes_bot = "up", False
-    clock.advance(3601)
-    assert not step(w)
-    assert botapi.mode(conn) == "cloud"
-    assert server.agent == [False, True, False]
-    assert alerts.raised[-1] == "botapi_fallback"
+def test_a_slow_server_is_told_nothing_of(watch):
+    w, clock, alerts, server = watch
+    server.state = "unsure"
+    for _ in range(40):
+        step(w)
+        clock.advance(30)
+    assert alerts.raised == []
 
 
-def test_a_server_that_comes_back_and_dies_again_is_tried_less_often(watch):
-    """The final review's I3: the back-off does not start over after each short return."""
-    w, _conn, clock, _alerts, server = watch
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    step(w)
-    server.state = "up"
-    clock.advance(3601)
-    assert step(w)  # back on it
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    assert step(w)  # fallen back again soon after coming back
-    server.state = "up"
-    clock.advance(3601)
-    assert not step(w)  # not after one hour this time
-    clock.advance(3600)
-    assert step(w)
-
-
-def test_a_stop_during_a_try_ends_it_at_once_and_disables_the_server(watch):
-    """The final review's I6: Core stopping is not held up by the two minutes of listening."""
-    w, _conn, clock, _alerts, server = watch
-    server.state = "down"
-    step(w)
-    clock.advance(901)
-    step(w)
-    server.state = "up"
-    clock.advance(3601)
-    stop = asyncio.Event()
-    stop.set()
-    w.stop = stop
-    assert not step(w)
-    assert server.agent[-1] is False
-    assert server.logged_out == []
+def test_a_server_down_again_is_told_again(watch):
+    w, clock, alerts, server = watch
+    for state in ("down", "down", "up", "down", "down"):
+        server.state = state
+        step(w)
+        clock.advance(121)
+    assert alerts.raised == ["botapi_down", "botapi_down"]
 
 
 def test_a_failing_step_never_ends_the_watch(watch, monkeypatch):
-    w, _conn, _clock, _alerts, _server = watch
+    w, *_ = watch
 
     async def broken():
         raise RuntimeError("boom")
@@ -393,9 +253,9 @@ def test_a_failing_step_never_ends_the_watch(watch, monkeypatch):
         task = asyncio.create_task(w.run(stop))
         await asyncio.sleep(0.05)
         stop.set()
-        return await task
+        await task
 
-    assert asyncio.run(run()) is False
+    asyncio.run(run())
     assert "botapi_watch_failed" in w.events.kinds()
 
 
@@ -421,17 +281,21 @@ def test_leave_on_a_named_instance_stops_its_own_core(make_config):
     assert not any(t.endswith("/klepa.core") or t.endswith("/klepa.botapi") for t in targets)
 
 
-def test_channel_mode_tells_of_a_dead_server_but_never_falls_back(watch):
-    # OpenClaw's apiRoot is fixed in its config in channel mode (v3 phase 1b): moving the bot would leave it polling
-    # a server that has logged the bot out
-    w, conn, clock, alerts, server = watch
-    w.may_fall_back = False
+def test_a_dead_server_is_told_once_after_two_minutes_and_the_bot_never_moved(watch, core_db):
+    """OpenClaw's apiRoot is fixed in its config (v3 phase 1b): moving the bot would leave it polling a server that has
+    logged the bot out."""
+    _, conn, _ = core_db
+    botapi.set_mode(conn, "local", "use")
+    w, clock, alerts, server = watch
     server.state = "down"
-    assert not step(w)
-    clock.advance(121)
-    assert not step(w)
+    step(w)
+    clock.advance(119)
+    step(w)
+    assert alerts.raised == []
+    clock.advance(2)
+    step(w)
     clock.advance(3600)
-    assert not step(w)
+    step(w)
     assert alerts.raised == ["botapi_down"]
     assert botapi.mode(conn) == "local"
 

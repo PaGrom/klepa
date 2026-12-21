@@ -15,8 +15,8 @@ from klepa_core.host.turns import TurnRegistry, job_key
 def unit(core_db):
     cfg, conn, journal = core_db
     clock = Clock()
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
-    turns = TurnRegistry(conn, queue, clock=clock, channel=True)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
+    turns = TurnRegistry(conn, queue, clock=clock)
     peer = reader_of("shared")
     record(conn, "rec-1", chat_id=OWNER, message_id=1)
     reading = conn.execute(

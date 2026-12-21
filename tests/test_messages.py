@@ -11,7 +11,7 @@ from klepa_core.host.queue import HostQueue
 @pytest.fixture
 def own(core_db):
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     return OwnMessages(conn, journal), queue, conn, journal
 
 
@@ -92,7 +92,7 @@ def test_own_words_sent_after_a_forwarded_file_are_theirs(core_db):
     from helpers import job_of, record
 
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     record(
         conn,
         "ev1",
@@ -116,7 +116,7 @@ def sent_with(core_db, *, kind, mime, job, page, text_first):
     from helpers import job_of
 
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     text_id, file_id = (10, 11) if text_first else (11, 10)
     record(conn, "ev1", chat_id=OWNER, message_id=file_id, kind=kind, mime=mime)
     job_of(conn, "ev1", job, "done", page)

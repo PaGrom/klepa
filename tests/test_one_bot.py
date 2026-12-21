@@ -191,6 +191,7 @@ async def test_one_bot_hold_lets_the_service_part_through(fake_tg, make_config, 
 
     await channel_run_until(cfg, monkeypatch, fake_tg, progress, timeout=30)
     assert report_item()["params"]["message_thread_id"] == system_tab(fake_tg)
+    assert "answerCallbackQuery" in fake_tg.calls  # Core polls in the hold: nobody else answers the press
 
 
 @pytest.mark.xfail(strict=True, reason="#558: channel mode loses the reply target of a text")

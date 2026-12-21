@@ -16,7 +16,7 @@ from test_drafts import (
     d,  # noqa: F401 (the drafts' fixture)
     image,
 )
-from test_reader import Alerts, Gate, Resets, saved, states  # noqa: F401
+from test_reader import Alerts, Gate, Resets, launched, saved, states  # noqa: F401
 from test_tools import signed
 
 NOW = 1_800_000_000.0
@@ -205,8 +205,10 @@ def worker(core_db):
 
     cfg, conn, journal = core_db
     clock = Clock()
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
-    reader = Reader(conn, queue, Gate(), Resets(), EventLog(conn), alerts=Alerts(), album_quiet=60.0, clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
+    reader = Reader(
+        conn, queue, Gate(), Resets(), launched, EventLog(conn), alerts=Alerts(), album_quiet=60.0, clock=clock
+    )
     return reader, conn, queue
 
 

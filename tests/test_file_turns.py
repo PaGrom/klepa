@@ -29,11 +29,9 @@ class Stand:
         cfg.incoming_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.clock, self.mono = Clock(NOW), Clock(5_000.0)
         self.events = EventLog(self.conn)
-        self.queue = HostQueue(
-            self.conn, self.journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=self.clock
-        )
+        self.queue = HostQueue(self.conn, self.journal, cfg.members_by_telegram_id(), host_peers(), clock=self.clock)
         outbox = self.outbox = Outbox(self.conn, None, self.events)
-        batcher = ReceiptBatcher(outbox, self.journal, 0.0, cfg.locale, host=self.queue)
+        batcher = ReceiptBatcher(self.journal, 0.0, host=self.queue)
         store = EvidenceStore(self.conn, cfg.incoming_dir, cfg.documents_dir, b"k" * 32, cfg.timezone, self.events)
         gatekeeper = Gatekeeper(cfg, None, self.journal, store, outbox, batcher, self.events, host=self.queue)
         self.inbound = tmp_path / "inbound"
@@ -43,7 +41,7 @@ class Stand:
         self.intake = ChannelIntake(
             gatekeeper, self.journal, self.queue, clock=self.clock, inbound=self.inbound, kept=kept
         )
-        self.turns = TurnRegistry(self.conn, self.queue, clock=self.clock, channel=True)
+        self.turns = TurnRegistry(self.conn, self.queue, clock=self.clock)
         self.calls: list[dict] = []
         self.fail = False
         self.ready = True
@@ -372,7 +370,6 @@ async def test_a_text_in_another_topic_or_sent_before_the_file_does_not_wait(sta
     """`taken`: the file loop made the batch; otherwise the file is still journaled 'new' and the batcher may be open
     (I3: nothing chat-wide holds a text)."""
     monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
-    monkeypatch.setattr(stand.queue, "files_open", lambda chat: True)
     topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
     if taken:
         await stand.photo(message_id=10, thread_id="77")

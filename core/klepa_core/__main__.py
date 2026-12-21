@@ -95,7 +95,7 @@ def _parser() -> argparse.ArgumentParser:
             "--config", type=Path
         )  # optional: else the install this Python runs from (#488)
     gateway = commands.add_parser("host").add_subparsers(dest="action", required=True)
-    for name in ("install", "login", "models", "status", "allowed", "uninstall"):
+    for name in ("install", "login", "models", "status", "uninstall"):
         gateway.add_parser(name).add_argument("--config", required=True, type=Path)
     own = commands.add_parser("botapi").add_subparsers(dest="action", required=True)  # an own Bot API server, #137
     for name in ("install", "keys", "serve", "use", "leave", "status"):
@@ -345,12 +345,6 @@ def _host(cfg: Config, action: str) -> int:
     if action == "status":
         for line in host.status(cfg):
             print(line)
-        return 0
-    if action == "allowed":
-        print("klepa: the ids the gateway admits (channels.telegram.allowFrom), and whose each is:")
-        for peer, whose in host.allowed(cfg):
-            print(f"  {peer}  {whose}")
-        print("Core puts them in its own gateway's config; a gateway you run yourself needs exactly these.")
         return 0
     host.uninstall(cfg)
     print("klepa: the gateway is unloaded; its runtime and folder stay")

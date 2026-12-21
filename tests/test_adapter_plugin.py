@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from helpers import MEMBER, host_peers, issue_waiting, stand_in_of, wait_until
+from gatefakes import supervisor_of
+from helpers import MEMBER, host_peers, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import TOOLS, instruction
-from klepa_core.host.peers import probe_peer
 from klepa_core.host.queue import HostQueue
-from klepa_core.host.supervisor import PROBE_BLOCK, Expectations, HostTiming, Supervisor
+from klepa_core.host.supervisor import PROBE_BLOCK, Expectations, HostTiming
 from klepa_core.host.tools import ToolBox, signature
 from klepa_core.host.turns import TurnRegistry
 
@@ -42,8 +42,8 @@ pytestmark = pytest.mark.skipif(node() is None, reason="needs Node 22.18 or late
 
 async def test_the_plugin_speaks_cores_language(core_db, short_dir):
     cfg, conn, journal = core_db
-    probe = probe_peer(KEY)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, probe, KEY))
+    probe = 2**51 + 7  # the gate's probe, by its session
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(KEY))
     turns = TurnRegistry(conn, queue)
     events = EventLog(conn)
     expect = Expectations(
@@ -52,7 +52,7 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
         model="anthropic/claude-sonnet-5",
         runtime="openclaw",
     )
-    supervisor = Supervisor(conn, queue, events, expect=expect, timing=HostTiming(first_heartbeat=60, probe=60))
+    supervisor = supervisor_of(conn, queue, events, expect=expect, timing=HostTiming(first_heartbeat=60, probe=60))
     socket_path = short_dir / "run" / "adapter.sock"
     persons = {member.telegram_id: member.person_id for member in cfg.members}
     names = {member.person_id: member.name for member in cfg.members}
@@ -64,8 +64,8 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
     key_file = short_dir / "adapter.key"
     key_file.write_bytes(KEY)
     key_file.chmod(0o600)
-    supervisor.probe_id = queue.add_probe()
-    issue_waiting(queue)  # the gatekeeper gave the host the probe
+    queue.handed_over(1, "hi")  # OpenClaw read it
+    supervisor.probe_id, supervisor.probe_key = -1, f"agent:main:telegram:direct:{probe}"
     stop = asyncio.Event()
     task = asyncio.create_task(server.serve_forever(stop))
     try:
@@ -75,7 +75,7 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
             str(DRIVER),
             str(socket_path),
             str(key_file),
-            str(stand_in_of("member", KEY)),  # the plugin knows the member by the stand-in, as the gateway does
+            str(MEMBER),
             str(probe),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

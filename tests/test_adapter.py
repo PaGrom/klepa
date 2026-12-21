@@ -9,19 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from fakeadapter import FakeAdapter
-from helpers import MEMBER, OWNER, host_peers, stand_in_of, wait_until
+from gatefakes import supervisor_of
+from helpers import MEMBER, OWNER, host_peers, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.adapter import REPLAYED_SENDER, AdapterServer, BootSequence, sign_body
 from klepa_core.host.agents import Agents
-from klepa_core.host.instruction import CHANNEL_TOOLS, instruction
-from klepa_core.host.peers import probe_peer
+from klepa_core.host.instruction import TOOLS, instruction
 from klepa_core.host.queue import HostQueue, text_digest
-from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming, Supervisor
+from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming
 from klepa_core.host.tools import ToolBox, signature
 from klepa_core.host.turns import TurnRegistry
 
 KEY = b"k" * 32
-H_OWNER, H_MEMBER = stand_in_of("owner", KEY), stand_in_of("member", KEY)  # whom the host knows
 
 
 class FakeAlerts:
@@ -43,13 +42,12 @@ def server_for(path, cfg, conn, queue, turns, events, supervisor, alerts=None):
 
 
 @pytest.fixture
-async def v2_server(core_db, short_dir):
-    """v2's adapter server, as before channel mode (#442: goes in PR 3b with v2's tests that pin it)."""
+async def server(core_db, short_dir):
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, probe_peer(KEY), KEY))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(KEY))
     turns = TurnRegistry(conn, queue)
     events = EventLog(conn)
-    supervisor = Supervisor(conn, queue, events, timing=HostTiming(first_heartbeat=60, probe=60, tick=0.01))
+    supervisor = supervisor_of(conn, queue, events, timing=HostTiming(first_heartbeat=60, probe=60, tick=0.01))
     path = short_dir / "run" / "adapter.sock"
     adapter_server = server_for(path, cfg, conn, queue, turns, events, supervisor, FakeAlerts())
     stop = asyncio.Event()
@@ -58,14 +56,6 @@ async def v2_server(core_db, short_dir):
     yield adapter_server, FakeAdapter(path, KEY), conn, journal
     stop.set()
     await asyncio.wait_for(task, 5)
-
-
-@pytest.fixture
-def server(v2_server):
-    """The adapter server in channel mode, the only mode after #442."""
-    adapter_server, adapter, conn, journal = v2_server
-    adapter_server.channel = adapter_server.turns.channel = True
-    return adapter_server, adapter, conn, journal
 
 
 @pytest.fixture
@@ -129,16 +119,15 @@ async def test_malformed_messages_are_refused(server, message):
 
 
 async def test_before_dispatch_lets_every_issued_message_go_on_to_a_turn(server):
-    adapter_server, adapter, _, _ = server
+    _, adapter, _, _ = server
     assert (await adapter.dispatch(OWNER, 10))[1]["handled"] is False
-    assert (await adapter.dispatch(adapter_server.queue.probe_peer, 1))[1]["handled"] is False
 
 
 async def test_a_built_prompt_gets_cores_instruction_its_tools_and_the_failure_text(server):
     _, adapter, _, _ = server
     _, answer = await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
     assert answer["instruction"] == instruction("en")
-    assert answer["tools_allow"] == list(CHANNEL_TOOLS)
+    assert answer["tools_allow"] == list(TOOLS)
     assert answer["failure"].startswith("I couldn't answer just now")
 
 
@@ -376,9 +365,9 @@ async def test_the_socket_is_private(server, short_dir):
 
 async def test_a_file_in_the_sockets_place_is_never_removed(core_db, short_dir):
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, probe_peer(KEY), KEY))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(KEY))
     events = EventLog(conn)
-    supervisor = Supervisor(conn, queue, events)
+    supervisor = supervisor_of(conn, queue, events)
     (short_dir / "run").mkdir(mode=0o700)
     path = short_dir / "run" / "adapter.sock"
     path.write_text("not a socket")
@@ -395,10 +384,10 @@ async def test_a_socket_left_by_a_stopped_core_is_replaced(core_db, short_dir):
     leftover.bind(str(path))
     leftover.close()
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, probe_peer(KEY), KEY))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(KEY))
     events = EventLog(conn)
     adapter_server = server_for(
-        path, cfg, conn, queue, TurnRegistry(conn, queue), events, Supervisor(conn, queue, events)
+        path, cfg, conn, queue, TurnRegistry(conn, queue), events, supervisor_of(conn, queue, events)
     )
     stop = asyncio.Event()
     task = asyncio.create_task(adapter_server.serve_forever(stop))
@@ -422,13 +411,6 @@ def test_boot_sequence_takes_each_seq_once_within_a_window():
     assert not boots.accept("a" * 8, 6)  # too far behind the newest
     assert boots.accept("b" * 8, 0)
     assert not boots.accept("a" * 8, 11)  # a replaced boot
-
-
-def test_probe_peer_is_a_stable_telegram_shaped_id():
-    peer = probe_peer(KEY)
-    assert peer == probe_peer(KEY)
-    assert 2**51 <= peer < 2**52
-    assert peer != probe_peer(b"z" * 32)
 
 
 async def test_a_refusal_is_logged_without_what_the_model_wrote(server, short_dir):
@@ -586,7 +568,6 @@ async def test_a_channel_message_goes_through_the_intake(server, handled):
 
 async def test_a_channel_turn_on_the_members_own_session_reaches_the_model(server):
     adapter_server, adapter, conn, journal = server
-    adapter_server.channel = adapter_server.turns.channel = True
     message = {"message_id": 10, "date": 1, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "text": "hi"}
     journal.append_batch([{"update_id": 1, "message": message}], "t")
     adapter_server.queue.enqueue(1, MEMBER, 10, MEMBER, 1)
@@ -604,7 +585,7 @@ async def test_a_channel_turn_on_the_members_own_session_reaches_the_model(serve
 async def test_a_channel_turn_on_a_stand_in_is_refused(server):
     adapter_server, adapter, _, journal = server
     channel_row(adapter_server, journal, 1, 10, "hi")
-    _, turn = await adapter.turn_start("run-1", H_MEMBER)  # a fake_api turn's ids: stand-ins are no members here
+    _, turn = await adapter.turn_start("run-1", 2**51 + 5)  # no member's id
     assert turn["outcome"] == "block"
 
 
@@ -1233,7 +1214,7 @@ async def test_the_owner_is_never_told_that_the_owner_knows(channel):
     assert "owner" not in adapter_server.locale.text("turn_failed_owner")
 
 
-async def test_the_heartbeat_answer_carries_the_spooled_text_in_channel_mode(channel):
+async def test_the_heartbeat_answer_carries_the_spooled_text(channel):
     """#297: with Core down at the turn the plugin says it itself, so it keeps Core's last word for it."""
     adapter_server, adapter, _, _ = channel
     _, answer = await adapter.send("heartbeat", registrations=[])
@@ -1321,12 +1302,12 @@ MEMBER_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f
 
 async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skills(channel):
     """#494 part C (spec 5.2): the member's own notes and learned skills, read only; Core's tools as before."""
-    from klepa_core.host.instruction import CHANNEL_TOOLS, MEMBER_EXTRA
+    from klepa_core.host.instruction import MEMBER_EXTRA, TOOLS
 
     adapter_server, adapter, _, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*CHANNEL_TOOLS, *MEMBER_EXTRA]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA]
     assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
 
 

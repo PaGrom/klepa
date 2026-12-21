@@ -30,7 +30,6 @@ from ..app import init_layout
 from ..config import (
     DEFAULT_EGRESS_PORT,
     DEFAULT_GATEWAY_PORT,
-    DEFAULT_HOST_API_PORT,
     Config,
     ConfigError,
     _check_data_dir,
@@ -224,11 +223,11 @@ def checks(ctx: Context) -> None:
         raise ctx.fail("not_a_mac")
     for found in ctx.others():
         ctx.say("other_install", label=found.label, config=found.config or "?")
-    names = ("api_port", "proxy_port", "gateway_port", "bot_api_port")
+    names = ("proxy_port", "gateway_port", "bot_api_port")
     stored = ctx.answers.get("ports")
-    if not (isinstance(stored, dict) and set(stored) == set(names)):  # a rerun keeps them: its services hold them
+    if not (isinstance(stored, dict) and set(names) <= set(stored)):  # a rerun keeps them: its services hold them
         taken = discover.ports_in([found.config for found in ctx.others() if found.config is not None])
-        starts = (DEFAULT_HOST_API_PORT, DEFAULT_EGRESS_PORT, DEFAULT_GATEWAY_PORT, 8081)
+        starts = (DEFAULT_EGRESS_PORT, DEFAULT_GATEWAY_PORT, 8081)
         ports: dict[str, int] = {}
         for name, start in zip(names, starts, strict=True):
             port = discover.free_ports(start, taken | set(ports.values()), 1)[0]
@@ -458,10 +457,7 @@ def model(ctx: Context) -> None:
     ctx.progress.set_answer("model", None)  # a model picked before may be another provider's
     cfg = ctx.config()
     ctx.say("host_installing")
-    if ctx.move_from is not None:  # the token file is written only at the move: the bot's id from the old token
-        ctx.host_install(cfg, bot=bot_id(_old_token(ctx)))
-    else:
-        ctx.host_install(cfg)
+    ctx.host_install(cfg)
     if choice == "chatgpt" and ctx.move_from is not None:
         ctx.write_config()  # the sign-in and the model come at the move itself (klepa move)
         ctx.say("move_login_later")

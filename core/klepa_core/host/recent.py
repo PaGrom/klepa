@@ -1,8 +1,7 @@
-"""Channel mode (v3 phase 1b-6): what Klepa itself sent a person lately, in their turn's prompt (spec §10).
+"""What Klepa itself sent a person lately, in their turn's prompt (v3 phase 1b-6, spec §10).
 
-In v2 Core's lines under a model reply (a reminder's word, the night question, a deadline offer) went out through the
-fake Bot API, so the model's session held them. In channel mode Core sends them alone, past OpenClaw, and the model
-would not know what "done" or "yes" answers. So a person's turn gets, after Core's instruction, the last few messages
+Core sends its own lines (a reminder's word, the night question, a filing's notice) past OpenClaw, and the model would
+not know what "done" or "yes" answers. So a person's turn gets, after Core's instruction, the last few messages
 Klepa started to that person in the last day, each with the button they pressed on it, if any. They are data under a
 heading of their own, cleaned as every served text is.
 """

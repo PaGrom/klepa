@@ -67,7 +67,7 @@ async def test_bot_step_shows_the_name_and_stores_the_token(fake_tg, ctx_for, tm
     assert TEST_TOKEN not in (tmp_path / "setup.json").read_text()
 
 
-async def test_a_fresh_bot_is_in_channel_mode_on_the_own_server(fake_tg, ctx_for, tmp_path) -> None:
+async def test_a_fresh_bot_is_on_the_own_server(fake_tg, ctx_for, tmp_path) -> None:
     """#536: a fresh install writes channel mode, and the own Bot API server with it, before the model step loads the
     config: channel mode needs bot_api = "local" in the same file."""
     ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
@@ -151,7 +151,7 @@ async def test_a_new_bot_after_the_move_is_checked_on_the_cloud_and_the_old_one_
     assert Path(ctx.progress.answers["token_file"]).read_text() == TEST_TOKEN
 
 
-async def test_the_bot_steps_config_loads_in_channel_mode_on_the_own_server(fake_tg, ctx_for, short_dir) -> None:
+async def test_the_bot_steps_config_loads_on_the_own_server(fake_tg, ctx_for, short_dir) -> None:
     """#536: the real bot step's answers, then the model's provider: the config PR 3a's rules accept."""
     ctx, _ = ctx_for(secrets={"bot_token": TEST_TOKEN}, api_root=fake_tg.url)
     _folders(ctx, short_dir)
@@ -163,7 +163,7 @@ async def test_the_bot_steps_config_loads_in_channel_mode_on_the_own_server(fake
     ctx.progress.set_answer("provider", "anthropic")
     cfg = load_config(ctx.write_config())
     assert cfg.host is not None
-    assert (cfg.host.mode, cfg.host.gateway, cfg.bot_api) == ("channel", "launchd", "local")
+    assert cfg.bot_api == "local"
 
 
 async def test_bot_step_stops_when_the_person_says_it_is_the_wrong_bot(fake_tg, ctx_for, tmp_path) -> None:
@@ -362,7 +362,7 @@ def test_composed_config_carries_the_host_when_given(tmp_path, short_dir, monkey
     cfg = load_config(compose.write(tmp_path / "config.toml", answers))
     assert cfg.host is not None
     assert cfg.host.provider == "openai"
-    assert cfg.host.api_port == 19211
+    assert cfg.host.proxy_port == 19212
 
 
 async def test_service_bot_step_binds_the_owners_chat(fake_tg, service_tg, ctx_for, tmp_path) -> None:

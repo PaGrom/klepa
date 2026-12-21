@@ -1,8 +1,7 @@
-"""Channel mode (v3 phase 1b-4): Core starts each background unit as a job of the gateway's agent RPC.
+"""Core starts each background unit as a job of the gateway's agent RPC (v3 phase 1b-4).
 
-In fake_api mode a reading, an extraction, a deadline digest or a Monday summary is a message of a reader peer in its
-own fake chat, which the gateway takes from Core's fake Bot API. In channel mode no fake chat exists, so Core hands the
-unit's text to the gateway's `agent` RPC itself: on the unit's own session (`agent:main:klepa-job:<id>`), with nothing
+A unit (a reading, an extraction, a filing, a Monday summary…) is a message of its space's reader peer in Core's queue.
+Core hands its text to the gateway's `agent` RPC: on the unit's own session (`agent:main:klepa-job:<id>`), with nothing
 delivered, under the run id it registered for the unit first. The run's hooks name no chat and no sender; Core's
 registration says whose unit it is (turns.job_person), and the reader deletes the session before the next unit.
 """
@@ -22,7 +21,7 @@ Rpc = Callable[[dict[str, object]], Awaitable[object]]
 
 
 class JobLauncher:
-    """The reader's launch in channel mode: True once the gateway took the unit's job."""
+    """The reader's launch: True once the gateway took the unit's job."""
 
     def __init__(
         self,

@@ -55,9 +55,9 @@ def topics(conn):
 def stand(core_db, monkeypatch):
     cfg, conn, journal = core_db
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     outbox = Outbox(conn, None, events)
-    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    batcher = ReceiptBatcher(journal, 0.0, host=queue)
     gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
     seen = []
 

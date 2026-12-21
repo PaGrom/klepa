@@ -96,15 +96,13 @@ def parse_print(result: subprocess.CompletedProcess[str]) -> AgentState:
     return AgentState(loaded=True, process=process, last_exit=last_exit, runs=runs, crashed=crashed, state=state)
 
 
-# Channel mode (v3): every exec of the gateway, launchd's KeepAlive after a crash too, first deletes the family bot's
+# Every exec of the gateway, launchd's KeepAlive after a crash too, first deletes the family bot's
 # token file, so a gateway comes up with its channel stopped and only Core gives it the token (design §6, T1).
-CHANNEL_LAUNCHER = 'rm -f -- "$0"; exec "$@"'
+LAUNCHER = 'rm -f -- "$0"; exec "$@"'
 
 
-def plist_for(runtime: rt.Runtime, layout: HostLayout, channel_token: Path | None = None) -> dict[str, object]:
-    argv = rt.openclaw_argv(runtime, "gateway", "run")
-    if channel_token is not None:
-        argv = ["/bin/sh", "-c", CHANNEL_LAUNCHER, str(channel_token), *argv]
+def plist_for(runtime: rt.Runtime, layout: HostLayout, channel_token: Path) -> dict[str, object]:
+    argv = ["/bin/sh", "-c", LAUNCHER, str(channel_token), *rt.openclaw_argv(runtime, "gateway", "run")]
     return {
         "Label": layout.label,
         "ProgramArguments": argv,
@@ -249,8 +247,6 @@ def _core_tools() -> bytes:
 class LaunchdGateway:
     """Core's GatewayControl for its own gateway."""
 
-    managed = True
-
     def __init__(
         self,
         runtime: rt.Runtime,
@@ -258,18 +254,18 @@ class LaunchdGateway:
         reference: dict[str, Any],
         port: int,
         *,
+        channel_token: Path,
         run: Runner | None = None,
         uid: int | None = None,
         ready_seconds: float = READY_SECONDS,
         validate: Callable[[], None] | None = None,
         model_access: Callable[[], bool | None] | None = None,
-        channel_token: Path | None = None,
         command: str = GENERIC_COMMAND,
         config: str = "<config>",
     ) -> None:
         self.runtime = runtime
         self.command, self.config = command, config  # #242: the install's own command and config, ready to paste
-        self.channel_token = channel_token  # channel mode: the token file every start deletes first
+        self.channel_token = channel_token  # the token file every start deletes first
         self.layout = layout
         self.reference = reference
         self.port = port
@@ -379,7 +375,7 @@ class LaunchdGateway:
             await asyncio.sleep(0.2)
 
     async def ready(self) -> str | None:
-        """The gateway started and its channels are ready (spec 4.6; in channel mode only started), and OpenClaw
+        """The gateway started (spec 4.6), and OpenClaw
         refused none of the hooks."""
         deadline = asyncio.get_running_loop().time() + self.ready_seconds
         problem: str | None = "startupz"
@@ -401,20 +397,11 @@ class LaunchdGateway:
 
     async def _probe(self, session: aiohttp.ClientSession) -> str | None:
         base = f"http://127.0.0.1:{self.port}"
-        # channel mode: /readyz waits for the Telegram channel, which starts only once the gate has passed (live run)
-        checks = (
-            (("/startupz", "started"),)
-            if self.channel_token is not None
-            else (("/startupz", "started"), ("/readyz", None))
-        )
-        for path, want in checks:
-            try:
-                async with session.get(base + path) as response:
-                    body = await response.json(content_type=None)
-            except (aiohttp.ClientError, TimeoutError, ValueError):
-                return path.strip("/")
-            if response.status != 200 or (
-                want is not None and (not isinstance(body, dict) or body.get("status") != want)
-            ):
-                return path.strip("/")
-        return None
+        # not /readyz: it waits for the Telegram channel, which starts only once the gate has passed (live run)
+        try:
+            async with session.get(f"{base}/startupz") as response:
+                body = await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return "startupz"
+        started = response.status == 200 and isinstance(body, dict) and body.get("status") == "started"
+        return None if started else "startupz"

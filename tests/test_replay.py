@@ -30,14 +30,12 @@ class Stand:
         cfg, self.conn, self.journal = core_db
         self.clock, self.mono = Clock(NOW), Clock(5_000.0)
         self.events = EventLog(self.conn)
-        self.queue = HostQueue(
-            self.conn, self.journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=self.clock
-        )
+        self.queue = HostQueue(self.conn, self.journal, cfg.members_by_telegram_id(), host_peers(), clock=self.clock)
         outbox = Outbox(self.conn, None, self.events)
-        batcher = ReceiptBatcher(outbox, self.journal, 0.0, cfg.locale, host=self.queue)
+        batcher = ReceiptBatcher(self.journal, 0.0, host=self.queue)
         gatekeeper = Gatekeeper(cfg, None, self.journal, None, outbox, batcher, self.events, host=self.queue)
         self.intake = ChannelIntake(gatekeeper, self.journal, self.queue, clock=self.clock)
-        self.turns = TurnRegistry(self.conn, self.queue, clock=self.clock, channel=True)
+        self.turns = TurnRegistry(self.conn, self.queue, clock=self.clock)
         self.calls: list[dict] = []
         self.fail = False
         self.ready = True

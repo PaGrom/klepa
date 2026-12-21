@@ -89,7 +89,7 @@ async def test_a_fresh_setups_config_is_channel_mode_on_the_own_server(ready) ->
     steps.model(channel(ctx))
     cfg = load_config(Path(ctx.answers["config"]))
     assert cfg.host is not None
-    assert (cfg.host.mode, cfg.host.gateway, cfg.bot_api) == ("channel", "launchd", "local")
+    assert cfg.bot_api == "local"
 
 
 async def test_the_botapi_step_takes_the_keys_builds_the_server_and_moves_the_bot_onto_it(ready) -> None:

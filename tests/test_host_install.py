@@ -15,7 +15,6 @@ from klepa_core.app import acquire_lock
 from klepa_core.host import install as host
 from klepa_core.host import reference
 from klepa_core.host import runtime as rt
-from klepa_core.host.peers import probe_peer, stand_in
 
 TOKEN = "sk-ant-oat01-" + "x" * 80
 
@@ -134,7 +133,6 @@ def test_install_prepares_everything_core_needs_to_start_the_gateway(cfg):
     config = json.loads((layout_dir / "openclaw.json").read_text())
     assert config["channels"]["telegram"]["apiRoot"] == f"http://127.0.0.1:{cfg.bot_api_port}"  # the own server
     assert stat.S_IMODE((layout_dir / "openclaw.json").stat().st_mode) == 0o600
-    assert cfg.host_token_path.exists()
     assert cfg.adapter_key_path.exists()
     assert runtime.wrapper.exists()
     assert (runtime.adapter_dir / "index.ts").exists()
@@ -159,8 +157,8 @@ def test_install_warns_when_the_model_api_is_not_allowed(make_config, short_dir,
     assert any("api.anthropic.com:443" in line for line in said)
 
 
-def test_install_needs_core_to_run_the_gateway(make_config):
-    with pytest.raises(rt.HostRuntimeError, match="launchd"):
+def test_install_needs_a_host_section(make_config):
+    with pytest.raises(rt.HostRuntimeError, match=r"\[host\]"):
         host.install(make_config())
 
 
@@ -370,18 +368,6 @@ def test_uninstall_unloads_the_gateway_but_not_while_core_runs(cfg):
     assert fake.calls[-1][0] == ["launchctl", "bootout", f"gui/{os.getuid()}/klepa.gateway"]
     assert not (cfg.host_dir / "klepa.gateway.plist").exists()
     assert not (cfg.host_dir / "applied.sha256").exists()
-
-
-def test_allowed_lists_the_ids_a_gateway_admits_and_whose_each_is(cfg, capsys, tmp_path):
-    """Review 1's M11: a gateway somebody else runs admits people by stand-ins, which only Core can work out."""
-    assert cli.main(["host", "allowed", "--config", str(tmp_path / "config.toml")]) == 0
-    out = capsys.readouterr().out
-    key = cfg.adapter_key_path.read_bytes()
-    listed = [line.split(maxsplit=1) for line in out.splitlines() if line.startswith("  ")]
-    expected = [*(stand_in(key, member.person_id) for member in cfg.members), probe_peer(key)]
-    assert [int(peer) for peer, _ in listed] == expected
-    assert [whose for _, whose in listed] == [*(member.person_id for member in cfg.members), "the live probe"]
-    assert not [member for member in cfg.members if str(member.telegram_id) in out]  # never a Telegram id
 
 
 def test_a_running_gateway_is_stopped_for_the_token_and_core_told_why(cfg):

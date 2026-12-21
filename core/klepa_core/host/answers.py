@@ -1,6 +1,6 @@
 """Quick answers (the owner, 2026-12-04): buttons under Klepa's question that can be answered in a word or two.
 
-The model offers them in its turn; they go under its answer to the person's message (`HostOutbox.addenda`). A press is
+The model offers them in its turn; they go under its answer to the person's message (`QuickAnswers.attach`). A press is
 the person's own message with the button's text, for the model like any other: the person's answer, never the
 model's. The buttons of a message take one press, and any message of the person's own disables the chat's buttons.
 """
@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any
 
 from ..buttons import button_id, callback_data
 from ..gatekeeper.outbox import Outbox
-from .outbox import Addendum
 
 if TYPE_CHECKING:
     from ..gatekeeper.intake import Classified
@@ -27,8 +26,8 @@ MAX_LENGTH = 30
 TTL_SECONDS = 24 * 3600.0
 OFFER_SECONDS = 600.0  # an offer whose answer never came is dropped
 ROW_WIDTH = 40  # characters a phone's row holds, the pressed mark included (the owner's test, 2026-12-04)
-ATTACHED = "answers:"  # channel mode (1b-8): the edit that put the buttons on OpenClaw's sent answer, by its key
-PRESS_SPOOLED_AGO = 60.0  # channel mode: a press's message is the replay's at once, past its spool grace
+ATTACHED = "answers:"  # the edit (1b-8) that put the buttons on OpenClaw's sent answer, by its key
+PRESS_SPOOLED_AGO = 60.0  # a press's message is the replay's at once, past its spool grace
 
 
 def answer_text(conn: sqlite3.Connection, press: dict[str, Any]) -> str | None:
@@ -66,7 +65,6 @@ class QuickAnswers:
         self.outbox = outbox  # the family bot's: the buttons go from a message Core took
         self.queue = queue  # a press reaches the model as the person's message
         self.clock = clock
-        self.channel = False  # 1b-8: OpenClaw sends the answer; Core puts the buttons on it once it is sent
         self._offered: dict[tuple[int, int], tuple[float, list[str]]] = {}
 
     def offer(self, chat_id: int, reply_to: int, labels: Sequence[str]) -> None:
@@ -76,22 +74,10 @@ class QuickAnswers:
         for key in stale:
             del self._offered[key]
 
-    def addendum(self, chat_id: int, reply_to: int | None) -> Addendum | None:
-        """The offered buttons for the model's answer to this message, once."""
-        offer = self._offered.pop((chat_id, reply_to), None) if reply_to is not None else None
-        if offer is None:
-            return None
-        buttons, markup = self._keyboard(offer[1])
-
-        def placed(key: str) -> None:  # in the transaction that queues the message: a press finds it by its key
-            self._register(buttons, chat_id, key)
-
-        return Addendum("", markup=markup, placed=placed)
-
     def attach(self, chat_id: int, reply_to: int, sent_message_id: int) -> bool:
-        """Channel mode (1b-8, #350): OpenClaw sent the model's answer to this message of the person's; the offered
-        buttons go on it by Core's own edit, once (a long answer's later parts get none). A press finds the message
-        by the edit's key, as v2's by its send's."""
+        """OpenClaw sent the model's answer to this message of the person's (1b-8, #350): the offered buttons go on
+        it by Core's own edit, once (a long answer's later parts get none). A press finds the message
+        by the edit's key."""
         offer = self._offered.pop((chat_id, reply_to), None)
         if offer is None:
             return False
@@ -129,11 +115,10 @@ class QuickAnswers:
             return False
         self._mark(str(button["outbound_key"]), c.chat_id, str(button["id"]))
         self.queue.enqueue(update_id, c.chat_id, c.message_id, c.from_id, int(self.clock()))
-        if self.channel:  # no run of OpenClaw's brings it: the replay runs it on the person's session at once
-            self.conn.execute(
-                "UPDATE host_message SET spooled_at = ? WHERE source_update_id = ? AND spooled_at IS NULL",
-                (self.clock() - PRESS_SPOOLED_AGO, update_id),
-            )
+        self.conn.execute(  # no run of OpenClaw's brings it: the replay runs it on the person's session at once
+            "UPDATE host_message SET spooled_at = ? WHERE source_update_id = ? AND spooled_at IS NULL",
+            (self.clock() - PRESS_SPOOLED_AGO, update_id),
+        )
         return True
 
     def withdraw(self, chat_id: int) -> int:
