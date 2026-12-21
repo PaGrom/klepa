@@ -1190,6 +1190,44 @@ def _v46_data(conn: sqlite3.Connection) -> None:
     matters.carry_declined_offers(conn)
 
 
+# Bills PR 2b: a person's bill nudge of a morning, driven by the reader like a week summary, and the rows each of its
+# lines stands for, so a press closes exactly those (design R3.4, R4.5).
+SCHEMA_V49: tuple[str, ...] = (
+    """CREATE TABLE bill_nudge (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        day TEXT NOT NULL,
+        template TEXT NOT NULL,
+        text TEXT,
+        state TEXT NOT NULL
+            CHECK (state IN ('queued', 'running', 'written', 'failed', 'cancelled', 'sent', 'dropped')),
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        sent_at REAL,
+        error TEXT,
+        UNIQUE (person_id, day))""",
+    """CREATE TABLE bill_nudge_line (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nudge_id INTEGER NOT NULL REFERENCES bill_nudge(id),
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        row_ids TEXT NOT NULL,
+        text TEXT NOT NULL,
+        UNIQUE (nudge_id, item_id))""",
+)
+
+
+def _v49(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V49:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (49)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1507,6 +1545,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 48:
         _v48(conn)
         current = 48
+    if current < 49:
+        _v49(conn)
+        current = 49
     return current
 
 
