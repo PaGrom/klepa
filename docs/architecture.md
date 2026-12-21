@@ -1860,7 +1860,10 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   be that person's). A
   row is marked forwarded first unless Core heard from the model of a run of it (its reply, or a tool call, which
   carry the plugin's forwarded mark; `host_run.reached_model_at`): a run blocked, never run, or killed before saying
-  anything leaves its framing unknown, and a forward is never taken for the person's own words. Each row is checked
+  anything leaves its framing unknown, and a forward is never taken for the person's own words. The model is told that
+  it is not known (`UNSURE_MARK`, #581), and reads a forward it does know of under its mark. Where Telegram's own message
+  is at hand, nothing is lost: a text sent during a pause (Core reads the raw update at the dispatch) or in a restore's
+  hold (Core polled it itself) comes back with what it answers, as the person's own or as a forward. Each row is checked
   again right before its replay, since an earlier replay's call may have let a run take it; a replay of a row told
   lost meanwhile is refused. This
   happens only while the gateway runs with its channel open, for an open text row under ten minutes old with no live
