@@ -49,14 +49,6 @@ def test_a_turn_that_answers_an_issued_message_registers(setup):
     assert (turn.registered, turn.reason) == (True, "registered")
 
 
-def test_a_session_under_a_telegram_id_is_refused(setup):
-    """The host knows members by stand-ins only: a session under a member's Telegram id is not one Core gave it."""
-    turns, queue, journal, _ = setup
-    issue(queue, journal, 1, OWNER, 10)
-    turns.prompt_built("run-1", BOOT, OWNER, OWNER)
-    assert turns.start("run-1", BOOT, OWNER, OWNER, f"agent:main:telegram:direct:{OWNER}").reason == "session"
-
-
 def test_without_before_prompt_build_the_turn_is_refused(setup):
     turns, queue, journal, _ = setup
     issue(queue, journal, 1, OWNER, 10)

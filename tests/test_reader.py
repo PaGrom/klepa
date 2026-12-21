@@ -1197,8 +1197,8 @@ def test_an_extraction_that_thinks_long_between_calls_is_not_cut_off(worker):
 
 def test_an_extraction_with_no_end_by_its_time_is_queued_again_not_done(worker):
     """#427: a hung turn must not run retire_extracted as if it were done: it is tried again. Its end is always
-    reported, so the time is only a backstop for a lost one (review of #448, I3): a turn still thinking past five minutes, its
-    tools quiet 60 s, is not cut off and run twice at once."""
+    reported, so the time is only a backstop for a lost one (review of #448, I3): a turn still thinking past five
+    minutes, its tools quiet 60 s, is not cut off and run twice at once."""
     from klepa_core.host.reader import JOB_SECONDS
 
     reader, conn, clock, _, _, _, _ = worker

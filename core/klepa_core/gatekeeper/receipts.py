@@ -68,9 +68,6 @@ class ReceiptBatcher:
             for batch in self._batches.values()
         )
 
-    def pending_count(self) -> int:
-        return sum(len(batch.items) for batch in self._batches.values())
-
     def flush(self, chat_id: int) -> None:
         batch = self._batches.pop(chat_id, None)
         if batch is None or not batch.items:
@@ -90,7 +87,7 @@ class ReceiptBatcher:
             self.flush(chat_id)
 
     def cancel_all(self) -> None:
-        """Drop pending batches without receipts (the crash path: they are redone after restart)."""
+        """Drop open batches (the crash path: they are redone after restart)."""
         for batch in self._batches.values():
             if batch.timer is not None:
                 batch.timer.cancel()

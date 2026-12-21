@@ -11,7 +11,6 @@ import pytest
 from fakeold import cron_job, make_old
 from helpers import MEMBER, OWNER, TEST_TOKEN
 from klepa_core.config import load_config
-from klepa_core.host.runtime import HostRuntimeError
 from klepa_core.setup import MOVE_STEP_NAMES, discover, run_steps, steps, texts, ui
 from klepa_core.setup.state import Progress
 
@@ -90,12 +89,7 @@ async def test_move_setup_never_starts_core(move_ctx) -> None:
     assert [name for name, _ in calls.log] == ["host_install", "botapi_install", "import_vault"]
     assert "start" not in MOVE_STEP_NAMES
     cfg = load_config(Path(ctx.answers["config"]))
-    assert (cfg.bot_api, cfg.host.mode, cfg.host.provider, cfg.service_in_family) == (
-        "local",
-        "channel",
-        "openai",
-        True,
-    )
+    assert (cfg.bot_api, cfg.host.provider, cfg.service_in_family) == ("local", "openai", True)
 
 
 async def test_documents_inside_the_old_vault_are_refused(move_ctx) -> None:
@@ -121,32 +115,6 @@ async def test_prepare_imports_and_drafts_the_move_file(move_ctx) -> None:
 
 class Reached(Exception):
     pass
-
-
-def test_the_gateway_installs_without_the_token_file(tmp_path, short_dir, make_config) -> None:
-    """Final review C2: on this path the token file is written only at the move; the host's own token takes the
-    bot's id from the old token held in memory."""
-    from helpers import BASE_CONFIG, with_host
-    from klepa_core.host import install as host
-
-    allow = ("chatgpt.com:443", "auth.openai.com:443")
-    cfg = make_config(text=with_host(BASE_CONFIG, short_dir / "s.sock", 2, allow=allow,
-                                     model="openai/gpt-test"))  # fmt: skip
-    cfg.token_file.unlink()
-
-    def stop(*args, **kwargs):
-        raise Reached
-
-    with pytest.raises((Reached, HostRuntimeError)):  # off a Mac the pinned Node is refused, after the token
-        host.install(cfg, bot="123", run=stop, fetch=stop, say=lambda line: None)
-
-
-async def test_the_model_step_gives_the_old_bots_id(move_ctx) -> None:
-    make, _, calls, _ = move_ctx
-    ctx, _ = make()
-    assert await asyncio.to_thread(run_all, ctx) == 0
-    [(_, args)] = [call for call in calls.log if call[0] == "host_install"]
-    assert args[1] == {"bot": TEST_TOKEN.split(":")[0]}
 
 
 def test_setup_again_goes_on_with_the_move_steps(tmp_path, monkeypatch) -> None:

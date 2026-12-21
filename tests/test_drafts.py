@@ -553,7 +553,7 @@ async def test_the_hold_lasts_while_a_run_on_a_later_message_of_the_chat_is_aliv
     d.clock.advance(HOLD_SECONDS + 1)
     await d.drafts.run_once()
     assert d.renderer.calls == []  # the batch waits for that run's answer
-    mark_answered(d.queue, OWNER, later)
+    mark_answered(d.queue, OWNER)
     await d.drafts.run_once()
     assert d.renderer.calls == [("pdf", [b"one", b"two"])]
 

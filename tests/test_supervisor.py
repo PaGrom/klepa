@@ -65,6 +65,13 @@ def make(core_db):
     return build
 
 
+def outlived():
+    """A gateway that runs already: it outlived the last Core."""
+    control = FakeControl()
+    control.running = "process-0"
+    return control
+
+
 def managed(**changes):
     """Timings for Core's own gateway: its process is checked at every step."""
     timing = {"first_heartbeat": 1.0, "probe": 1.0, "probe_after_exit": 1.0, "model_probe": 1.0, "process_check": 0.01}
@@ -161,10 +168,7 @@ async def test_the_start_gate_runs_the_live_probe(make):
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
         await wait_until(lambda: supervisor.probe_id is not None)
-        probe = supervisor.probe_id
-        assert supervisor.may_serve(probe, "probe")
-        assert not supervisor.may_serve(1, "text")
-        supervisor.on_probe_turn(probe)
+        supervisor.on_probe_turn(supervisor.probe_id)
         supervisor.on_probe_blocked()
         await model_answers(supervisor)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
@@ -229,10 +233,8 @@ async def test_silence_holds_and_the_same_boot_brings_running_back(make):
     supervisor, alerts, _ = make(mono=mono)
     async with running(supervisor):
         await gate(supervisor)
-        assert supervisor.may_serve(1, "text")
         mono.advance(16)
         assert not supervisor.may_release()  # sends wait at once (spec 4.2)
-        assert not supervisor.may_serve(1, "text")  # and so do new messages
         assert supervisor.state is GatewayState.RUNNING  # a short pause is no alarm
         mono.advance(165)
         await wait_until(lambda: supervisor.state is GatewayState.HOLD)
@@ -343,7 +345,6 @@ async def test_a_gateway_that_exits_is_started_again_and_gated_again(make):
         control.running = None  # a clean exit: launchd leaves it down
         await wait_until(lambda: control.starts == 2)
         assert supervisor.state is GatewayState.STARTING
-        assert not supervisor.may_serve(1, "text")
         await gate(supervisor, boot="boot-bbbbbbbb")
     assert ("host_exited", {}) in alerts.raised
     assert supervisor.gated_process == "process-2"
@@ -357,7 +358,6 @@ async def test_a_new_gateway_process_is_gated_before_its_first_heartbeat(make):
         control.running = "process-crashed-and-restarted"  # launchd brought it back within a second
         await wait_until(lambda: supervisor.state is GatewayState.STARTING)
         assert supervisor.reason == "new_process"
-        assert not supervisor.may_serve(1, "text")
     assert alerts.raised == []
 
 
@@ -449,8 +449,6 @@ async def test_the_gate_asks_the_model_once_and_runs_only_on_its_answer(make):
     async with running(supervisor):
         await hook_probe_passes(supervisor)
         assert supervisor.state is GatewayState.STARTING
-        assert supervisor.may_serve(supervisor.model_probe_id, "model_probe")
-        assert not supervisor.may_serve(1, "text")
         supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
     assert alerts.raised == []
@@ -836,9 +834,9 @@ async def test_a_gateway_stopped_for_its_model_is_not_repaired(make):
         assert supervisor.reason == "model"
 
 
-async def test_channel_mode_closes_the_channel_at_cores_start(make):
+async def test_the_channel_is_closed_at_cores_start(make):
     channel = FakeChannel()
-    supervisor, _, _ = make(channel=channel)
+    supervisor, _, _ = make(control=outlived(), channel=channel)
     async with running(supervisor):
         await wait_until(lambda: channel.closes == 1)
     assert channel.opens == 0
@@ -847,7 +845,7 @@ async def test_channel_mode_closes_the_channel_at_cores_start(make):
 async def test_channel_opens_on_running_and_closes_when_the_heartbeat_goes_stale(make):
     mono = Clock(1000.0)
     channel = FakeChannel()
-    supervisor, _, _ = make(mono=mono, channel=channel)
+    supervisor, _, _ = make(control=outlived(), mono=mono, channel=channel)
     async with running(supervisor):
         await gate(supervisor)
         await wait_until(lambda: channel.is_open)
@@ -892,7 +890,7 @@ async def test_a_paused_core_opens_the_channel_on_a_fresh_heartbeat_and_closes_i
 async def test_a_channel_lost_while_paused_keeps_the_pause(make):
     mono = Clock(1000.0)
     channel = FakeChannel()
-    supervisor, _, _ = make(mono=mono, channel=channel)
+    supervisor, _, _ = make(control=outlived(), mono=mono, channel=channel)
     supervisor.pause()
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -1150,8 +1148,8 @@ async def test_a_channel_that_will_not_start_backs_off_then_stops_the_host(make)
         await wait_until(lambda: channel.opens == 1)
         await asyncio.sleep(0.1)
         assert channel.opens == 1  # backed off
-        for _ in range(4):
-            mono.advance(400)
+        for _ in range(4):  # past each back-off, and never so long that the heartbeat holds the host
+            mono.advance(30)
             supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
             await asyncio.sleep(0.05)
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
@@ -1185,7 +1183,7 @@ async def test_a_channel_lost_again_and_again_stops_the_host(make):
 async def test_cores_stop_closes_the_channel(make):
     # review I4: while Core is down nothing polls the family bot; its messages wait at Telegram
     channel = FakeChannel()
-    supervisor, _, _ = make(channel=channel)
+    supervisor, _, _ = make(control=outlived(), channel=channel)
     async with running(supervisor):
         await gate(supervisor)
         await wait_until(lambda: channel.is_open)

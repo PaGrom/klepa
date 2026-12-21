@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import DEFAULT_EGRESS_PORT, DEFAULT_GATEWAY_PORT, DEFAULT_HOST_API_PORT
+from ..config import DEFAULT_EGRESS_PORT, DEFAULT_GATEWAY_PORT
 
 LOCALES = ("en", "ru", "uk", "sr")
 _CORE = re.compile(r"klepa(?:\.([a-z][a-z0-9-]{0,15}))?\.core")

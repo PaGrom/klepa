@@ -157,8 +157,8 @@ def test_install_warns_when_the_model_api_is_not_allowed(make_config, short_dir,
     assert any("api.anthropic.com:443" in line for line in said)
 
 
-def test_install_needs_core_to_run_the_gateway(make_config):
-    with pytest.raises(rt.HostRuntimeError, match="launchd"):
+def test_install_needs_a_host_section(make_config):
+    with pytest.raises(rt.HostRuntimeError, match=r"\[host\]"):
         host.install(make_config())
 
 

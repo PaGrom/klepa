@@ -6,7 +6,7 @@ import pytest
 from helpers import BASE_CONFIG, channel_host
 from klepa_core.host import reference as ref
 from klepa_core.host.memoryassets import MemoryAssets
-from klepa_core.host.supervisor import REQUIRED_HOOKS, check_heartbeat
+from klepa_core.host.supervisor import CHANNEL_HOOKS, REQUIRED_HOOKS, check_heartbeat
 
 LAYOUT = ref.HostLayout(runtime_dir=Path("/runtime"), host_dir=Path("/data/host"))
 SETTINGS = ref.HostSettings(
@@ -57,7 +57,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         ("gateway.nodes.pairing.autoApproveLocal", False),
         ("discovery.mdns.mode", "off"),
         ("plugins.entries.klepa-adapter.hooks.allowConversationAccess", True),
-        ("plugins.slots.memory", "none"),
+        ("plugins.slots.memory", "memory-core"),
         ("tools.profile", "minimal"),
         ("tools.toolSearch", False),  # OpenClaw 2026.10 hides tools behind search/describe/dispatch unless told not to
         ("tools.codeMode", False),  # and turns a JavaScript surface on by itself for some models
@@ -192,11 +192,11 @@ def test_a_table_where_one_key_hides_another_is_refused():
 def test_expectations_come_from_the_table():
     table = ref.table(SETTINGS, LAYOUT)
     expect = ref.expectations(table, "a" * 64, "2026.12.16")
-    assert expect.hooks == REQUIRED_HOOKS
+    assert expect.hooks > REQUIRED_HOOKS | CHANNEL_HOOKS
     assert expect.plugin_sha256 == "a" * 64
     assert (expect.model, expect.runtime, expect.version) == ("anthropic/claude-sonnet-5", "openclaw", "2026.12.16")
     beat = {
-        "registrations": sorted(REQUIRED_HOOKS),
+        "registrations": sorted(expect.hooks),
         "plugin_sha256": "a" * 64,
         "policy": ref.policy(table),
         "model": "anthropic/claude-sonnet-5",
@@ -424,13 +424,6 @@ def test_agents_cannot_talk_to_each_other():
     assert ref.table(SETTINGS, LAYOUT)["tools.agentToAgent.enabled"] is False
 
 
-def test_fake_api_mode_keeps_one_agent():
-    table = ref.table(SETTINGS, LAYOUT)
-    assert "bindings" not in table
-    assert "agents.entries" not in table
-    assert "agents.ownership" not in table
-
-
 def test_the_policy_names_the_agent_keys():
     policy = ref.table(AGENTS, LAYOUT)["plugins.entries.klepa-adapter.config"]["policy"]
     assert {"bindings", "agents.entries", "agents.ownership", "agents.defaults.systemAgent"} <= set(policy)
@@ -497,13 +490,6 @@ def test_without_its_assets_the_search_is_keyword_only_and_nothing_remote():
     assert table["memory.search.provider"] == "none"  # unset, OpenClaw would embed notes with OpenAI
     assert "models.providers.llama-cpp" not in table
     assert "llama-cpp" not in table["plugins.allow"]
-
-
-def test_fake_api_mode_has_no_memory():
-    table = ref.table(dataclasses.replace(SETTINGS, memory_assets=ASSETS), LAYOUT)
-    assert table["plugins.slots.memory"] == "none"
-    assert not any(key.startswith(("memory.", "models.providers.llama-cpp")) for key in table)
-    assert "agents.defaults.compaction.memoryFlush.enabled" not in table
 
 
 def test_the_policy_names_the_memory_keys():

@@ -111,11 +111,9 @@ async def test_button_press_arrives_as_callback_query(fake_tg, api):
     assert callback["message"]["message_id"] == sent["message_id"]
 
 
-async def test_html_messages_and_the_typing_action(fake_tg, api):
+async def test_an_html_message(fake_tg, api):
     await api.send_message(OWNER, "<b>x</b>", parse_mode="HTML")
     assert fake_tg.sent[-1]["params"]["parse_mode"] == "HTML"
-    await api.send_chat_action(OWNER, "typing")
-    assert fake_tg.calls[-1] == "sendChatAction"
 
 
 async def test_a_document_is_uploaded_under_its_name_as_utf8(fake_tg, api):

@@ -30,7 +30,6 @@ from ..app import init_layout
 from ..config import (
     DEFAULT_EGRESS_PORT,
     DEFAULT_GATEWAY_PORT,
-    DEFAULT_HOST_API_PORT,
     Config,
     ConfigError,
     _check_data_dir,

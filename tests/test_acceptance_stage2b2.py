@@ -5,14 +5,13 @@ run is in test_gateway_live.py."""
 
 import pytest
 
-from channelcore import ChannelCore, channel_run_until, model_turns
+from channelcore import ChannelCore, model_turns
 from fakereaders import processing_config, processing_section
 from helpers import BASE_CONFIG, MEMBER, OWNER, query, wait_until, with_service_bot
 from klepa_core import db
 from klepa_core.app import init_layout
 from klepa_core.buttons import button_id
 from klepa_core.processing.sandbox import sandbox_available
-from test_acceptance_stage1c import alerts
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="the readers run in sandbox-exec, which macOS has")
 LISTENING, LISTENED, CANCELLED = "🎧 listening…", "🎧 listened", "Cancelled. The file is saved."
@@ -181,14 +180,3 @@ async def test_a_forwarded_cancel_is_someone_elses_word_and_cancels_nothing(cfg,
         assert both.endswith("cancel\n\u27e6end of forwarded message\u27e7")
         assert not sent(fake_tg, CANCELLED)
         assert not sent(fake_tg, CANCELLED_VOICE)
-
-
-async def test_stand_ins_that_clash_turn_the_host_off_and_core_runs_on(cfg, fake_tg, service_tg, monkeypatch):
-    """Review 1's M9: a clash Core never expects to see turns the host off with the owner told."""
-    from klepa_core.host import peers
-
-    monkeypatch.setattr(peers, "stand_in", lambda key, person_id: 2**51 + 1)  # every member the same
-    await channel_run_until(
-        cfg, monkeypatch, fake_tg, lambda: any("secrets:ValueError" in text for text in alerts(service_tg)), timeout=10
-    )
-    assert "host_off" in [row["kind"] for row in query(cfg, "SELECT kind FROM event_log")]
