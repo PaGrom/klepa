@@ -1,5 +1,5 @@
 """Bills PR 2a: a deadline's fact got another date. Core moves each open item bound to it, and the item's reminders with
-it, by the same number of days, and tells the item's creator once, with «Вернуть» to put it back (design
+it, by the same number of days, and tells the item's creator once, with "Put back" to put it back (design
 2026-12-21-klepa-bills-and-summaries-design.md; the question it replaces asked first, stage 4b part 2)."""
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from .recurrence import Rule, next_occurrence
 from .reminders import ReminderRefused, Reminders
 
 ACTION = "fact_back:"
-BACK_TTL_SECONDS = 7 * 86400  # «Вернуть» works for a week
+BACK_TTL_SECONDS = 7 * 86400  # "Put back" works for a week
 
 
 class FactMoves:
@@ -66,7 +66,7 @@ class FactMoves:
         return moved
 
     def back_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """«Вернуть» by the item's creator: the item and its reminders go back to the day they stood on."""
+        """"Put back" by the item's creator: the item and its reminders go back to the day they stood on."""
         parts = str(button["action"])[len(ACTION) :].split(":")
         if len(parts) != 2 or not parts[0].isdigit():
             return False

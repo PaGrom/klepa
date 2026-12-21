@@ -1370,7 +1370,7 @@ async def run_service(
                     cfg.reminders_for_others,
                     events,
                 )
-                fact_moves = FactMoves(  # bills PR 2a: a deadline's new date moves its item, with «Вернуть»
+                fact_moves = FactMoves(  # bills PR 2a: a deadline's new date moves its item, with "Put back"
                     conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
                 )
                 week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00

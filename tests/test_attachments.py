@@ -936,7 +936,7 @@ async def test_old_deadline_and_fact_change_buttons_answer_gone(setup, action):
 
 
 async def test_a_press_of_back_goes_to_the_fact_moves(setup):
-    """Bills PR 2a: «Вернуть» under a moved deadline's message."""
+    """Bills PR 2a: "Put back" under a moved deadline's message."""
     attachments, _queue, conn, clock, api, _ = setup
     seen = []
 

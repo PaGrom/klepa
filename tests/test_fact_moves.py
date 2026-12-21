@@ -1,5 +1,5 @@
 """Bills PR 2a: a deadline's fact gets another date, and Core moves its open item and the reminders with it, telling the
-item's creator with a «Вернуть» button (design 2026-12-21-klepa-bills-and-summaries-design.md)."""
+item's creator with a "Put back" button (design 2026-12-21-klepa-bills-and-summaries-design.md)."""
 
 import json
 from datetime import time

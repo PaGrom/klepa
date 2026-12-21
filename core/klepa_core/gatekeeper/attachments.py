@@ -117,7 +117,7 @@ class Attachments:
         # (#319): Core's word goes in the chat instead
         self.channel = False
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
-        self.fact_moves: FactMoves | None = None  # bills PR 2a: «Вернуть» under a moved deadline's message
+        self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
