@@ -123,7 +123,7 @@ async def live_stand(
     section = (
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
-        "api_port = {}\nproxy_port = {}\ngateway_port = {}\n".format(*free_ports(3))
+        "proxy_port = {}\ngateway_port = {}\n".format(*free_ports(2))
     )
     if one_bot:  # the service part in the family bot's System tab (#370)
         text = in_family(base or BASE_CONFIG) + section + extra
@@ -813,7 +813,6 @@ async def test_only_the_declared_set_reaches_the_model_provider(stand_args, fake
             "the bot's id": str(CANARY_BOT),
             "the bot's token": cfg.token_file.read_text().strip(),
             "the bot's username": live.telegram.username,
-            "the host's token": cfg.host_token_path.read_text().strip(),
             "the gateway's token": reference.layout_of(cfg).gateway_token.read_text().strip(),
             "the adapter's key": cfg.adapter_key_path.read_bytes().hex(),
             "the computer name": _scutil("ComputerName"),
@@ -1431,7 +1430,8 @@ def chat_topic(live):
 
 
 def seed_chat_topic(live, thread=777):
-    """Klepa's tab in the member's chat, as the fake_api era made it: OpenClaw's answers make none. Returns its id."""
+    """Klepa's tab in the member's chat, as an install from before channel mode has it:
+    OpenClaw's answers make none. Returns its id."""
     live.telegram.topics[thread] = MEMBER
     with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
         conn.execute(

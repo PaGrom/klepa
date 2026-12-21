@@ -31,7 +31,6 @@ _HOSTNAME = re.compile(
     r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 _MAX_SOCKET_PATH_BYTES = 103  # sun_path on macOS holds 104 bytes with the closing NUL
-DEFAULT_HOST_API_PORT = 19201
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
 NO_HOST = (
@@ -306,7 +305,6 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         return None
     if not isinstance(raw, dict):
         raise ConfigError("[host] must be a table")
-    _port(raw.get("api_port", DEFAULT_HOST_API_PORT), "host.api_port")  # an old key: read, and not used
     proxy_port = _port(raw.get("proxy_port", DEFAULT_EGRESS_PORT), "host.proxy_port")
     items = raw.get("egress_allow", [])
     if not isinstance(items, list):

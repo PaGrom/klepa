@@ -968,7 +968,7 @@ class AgentProbes:
         self.forgotten.append(key)
 
 
-async def test_channel_mode_probes_through_the_agent_rpc_never_the_fake_api(make):
+async def test_the_gate_probes_through_the_agent_rpc(make):
     supervisor, _, queue = make()
     probes = AgentProbes()
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
@@ -1055,7 +1055,7 @@ def test_a_channel_model_probes_failure_without_a_status_is_silence(error):
 
 async def test_a_model_probe_rpc_that_fails_otherwise_is_asked_again(make):
     """Not every failed run is a refused token: a provider error without one is asked again, and then the host runs
-    with the owner told the provider refuses, as in fake_api mode."""
+    with the owner told the provider refuses."""
     supervisor, alerts, _ = make()
     probes = AgentProbes(model_error=REFUSED_TOKEN.replace("| 401", "| 529"))
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget

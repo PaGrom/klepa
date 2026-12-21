@@ -32,8 +32,8 @@ from klepa_core.host.channel import ChannelGate
 from klepa_core.host.supervisor import HostTiming
 
 CHANNEL_SECTION = (
-    '\n[host]\nmode = "channel"\ngateway = "launchd"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
-    'runtime_dir = "{runtime}"\napi_port = {api_port}\nproxy_port = {proxy_port}\ngateway_port = {gateway_port}\n'
+    '\n[host]\nmode = "channel"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
+    'runtime_dir = "{runtime}"\nproxy_port = {proxy_port}\ngateway_port = {gateway_port}\n'
 )
 
 

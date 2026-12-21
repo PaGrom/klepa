@@ -228,7 +228,6 @@ def test_the_gateway_settings_can_be_set(make_config):
         ('egress_allow = ["1.2.3.4:443"]', "not an address"),
         ('egress_allow = ["[::1]:443"]', "not an address"),
         ('egress_allow = "api.anthropic.com:443"', "list"),
-        ("api_port = 0", "port"),
         ('socket = "relative.sock"', "absolute"),
         ('socket = "/tmp/' + "x" * 120 + '.sock"', "longer than"),
         ('gateway = "systemd"', "launchd"),

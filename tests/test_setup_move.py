@@ -237,7 +237,7 @@ async def test_a_rerun_of_checks_keeps_the_installs_ports(move_ctx, monkeypatch)
     ctx, _ = make({"locale": "ru"})
     await asyncio.to_thread(steps.checks, ctx)
     assert ctx.answers["ports"] == {
-        "api_port": 18101,
+        "api_port": 18101,  # left by a setup from before #442 PR 3b: kept, and never written again
         "proxy_port": 18102,
         "gateway_port": 18103,
         "bot_api_port": 18104,

@@ -229,11 +229,10 @@ def channel_config(make_config, fake_tg, short_dir, tmp_path):
     from helpers import free_ports
 
     def build(*, base=None, extra=""):
-        api_port, proxy_port, gateway_port = free_ports(3)  # all different (#574)
+        proxy_port, gateway_port = free_ports(2)  # all different (#574)
         section = CHANNEL_SECTION.format(
             socket=short_dir / "run" / "adapter.sock",
             runtime=tmp_path / "runtime",
-            api_port=api_port,
             proxy_port=proxy_port,
             gateway_port=gateway_port,
         )

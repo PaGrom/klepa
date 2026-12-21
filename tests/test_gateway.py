@@ -110,6 +110,7 @@ def control(setup, launchd, *, validate=None, port=19300, ready_seconds=2.0, tok
         layout,
         dict(reference),
         port,
+        channel_token=layout.host_dir.parent / "keys" / "channel-bot.token",
         run=launchd,
         uid=501,
         ready_seconds=ready_seconds,
@@ -320,12 +321,12 @@ def test_a_refused_hook_registration_is_found_in_the_log_since_the_last_start(tm
     assert gw.hook_problem(log) == "unknown typed hook"
 
 
-async def health_server(port, startup, ready):
+async def health_server(port, startup):
     async def startupz(request):
         return web.json_response({"status": startup}, status=200 if startup == "started" else 503)
 
-    async def readyz(request):
-        return web.json_response({"ready": ready}, status=200 if ready else 503)
+    async def readyz(request):  # it waits for the Telegram channel, which starts only after the gate (live, 1b-1)
+        return web.json_response({"ready": False}, status=503)
 
     app = web.Application()
     app.router.add_get("/startupz", startupz)
@@ -336,13 +337,10 @@ async def health_server(port, startup, ready):
     return runner
 
 
-@pytest.mark.parametrize(
-    ("startup", "ready", "problem"),
-    [("started", True, None), ("starting", False, "startupz"), ("started", False, "readyz")],
-)
-async def test_ready_asks_startupz_then_readyz(setup, startup, ready, problem):
+@pytest.mark.parametrize(("startup", "problem"), [("started", None), ("starting", "startupz")])
+async def test_ready_asks_startupz_and_never_waits_for_the_stopped_channel(setup, startup, problem):
     port = free_port()
-    runner = await health_server(port, startup, ready)
+    runner = await health_server(port, startup)
     try:
         assert await control(setup, FakeLaunchd(), port=port, ready_seconds=0.6).ready() == problem
     finally:
@@ -357,7 +355,7 @@ async def test_ready_reports_a_hook_openclaw_refused(setup):
         + log_line("{}", 'typed hook "before_prompt_build" blocked by x (plugin=klepa-adapter, source=/x)')
     )
     port = free_port()
-    runner = await health_server(port, "started", True)
+    runner = await health_server(port, "started")
     try:
         assert await control(setup, FakeLaunchd(), port=port).ready() == 'typed hook "before_prompt_build" blocked'
     finally:
@@ -386,7 +384,7 @@ async def test_a_crashed_gateway_is_a_new_process_and_a_clean_exit_is_none(setup
 
 async def test_ready_names_a_missing_model_token(setup):
     port = free_port()
-    runner = await health_server(port, "started", True)
+    runner = await health_server(port, "started")
     try:
         problem = await control(setup, FakeLaunchd(), port=port, token=False).ready()
     finally:
@@ -412,7 +410,7 @@ def test_preparing_keeps_the_folder_out_of_time_machine_every_time(setup):
 
 async def test_a_token_that_cannot_be_read_while_the_gateway_runs_does_not_stop_it(setup):
     port = free_port()
-    runner = await health_server(port, "started", True)
+    runner = await health_server(port, "started")
     try:
         assert await control(setup, FakeLaunchd(), port=port, token=None).ready() is None
     finally:
@@ -494,7 +492,7 @@ def test_a_named_layout_names_the_gateway_agent(tmp_path):
 
     runtime = rt.Runtime(tmp_path / "rt")
     named = HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host", label="klepa.family.gateway")
-    assert gw.plist_for(runtime, named)["Label"] == "klepa.family.gateway"
+    assert gw.plist_for(runtime, named, tmp_path / "bot.token")["Label"] == "klepa.family.gateway"
     assert HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host").label == "klepa.gateway"
 
 
@@ -515,14 +513,6 @@ def test_the_channel_launcher_deletes_the_token_before_exec(tmp_path):
     assert not token.exists()
 
 
-def test_the_fake_api_launcher_is_openclaw_itself(tmp_path):
-    from klepa_core.host.reference import HostLayout
-
-    runtime = rt.Runtime(tmp_path / "rt")
-    layout = HostLayout(runtime_dir=tmp_path / "rt", host_dir=tmp_path / "host")
-    assert gw.plist_for(runtime, layout)["ProgramArguments"] == rt.openclaw_argv(runtime, "gateway", "run")
-
-
 def test_the_gateway_environment_never_carries_a_bot_token(tmp_path):
     from klepa_core.host.reference import HostLayout
 
@@ -530,23 +520,10 @@ def test_the_gateway_environment_never_carries_a_bot_token(tmp_path):
     assert not any("TOKEN" in name for name in env)
 
 
-async def test_in_channel_mode_readiness_never_waits_for_the_stopped_channel(setup, tmp_path):
-    """OpenClaw's /readyz waits for its channels, and in channel mode the channel starts only after the gate (live
-    run of 1b-1): only /startupz and the hooks count."""
-    port = free_port()
-    runner = await health_server(port, "started", False)
-    try:
-        gateway = control(setup, FakeLaunchd(), port=port, ready_seconds=0.6)
-        gateway.channel_token = tmp_path / "channel-bot.token"
-        assert await gateway.ready() is None
-    finally:
-        await runner.cleanup()
-
-
 async def test_a_gateway_problem_names_the_installs_own_command_and_config(setup):
     """#242's final review I2: these problems reach the owner's Telegram; they must be ready to paste."""
     port = free_port()
-    runner = await health_server(port, "started", True)
+    runner = await health_server(port, "started")
     try:
         gateway = control(setup, FakeLaunchd(), port=port, token=False, command="'/a b/klepa'", config="'/c d.toml'")
         problem = await gateway.ready()
