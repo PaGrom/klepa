@@ -1734,3 +1734,30 @@ def test_a_bill_moved_to_a_new_day_gets_the_new_days_rows(box):
     call(box, "plan", {"id": "i1", "date": "2027-02-05"})
     # the 20th was a day of the old rule only, still ahead and made by the rule: it goes with the move
     assert rows(box[0].conn, "SELECT cycle FROM due_period ORDER BY cycle") == [("2027-02-05",)]
+
+
+def test_plan_keeps_the_kind_it_is_given_and_shows_it(box):
+    owner(box)
+    call(box, "plan", {"text": "take the pills", "date": "2027-01-20", "until": "2027-01-22", "time": "10:00",
+                       "repeat": {"kind": "daily"}, "todo": False, "kind": "event"})  # fmt: skip
+    assert loose(box)[0]["kind"] == "event"
+
+
+def test_plan_defaults_the_kind_from_todo(box):
+    owner(box)
+    call(box, "plan", {"text": "pay the bill", "date": "2027-01-20"})
+    call(box, "plan", {"text": "dentist", "date": "2027-01-21", "todo": False})
+    assert [item["kind"] for item in loose(box)] == ["due", "event"]
+
+
+def test_plan_id_changes_the_kind(box):
+    owner(box)
+    call(box, "plan", {"text": "buy a case", "date": "2027-01-20"})
+    call(box, "plan", {"id": "i1", "kind": "task"})
+    assert loose(box)[0]["kind"] == "task"
+
+
+def test_an_unknown_kind_is_refused(box):
+    owner(box)
+    with pytest.raises(ToolRefused, match="kind: event, due or task"):
+        call(box, "plan", {"text": "x", "date": "2027-01-20", "kind": "bill"})

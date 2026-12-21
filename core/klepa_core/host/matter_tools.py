@@ -318,6 +318,7 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
             "until": item["end_date"],
             "repeat": None if rule.kind == "once" else json.loads(rule.to_json()),
             "todo": bool(item["todo"]),
+            "kind": item["kind"],
             "next": None if following is None else following.isoformat(),
             "waits_done": _waits(box.conn, int(item["id"])),
             "reminders": shown,
@@ -587,6 +588,15 @@ def _fact_day(box: ToolBox, fact: tuple[str, int] | None) -> date | None:
         return None
 
 
+def _kind(params: dict[str, Any]) -> str | None:
+    """What the item is (schema 46): Core's, said by the model; none given leaves the default."""
+    if "kind" not in params:
+        return None
+    if params["kind"] not in matters.KINDS:
+        raise ToolRefused("kind: event, due or task")
+    return str(params["kind"])
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _change(box, caller, params)
@@ -604,6 +614,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if until is not None and (day is None or until < day):
         raise ToolRefused("until is the last day of a span: on or after its date")
     todo = bool(params.get("todo", True))
+    kind = _kind(params)
     clock = _clock(params)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
@@ -633,7 +644,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         item = matters.new_item(
             box.conn, space_id=space, created_by=caller.person_id, text=text, on_date=day,
-            rule=None if day is None else rule, todo=todo, fact=fact, now=now,
+            rule=None if day is None else rule, todo=todo, fact=fact, kind=kind, now=now,
         )  # fmt: skip
         matters.update_item(
             box.conn, item, now,
@@ -746,6 +757,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         fields |= {"matter_id": int(matter["id"]), "space_id": str(matter["space_id"])}
     if fact is not None:
         fields |= {"fact_key": fact[0], "fact_version": fact[1]}
+    kind = _kind(params)
+    if kind is not None:
+        fields["kind"] = kind
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
@@ -911,6 +925,12 @@ PLAN_TOOL = Tool(
         "until": {"type": "string", "description": "A span's last day"},
         "repeat": REPEAT_SCHEMA,
         "todo": {"type": "boolean"},
+        "kind": {
+            "type": "string",
+            "description": "event for what happens (a visit, a flight, a course of pills), due for what must be done "
+            "by a day (a bill, a renewal, a call on Thursday), task for a to-do with no real day; left out, due for a "
+            "to-do, else event",
+        },
         "fact": {"type": "string", "description": "The deadline's fact id"},
         "private": {"type": "boolean"},
         "again": {"type": "boolean"},

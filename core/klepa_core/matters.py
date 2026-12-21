@@ -476,9 +476,9 @@ _UNSET = object()
 
 def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: object) -> None:
     """Columns of the item, as given: text, on_date, at_time, end_date, rule, todo, matter_id, space_id, fact_key,
-    fact_version."""
+    fact_version, kind."""
     allowed = {"text", "on_date", "at_time", "end_date", "rule", "todo", "matter_id", "space_id", "fact_key",
-               "fact_version"}  # fmt: skip
+               "fact_version", "kind"}  # fmt: skip
     for column, value in fields.items():
         if column not in allowed:
             raise ValueError(f"no such item column: {column}")
