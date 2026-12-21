@@ -320,6 +320,13 @@ def test_a_dotted_model_id_stays_one_key():
     assert rendered["agents"]["defaults"]["model"]["primary"] == "openai/gpt-5.6-terra"
 
 
+def test_no_provider_searches_the_web_by_itself():
+    """#617: a hosted search runs at the provider, where no hook of ours sees it. The gate checks the pin."""
+    table = ref.table(SETTINGS, LAYOUT)
+    assert table["tools.web.search.enabled"] is False
+    assert "tools.web.search.enabled" in table["plugins.entries.klepa-adapter.config"]["policy"]
+
+
 def test_anthropic_render_is_unchanged():
     """The whole openclaw.json, against the one the code before #442 PR 3b wrote for the same install."""
     import json

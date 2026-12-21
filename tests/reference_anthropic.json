@@ -362,6 +362,7 @@
             "tools.profile",
             "tools.sessions.visibility",
             "tools.toolSearch",
+            "tools.web.search.enabled",
             "update.auto.enabled",
             "update.checkOnStart"
           ],
@@ -486,7 +487,12 @@
     "sessions": {
       "visibility": "self"
     },
-    "toolSearch": false
+    "toolSearch": false,
+    "web": {
+      "search": {
+        "enabled": false
+      }
+    }
   },
   "update": {
     "auto": {

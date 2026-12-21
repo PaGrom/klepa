@@ -139,6 +139,8 @@ FIXED: dict[str, Any] = {
     "tools.sessions.visibility": "self",
     "tools.agentToAgent.enabled": False,  # #494: a member's agent never reaches another's sessions
     "tools.fs.workspaceOnly": True,
+    # a provider's own hosted search runs at the provider, past every hook of ours (#617); on again with #63
+    "tools.web.search.enabled": False,
     "tools.media.image.enabled": False,
     "tools.media.audio.enabled": False,
     "tools.media.video.enabled": False,
