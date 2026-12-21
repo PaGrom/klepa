@@ -1,0 +1,234 @@
+"""Bills PR 2a: a record's filing. A record whose extraction ended with a date in it is filed by a background turn on
+its space's reader: at once and fresh when a person sent it in the last day, else silently, and the documents Klepa
+already holds are filed silently by a daily catch-up (from the current month on)."""
+
+import asyncio
+from datetime import UTC, date, datetime
+
+from helpers import OWNER, reader_of, record
+from klepa_core import filing, matters
+from test_reader import Alerts, Gate, Resets, photo, states, worker  # noqa: F401 (the worker fixture)
+
+NOW = 1_800_000_000.0  # 2027-01-15 08:00 UTC
+TODAY = date(2027, 1, 15)
+
+
+def doc(conn, rid, *, message_id, channel="telegram", received=NOW - 3600, state="done"):
+    """A record sent `received`, with an extraction in `state`; its extraction id."""
+    record(conn, rid, chat_id=OWNER, message_id=message_id, name=f"{rid}.pdf", mime="application/pdf")
+    conn.execute(
+        "UPDATE evidence SET channel = ?, received_at = ? WHERE id = ?",
+        (channel, datetime.fromtimestamp(received, UTC).isoformat(), rid),
+    )
+    cursor = conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, 'h', 'shared', ?, 1)",
+        (rid, state),
+    )
+    return cursor.lastrowid
+
+
+def fact(conn, rid, value, *, repeat=None, kind="date:due", superseded=False, hidden=False):
+    conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, "
+        "source_evidence_id, quote, status, superseded_by, derived_under_external, created_by, created_at, repeat) "
+        "VALUES (?, 1, 'shared', 's', ?, ?, 'record', ?, 'q', ?, ?, 0, 'owner', 1, ?)",
+        (f"fact:{rid}:{value}:{kind}", kind, value, rid, "hidden" if hidden else "extracted",
+         99 if superseded else None, repeat),
+    )  # fmt: skip
+
+
+def filings(conn):
+    return [
+        (row["evidence_id"], row["fresh"], row["state"])
+        for row in conn.execute("SELECT * FROM filing ORDER BY queued_at, extraction_id")
+    ]
+
+
+def test_a_fresh_record_with_a_date_is_queued_fresh(core_db):
+    _, conn, _ = core_db
+    extraction = doc(conn, "d1", message_id=1)
+    fact(conn, "d1", "2027-02-10")
+    assert filing.queue_for(conn, extraction, NOW) is True
+    assert filings(conn) == [("d1", 1, "queued")]
+
+
+def test_a_vault_or_old_record_is_queued_silent(core_db):
+    _, conn, _ = core_db
+    vault = doc(conn, "v1", message_id=1, channel="vault")
+    old = doc(conn, "o1", message_id=2, received=NOW - 2 * 86400)
+    for rid in ("v1", "o1"):
+        fact(conn, rid, "2027-02-10")
+    assert filing.queue_for(conn, vault, NOW)
+    assert filing.queue_for(conn, old, NOW)
+    assert sorted(filings(conn)) == [("o1", 0, "queued"), ("v1", 0, "queued")]
+
+
+def test_a_record_without_date_facts_is_not_queued(core_db):
+    _, conn, _ = core_db
+    bare = doc(conn, "b1", message_id=1)
+    gone = doc(conn, "g1", message_id=2)
+    fact(conn, "g1", "2027-02-10", superseded=True)
+    fact(conn, "g1", "2027-02-11", hidden=True)
+    fact(conn, "g1", "4512", kind="number")
+    assert filing.queue_for(conn, bare, NOW) is False
+    assert filing.queue_for(conn, gone, NOW) is False
+    assert filings(conn) == []
+
+
+def test_an_extraction_is_filed_once(core_db):
+    _, conn, _ = core_db
+    extraction = doc(conn, "d1", message_id=1)
+    fact(conn, "d1", "2027-02-10")
+    assert filing.queue_for(conn, extraction, NOW) is True
+    assert filing.queue_for(conn, extraction, NOW + 60) is False
+    assert len(filings(conn)) == 1
+
+
+def test_catchup_selects_by_window_link_and_filed(core_db):
+    """The window is from 62 days before the month's first day to a year ahead; a record in a thing, one filed, or
+    one whose extraction is not done is left; a failed filing is taken again."""
+    _, conn, _ = core_db
+    for number, (rid, value) in enumerate(
+        [("in", "2027-02-10"), ("early", "2026-10-30"), ("late", "2028-01-16"), ("edge", "2026-10-31"),
+         ("linked", "2027-02-11"), ("done", "2027-02-12"), ("failed", "2027-02-13")],
+        start=1,
+    ):  # fmt: skip
+        doc(conn, rid, message_id=number, received=NOW - 30 * 86400)
+        fact(conn, rid, value)
+    doc(conn, "monthly", message_id=20, received=NOW - 30 * 86400)
+    fact(conn, "monthly", "---10", repeat="monthly")
+    doc(conn, "waiting", message_id=21, state="queued", received=NOW - 30 * 86400)
+    fact(conn, "waiting", "2027-02-14")
+    matter = matters.new_matter(conn, space_id="shared", title="Flat", notes="", created_by="owner", now=NOW)
+    conn.execute("INSERT INTO matter_record VALUES (?, 'linked', 'owner', 1)", (matter,))
+    for rid, state in (("done", "done"), ("failed", "failed")):
+        conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, attempts, queued_at) "
+            "SELECT id, evidence_id, 0, ?, 3, 1 FROM extraction WHERE evidence_id = ?",
+            (state, rid),
+        )
+    assert filing.catch_up(conn, TODAY, NOW) == 4
+    queued = {row[0] for row in filings(conn) if row[2] == "queued"}
+    assert queued == {"in", "edge", "failed", "monthly"}
+    assert conn.execute("SELECT attempts FROM filing WHERE evidence_id = 'failed'").fetchone()[0] == 0
+    assert all(fresh == 0 for _, fresh, _ in filings(conn))
+    assert filing.catch_up(conn, TODAY, NOW + 60) == 0  # queued already
+
+
+def test_catchup_orders_due_dates_first(core_db):
+    """R2.2's two passes: what is still ahead first, then the rest; the oldest record first within each."""
+    _, conn, _ = core_db
+    doc(conn, "past", message_id=1, received=NOW - 90 * 86400)
+    fact(conn, "past", "2026-12-01")
+    doc(conn, "ahead_new", message_id=2, received=NOW - 10 * 86400)
+    fact(conn, "ahead_new", "2027-03-01")
+    doc(conn, "ahead_old", message_id=3, received=NOW - 50 * 86400)
+    fact(conn, "ahead_old", "2027-02-01")
+    doc(conn, "today", message_id=4, received=NOW - 5 * 86400)
+    fact(conn, "today", "2027-01-15")
+    assert filing.catch_up(conn, TODAY, NOW) == 4
+    assert [row[0] for row in filings(conn)] == ["ahead_old", "ahead_new", "today", "past"]
+
+
+def test_an_extraction_ending_done_queues_its_filing(worker):  # noqa: F811
+    from helpers import job_of
+
+    reader, conn, clock, _, _, _, _ = worker
+    record(conn, "d1", chat_id=OWNER, message_id=40, kind="file", name="a.pdf", mime="application/pdf")
+    conn.execute(
+        "UPDATE evidence SET received_at = ? WHERE id = 'd1'", (datetime.fromtimestamp(clock(), UTC).isoformat(),)
+    )
+    job_of(conn, "d1", "pdf", "done", "rent due 2027-02-10")
+    fact(conn, "d1", "2027-02-10")
+    asyncio.run(reader.step())
+    message = conn.execute("SELECT host_message_id FROM extraction WHERE state = 'running'").fetchone()[0]
+    reader.on_reply(message, ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert filings(conn) == [("d1", 1, "running")]  # fresh: filed in the same step, before anything else
+
+
+def queued_filing(conn, rid, *, fresh, message_id, received):
+    extraction = doc(conn, rid, message_id=message_id, received=received)
+    fact(conn, rid, "2027-02-10")
+    conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, ?, 'queued', 1)",
+        (extraction, rid, int(fresh)),
+    )
+    return extraction
+
+
+def test_reader_issues_a_fresh_filing_before_readings(worker):  # noqa: F811
+    reader, conn, clock, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    queued_filing(conn, "d1", fresh=True, message_id=50, received=clock())
+    asyncio.run(reader.step())
+    assert filings(conn) == [("d1", 1, "running")]
+    assert states(conn) == {"p1#1": "queued"}
+    assert reader.current_kind(reader_of("shared")) == "filing"
+    message = conn.execute("SELECT host_message_id FROM filing").fetchone()[0]
+    assert conn.execute("SELECT chat_id FROM host_message WHERE id = ?", (message,)).fetchone()[0] == reader_of(
+        "shared"
+    )
+    reader.on_reply(message, ok=True, kind=None)
+    asyncio.run(reader.step())
+    assert filings(conn) == [("d1", 1, "done")]
+
+
+def test_catchup_waits_for_quiet_hours_and_fresh_work(worker):  # noqa: F811
+    reader, conn, clock, _, _, _, _ = worker
+    queued_filing(conn, "s1", fresh=False, message_id=50, received=clock() - 30 * 86400)
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "running"}
+    assert filings(conn) == [("s1", 0, "queued")]
+    conn.execute("UPDATE reading SET state = 'done'")
+    reader.current = None
+    reader.quiet = lambda: True
+    asyncio.run(reader.step())
+    assert filings(conn) == [("s1", 0, "queued")]
+    reader.quiet = lambda: False
+    asyncio.run(reader.step())
+    assert filings(conn) == [("s1", 0, "running")]
+
+
+def test_a_filing_failing_three_times_is_failed_and_logged(worker):  # noqa: F811
+    reader, conn, clock, _, _, _, _ = worker
+    queued_filing(conn, "d1", fresh=True, message_id=50, received=clock())
+    for _ in range(3):
+        asyncio.run(reader.step())
+        message = conn.execute("SELECT host_message_id FROM filing WHERE state = 'running'").fetchone()[0]
+        reader.on_reply(message, ok=False, kind="error")
+        asyncio.run(reader.step())
+    assert filings(conn) == [("d1", 1, "failed")]
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'filing_failed'").fetchone()[0] == 1
+    assert filing.catch_up(conn, TODAY, clock()) == 1  # the next catch-up takes it again
+
+
+def test_restore_requeues_running_filings(worker):  # noqa: F811
+    """A filing a stopped Core (or a restore) left running is queued again at start, its message retired."""
+    reader, conn, clock, _, _, _, _ = worker
+    queued_filing(conn, "d1", fresh=True, message_id=50, received=clock())
+    asyncio.run(reader.step())
+    message = conn.execute("SELECT host_message_id FROM filing").fetchone()[0]
+    reader.current = None
+    reader.recover()
+    assert filings(conn) == [("d1", 1, "queued")]
+    assert conn.execute("SELECT host_message_id FROM filing").fetchone()[0] is None
+    assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is not None
+
+
+def test_the_catchup_runs_at_ten_and_a_restore_knows_it(core_db):
+    """A restore counts the catch-up done today only once its 10:00 has passed (#161)."""
+    from zoneinfo import ZoneInfo
+
+    from klepa_core.restore import _settle_daily_jobs
+
+    cfg, conn, _ = core_db
+    zone = ZoneInfo(cfg.timezone)
+    assert datetime.fromtimestamp(NOW, zone).hour == 9
+    _settle_daily_jobs(conn, cfg, zone, NOW)
+    assert conn.execute("SELECT 1 FROM job_run WHERE name = 'catchup'").fetchone() is None
+    _settle_daily_jobs(conn, cfg, zone, NOW + 3600 + 60)
+    assert conn.execute("SELECT last_day FROM job_run WHERE name = 'catchup'").fetchone()[0] == "2027-01-15"
