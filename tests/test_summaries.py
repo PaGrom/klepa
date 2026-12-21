@@ -329,3 +329,17 @@ def test_the_rest_of_a_month_stands_apart_from_its_first_week(core_db):
     lines = week2.template("owner", week2.items("owner", date(2027, 4, 1), date(2027, 4, 30), left=True),
                            date(2027, 4, 1), period="month").splitlines()  # fmt: skip
     assert lines[1] == ""
+
+
+def test_a_month_on_time_on_sunday_leaves_mondays_week(core_db):
+    clock = nine("2027-08-01")
+    week = make_week(core_db, clock=clock)
+    assert week.queue_day("2027-08-01") == 2
+    clock.now = nine("2027-08-02").now - 20  # the next morning, a little earlier than 24 hours on
+    assert week.queue_day("2027-08-02") == 2
+    assert sorted(row[1] for row in rows_of(week.conn)) == ["month", "month", "week", "week"]
+
+
+def test_a_due_span_that_ended_unfinished_is_left_over(wk):
+    made = item(wk.conn, "fill in the forms", kind="due", day="2027-01-05", end="2027-01-08", todo=True)
+    assert week_of(wk) == [(f"l{made}@2027-01-08", "left", None)]

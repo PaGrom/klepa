@@ -14,7 +14,7 @@ import asyncio
 import json
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
@@ -178,7 +178,11 @@ class Week:
         event = kind == "event"
         at = str(row["at_time"]) if event and row["at_time"] else None
         if (rule is None or rule.kind == "once") and last is not None and last > first:  # a span (§5.3.1)
-            if first > end or last < start:
+            if first > end or last < start - timedelta(days=LEFT_DAYS):
+                return []
+            if last < start:  # a due span that ended unfinished is left over at its end (R5.1)
+                if left and not event and (row["todo"] or kind == "due") and not self._done(ident, last):
+                    return [WeekItem(f"l{ident}@{last.isoformat()}", "left", last, None, text)]
                 return []
             day = max(first, start)
             mark = "e" if event else "d"
@@ -314,10 +318,12 @@ class Week:
         only. How many were queued."""
         today = date.fromisoformat(day)
         queued = 0
+        month: set[str] = set()
         if today.day <= MONTH_LATE_DAYS:
-            queued += self._queue("month", today.replace(day=1))
-        if today.weekday() == 0 and today.day != 1:  # not beside a month sent late the same morning: one message
-            queued += self._queue("week", today, besides=today.replace(day=1) if today.day <= MONTH_LATE_DAYS else None)
+            month = self._queue("month", today.replace(day=1))
+            queued += len(month)
+        if today.weekday() == 0 and today.day != 1:  # not beside a month queued late this same morning: one message
+            queued += len(self._queue("week", today, besides=month))
         if queued:
             self.events.log("week_queued", {"summaries": queued})
         return queued
@@ -327,26 +333,18 @@ class Week:
         monday = date.fromisoformat(day)
         if monday.weekday() != 0:
             return 0
-        queued = self._queue("week", monday)
+        queued = len(self._queue("week", monday))
         if queued:
             self.events.log("week_queued", {"summaries": queued})
         return queued
 
-    def _queue(self, period: str, start: date, *, besides: date | None = None) -> int:
+    def _queue(self, period: str, start: date, *, besides: Collection[str] = ()) -> set[str]:
+        """Queue the period for each person who wants it and has none, but those in `besides`; who was queued."""
         end = _month_end(start) if period == "month" else start + timedelta(days=6)
-        queued = 0
+        queued: set[str] = set()
         for person in self.members:
             mode = self.mode(person)
-            if mode == "off":
-                continue
-            if (
-                besides is not None
-                and self.conn.execute(
-                    "SELECT 1 FROM week_summary WHERE person_id = ? AND period = 'month' AND week_start = ? "
-                    "AND state != 'dropped' AND queued_at >= ?",
-                    (person, besides.isoformat(), self.clock() - 86400),
-                ).fetchone()
-            ):
+            if mode == "off" or person in besides:
                 continue
             if self.conn.execute(
                 "SELECT 1 FROM week_summary WHERE person_id = ? AND period = ? AND week_start = ?",
@@ -378,7 +376,8 @@ class Week:
                     self.clock(),
                 ),
             )
-            queued += cursor.rowcount
+            if cursor.rowcount:
+                queued.add(person)
         return queued
 
     async def on_day(self, day: str) -> None:
