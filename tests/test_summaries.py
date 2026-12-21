@@ -477,3 +477,11 @@ def test_one_very_long_thing_leaves_room_for_the_others(wk):
     text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
     assert "dentist" in text
     assert "xxx" in text
+
+
+def test_the_open_line_names_every_todo(wk):
+    for number in range(30):
+        item(wk.conn, f"a rather long to-do number {number}", kind="due", day=None, todo=True)
+    text = wk.template("owner", wk.items("owner", MONDAY, SUNDAY, left=True), MONDAY)
+    assert len(text) > 600
+    assert text.endswith("number 29")

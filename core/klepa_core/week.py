@@ -324,7 +324,10 @@ class Week:
 
     def _fitted(self, lines: list[tuple[str, int]]) -> str:
         """The lines one message holds, never ending on a blank or a heading, then how many things are left out."""
-        lines = [(line if len(line) <= LINE_CHARS else line[: LINE_CHARS - 1] + "…", named) for line, named in lines]
+        lines = [  # the open to-dos' one line goes whole or not at all: what it names is counted
+            (line if len(line) <= LINE_CHARS or named > 1 else line[: LINE_CHARS - 1] + "…", named)
+            for line, named in lines
+        ]
 
         def text(kept: int) -> str:
             hidden = sum(named for _, named in lines[kept:])
