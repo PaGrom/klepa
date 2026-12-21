@@ -443,10 +443,10 @@ def test_one_persons_broken_week_leaves_the_others_theirs(core_db, monkeypatch):
     week = make_week(core_db)
     real = week.items
 
-    def items(person, start, end, *, left):
+    def items(person, start, end, *, left, month=False):
         if person == "owner":
             raise ValueError("broken")
-        return real(person, start, end, left=left)
+        return real(person, start, end, left=left, month=month)
 
     monkeypatch.setattr(week, "items", items)
     assert week.queue_monday("2027-01-11") == 1

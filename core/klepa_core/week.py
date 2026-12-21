@@ -58,6 +58,7 @@ class WeekItem:
     until: date | None = None  # an often item's end
     times: tuple[str, ...] = ()  # an often item's times of day (a course's, R3.2)
     daily: bool = False  # an often item that comes every day
+    weekdays: tuple[int, ...] = ()  # a weekly item listed once: its days, 0 (Monday) to 6 (#608)
 
     def as_data(self) -> dict[str, object]:
         return {
@@ -69,6 +70,7 @@ class WeekItem:
             "until": None if self.until is None else self.until.isoformat(),
             "times": list(self.times),
             "daily": self.daily,
+            "weekdays": list(self.weekdays),
         }
 
     @staticmethod
@@ -83,6 +85,7 @@ class WeekItem:
             None if until is None else date.fromisoformat(str(until)),
             tuple(str(each) for each in _listed(data.get("times"))),
             bool(data.get("daily", False)),
+            tuple(int(str(each)) for each in _listed(data.get("weekdays"))),
         )
 
 
@@ -106,10 +109,16 @@ def _often(rule: Rule) -> bool:
     )
 
 
+def _weekly(rule: Rule) -> bool:
+    """Every week: once at the top of a month, by its day in a week (#608)."""
+    return rule.kind in ("weekly", "weeks") and rule.every == 1
+
+
 def _daily(rule: Rule) -> bool:
     return rule.kind == "daily" or (rule.kind == "days" and rule.every == 1)
 
 
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _ORDER = {"often": 0, "event": 1, "due": 1, "left": 2, "open": 3}
 
 
@@ -143,10 +152,10 @@ class Week:
     def monday_start(day: date) -> date:
         return day - timedelta(days=day.weekday())
 
-    def items(self, person: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
+    def items(self, person: str, start: date, end: date, *, left: bool, month: bool = False) -> list[WeekItem]:
         """What awaits the person from `start` to `end`, both whole days, from the items they see (bills PR 3): never a
         reminder, never a fact. A frequent item first, then by day and time, then what is left over, then the open
-        to-dos."""
+        to-dos. In a month a weekly item is frequent too (#608)."""
         found: list[WeekItem] = []
         for row in self.conn.execute(
             "SELECT i.* FROM item i WHERE i.state = 'open' AND i.in_summary = 1 AND (i.matter_id IS NULL OR EXISTS "
@@ -155,12 +164,12 @@ class Week:
             if not matters.item_visible(self.conn, person, row):
                 continue
             try:  # one broken item leaves the rest of the summary (the final review's M2)
-                found += self._of_item(row, start, end, left=left)
+                found += self._of_item(row, start, end, left=left, month=month)
             except (ValueError, KeyError, TypeError) as exc:
                 self.events.log("week_item_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return sorted(found, key=lambda each: (_ORDER[each.kind], each.day, each.time or "99:99", each.id))
 
-    def _of_item(self, row: sqlite3.Row, start: date, end: date, *, left: bool) -> list[WeekItem]:
+    def _of_item(self, row: sqlite3.Row, start: date, end: date, *, left: bool, month: bool) -> list[WeekItem]:
         ident, text, kind = int(row["id"]), clean(str(row["text"])), str(row["kind"])
         first, last = _iso(row["on_date"]), _iso(row["end_date"])
         rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
@@ -170,11 +179,13 @@ class Week:
             return []
         if row["nudge"]:
             return self._bill(ident, text, start, end, left=left)
-        if rule is not None and rule.kind != "once" and _often(rule):
+        if rule is not None and rule.kind != "once" and (_often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)
             if not days:
                 return []
-            return [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule))]
+            weekdays = (rule.weekdays or (first.weekday(),)) if _weekly(rule) else ()
+            return [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule),
+                             tuple(weekdays))]  # fmt: skip
         event = kind == "event"
         at = str(row["at_time"]) if event and row["at_time"] else None
         if (rule is None or rule.kind == "once") and last is not None and last > first:  # a span (§5.3.1)
@@ -289,7 +300,10 @@ class Week:
                                                                           text=item.text)  # fmt: skip
             else:
                 line = self.locale.text("summary_every_day" if item.daily else "summary_often").format(text=item.text)
-            return f"{line} — {', '.join(item.times)}" if item.times else line
+            weekdays = [name.strip().lower() for name in self.locale.text("week_weekdays").split(",")]
+            when = " ".join(part for part in (", ".join(weekdays[day] for day in item.weekdays),
+                                              ", ".join(item.times)) if part)  # fmt: skip
+            return f"{line} — {when}" if when else line
         text = f"{item.text} — {item.until.strftime('%d.%m')}" if item.until is not None else item.text  # a span
         if item.kind == "due":
             return self.locale.text("week_deadline").format(text=text)
@@ -352,7 +366,7 @@ class Week:
             ).fetchone():
                 continue
             try:  # one person's broken summary leaves the others theirs (the final review's I1)
-                items = self.items(person, start, end, left=True)
+                items = self.items(person, start, end, left=True, month=period == "month")
             except Exception as exc:
                 self.events.log("week_failed", {"error": type(exc).__name__})
                 continue
@@ -407,7 +421,10 @@ class Week:
         for item in self.summary_items(summary):
             parts = [item.id, item.kind]
             if item.kind == "often":
-                parts.append("every day" if item.daily else "several times a week")
+                if item.weekdays:
+                    parts.append("every week on " + ", ".join(_WEEKDAYS[day] for day in item.weekdays))
+                else:
+                    parts.append("every day" if item.daily else "several times a week")
                 if item.until is not None:
                     parts.append(f"until {item.until.isoformat()}")
                 if item.times:
