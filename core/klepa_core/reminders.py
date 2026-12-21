@@ -1239,12 +1239,14 @@ class Reminders:
                 if person in self.members:
                     self._mark_message(int(row["id"]), int(row["repeats"]), person, None)
 
-    def rearm(self, item: int) -> None:
-        """A repeating item's reminders that ended at its end come again when its end moved later (#586)."""
+    def rearm(self, item: int) -> list[tuple[int, datetime]]:
+        """A repeating item's reminders that ended at its end come again when its end moved later (#586): each one
+        that did, with its next moment."""
         end = item_end(self.conn, item)
         if end is None:
-            return
+            return []
         now = self._now()
+        back: list[tuple[int, datetime]] = []
         for row in self.conn.execute("SELECT * FROM reminder WHERE item_id = ? AND state = 'done'", (item,)).fetchall():
             rule = Rule.from_json(row["rule"])
             if rule.kind == "once":
@@ -1259,6 +1261,8 @@ class Reminders:
                 (following.timestamp(), now.timestamp(), row["id"]),
             )
             self.events.log("reminder_rearmed", {"reminder": int(row["id"])})
+            back.append((int(row["id"]), following))
+        return back
 
     def _advance(self, reminder: int, now: datetime, following: datetime | None) -> None:
         stamp = None if following is None else following.timestamp()

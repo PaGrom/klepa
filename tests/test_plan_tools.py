@@ -1695,3 +1695,21 @@ def test_a_later_until_brings_an_ended_course_back(box):
     assert box[0].reminders.fire_due() == 1
     at(box, 2027, 1, 25, 10, 0, 1)
     assert box[0].reminders.fire_due() == 0
+
+
+def test_an_ended_course_keeps_its_repeat_until_planned_anew(box):
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    with pytest.raises(ToolRefused, match="repeat cannot change"):
+        call(box, "plan", {"id": "i1", "until": "2027-02-28", "repeat": {"kind": "weekly", "weekdays": [2]}})
+    assert rows(box[0].conn, "SELECT state FROM reminder") == [("done",)]
+
+
+def test_a_later_until_says_when_the_course_comes_again(box):
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    box[0].reminders.fire_due()
+    at(box, 2027, 1, 22, 12, 0)
+    answer = call(box, "plan", {"id": "i1", "until": "2027-01-24"})
+    assert [entry["status"] for entry in answer["reminders"]] == ["rearmed"]

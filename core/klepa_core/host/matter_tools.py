@@ -677,7 +677,12 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             wanted_rule = Rule.parse(params["repeat"])
         except ValueError as exc:
             raise ToolRefused(str(exc)) from None
-        if wanted_rule != rule and reminders.on_item(item, ("active",)):
+        kept = [  # an ended course's reminders still keep its repeat: a later until brings them back (#586)
+            reminder
+            for reminder in reminders.on_item(item)
+            if reminder["state"] == "active" or Rule.from_json(reminder["rule"]).kind != "once"
+        ]
+        if wanted_rule != rule and kept:
             raise ToolRefused("its repeat cannot change while it has reminders: drop it and plan it anew")
         rule = wanted_rule
     old_day = None if row["on_date"] is None else date.fromisoformat(str(row["on_date"]))
@@ -743,9 +748,12 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
-    if day is not None and rule.kind != "once" and until is not None:
-        reminders.rearm(item)  # a later end brings an ended course back (#586)
     answers: list[dict[str, Any]] = []
+    if day is not None and rule.kind != "once" and until is not None:  # a later end brings an ended course back
+        answers += [  # (#586)
+            {"status": "rearmed", "reminder": reminder, "when": reminders.moment(moment)}
+            for reminder, moment in reminders.rearm(item)
+        ]
     try:
         for reminder, entry in moves:
             first, _ = reminders.move(_actor(caller, reminder), int(reminder["id"]), entry.start, entry.at, entry.exact,
