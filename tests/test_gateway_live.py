@@ -2019,7 +2019,7 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
     now = datetime.now(ZoneInfo("Europe/Berlin"))
     quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
     today = now.date().isoformat()
-    items = [{"id": f"r1@{today}", "kind": "reminder", "day": today, "time": "18:00", "text": "water the plants"}]
+    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants"}]
     seen = []
 
     def script(request):
@@ -2036,12 +2036,58 @@ async def test_channel_a_week_summary_is_written_by_a_job(stand_args, fake_model
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
         await channel_open(live)
         with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
+            conn.execute("DELETE FROM week_summary")  # on a Monday the stand's own job has queued (or dropped) one
             conn.execute(
                 "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
                 "VALUES ('member', ?, ?, 'TEMPLATE', 'queued', ?)",
                 (today, json.dumps(items), now.timestamp()),
             )
         await wait_until(lambda: "WEEK: plants at six" in live.sent(), timeout=180)
+        assert query(live.cfg, "SELECT state FROM week_summary")[0]["state"] == "sent"
+        assert seen
+        assert all("# Klepa week" in system for system in seen)
+        assert "TEMPLATE" not in live.sent()
+
+
+async def test_channel_a_month_summary_is_written_by_a_job(stand_args, fake_model, tmp_path):
+    """Bills PR 3: a queued month summary is a job of the agent RPC with the summary's instruction and one tool; Core
+    sends the text it wrote."""
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    quiet = "01:00-02:00" if not 1 <= now.hour < 2 else "13:00-14:00"
+    first = now.date().isoformat()  # a month that starts today: never past its 3 days of catching up
+    items = [
+        {"id": "f1", "kind": "often", "day": first, "time": None, "text": "pill", "until": None, "times": ["08:00"],
+         "daily": True},
+        {"id": "p2", "kind": "due", "day": now.date().isoformat(), "time": None, "text": "pay rent"},
+    ]  # fmt: skip
+    seen = []
+
+    def script(request):
+        if "The month of" in request.human:
+            seen.append(request.system)
+            if not request.tool_results:
+                ids = re.findall(r"^- (\S+) \|", request.human, re.MULTILINE)
+                return fakemodel.Call("klepa__write_week", {"text": "MONTH: pill daily, rent due", "ids": ids})
+            return fakemodel.Say("done")
+        return fakemodel.Say("ANSWERED")
+
+    fake_model.script = script
+    more = f'\n[reminders]\nquiet_hours = "{quiet}"\nweek_summary_when_empty = false\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
+        await channel_open(live)
+        with closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
+            conn.execute("DELETE FROM week_summary")  # on the 1st the stand's own job has queued (or dropped) one
+            conn.execute(
+                "INSERT INTO week_summary(person_id, period, week_start, items, template, state, queued_at) "
+                "VALUES ('member', 'month', ?, ?, 'TEMPLATE', 'queued', ?)",
+                (first, json.dumps(items), now.timestamp()),
+            )
+        await wait_until(lambda: "MONTH: pill daily, rent due" in live.sent(), timeout=180)
         assert query(live.cfg, "SELECT state FROM week_summary")[0]["state"] == "sent"
         assert seen
         assert all("# Klepa week" in system for system in seen)

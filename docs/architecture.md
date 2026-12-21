@@ -917,7 +917,7 @@ macOS lets a background process without permission write a known path in a prote
 
 **Daily jobs** run once a day after their time, and once on wake after sleep or downtime. A job is marked as run
 before it starts, so a job that brings Core down is not repeated in a loop. They are: `snapshot` and `daily_line` (their
-configured times), `forget_sessions` (04:15), `voice_retention` (04:45, #392), `week_summary` (09:00, Mondays), `workflows` (09:05, the yearly summaries)
+configured times), `forget_sessions` (04:15), `voice_retention` (04:45, #392), `week_summary` (09:00: the month on the 1st to 3rd, the week on other Mondays), `workflows` (09:05, the yearly summaries)
 and `full_path` (its configured time, last).
 
 **Fault isolation.** Only family intake can stop Core; launchd then starts it again. The service bot, the scheduler,
@@ -2661,7 +2661,7 @@ sequenceDiagram
     M->>C: label_record(id, "Holiday 2019")
     Note over C: later: "send me the holiday archive" → search finds it → send_original by Telegram's id
 ```
-- `klepa__week` and `klepa__week_summary` (stage 4b part 3): the person's week from today to Sunday, and their Monday summary on, off or off for empty weeks. `week` also counts the person's active reminders on open items that are not this week's (`other_reminders`, #484), and its answer tells the model not to answer "which reminders are set" from it but to call `klepa__matters` and list every one: asked that, the model had answered from this week alone; `klepa__write_week` is a Monday summary's turn alone. Below under This week.
+- `klepa__week` and `klepa__week_summary` (stage 4b part 3, bills PR 3): what awaits the person from today to Sunday, by day, from their items (never a reminder), and their summaries on, off or off when empty. `week` also counts the person's active reminders (`other_reminders`, #484), and its answer tells the model not to answer "which reminders are set" from it but to call `klepa__matters` and list every one; `klepa__write_week` is a summary's turn alone. Below under Month and week summaries.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
@@ -2819,7 +2819,7 @@ Matters PR 2/4 (schema 32: `reminder.dropped`). The model works on things, not o
 
 | Tool | What it does | Removal |
 |---|---|---|
-| `matters` | open things, each with its next 5 items, and loose items (or one thing in full by id, or those whose words match `query`); each item with its date, todo, what waits for ✅ (`waits_done`, the latest time only) and its reminders (`days_before`, time, for whom, how it comes again, next moment). A repeat shows no `date` (#484: its anchor goes stale once passed, and a moved yearly item's anchor is the move day), only `since` when the anchor is still ahead or the item has an end, its rule as JSON (`repeat`, which `plan` takes back) and in words (`repeats`, "yearly on 3 September"), and `next`. A list cut short says how many it left out (`more`, `more_matters`, `more_loose`). Its description makes it the place of Klepa's reminders: asked what is set, the model lists every one from here, for whom and when next, and a reminder a record or note mentions is history; `week` says it is this week only | no |
+| `matters` | open things, each with its next 5 items, and loose items (or one thing in full by id, or those whose words match `query`); each item with its date, todo, what waits for ✅ (`waits_done`, the latest time only) and its reminders (`days_before`, time, for whom, how it comes again, next moment). A repeat shows no `date` (#484: its anchor goes stale once passed, and a moved yearly item's anchor is the move day), only `since` when the anchor is still ahead or the item has an end, its rule as JSON (`repeat`, which `plan` takes back) and in words (`repeats`, "yearly on 3 September"), and `next`. A list cut short says how many it left out (`more`, `more_matters`, `more_loose`). Its description makes it the place of Klepa's reminders: asked what is set, the model lists every one from here, for whom and when next, and a reminder a record or note mentions is history; `week` says it is what awaits this week, never the reminders | no |
 | `matter` | makes a thing (an existing one of the same title is offered first), renames it, changes its notes, links records, closes or reopens it | no |
 | `plan` | adds an item (`text`, `date`, `time` or `part`, `until`, `repeat`, `todo`, `fact`, `matter`) with its `remind` set (`days_before`, time, for whom, `comes_again`, `night`), or changes one by id | no |
 | `done` | marks an item's occurrence (a `date`, or a period `p12`) done as Klepa (`klepa:<person>`), with the record that shows it (`evidence`), or undoes Klepa's own mark | no |
@@ -2921,7 +2921,7 @@ sequenceDiagram
         R->>O: Core's template + ✅ / ⏰, once (from the voice or the reminders loop)
     end
 ```
-- **A repeat's end** (#586, the owner, 2026-12-21: "about three days", not for life): `plan`'s `until` on a repeat is its last day (`item.end_date`). Its reminders send nothing for an occurrence past it: firing, a catch-up after Core was down and a restore's skip all end the reminder (`done`) after the last day's moment, the week lists the item only on its days, and `matters` shows no `next` past it. A later `until` brings the ended reminders back (`klepa__plan {id, until}` answers `rearmed` with the next moment); the repeat of an ended course cannot change until it is dropped and planned anew. A one-off's `end_date` is its span's end and changes nothing here.
+- **A repeat's end** (#586, the owner, 2026-12-21: "about three days", not for life): `plan`'s `until` on a repeat is its last day (`item.end_date`). Its reminders send nothing for an occurrence past it: firing, a catch-up after Core was down and a restore's skip all end the reminder (`done`) after the last day's moment, the summaries list a course once with its last day, and `matters` shows no `next` past it. A later `until` brings the ended reminders back (`klepa__plan {id, until}` answers `rearmed` with the next moment); the repeat of an ended course cannot change until it is dropped and planned anew. A one-off's `end_date` is its span's end and changes nothing here.
 - **What an item is, and its periods** (schema 46, bills and summaries PR 1; `klepa_core/periods.py`): every item has a `kind`, Core's and never offered as a choice: `event` for what happens (a visit, a flight, a course of pills), `due` for what must be done by a day (a bill, a renewal, a call on Thursday), `task` for a to-do with no real day. `plan` takes `kind`; left out, a to-do is `due` and anything else an `event` (a workflow's lone reminder is a `task`). The upgrade sets it by structure, never by words: not a to-do → `event`; a deadline's fact → `due`; a to-do repeating more often than weekly → `task`; else `due`. A deadline offer someone declined is kept as a cancelled item with its fact, so the same deadline is never set again. A repeating `due` item gets one `due_period` row per occurrence of its rule (its `cycle`, the key), made for the next 35 days when Core starts, every day at 08:50 and right after `plan`; none for an item cancelled, done, past its end or in a closed thing, and none beside a row whose own cycle is within half a rule gap (its due day may have moved: a December bill due on 01-14 is no January row, #593.6); the work runs in the caller's transaction when it has one (`ensure_rows_in`, `reanchored_in`, #593.3). A row is born done when that occurrence is; `done`, its undo, `drop` and its undo move it with the item. Rows stop at the item's last day; a row ahead of an item no longer kept (no longer due, its thing closed, past its end) is dropped and comes back with it, and a passed one lapses unless the item is a nudged bill, which reminds until paid. For an item not nudged (every item until bills PR 2b) that is all a row does: an open row older than the latest cycle lapses, and reminders and their firings are untouched; one broken rule stops no other item. When `plan` moves the day or rule of an item not nudged, its open rows still ahead that the old rule made and the new one lacks go; a past row, one a filed bill set and every row of a nudged bill stay. **A bill** (bills PR 2a): `plan` takes `nudge` (a repeating `due` item only; Core then reminds two days before and each morning until paid, bills PR 2b, and refuses `remind` on it: "this bill is reminded every morning until paid; to change that, say so") and `period` (`due_on`, `label`, `new`), the period a document gave: the item's row within half a gap of `due_on` takes that day and label (`adopted`, made by `filing`; a lapsed one opens again), a paid one is left as it is and told (`paid`: "p12 is already paid on <day>: if this record is that bill, do nothing; new: true only for another period"), and otherwise a row of its own comes at the rule's nearest free cycle (`added`). `matters` shows an item's open rows and its last three paid (`rows`), and `nudged` for a nudged bill. A row `_settle` dropped is no period `done` can close (#593.10). A record merged into its twin takes its filings and the periods its receipt closed with it (#593.1). `done` takes a row (`p12`, closed on its own day, however far ahead) instead of a date, and `evidence`, the record that shows it; a day already done answers `already done` and only keeps that record; a day before the item began answers "before this item began: nothing to close".
 
 ```mermaid
@@ -3095,38 +3095,42 @@ sequenceDiagram
     Note over C: a second press: «Уже оплачено.»
 ```
 
-## This week
+## Month and week summaries
 
-Code: `klepa_core/week.py`, the week turn in `klepa_core/host/reader.py`, `write_week`, `week` and `week_summary` in `klepa_core/host/tools.py`; design `2026-12-06-klepa-stage4b-this-week-design.md` (the owner's choices of 2026-12-06); spec 6.3. Stage 4b, part 3.
+Code: `klepa_core/week.py`, the summary turn in `klepa_core/host/reader.py`, `write_week`, `week` and `week_summary` in `klepa_core/host/tools.py`; designs `2026-12-06-klepa-stage4b-this-week-design.md` and `2026-12-21-klepa-bills-and-summaries-design.md` §5.3 (bills PR 3, #585, #598); spec 6.3.
 
-- **What a week holds** for a person, Monday to Sunday: each occurrence of a reminder (active, or a once-only that fired) with the person among its recipients, naming the others it goes to (a repeat with a lead is told under its occurrence's day, with how far ahead its reminder comes, #265); each current date fact (not superseded, hidden or in conflict) in the shared space or the person's own, with its record's label or file name, said once when one record gives the same day twice; a date someone asked to be reminded at (`date:reminder…`, kept in an imported note) is no deadline, here or in a workflow's record date; and, in the Monday summary, firings of the week before from reminders "until done" (not cancelled) that nobody marked done. Another person's private items never appear. A once-only reminder set from a date the week tells (a current, visible date fact, not in conflict, a real ISO date, not a date someone asked to be reminded at) is not told on or before that date: the date is, on its own day and in its own week, so the week says what happens and when, never when a reminder about it goes off (the owner, 2026-12-07 and 2026-12-14). Any other reminder stays: a repeating one, one after its date, one bound to a fact no week tells. An appointment (a date fact whose kind says appointment, visit, meeting or consultation) whose record line names exactly one time of day (`14:00`, in its quote, else its statement) carries that time, told as `14:00 · 📄 <record>` in the template; a due date never takes a time. A left-over firing of a reminder about an appointment is not listed: the visit is over, or told on its day.
-- **Monday at 09:00** a daily job (`week_summary`, after a downtime caught up the same day, never on a later day) queues one `week_summary` row per person and week (`UNIQUE(person_id, week_start)`) with the items and Core's template, unless the person's mode is `off`, or `skip_empty` with nothing in the week. The mode is the person's choice (`week_pref`), else `[reminders] week_summary_when_empty` (default false: `skip_empty`, an empty week sends nothing).
-- **The turn:** the reader issues a queued summary before anything else, on the reader peer of the person's own space, with the week instruction ("# Klepa week", the family's language) and one tool, `write_week`; Core refuses any other, and `write_week` to anyone else. Its message lists the items by id, cleaned of Core's and the gateway's marks, and asks to say a thing once even when several items are it (one bill photographed twice, a reminder and the due date it is about) and to leave out an item that only says a reminder is set; every id is still listed to `write_week`. `write_week` keeps the text only when its ids are exactly the listed ones, each once, and the text has 1 to 3500 characters; a refusal says why, and the model may call again.
-- **One chance, then the template:** a reply without a kept text, a busy provider, 10 minutes of running, a restart, or no reader peer: the row fails and Core's template goes. A summary no turn took within 10 minutes of being queued goes as the template too. Without a background reader (no host, or no processing sandbox) the template goes at once.
-- **Sending:** Core's own loop sends what is ready every 30 s: the written text, else the template, once (outbox key `week_summary:<id>`), never in quiet hours. A summary still unsent when its Monday ends is dropped.
-- **On request:** `week` gives the items from today to Sunday (no left-over firings) and the person's mode; the model answers «what's on this week» from them. `week_summary` changes only the caller's own mode.
+- **What a summary holds** for a person: what awaits them, built from the items they see (`matters.item_visible`: the family's, their own, a household bill), open, in an open thing or none, and not kept out (`item.in_summary`, schema 50: `plan` takes `in_summary: false` for "not in the summaries", and the item's reminders still come). Never a reminder, never a reminder's time, never a date fact on its own: what happens is an item. By kind:
+  - **often** (`f<item>`): a rule more often than weekly (daily, every 1–6 days, weekly on two days or more) is one line at the top, with its times (its active reminders' times, a course's five a day; else its own) and its last day ("every day until 14.01"), only while one of its days is in the period;
+  - **event** (`e<item>@<day>`): each occurrence in the period not marked done, at the item's own time;
+  - **due** (`d<item>@<day>`): each occurrence of what must be done by a day, never with a time; a nudged bill by its open periods instead (`p<row>`, the period's label in the text);
+  - **left** (`l<item>@<day>`, `lp<row>`): a to-do or due item not done in the 14 days before, its latest occurrence once; a nudged bill's every earlier unpaid period, with no cut (it reminds until paid);
+  - **open** (`o<item>`): a to-do with no day, or a task: all in one closing line.
+- **When:** a daily job at 09:00 (`week_summary`). On the 1st the month (`period = 'month'`, the 1st to its last day); a Mac asleep on the 1st catches it up on the 2nd or the 3rd, once, and a summary sent late says so. On a Monday that is not the 1st, the week, Monday to Sunday; a Monday the 1st gets the month alone, its first week by day. One row per person, period and start (`UNIQUE(person_id, period, week_start)`), unless the person's mode is `off`; with `skip_empty` a summary of nothing but open to-dos is kept as `dropped` (`error = 'empty'`), so a catch-up day does not queue it again. The mode is the person's choice (`week_pref`), else `[reminders] week_summary_when_empty` (default false: `skip_empty`).
+- **Core's template:** a head, the often lines, the days (a week's and a month's first week when the 1st is a Monday by weekday and date, the rest of a month as `dd.mm · <line>`), `14:30 · <event>`, «📄 Срок: <due>», what is left, the open line; at most 40 lines, cut by whole lines with "…and N more".
+- **The turn:** the reader issues a queued summary before anything else, on the reader peer of the person's own space, with the summary instruction ("# Klepa week", the family's language) and one tool, `write_week`; Core refuses any other, and `write_week` to anyone else. Its message lists the items by id, kind, day, time, end and times, cleaned of Core's and the gateway's marks; the instruction asks to say each thing once, keep who and what each line is about, and never mention a reminder. `write_week` keeps the text only when its ids are exactly the listed ones, each once, and the text has 1 to 3500 characters; a refusal says why, and the model may call again.
+- **One chance, then the template:** a reply without a kept text, a busy provider, 10 minutes of running, a restart, or no reader peer: the row fails and Core's template goes. A summary no turn took within 10 minutes of being queued goes as the template too. Without a background reader the template goes at once.
+- **Sending:** Core's own loop sends what is ready every 30 s: the written text, else the template, once (outbox key `week_summary:<id>`), never in quiet hours. A week still unsent when its Monday ends is dropped; a month after its 3rd. A person's bill nudges of the day wait for their summary.
+- **On request:** `week` gives the items from today to Sunday (none left over), the person's mode and how many reminders they have (`other_reminders`, #484: none is listed, so asked which reminders are set the model calls `klepa__matters`). `week_summary` changes only the caller's own mode.
 
 ```mermaid
-sequenceDiagram
-    participant S as Scheduler (09:00)
-    participant W as Week
-    participant R as Reader loop
-    participant M as Model (person's reader peer)
-    participant P as Person
-    S->>W: on_monday(day)
-    W->>W: items + template per person (mode off / skip_empty respected)
-    R->>W: queued summary, before readings
-    R->>M: week turn: "# Klepa week" + items by id
-    M->>W: write_week(text, ids)
-    alt exactly the listed ids, text fits
-        W-->>M: written
-    else refused
-        W-->>M: why (fix and call again)
-    end
-    Note over R,W: no kept text: reply, 10 min, restart, no reader → failed
-    loop every 30 s, not in quiet hours, still Monday
-        W->>P: the written text, else Core's template
-    end
+flowchart TD
+    J["daily job 09:00<br/>(caught up after sleep)"] --> D{"day of month 1–3?"}
+    D -- yes --> MQ["month for each person without one<br/>(1st to month end)"]
+    D -- no --> MO{"Monday?"}
+    J --> MO
+    MO -- "yes, not the 1st" --> WQ["week for each person<br/>(Monday to Sunday)"]
+    MQ --> I["items they see, in summaries:<br/>often · event · due / bill period · left · open"]
+    WQ --> I
+    I --> E{"mode off? / skip_empty and empty?"}
+    E -- off --> X["nothing"]
+    E -- empty --> DR["row 'dropped' (not again)"]
+    E -- no --> Q["row 'queued' + template (≤ 40 lines)"]
+    Q --> T["turn: # Klepa week + items by id"]
+    T --> WW{"write_week: every id once, 1–3500 chars?"}
+    WW -- yes --> S["send the written text"]
+    WW -- "no / 10 min / restart" --> TP["send the template"]
+    S --> N["the person's bill nudges of the day may go"]
+    TP --> N
 ```
 
 ## Workflows
