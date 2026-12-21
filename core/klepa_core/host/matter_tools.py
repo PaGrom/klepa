@@ -14,7 +14,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .. import matters
+from .. import matters, periods
 from ..db import transaction
 from ..recurrence import (
     DEFAULT_TIME,
@@ -641,6 +641,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             end_date=None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
         )  # fmt: skip
+    periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries]
     first = next((answer["reminder"] for answer in answers if "reminder" in answer), None)
     if fact is None and first is not None and box.deadlines is not None:  # #143 until PR 3 (the plan's ruling 8)
@@ -748,6 +749,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
+    if fields["on_date"] != row["on_date"] or fields["rule"] != row["rule"]:  # its days moved: so do its periods
+        periods.reanchored(box.conn, item, reminders.zone_now().date(), reminders.zone, now)
     answers: list[dict[str, Any]] = []
     if day is not None and rule.kind != "once" and until is not None:  # a later end brings an ended course back
         answers += [  # (#586)

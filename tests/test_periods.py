@@ -115,3 +115,26 @@ def test_nearest_row_finds_a_row_within_half_a_gap_only(conn):
     periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
     assert periods.nearest_row(conn, item, date(2027, 1, 2), ZONE)["cycle"] == "2026-12-28"
     assert periods.nearest_row(conn, item, date(2027, 1, 20), ZONE) is None
+
+
+def test_the_keeper_keeps_rows_for_its_clocks_day(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    keeper = periods.Keeper(conn, ZONE, clock=lambda: NOW)
+    assert keeper.run_now() == 1
+    import asyncio
+
+    asyncio.run(keeper.daily("2026-12-21"))
+    assert rows(conn, item) == [("2026-12-28", "2026-12-28", "open", "rule")]
+
+
+def test_a_move_takes_the_rules_rows_ahead_and_keeps_the_rest(conn):
+    item = monthly_due(conn, day=28, on=date(2026, 11, 28), created=date(2026, 11, 1))
+    periods.ensure_rows(conn, date(2026, 11, 21), ZONE, NOW)  # 11-28 (open, past by then)
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)  # 12-28 (ahead)
+    filed = periods.add_row(conn, item, date(2027, 1, 28), date(2027, 1, 26), "January", "filing", NOW)
+    matters.update_item(conn, item, NOW, on_date="2027-01-05", rule=Rule("monthly", day=5).to_json())
+    periods.reanchored(conn, item, date(2026, 12, 21), ZONE, NOW)
+    cycles = [row[0] for row in rows(conn, item)]
+    assert "2026-12-28" not in cycles  # the old rule's day ahead, made by the rule: gone
+    assert {"2026-11-28", "2027-01-28"} <= set(cycles)  # the past one and the one a bill set stay
+    assert filed in [row[0] for row in conn.execute("SELECT id FROM due_period")]

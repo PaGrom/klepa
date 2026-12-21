@@ -1713,3 +1713,24 @@ def test_a_later_until_says_when_the_course_comes_again(box):
     at(box, 2027, 1, 22, 12, 0)
     answer = call(box, "plan", {"id": "i1", "until": "2027-01-24"})
     assert [entry["status"] for entry in answer["reminders"]] == ["rearmed"]
+
+
+def test_a_monthly_bill_planned_gets_its_rows(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    assert rows(box[0].conn, "SELECT cycle, state FROM due_period") == [("2027-01-20", "open")]
+
+
+def test_an_appointment_gets_no_rows(box):
+    owner(box)
+    call(box, "plan", {"text": "dentist", "date": "2027-01-20", "todo": False,
+                       "repeat": {"kind": "monthly", "day": 20}})  # fmt: skip
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM due_period") == [(0,)]
+
+
+def test_a_bill_moved_to_a_new_day_gets_the_new_days_rows(box):
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    call(box, "plan", {"id": "i1", "date": "2027-02-05"})
+    # the 20th was a day of the old rule only, still ahead and made by the rule: it goes with the move
+    assert rows(box[0].conn, "SELECT cycle FROM due_period ORDER BY cycle") == [("2027-02-05",)]

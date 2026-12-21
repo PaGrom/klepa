@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import sqlite3
+import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -130,3 +132,34 @@ def ensure_rows(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: floa
                         (now, item["id"], latest),
                     )
     return made
+
+
+def reanchored(conn: sqlite3.Connection, item: int, today: date, zone: ZoneInfo, now: float) -> int:
+    """After the item's day or rule moved: its open rows still ahead that its rule made and the new rule lacks go
+    (they stood for the old days only); a past row and one a bill set stay (R3.1); then the new days' rows come."""
+    row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
+    found = None if row is None else _item_rule(row)
+    with transaction(conn):
+        for period in conn.execute(
+            "SELECT id, cycle FROM due_period WHERE item_id = ? AND state = 'open' AND made_by = 'rule' AND cycle > ?",
+            (item, today.isoformat()),
+        ).fetchall():
+            cycle = date.fromisoformat(str(period["cycle"]))
+            if found is None or cycle not in _cycles(found[0], found[1], cycle, cycle, zone):
+                conn.execute("DELETE FROM due_period WHERE id = ?", (period["id"],))
+    return ensure_rows(conn, today, zone, now)
+
+
+class Keeper:
+    """Keeps the rows: once when Core starts, then daily at ENSURE_AT."""
+
+    def __init__(self, conn: sqlite3.Connection, zone: ZoneInfo, *, clock: Callable[[], float] = time.time) -> None:
+        self.conn, self.zone, self.clock = conn, zone, clock
+
+    def run_now(self) -> int:
+        now = self.clock()
+        return ensure_rows(self.conn, datetime.fromtimestamp(now, self.zone).date(), self.zone, now)
+
+    async def daily(self, day: str) -> None:
+        del day  # the clock's own day: the same one, read where the rows are made
+        self.run_now()

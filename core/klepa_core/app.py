@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, restore, retention, upgrade_job
+from . import botapi, db, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -1391,6 +1391,9 @@ async def run_service(
                     events,
                 )
                 scheduler.jobs.append(DailyJob("week_summary", WEEK_AT, week.on_monday))
+                keeper = periods.Keeper(conn, ZoneInfo(cfg.timezone))  # schema 46: each bill's periods, 35 days ahead
+                keeper.run_now()
+                scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))
                 if host is not None:
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
