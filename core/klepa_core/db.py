@@ -106,7 +106,7 @@ SCHEMA_V2 = (
 )
 
 # Stage 1c: the host behind the gatekeeper (docs/architecture.md: Host interface). No message text is stored here:
-# core.db goes into snapshots, so a served message is built from the inbound journal when the host polls.
+# core.db goes into snapshots, so a served message is built from the inbound journal when it is issued.
 SCHEMA_V3 = (
     """CREATE TABLE host_message (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

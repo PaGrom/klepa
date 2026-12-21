@@ -133,12 +133,16 @@ async def live_stand(
     if True:  # the scripted model, reached through the egress proxy like the real one
         cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
         table_change = (table_change or {}) | fakemodel.provider_table(model.url)
-        proxy, loopback = core_app.EgressProxy, ("127.0.0.1", model.port)
-        monkeypatch.setattr(
-            core_app,
-            "EgressProxy",
-            lambda port, allow, gatekeeper, *a, **k: proxy(port, allow, [*gatekeeper, loopback], *a, **k),
-        )
+
+        class ModelProxy(core_app.EgressProxy):
+            """The real proxy lets nothing through to this Mac; the scripted model is its one exception here."""
+
+            async def _open(self, target):
+                if (target.host, target.port) == ("127.0.0.1", model.port):
+                    return await self.connect(target.host, target.port)
+                return await super()._open(target)
+
+        monkeypatch.setattr(core_app, "EgressProxy", ModelProxy)
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
@@ -412,7 +416,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         await wait_until(lambda: any("STUB: the first" in text for text in live.sent()), timeout=60)
         cfg = live.cfg
         # Core's own forget of a person's chat, as its nightly prune and a restore run it (1b-7a, F5)
-        assert await core_app._forget_people(cfg)(member_session(cfg, MEMBER))
+        assert await core_app._forget_chat(cfg)(member_session(cfg, MEMBER))
         live.telegram.add_text(MEMBER, "the second message, after the reset")
         await wait_until(lambda: any("STUB: the second" in text for text in live.sent()), timeout=60)
         carried = json.dumps(fake_model.requests[-1].messages)
@@ -2739,7 +2743,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         # (ruled on #518; #524 for the runtime-context custom messages, which no plugin hook reaches)
         whole = [json.dumps(unrouted(row["message"])) for row in rows if row.get("type") == "message"]
         assert not [text for text in whole if str(MEMBER) in text or str(OWNER) in text]
-        assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
+        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
         found = next(text for text in live.sent() if "FOUND:" in text)
@@ -2870,7 +2874,7 @@ async def test_g5_local_search_finds_a_note_by_its_sense_on_this_mac_in_the_memb
             live.telegram.add_text(MEMBER, f"turn {n}: the spare key is under the blue flowerpot")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         await wait_until(lambda: flushes, timeout=120)
-        assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))
+        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))
         live.telegram.add_text(MEMBER, "LOCKED-OUT, what now?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=180)
         found = next(text for text in live.sent() if "FOUND:" in text)

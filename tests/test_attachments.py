@@ -988,7 +988,7 @@ async def test_a_late_not_needed_says_it_is_gone_already(setup):
 
 # ---- 1b-7b-3 (#319): in channel mode OpenClaw answered the callback already; Core's word goes in the chat ----
 @pytest.mark.parametrize("problem", ["expired", "used", "unknown"])
-async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):
+async def test_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):
     attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
     clock.advance(2.5)
@@ -1014,7 +1014,7 @@ async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setu
 
 
 @pytest.mark.parametrize(("ago", "told"), [(1, False), (DOUBLE_TAP_SECONDS + 5, True)])
-async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
+async def test_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
     """#377: one tap often lands twice; the second is no press worth a reply."""
     attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
@@ -1027,7 +1027,7 @@ async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(set
     assert (outbound(conn, f"expired:{OWNER}:777") is not None) is told
 
 
-async def test_in_channel_mode_a_good_press_answers_no_callback(setup):
+async def test_a_good_press_answers_no_callback(setup):
     attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
     clock.advance(2.5)

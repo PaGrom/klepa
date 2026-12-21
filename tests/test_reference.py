@@ -217,7 +217,7 @@ def test_settings_follow_the_config(make_config, short_dir):
         f'socket = "{short_dir / "run" / "adapter.sock"}"\ngateway_port = 19400\nmodel = "anthropic/claude-opus-5-5"\n'
     )
     cfg = make_config(text=channel_host(BASE_CONFIG + text))
-    settings = ref.settings_of(cfg, b"k" * 32)
+    settings = ref.settings_of(cfg)
     assert settings.member_ids == (111111, 222222)
     assert (settings.gateway_port, settings.model) == (19400, "anthropic/claude-opus-5-5")
     assert ref.layout_of(cfg).host_dir == cfg.data_dir / "host"
@@ -234,7 +234,7 @@ def test_a_table_without_a_model_names_none():
 
 def test_settings_of_a_config_without_a_model(make_config, short_dir):
     text = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\n'
-    settings = ref.settings_of(make_config(text=channel_host(BASE_CONFIG + text)), b"k" * 32)
+    settings = ref.settings_of(make_config(text=channel_host(BASE_CONFIG + text)))
     assert (settings.model, settings.provider) == (None, "anthropic")
 
 
@@ -375,7 +375,7 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
     text = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nprovider = "anthropic"\nmode = "channel"\n'
     local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     cfg = make_config(text=local + text)
-    settings = ref.settings_of(cfg, b"k" * 32)
+    settings = ref.settings_of(cfg)
     assert settings.channel_token_path == cfg.channel_token_path
     assert settings.bot_api_port == cfg.bot_api_port
     assert settings.member_ids == tuple(member.telegram_id for member in cfg.members)
@@ -439,11 +439,11 @@ def test_channel_settings_take_the_stored_indexes(make_config, short_dir):
     local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     cfg = make_config(text=local + text)
     first, second = cfg.members
-    settings = ref.settings_of(cfg, b"k" * 32, indexes={first.person_id: 7, second.person_id: 3})
+    settings = ref.settings_of(cfg, indexes={first.person_id: 7, second.person_id: 3})
     assert settings.member_agents == ((first.telegram_id, "m7"), (second.telegram_id, "m3"))
     # a member with no index yet (Core has not run since they joined) has no agent: their messages wait for Core
-    assert ref.settings_of(cfg, b"k" * 32, indexes={first.person_id: 7}).member_agents == ((first.telegram_id, "m7"),)
-    assert ref.settings_of(cfg, b"k" * 32).member_agents == ()
+    assert ref.settings_of(cfg, indexes={first.person_id: 7}).member_agents == ((first.telegram_id, "m7"),)
+    assert ref.settings_of(cfg).member_agents == ()
 
 
 # #494 part C (spec 5.4): memory-core on the members' agents; its search local, or keyword-only, never remote

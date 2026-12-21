@@ -587,3 +587,75 @@ async def test_a_photo_in_reply_to_a_photo_keeps_only_its_own(ch):
     await settled(intake)
     assert [(row["kind"], row["caption"]) for row in evidence(conn)] == [("photo", "the new one")]
     assert not any(inbound.iterdir())
+
+
+# ---- what a dispatch left waiting (the review of #442 PR 3b, I2) ----
+
+
+def failing_store(intake, monkeypatch, times):
+    """The disk refuses the first `times` saves; the retry waits no time."""
+    intake.gatekeeper.retry_seconds = 0.0
+    real, tries = intake.gatekeeper.store.ingest, []
+
+    async def ingest(*args, **kwargs):
+        tries.append(1)
+        if len(tries) <= times:
+            raise OSError(28, "no space")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(intake.gatekeeper.store, "ingest", ingest)
+
+
+async def test_a_text_behind_a_file_that_is_tried_again_gets_its_turn(ch, monkeypatch):
+    """A file's save failed and waits for its retry, so a text sent after it stays journaled: no other dispatch brings
+    it. The file loop takes it once the file is kept, and marks it for the replay, as OpenClaw runs no turn on it."""
+    intake, conn, journal, inbound, _ = ch
+    failing_store(intake, monkeypatch, 1)
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await settled(intake)  # the save fails
+    text = facts([], text="what is on it?", message_id=11, update_id="5002") | {"media": None, "files": None}
+    assert await intake.dispatch(text) is True
+    assert journal.state(5002) == "new"  # nothing of the chat overtakes the file
+    await settled(intake)
+    assert [row["state"] for row in evidence(conn)] == ["stored"]
+    await settled(intake)
+    assert journal.state(5002) == "done"
+    row = conn.execute("SELECT * FROM host_message WHERE kind = 'text'").fetchone()
+    assert (row["message_id"], row["spooled_at"]) == (11, NOW)
+    assert not [u for u, _ in journal.pending()]
+
+
+async def test_the_file_loop_leaves_an_update_no_retry_holds_to_its_dispatch(ch):
+    intake, _, journal, _, _ = ch
+    text = facts([], text="hello", message_id=11, update_id="5002") | {"media": None, "files": None}
+    journal.append_batch([intake._update(5002, MEMBER, MEMBER, 11, "hello", text)], "t")
+    await settled(intake)
+    assert journal.state(5002) == "new"
+
+
+async def test_a_text_left_new_by_a_stop_or_a_hold_is_the_replays_after_settle(ch):
+    """The hold said that it will be answered: no run of OpenClaw's ever brings it (Core polled it itself)."""
+    intake, conn, journal, _, _ = ch
+    text = facts([], text="hello", message_id=11, update_id="5002") | {"media": None, "files": None}
+    journal.append_batch([intake._update(5002, MEMBER, MEMBER, 11, "hello", text)], "t")
+    await intake.settle()
+    assert journal.state(5002) == "done"
+    assert conn.execute("SELECT spooled_at FROM host_message WHERE kind = 'text'").fetchone()[0] == NOW
+
+
+async def test_a_text_never_overtakes_one_that_still_waits_behind_a_file(ch, monkeypatch):
+    """The re-review: the file is kept, but the text after it waits for the file loop's pass; a newer one goes behind."""
+    intake, conn, _journal, inbound, _ = ch
+    failing_store(intake, monkeypatch, 1)
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await settled(intake)  # the save fails
+    none = {"media": None, "files": None}
+    await intake.dispatch(facts([], text="first", message_id=11, update_id="5002") | none)
+    await intake.gatekeeper.process_taken()  # the file is kept, and nothing took the text yet
+    assert await intake.dispatch(facts([], text="second", message_id=12, update_id="5003") | none) is True
+    await settled(intake)
+    rows = conn.execute("SELECT message_id FROM host_message WHERE kind = 'text' ORDER BY id").fetchall()
+    assert [row[0] for row in rows] == [11, 12]
+    assert intake.gatekeeper.waiting() == []

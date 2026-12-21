@@ -335,7 +335,7 @@ def agent_workspace(layout: HostLayout, agent: str) -> Path:
     return layout.workspace if agent == "main" else layout.workspace.parent / f"workspace-{agent}"
 
 
-def settings_of(cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = None) -> HostSettings:
+def settings_of(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> HostSettings:
     """The installation's values. `indexes`: each member's stored stand-in index (person id -> k), for their agent; a
     member without one has no agent yet, and their messages wait for Core, which stores it at its start."""
     assert cfg.host is not None

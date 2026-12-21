@@ -477,7 +477,7 @@ def test_forget_chat_fails_when_one_forget_fails(tmp_path):
     assert forget_chat(runtime, layout, "agent:main:telegram:direct:22", run=gateway) is False
 
 
-def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, monkeypatch):
+def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, monkeypatch):
     """Channel mode (1b-7a, F5): OpenClaw keys a person's session by their chat id, not v2's stand-in; Core forgets
     that chat's sessions, its topics' too, and holds people's turns while a restore's forget waits."""
     import dataclasses

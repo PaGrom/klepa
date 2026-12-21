@@ -1,3 +1,5 @@
+import pytest
+
 from helpers import MEMBER
 from klepa_core.host.peers import Peers, reader_peer
 
@@ -20,3 +22,10 @@ def test_each_space_has_a_reader_peer_of_its_own():
 def test_a_reader_peer_is_the_same_on_every_start_and_differs_by_install():
     assert reader_peer(KEY, "shared") == reader_peer(KEY, "shared")
     assert reader_peer(KEY, "shared") != reader_peer(b"j" * 32, "shared")
+
+
+def test_two_spaces_with_one_peer_stop_the_host_from_starting(monkeypatch):
+    """One would read the other's records: Core turns the host off with an alert, as for any broken secret."""
+    monkeypatch.setattr("klepa_core.host.peers.reader_peer", lambda key, space: 2**51)
+    with pytest.raises(ValueError, match="clash"):
+        Peers(KEY, SPACES)

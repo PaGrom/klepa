@@ -30,8 +30,7 @@ def test_a_launchd_host_gets_cores_own_gateway_held_to_the_reference(make_config
         'model = "anthropic/claude-x-1"\n'
     )
     cfg = make_config(text=channel_host(BASE_CONFIG + section))
-    key = b"k" * 32
-    expect, control = app._gateway(cfg, key)
+    expect, control = app._gateway(cfg)
     assert isinstance(control, LaunchdGateway)
     assert control.port == 19300
     assert expect is not None
@@ -52,7 +51,7 @@ def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path
         'provider = "anthropic"\n'
     )
     with pytest.raises(ConfigError, match="--from model"):
-        app._gateway(make_config(text=channel_host(BASE_CONFIG + section)), b"k" * 32)
+        app._gateway(make_config(text=channel_host(BASE_CONFIG + section)))
 
 
 def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(make_config, short_dir, tmp_path):
@@ -465,7 +464,7 @@ def test_channel_mode_gives_the_gateway_the_launcher_and_the_supervisor_its_gate
         'model = "anthropic/claude-x-1"\nmode = "channel"\n'
     )
     cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
-    expect, control = app._gateway(cfg, b"k" * 32)
+    expect, control = app._gateway(cfg)
     assert isinstance(control, LaunchdGateway)
     assert control.channel_token == cfg.channel_token_path
     assert expect is not None
@@ -537,9 +536,7 @@ class StoppedGateway:
         return "process-1" if self.stays or not self.stopped else None
 
 
-async def test_a_restore_in_channel_mode_takes_the_token_and_stops_the_gateway(
-    make_config, short_dir, tmp_path, monkeypatch
-):
+async def test_a_restore_takes_the_token_and_stops_the_gateway(make_config, short_dir, tmp_path, monkeypatch):
     from klepa_core import db
     from klepa_core.events import EventLog
 
@@ -548,7 +545,7 @@ async def test_a_restore_in_channel_mode_takes_the_token_and_stops_the_gateway(
     cfg.channel_token_path.parent.mkdir(parents=True, exist_ok=True)
     cfg.channel_token_path.write_text("123:abc")  # a gateway that outlived Core may still hold it
     gateway = StoppedGateway()
-    monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, gateway))
+    monkeypatch.setattr(app, "_gateway", lambda cfg: (None, gateway))
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
     try:
@@ -566,7 +563,7 @@ async def test_a_restore_whose_gateway_will_not_stop_says_so(make_config, short_
 
     cfg = channel_cfg(make_config, short_dir, tmp_path)
     app.init_layout(cfg)
-    monkeypatch.setattr(app, "_gateway", lambda cfg, key: (None, StoppedGateway(stays=True)))
+    monkeypatch.setattr(app, "_gateway", lambda cfg: (None, StoppedGateway(stays=True)))
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
     try:
@@ -585,7 +582,7 @@ async def test_a_restore_whose_gateway_cannot_be_built_still_holds(make_config, 
     cfg = channel_cfg(make_config, short_dir, tmp_path)
     app.init_layout(cfg)
 
-    def broken(cfg, key):
+    def broken(cfg):
         raise ValueError("the reference table")
 
     monkeypatch.setattr(app, "_gateway", broken)
@@ -610,7 +607,7 @@ def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_
     )
     cfg = make_config(text=BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1) + section)
     owner, member = cfg.members
-    expect, _ = app._gateway(cfg, b"k" * 32, indexes={owner.person_id: 4, member.person_id: 2})
+    expect, _ = app._gateway(cfg, indexes={owner.person_id: 4, member.person_id: 2})
     assert expect is not None
     peers = {b["match"]["peer"]["id"]: b["agentId"] for b in expect.policy["bindings"] if "peer" in b["match"]}
     assert peers == {str(owner.telegram_id): "m4", str(member.telegram_id): "m2"}
@@ -621,7 +618,7 @@ def test_cores_channel_gateway_gives_each_member_their_agent(make_config, short_
         stored = standins.assign(conn, cfg.members)
     finally:
         conn.close()
-    expect, _ = app._gateway(cfg, b"k" * 32)  # no indexes given: the stored ones
+    expect, _ = app._gateway(cfg)  # no indexes given: the stored ones
     assert expect is not None
     assert sorted(expect.policy["agents.entries"]) == sorted(["main", *(f"m{k}" for k in stored.values())])
 

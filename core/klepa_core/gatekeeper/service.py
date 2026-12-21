@@ -1,7 +1,7 @@
 """Gatekeeper: Core owns the family bot (docs/architecture.md: Intake, D33).
 
-Members' text goes to the host when one is set up (docs/architecture.md: Host interface); without a host Core
-answers it itself. Commands, attachments and everything else stay with Core.
+Members' text goes to the model (docs/architecture.md: Host interface). Commands, attachments and everything else stay
+with Core.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from ..telegram.client import (
     Conflict,
     DownloadFailed,
     NotSent,
-    TelegramError,
     TooManyRequests,
     Unauthorized,
 )
@@ -94,6 +93,7 @@ class Gatekeeper:
         self.members: dict[int, Member] = cfg.members_by_telegram_id()
         self._retry_at: dict[int, float] = {}
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
+        self._behind: dict[int, int | None] = {}  # updates that wait behind a retry of their chat: update id -> chat
         self._attempts: dict[int, int] = {}
         self.topics: Topics | None = None  # the family bot's tabs, when Telegram has them on
         self.channel_files: Path | None = None  # the files Core took from OpenClaw, until it keeps them
@@ -131,6 +131,26 @@ class Gatekeeper:
                 continue
             if self.journal.state(update_id) == "new":
                 await self.process(update_id, update)
+
+    def waiting(self) -> list[int]:
+        """The updates no dispatch brings again and whose time has come: a file Core fetches itself whose retry is due,
+        and what waited behind a chat's retry that is over. A file taken at dispatch is process_taken's."""
+        now = time.monotonic()
+        due = {u for u, at in self._retry_at.items() if at <= now and not taken_at_dispatch(self.journal.get(u) or {})}
+        free = {u for u, chat in self._behind.items() if not self._behind_a_retry(u, chat)}
+        return sorted(due | free)
+
+    async def process_waiting(self) -> None:
+        """Take them in order; what one lets go on is taken in the same pass."""
+        taken: set[int] = set()
+        while due := [update_id for update_id in self.waiting() if update_id not in taken]:
+            update_id = due[0]
+            taken.add(update_id)
+            self._behind.pop(update_id, None)
+            if self.journal.state(update_id) != "new":
+                self._settled(update_id)  # settled another way: nothing of it waits
+            elif not self.batcher.has_update(update_id):
+                await self.process(update_id, self.journal.get(update_id) or {})
 
     def _is_answer(self, c: Classified) -> bool:
         return self.attachments is not None and self.attachments.is_answer(c)
@@ -217,7 +237,8 @@ class Gatekeeper:
         if self._unknown_topic(update_id, c):
             return
         if c.action not in ("ignore", "reject", "press") and self._behind_a_retry(update_id, c.chat_id):
-            return  # stays 'new': process_pending takes it after the chat's earlier file (spec 6.1 item 5)
+            self._behind[update_id] = c.chat_id  # stays 'new' until the chat's earlier file is settled
+            return  # (spec 6.1 item 5): process_waiting takes it
         if c.action == "ignore":
             self.events.log("update_ignored", {"update_id": update_id, "reason": c.reason})
             self.journal.mark(update_id, "done", c.reason)
@@ -256,8 +277,10 @@ class Gatekeeper:
         return True
 
     def _behind_a_retry(self, update_id: int, chat_id: int | None) -> bool:
-        """An earlier update of this chat waits to fetch its file again: nothing of the chat may overtake it."""
-        return any(chat == chat_id and earlier < update_id for earlier, chat in self._retry_chat.items())
+        """An earlier update of this chat waits to keep its file again, or waits behind one: nothing of the chat may
+        overtake it."""
+        earlier = (*self._retry_chat.items(), *self._behind.items())
+        return any(chat == chat_id and waits < update_id for waits, chat in earlier)
 
     def _settled(self, update_id: int) -> None:
         """The update's file was stored, refused or given up: the chat's later updates go on."""
@@ -281,10 +304,6 @@ class Gatekeeper:
                     c.chat_id
                 )  # the person's message: the chat's open batch came first (spec 6.1 item 5)
             await self.attachments.press(c, update_id)
-        else:  # without a host Core shows no buttons in this bot
-            assert c.callback_id is not None
-            with contextlib.suppress(TelegramError, NotSent, Ambiguous):
-                await self.api.answer_callback_query(c.callback_id, self.cfg.locale.text("button_expired"))
         self.journal.mark(update_id, "done")
 
     def _text_for_host(self, update_id: int, c: Classified) -> None:

@@ -10,7 +10,7 @@ from klepa_core.host.supervisor import HostTiming
 FAST = HostTiming(tick=0.05, hold_after=1.0, channel_status=0.2, process_check=0.1)
 
 
-async def test_core_starts_in_channel_mode_and_opens_the_channel_after_the_gate(channel_config, monkeypatch, fake_tg):
+async def test_core_starts_and_opens_the_channel_after_the_gate(channel_config, monkeypatch, fake_tg):
     async with ChannelCore(channel_config(), monkeypatch, fake_tg) as core:
         assert core.state() == "RUNNING"
         steps = [step for step, _ in core.calls]

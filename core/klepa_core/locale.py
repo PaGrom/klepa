@@ -325,7 +325,6 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_model_unavailable": ("reason",),
     "alert_host_silent": (),
     "alert_host_exited": (),
-    "alert_host_send_refused": ("reason",),
     "alert_egress_failed": ("error",),
     "alert_processing_unavailable": ("missing",),
     "alert_memory_search_degraded": ("command", "config"),

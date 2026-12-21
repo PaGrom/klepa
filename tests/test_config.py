@@ -599,7 +599,7 @@ def test_retention_voice_days_defaults_to_30_and_refuses_0(make_config):
             make_config(text=BASE_CONFIG + f"\n[retention]\nvoice_days = {bad}\n")
 
 
-def test_the_example_config_loads_in_channel_mode(short_dir):
+def test_the_example_config_loads(short_dir):
     """#442: config/example.toml is what a person copies; it must be a config Klepa accepts."""
     root = Path(__file__).parent.parent / "config" / "example.toml"
     text = root.read_text().replace("/Users/you/KlepaData", str(short_dir / "data"))

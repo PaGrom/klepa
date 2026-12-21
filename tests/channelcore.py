@@ -84,7 +84,7 @@ class ChannelCore:
     def _patch(self) -> None:
         mp = self.monkeypatch
         # no expectations: the gate holds the plugin's basic hooks only, not the reference table (#564)
-        mp.setattr(app, "_gateway", lambda cfg, key, indexes=None: (None, self.control))
+        mp.setattr(app, "_gateway", lambda cfg, indexes=None: (None, self.control))
         mp.setattr(app, "_channel", self._channel)
         mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)

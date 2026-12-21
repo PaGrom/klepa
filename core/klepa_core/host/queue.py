@@ -107,7 +107,7 @@ class HostQueue:
         self.drafts = False  # True once Core makes drafts of documents: a batch waits until it was looked at for one
         self.answered: Callable[[int], object] | None = None  # the person wrote in a chat (quick answers go)
         # The digests of served texts, by message, in memory only: core.db never holds what people wrote, nor a
-        # digest a short text could be guessed from. After a restart a turn takes its chat's oldest message.
+        # digest a short text could be guessed from. After a restart they come back from the journal.
         # An attachment's mark may change before a repeat, so each serving's digest is kept.
         self.digests: dict[int, list[tuple[str, int]]] = {}
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log

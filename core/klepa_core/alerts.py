@@ -35,7 +35,6 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_failed": 3600,
     "host_silent": 3600,
     "host_exited": 3600,
-    "host_send_refused": 3600,
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
     "spool_held": 3600,  # #371: a spooled message Core could not take; its person was asked to send it again

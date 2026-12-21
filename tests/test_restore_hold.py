@@ -137,6 +137,24 @@ async def test_a_file_sent_during_the_hold_is_fetched_after_it(
     assert not journal_rows(cfg, "SELECT 1 FROM inbound_update WHERE state='new'")
 
 
+async def test_a_file_of_the_hold_whose_first_download_fails_is_fetched_again(
+    fake_tg, service_tg, channel_config, install, monkeypatch
+):
+    """The review of #442 PR 3b, I2: nothing of the usual run tried it again before the next start of Core."""
+    cfg = held_cfg(channel_config, install, service_tg)
+    fake_tg.add_document(MEMBER, "a.pdf", pdf(1))
+    async with ChannelCore(cfg, monkeypatch, fake_tg, start_running=False) as core:
+        task = core.core
+        await until(lambda: report_message(service_tg) is not None and len(hold_replies(fake_tg, MEMBER)) == 1, task)
+        item = report_message(service_tg)
+        service_tg.press(OWNER, item["message"], leave_button(item))
+        assert await asyncio.wait_for(task, 15) is True
+    fake_tg.fail("getFile", drop=True)
+    monkeypatch.setattr("klepa_core.host.intake.FILE_TICK_SECONDS", 0.1)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(evidence_rows(cfg)) == 1)
+    assert fake_tg.calls.count("getFile") == 2
+
+
 class Crash(Exception):
     """Stands in for power loss or kill -9 at the journal write."""
 
