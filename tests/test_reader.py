@@ -126,6 +126,11 @@ class Alerts:
         return True
 
 
+async def launched(message_id):
+    """The gateway took the unit's job."""
+    return True
+
+
 @pytest.fixture
 def worker(core_db):
     from helpers import Clock, host_peers
@@ -136,7 +141,7 @@ def worker(core_db):
     clock = Clock()
     queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     gate, resets, alerts = Gate(), Resets(), Alerts()
-    reader = Reader(conn, queue, gate, resets, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock)
+    reader = Reader(conn, queue, gate, resets, launched, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock)
     return reader, conn, clock, gate, resets, alerts, queue
 
 
@@ -222,7 +227,7 @@ def test_a_turn_the_gateway_never_starts_counts_apart_and_ends_held_with_an_aler
     assert conn.execute("SELECT attempts FROM reading").fetchone()[0] == 0
 
 
-# 1b-4: in channel mode Core starts each unit itself, through the gateway's agent RPC
+# 1b-4: Core starts each unit itself, through the gateway's agent RPC
 def test_a_launched_unit_is_launched_once_and_ends_with_its_turn(worker):
     reader, conn, _clock, _, _, _, _ = worker
     launched = []
@@ -587,25 +592,6 @@ def tool_call(conn, message, seconds_ago, clock):
     )
 
 
-def test_a_reading_that_saved_and_fell_silent_ends_done(worker):
-    """Final review I2: a model may end a reading with no words, and then no reply ever comes; once it saved and its
-    tools have been quiet a while, the reading is done."""
-    from klepa_core.host import reader as reader_module
-
-    reader, conn, clock, _, _, _, _ = worker
-    photo(conn, "p1", "owner")
-    reader.queue_reading("p1", 1)
-    asyncio.run(reader.step())
-    reading, message = conn.execute("SELECT id, host_message_id FROM reading").fetchone()
-    saved(conn, reading, "p1")
-    tool_call(conn, message, 5, clock)
-    asyncio.run(reader.step())
-    assert states(conn) == {"p1#1": "running"}  # it may still be saving parts
-    clock.advance(reader_module.SAVE_IDLE_SECONDS)
-    asyncio.run(reader.step())
-    assert states(conn) == {"p1#1": "done"}
-
-
 def test_a_reading_that_keeps_saving_past_its_time_ends_after_its_attempts_keeping_its_text(worker):
     """Final review I2: a turn that saved parts and outlives its time counts as an attempt; after three the text it
     saved is kept and the reading is done, never read again and again."""
@@ -693,10 +679,8 @@ def test_a_reading_no_reader_served_is_read_once_a_reader_serves_its_space_again
 
     reader, conn, clock, gate, resets, alerts, _ = worker
     cfg, _, journal = core_db
-    none = HostQueue(
-        conn, journal, cfg.members_by_telegram_id(), Peers(HOST_KEY, cfg.members_by_telegram_id(), 7), clock=clock
-    )
-    alone = Reader(conn, none, gate, resets, EventLog(conn), alerts=alerts, clock=clock)
+    none = HostQueue(conn, journal, cfg.members_by_telegram_id(), Peers(HOST_KEY), clock=clock)
+    alone = Reader(conn, none, gate, resets, launched, EventLog(conn), alerts=alerts, clock=clock)
     photo(conn, "p1", "owner")
     alone.queue_reading("p1", 1)
     asyncio.run(alone.step())
@@ -833,8 +817,6 @@ def test_a_busy_provider_backs_an_extraction_off_without_an_attempt(worker):
 
 
 def test_an_extraction_whose_turn_fails_three_times_ends_failed(worker):
-    from klepa_core.host.reader import EXTRACT_SECONDS
-
     reader, conn, _clock, _, _, _, _ = worker
     document(conn)
     for _ in range(3):
@@ -842,20 +824,6 @@ def test_an_extraction_whose_turn_fails_three_times_ends_failed(worker):
         reader.on_reply(extraction_message(conn), ok=False, kind="other")
         asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "failed")]
-    assert EXTRACT_SECONDS == 300.0
-
-
-def test_an_extraction_past_its_time_is_tried_again(worker):
-    from klepa_core.host.reader import EXTRACT_SECONDS
-
-    reader, conn, _clock, _, _, _, _ = worker
-    document(conn)
-    asyncio.run(reader.step())
-    first = extraction_message(conn)
-    reader.tick_running(EXTRACT_SECONDS)
-    asyncio.run(reader.step())
-    assert conn.execute("SELECT uncounted FROM extraction").fetchone()[0] == 1
-    assert extraction_message(conn) != first  # a new attempt, with a message of its own
 
 
 def test_a_restart_queues_a_running_extraction_again(worker):
@@ -1034,29 +1002,6 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
     assert extractions(conn)[0] == ("d1", "running")
 
 
-def test_an_extraction_saved_then_quiet_ends_done(worker):
-    """The final review's I5: a model may end with no words; a turn that used its tools and fell quiet is over."""
-    from klepa_core.host.reader import SAVE_IDLE_SECONDS, THINK_IDLE_SECONDS
-
-    reader, conn, clock, _, _, _, _ = worker
-    document(conn)
-    asyncio.run(reader.step())
-    run = conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
-        "expires_at) VALUES ('x', 'b', 1, 1, ?, ?, ?, ?)",
-        (clock(), extraction_message(conn), clock(), clock() + 600),
-    )
-    assert run
-    conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('x', 'c', 'get', ?)",
-                 (clock(),))  # fmt: skip
-    clock.advance(SAVE_IDLE_SECONDS + 10)  # #424: a model retrying refused facts thinks longer than a save's pause
-    asyncio.run(reader.step())
-    assert extractions(conn) == [("d1", "running")]
-    clock.advance(THINK_IDLE_SECONDS)
-    asyncio.run(reader.step())
-    assert extractions(conn) == [("d1", "done")]
-
-
 def _extraction_run(conn, clock):
     conn.execute(
         "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
@@ -1068,38 +1013,6 @@ def _extraction_run(conn, clock):
 def _call(conn, clock, call):
     conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('x', ?, 'remember', ?)",
                  (call, clock()))  # fmt: skip
-
-
-def test_a_fact_retried_after_a_refusal_keeps_the_extraction_going(worker):
-    """#424: the model fixes a refused quote and calls again some 21 s later; the window counts from that call."""
-    from klepa_core.host.reader import THINK_IDLE_SECONDS
-
-    reader, conn, clock, _, _, _, _ = worker
-    document(conn)
-    asyncio.run(reader.step())
-    _extraction_run(conn, clock)
-    _call(conn, clock, "c1")
-    clock.advance(21)
-    asyncio.run(reader.step())
-    _call(conn, clock, "c2")
-    clock.advance(THINK_IDLE_SECONDS - 1)
-    asyncio.run(reader.step())
-    assert extractions(conn) == [("d1", "running")]
-
-
-def test_an_extraction_out_of_time_whose_tools_fell_quiet_is_done(worker):
-    """Review of #426: a turn that called late and then went quiet with no reply is over, not an overrun."""
-    from klepa_core.host.reader import EXTRACT_SECONDS
-
-    reader, conn, clock, _, _, _, _ = worker
-    document(conn)
-    asyncio.run(reader.step())
-    _extraction_run(conn, clock)
-    _call(conn, clock, "c1")
-    clock.advance(30)
-    reader.tick_running(EXTRACT_SECONDS)
-    asyncio.run(reader.step())
-    assert extractions(conn) == [("d1", "done")]
 
 
 def test_a_failed_extraction_is_not_tried_again_at_every_start(worker):
@@ -1120,7 +1033,7 @@ def paced(worker, per_hour):
     from klepa_core.host.reader import Reader
 
     _, conn, clock, gate, resets, alerts, queue = worker
-    paced = Reader(conn, queue, gate, resets, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock,
+    paced = Reader(conn, queue, gate, resets, launched, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock,
                    archive_per_hour=per_hour)  # fmt: skip
     return paced, conn, clock
 
@@ -1269,67 +1182,54 @@ def test_a_persons_documents_leave_the_archive_its_room(worker):
 
 
 # ---- #427: in channel mode a background turn ends on the job's reported end ---------------------------------------
-def _channel(reader):
-    async def launch(message):
-        return True
-
-    reader.launch = launch
-
-
-def test_a_channel_extraction_that_thinks_long_between_calls_is_not_cut_off(worker):
+def test_an_extraction_that_thinks_long_between_calls_is_not_cut_off(worker):
     """#427: the job's end is reported; tools quiet for minutes is a model thinking, not a turn that is over."""
-    from klepa_core.host.reader import THINK_IDLE_SECONDS
-
     reader, conn, clock, _, _, _, _ = worker
-    _channel(reader)
     document(conn)
     asyncio.run(reader.step())
     _extraction_run(conn, clock)
     _call(conn, clock, "c1")
-    clock.advance(THINK_IDLE_SECONDS + 60)
-    reader.tick_running(THINK_IDLE_SECONDS + 60)
+    clock.advance(180)
+    reader.tick_running(180)
     asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "running")]
 
 
-def test_a_channel_extraction_with_no_end_by_its_time_is_queued_again_not_done(worker):
+def test_an_extraction_with_no_end_by_its_time_is_queued_again_not_done(worker):
     """#427: a hung turn must not run retire_extracted as if it were done: it is tried again. Its end is always
-    reported, so the time is only a backstop for a lost one, longer than a v2 turn's (review of #448, I3): a turn
-    still thinking past EXTRACT_SECONDS, its tools quiet 60 s, is not cut off and run twice at once."""
-    from klepa_core.host.reader import CHANNEL_JOB_SECONDS, EXTRACT_SECONDS
+    reported, so the time is only a backstop for a lost one (review of #448, I3): a turn still thinking past five minutes, its
+    tools quiet 60 s, is not cut off and run twice at once."""
+    from klepa_core.host.reader import JOB_SECONDS
 
     reader, conn, clock, _, _, _, _ = worker
-    _channel(reader)
     document(conn)
     asyncio.run(reader.step())
     first = extraction_message(conn)
     _extraction_run(conn, clock)
     _call(conn, clock, "c1")
     clock.advance(60)
-    reader.tick_running(EXTRACT_SECONDS)
+    reader.tick_running(300)
     asyncio.run(reader.step())
     assert extraction_message(conn) == first  # still its own attempt
-    reader.tick_running(CHANNEL_JOB_SECONDS - EXTRACT_SECONDS)
+    reader.tick_running(JOB_SECONDS - 300)
     asyncio.run(reader.step())
     assert extractions(conn) == [("d1", "running")]  # not done: a new attempt, with a message of its own
     assert extraction_message(conn) != first
     assert conn.execute("SELECT uncounted FROM extraction").fetchone()[0] == 1
 
 
-def test_a_channel_reading_that_saved_and_fell_quiet_waits_for_its_end(worker):
+def test_a_reading_that_saved_and_fell_quiet_waits_for_its_end(worker):
     """Review of #448, I2: a long scan saved in parts, its model thinking between two saves: the reading's end is
-    reported in channel mode, so 20 s of quiet tools must not end it done with half its text."""
-    from klepa_core.host import reader as reader_module
+    reported, so 20 s of quiet tools must not end it done with half its text."""
 
     reader, conn, clock, _, _, _, _ = worker
-    _channel(reader)
     photo(conn, "p1", "owner")
     reader.queue_reading("p1", 1)
     asyncio.run(reader.step())
     reading, message = conn.execute("SELECT id, host_message_id FROM reading").fetchone()
     saved(conn, reading, "p1")
     tool_call(conn, message, 5, clock)
-    clock.advance(reader_module.SAVE_IDLE_SECONDS + 30)
+    clock.advance(50)
     asyncio.run(reader.step())
     assert states(conn) == {"p1#1": "running"}
     reader.on_reply(message, True, None)

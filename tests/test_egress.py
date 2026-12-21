@@ -4,7 +4,6 @@ import errno
 import json
 import socket
 
-import aiohttp
 import pytest
 from aiohttp import web
 
@@ -12,6 +11,21 @@ from helpers import free_port
 from klepa_core.events import EventLog
 from klepa_core.host import egress as egress_module
 from klepa_core.host.egress import EgressProxy, open_tcp
+
+ALLOW = [("model.test", 443)]
+
+
+async def public(host, port):
+    return ["93.184.216.34"]
+
+
+def to_port(port):
+    """Every allowed dial lands on a local server."""
+
+    async def connect(address, port_):
+        return await open_tcp("127.0.0.1", port)
+
+    return connect
 
 
 class FakeAlerts:
@@ -64,7 +78,6 @@ async def proxy(core_db, upstream):
     egress = EgressProxy(
         0,
         [("model.test", 443), ("private.test", 443), ("mixed.test", 443)],
-        [("127.0.0.1", port)],
         EventLog(conn),
         resolve=resolve,
         connect=connect,
@@ -126,24 +139,13 @@ async def test_an_allowed_name_tunnels_to_its_public_address(proxy, upstream):
     assert seen[0]["path"] == "/v1/messages"
 
 
-async def test_the_gatekeeper_is_reached_by_connect_and_by_plain_http_without_dns(proxy, upstream):
-    egress, lookups, _, _ = proxy
-    port, seen = upstream
-    head, _ = await tunnel_get(egress.port, f"127.0.0.1:{port}", "/botX/getUpdates")
-    assert head.startswith(b"HTTP/1.1 200")
-    async with (
-        aiohttp.ClientSession() as session,
-        session.post(
-            f"http://127.0.0.1:{port}/botX/sendMessage?a=1",
-            json={"text": "hi"},
-            proxy=f"http://127.0.0.1:{egress.port}",
-        ) as resp,
-    ):
-        assert resp.status == 200
-    assert lookups == []
-    assert [item["path"] for item in seen] == ["/botX/getUpdates", "/botX/sendMessage?a=1"]
-    assert seen[1]["host"] == f"127.0.0.1:{port}"
-    assert json.loads(seen[1]["body"]) == {"text": "hi"}
+async def test_a_loopback_address_is_refused(proxy, upstream):
+    """OpenClaw reaches Core's own server on this Mac past the proxy: nothing local goes through it."""
+    egress, _, dials, _ = proxy
+    port, _ = upstream
+    head, _ = await tunnel_get(egress.port, f"127.0.0.1:{port}")
+    assert head.startswith(b"HTTP/1.1 403")
+    assert dials == []
 
 
 @pytest.mark.parametrize(
@@ -185,7 +187,7 @@ async def test_a_proxy_that_cannot_listen_raises_an_alert(core_db):
         taken.bind(("127.0.0.1", port))
         taken.listen()
         alerts = FakeAlerts()
-        egress = EgressProxy(port, [], [], EventLog(conn), alerts=alerts)
+        egress = EgressProxy(port, [], EventLog(conn), alerts=alerts)
         with pytest.raises(OSError):  # noqa: PT011 - the errno depends on the platform
             await egress.start()
     assert alerts.raised == [("egress_failed", {"error": "OSError"})]
@@ -193,11 +195,10 @@ async def test_a_proxy_that_cannot_listen_raises_an_alert(core_db):
         await egress.stop()
 
 
-async def test_stop_closes_open_tunnels_at_once(proxy, upstream):
+async def test_stop_closes_open_tunnels_at_once(proxy):
     egress, *_ = proxy
-    port, _ = upstream
     reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
-    writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+    writer.write(b"CONNECT model.test:443 HTTP/1.1\r\n\r\n")
     assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
     started = asyncio.get_running_loop().time()
     await egress.stop()
@@ -209,11 +210,11 @@ async def test_stop_closes_open_tunnels_at_once(proxy, upstream):
 async def test_an_idle_tunnel_is_closed(core_db, upstream):
     _, conn, _ = core_db
     port, _ = upstream
-    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), idle_timeout=0.3)
+    egress = EgressProxy(0, ALLOW, EventLog(conn), resolve=public, connect=to_port(port), idle_timeout=0.3)
     await egress.start()
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
-        writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        writer.write(b"CONNECT model.test:443 HTTP/1.1\r\n\r\n")
         assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
         assert await asyncio.wait_for(reader.read(), 3) == b""  # nothing either way: closed
         writer.close()
@@ -239,11 +240,11 @@ async def test_a_connection_that_died_with_a_timeout_closes_its_tunnel(core_db, 
             raise RuntimeError("the copy loop spins")
         return 0.0
 
-    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), connect=connect, mono=mono)
+    egress = EgressProxy(0, ALLOW, EventLog(conn), resolve=public, connect=connect, mono=mono)
     await egress.start()
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
-        writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        writer.write(b"CONNECT model.test:443 HTTP/1.1\r\n\r\n")
         assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
         opened[0][0].set_exception(TimeoutError(errno.ETIMEDOUT, "Operation timed out"))  # as the transport does
         assert await asyncio.wait_for(reader.read(), 3) == b""
@@ -266,11 +267,11 @@ async def test_a_quiet_direction_stays_open_while_the_other_is_busy(core_db):
 
     server = await asyncio.start_server(drip, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
-    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), idle_timeout=1.0)
+    egress = EgressProxy(0, ALLOW, EventLog(conn), resolve=public, connect=to_port(port), idle_timeout=1.0)
     await egress.start()
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
-        writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        writer.write(b"CONNECT model.test:443 HTTP/1.1\r\n\r\n")
         assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
         assert await asyncio.wait_for(reader.read(), 10) == b"." * 30
         writer.close()
@@ -292,7 +293,7 @@ async def test_a_failing_or_hanging_resolver_gets_502(core_db, monkeypatch):
         return ["93.184.216.34"]
 
     for resolver in (failing, hanging):
-        egress = EgressProxy(0, [("model.test", 443)], [], EventLog(conn), resolve=resolver)
+        egress = EgressProxy(0, [("model.test", 443)], EventLog(conn), resolve=resolver)
         await egress.start()
         try:
             head = await raw(egress.port, b"CONNECT model.test:443 HTTP/1.1\r\n\r\n")
@@ -315,7 +316,7 @@ async def test_every_public_address_is_tried_in_turn(core_db, upstream):
             raise OSError("unreachable")
         return await open_tcp("127.0.0.1", port)
 
-    egress = EgressProxy(0, [("model.test", 443)], [], EventLog(conn), resolve=resolve, connect=connect)
+    egress = EgressProxy(0, [("model.test", 443)], EventLog(conn), resolve=resolve, connect=connect)
     await egress.start()
     try:
         head, _ = await tunnel_get(egress.port, "model.test:443")
@@ -328,11 +329,11 @@ async def test_every_public_address_is_tried_in_turn(core_db, upstream):
 async def test_connections_beyond_the_limit_are_closed(core_db, upstream):
     _, conn, _ = core_db
     port, _ = upstream
-    egress = EgressProxy(0, [], [("127.0.0.1", port)], EventLog(conn), max_clients=1)
+    egress = EgressProxy(0, ALLOW, EventLog(conn), resolve=public, connect=to_port(port), max_clients=1)
     await egress.start()
     try:
         first_reader, first_writer = await asyncio.open_connection("127.0.0.1", egress.port)
-        first_writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+        first_writer.write(b"CONNECT model.test:443 HTTP/1.1\r\n\r\n")
         await first_reader.readuntil(b"\r\n\r\n")
         reader, writer = await asyncio.open_connection("127.0.0.1", egress.port)
         assert await asyncio.wait_for(reader.read(), 2) == b""

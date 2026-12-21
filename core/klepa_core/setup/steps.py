@@ -224,11 +224,11 @@ def checks(ctx: Context) -> None:
         raise ctx.fail("not_a_mac")
     for found in ctx.others():
         ctx.say("other_install", label=found.label, config=found.config or "?")
-    names = ("api_port", "proxy_port", "gateway_port", "bot_api_port")
+    names = ("proxy_port", "gateway_port", "bot_api_port")
     stored = ctx.answers.get("ports")
-    if not (isinstance(stored, dict) and set(stored) == set(names)):  # a rerun keeps them: its services hold them
+    if not (isinstance(stored, dict) and set(names) <= set(stored)):  # a rerun keeps them: its services hold them
         taken = discover.ports_in([found.config for found in ctx.others() if found.config is not None])
-        starts = (DEFAULT_HOST_API_PORT, DEFAULT_EGRESS_PORT, DEFAULT_GATEWAY_PORT, 8081)
+        starts = (DEFAULT_EGRESS_PORT, DEFAULT_GATEWAY_PORT, 8081)
         ports: dict[str, int] = {}
         for name, start in zip(names, starts, strict=True):
             port = discover.free_ports(start, taken | set(ports.values()), 1)[0]

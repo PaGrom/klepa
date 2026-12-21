@@ -297,14 +297,9 @@ def test_plural_categories(rule, n, category):
     assert plural_category(rule, n) == category
 
 
-def test_english_receipts_and_texts():
+def test_english_texts():
     en = load_locale("en")
-    assert en.receipt(["file"]) == "📄 got it"
-    assert en.receipt(["photo"]) == "📄 got it"
-    assert en.receipt(["voice"]) == "🎧 got the voice message"
-    assert en.receipt(["voice", "voice"]) == "🎧 got 2 voice messages"
-    assert en.receipt(["file", "photo", "voice"]) == "📄 got 3 files"
-    assert en.text("stage1").startswith("For now I only accept files")
+    assert "again" in en.text("message_lost")
     assert en.shared_folder == "Shared"
     assert "just for me" in en.private_keywords
 
@@ -322,7 +317,7 @@ def test_unknown_locale_is_refused():
 
 def test_complete_locale_from_a_directory_loads(tmp_path):
     (tmp_path / "xx.toml").write_text(COMPLETE, encoding="utf-8")
-    assert load_locale("xx", directory=tmp_path).receipt(["file"] * 2) == "got 2 files"
+    assert load_locale("xx", directory=tmp_path).shared_folder
     assert load_locale("xx", directory=tmp_path).cancel_words == ("cancel", "stop")  # compared case-blind
 
 
@@ -337,9 +332,7 @@ def test_a_locale_without_cancel_words_is_refused(tmp_path):
     [
         (lambda t: t.replace('failed = "f"\n', ""), "failed"),
         (lambda t: t.replace('hold = "g"\n', ""), "hold"),
-        (lambda t: t.replace('held_dropped = "h"\n', ""), "held_dropped"),
         (lambda t: t.replace('plural = "one-other"', 'plural = "one-few-many"'), "few"),
-        (lambda t: t.replace('voices = "got {n} voice messages"', 'voices = "got voice messages"'), "voices"),
         (lambda t: t.replace('private_keywords = ["just for me"]', "private_keywords = []"), "private_keywords"),
         (lambda t: t.replace('plural = "one-other"', 'plural = "dual"'), "plural"),
         (lambda t: t.replace('original_failed = "not sent: {name}"', 'original_failed = "not sent"'), "needs {name}"),

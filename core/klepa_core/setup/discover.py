@@ -97,7 +97,6 @@ def ports_in(configs: Iterable[Path]) -> set[int]:
         if "host" in raw:
             host = _table(raw, "host")
             for key, default in (
-                ("api_port", DEFAULT_HOST_API_PORT),
                 ("proxy_port", DEFAULT_EGRESS_PORT),
                 ("gateway_port", DEFAULT_GATEWAY_PORT),
             ):

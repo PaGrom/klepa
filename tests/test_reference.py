@@ -387,7 +387,7 @@ def test_openclaw_saves_a_members_files_in_its_state_folder():
     assert LAYOUT.inbound_media == LAYOUT.host_dir / "state" / "media" / "inbound"
 
 
-AGENTS = dataclasses.replace(CHANNEL, member_agents=((111111, "m1"), (222222, "m2")))
+AGENTS = dataclasses.replace(SETTINGS, member_agents=((111111, "m1"), (222222, "m2")))
 
 
 def test_each_member_gets_an_agent_and_a_binding():

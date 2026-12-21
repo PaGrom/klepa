@@ -363,3 +363,11 @@ def mark_answered(queue, chat_id, message=None):
     now = queue.clock()
     rows = [message] if message is not None else [int(row["id"]) for row in queue.unanswered(chat_id)]
     queue.conn.executemany("UPDATE host_message SET answered_at = ? WHERE id = ?", [(now, row) for row in rows])
+
+
+def told(conn):
+    """What Core said in the chat about presses that were no good: OpenClaw answered their callbacks (#319)."""
+    import json
+
+    rows = conn.execute("SELECT payload FROM outbound WHERE idempotency_key LIKE 'expired:%' ORDER BY id")
+    return [json.loads(row[0])["text"] for row in rows]

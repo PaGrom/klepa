@@ -49,14 +49,14 @@ class ReceiptBatcher:
             batch.timer.cancel()
         batch.timer = asyncio.get_running_loop().call_later(self.window, self.flush, chat_id)
 
-    def hold(self, chat_id: int, update_id: int | None = None) -> None:
-        """An attachment of this chat is being downloaded: keep its batch open. A retry holds the same update."""
+    def hold(self, chat_id: int) -> None:
+        """An attachment of this chat is being downloaded: keep its batch open."""
         batch = self._batches.get(chat_id)
         if batch is not None and batch.timer is not None:
             batch.timer.cancel()
             batch.timer = None
 
-    def release(self, chat_id: int, update_id: int | None = None) -> None:
+    def release(self, chat_id: int) -> None:
         """A download ended without a new item: re-arm the timer for what the batch already has."""
         batch = self._batches.get(chat_id)
         if batch is not None and batch.items and batch.timer is None:
