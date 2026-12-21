@@ -54,16 +54,22 @@ class FactMoves:
             (old_key, old_version),
         ).fetchall()
         for row in items:
-            old = self._shown(row)
-            if old is None:
-                continue
-            dropped = self._shift(row, old, new)
-            matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
-            moved += 1
-            if old != new:
-                self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}", dropped)
-            self.events.log("fact_moved", {"item": int(row["id"]), "days": (new - old).days})
+            try:  # the fact is kept already: one item's failure is no failure of the model's call (#599)
+                moved += self._follow(row, new, new_key, new_version)
+            except Exception as exc:
+                self.events.log("fact_move_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return moved
+
+    def _follow(self, row: sqlite3.Row, new: date, new_key: str, new_version: int) -> int:
+        old = self._shown(row)
+        if old is None:
+            return 0
+        dropped = self._shift(row, old, new)
+        matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
+        if old != new:
+            self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}", dropped)
+        self.events.log("fact_moved", {"item": int(row["id"]), "days": (new - old).days})
+        return 1
 
     def back_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """ "Put back" by the item's creator: the item and its reminders go back to the day they stood on."""
@@ -75,22 +81,22 @@ class FactMoves:
         except ValueError:
             return False
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (int(parts[0]),)).fetchone()
-        if row is None or person is None or row["created_by"] != person or row["state"] != "open":
+        if row is None or person is None or row["created_by"] != person:
             return False
-        now = self._shown(row)
-        if now is None:
+        key, chat = str(button["outbound_key"]), self.members[person].telegram_id
+        now = self._shown(row) if row["state"] == "open" else None
+        if now is None:  # the item is over: the button has nothing to put back
+            if self._spent(key):
+                self.outbox.retire_buttons(key, chat)
             return False
-        key = str(button["outbound_key"])
-        with transaction(self.conn):
-            claimed = self.conn.execute(
-                "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
-                (str(self.clock()), key),
-            ).rowcount
-        if not claimed:
+        if not self._spent(key):
             return False
-        chat = self.members[person].telegram_id
+        try:
+            self._shift(row, now, back)
+        except Exception:
+            self.conn.execute("UPDATE button_action SET used_at = NULL WHERE outbound_key = ?", (key,))
+            raise
         self.outbox.retire_buttons(key, chat, self.outbox.button_of(key, ACTION))
-        self._shift(row, now, back)
         self.outbox.enqueue_text(
             f"fact_moved_back:{key}", chat,
             self.locale.text("fact_moved_back").format(date=back.strftime("%d.%m.%Y")),
@@ -100,6 +106,15 @@ class FactMoves:
         return True
 
     # ---- helpers -----------------------------------------------------------------------------------------------------
+    def _spent(self, key: str) -> bool:
+        """The message's button is used by this press; False when it was already."""
+        return bool(
+            self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
+                (str(self.clock()), key),
+            ).rowcount
+        )
+
     def _today(self) -> date:
         return datetime.fromtimestamp(self.clock(), self.reminders.zone).date()
 
@@ -165,6 +180,12 @@ class FactMoves:
         if dropped:  # a reminder that would have come after the new day went (the final review's I4)
             text += "\n" + self.locale.text("fact_reminder_dropped")
         markup = {"inline_keyboard": [[{"text": label, "callback_data": callback_data(token)}]]}
+        for older in self.conn.execute(  # an earlier move's button would put the item on the day before last (#599)
+            "SELECT outbound_key FROM button_action WHERE substr(action, 1, ?) = ? AND used_at IS NULL",
+            (len(f"{ACTION}{row['id']}:"), f"{ACTION}{row['id']}:"),
+        ).fetchall():
+            if self._spent(str(older[0])):
+                self.outbox.retire_buttons(str(older[0]), creator.telegram_id)
         with transaction(self.conn):
             if not self.outbox.enqueue_text(key, creator.telegram_id, text, reply_markup=markup):
                 return

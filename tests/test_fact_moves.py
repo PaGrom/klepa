@@ -200,3 +200,69 @@ def test_a_moved_item_puts_off_a_reminder_that_waits_for_its_button(scene):
     assert len(reminders.waiting(scene.item)) == 1
     scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
     assert reminders.waiting(scene.item) == []
+
+
+def confirmed(scene):
+    scene.conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = id")
+
+
+def back_buttons(scene):
+    return scene.conn.execute("SELECT * FROM button_action WHERE action LIKE 'fact_back:%' ORDER BY rowid").fetchall()
+
+
+def greyed(scene):
+    rows = scene.conn.execute("SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup' ORDER BY id")
+    return [json.loads(row[0])["message_id"] for row in rows]
+
+
+def test_one_item_that_fails_leaves_the_others_theirs(scene, monkeypatch):
+    """#599: the fact is kept by then, so nothing may fail the model's call, nor hold another item."""
+    other = item_for(scene.conn, reminder(scene.conn, "2027-02-09"))
+    scene.conn.execute(
+        "UPDATE item SET fact_key = 'fact:x', fact_version = 1, on_date = '2027-02-10' WHERE id = ?", (other,)
+    )
+    real = scene.moves._shift
+
+    def shift(row, old, target):
+        if int(row["id"]) == scene.item:
+            raise RuntimeError("cut")
+        return real(row, old, target)
+
+    monkeypatch.setattr(scene.moves, "_shift", shift)
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 1
+    days = dict(tuple(row) for row in scene.conn.execute("SELECT id, on_date FROM item").fetchall())
+    assert days == {scene.item: "2027-02-10", other: "2027-02-20"}
+    assert "fact_move_failed" in EventLog(scene.conn).kinds()
+
+
+def test_a_newer_move_spends_the_older_put_back(scene):
+    """#599: the first message's button put the item on the day before last."""
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-02-25")
+    old, new = back_buttons(scene)
+    assert (old["used_at"] is not None, new["used_at"]) == (True, None)
+    assert greyed(scene) == [1]
+    assert not scene.moves.back_pressed(old, "owner")
+    assert item(scene)["on_date"] == "2027-02-25"
+
+
+def test_put_back_on_an_item_that_is_over_greys_its_button(scene):
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    scene.conn.execute("UPDATE item SET state = 'done'")
+    assert not press(scene)
+    assert back_buttons(scene)[0]["used_at"] is not None
+    assert greyed(scene) == [1]
+
+
+def test_put_back_that_failed_can_be_pressed_again(scene, monkeypatch):
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    with monkeypatch.context() as patch:
+        patch.setattr(scene.moves, "_shift", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            press(scene)
+    assert back_buttons(scene)[0]["used_at"] is None
+    assert press(scene)
+    assert item(scene)["on_date"] == "2027-02-10"
