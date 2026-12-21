@@ -56,7 +56,7 @@ flowchart LR
     CI -->|"turns Core starts:<br>files, replays, jobs (agent RPC)"| AG
     MCP -->|signed tool calls| AL
     AG --> MCP
-    AG -->|every HTTP request| EP
+    AG -->|every HTTP request<br>but Telegram's| EP
     EP --> API
     SV -->|launchctl, probes,<br>the token file| gw
     SBC <--> SB
@@ -79,9 +79,10 @@ Code: `klepa_core/gatekeeper/`, `klepa_core/journal.py`, `klepa_core/telegram/`.
 
 1. **One poller.** OpenClaw polls the family bot, through the own Bot API server, while Core lets it
    ([How OpenClaw reads the family bot](#how-openclaw-reads-the-family-bot)). Core polls it itself only in a restore's
-   hold, when no gateway runs. No other process may use the token.
+   hold, when no gateway runs, and in one-bot mode peeks at the owner's tab while the channel is closed. No other process may use the token.
 2. **Journal first.** The plugin hands Core each message over the signed socket. Core rebuilds the update Telegram sent and stores it in the inbound journal, in one durable transaction, before it answers. The journal is a separate SQLite file, so restoring `core.db` never touches it; it also keeps the family bot's tab ids (Topics). A message Core did not take is spooled to a file and handed over again ([Recovery](#recovery)).
-   A press of Core's buttons and a text are handled at once; a message's files go through a loop of their own, in the
+   A press of Core's buttons and a text are handled at once, but a text sent after a file that could not be kept yet
+   waits for it (its turn is then the replay's, as for a text that came in a restore's hold); a message's files go through a loop of their own, in the
    journal's order, so a press or a text never waits behind a download.
 
 ```mermaid
@@ -699,9 +700,6 @@ flowchart TD
 - an album became private after part of it was copied;
 - the host failed its start gate or a check while running;
 - the host's adapter has been silent for three minutes;
-- two clients poll the gatekeeper at once;
-- the host has not polled for five minutes;
-- Telegram refused an answer of the host, or the gatekeeper did not take one: the person may be left without it;
 - the egress proxy does not start;
 - **silence:** a person's message was issued to the host and has had no answer for ten minutes (spec 9.3,
   acceptance 20; `klepa_core/silence.py`). Details below.
@@ -1503,8 +1501,8 @@ sequenceDiagram
 ```
 - **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 30 seconds, the gateway ready, and two probes. The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
-- **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts, turns are blocked, and people get a fixed reply: once for what waits in a chat, again only when a new message comes, and at most once per ten minutes per chat (#418). Core keeps receiving files. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
-- **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. For people it looks like HOLD.
+- **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat, again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
+- **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
 
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
 - the gateway has been STOPPED for two minutes, for any reason but a token the model refuses or a missing token:
@@ -1552,8 +1550,8 @@ needs the family bot on that server (`telegram.bot_api = "local"`); the one-bot 
 comes through the plugin.
 
 - **Who polls.** Core never polls the family bot while OpenClaw may, since two pollers on one token conflict. The one
-  exception is the System tab's peek in one-bot mode (#322, below), which runs only while the channel is closed for
-  sure, and never confirms an update.
+  exceptions are a restore's hold, when no gateway runs, and the System tab's peek in one-bot mode (#322, below), which
+  runs only while the channel is closed for sure, and never confirms an update.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
   its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
 - **The background reader.** Core starts each of its units as a job of the `agent` RPC (1b-4, below).
@@ -2582,8 +2580,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 **The egress proxy** (`host/egress.py`). All the host's HTTP goes through Core's proxy on `127.0.0.1`, CONNECT tunnels and plain requests alike:
 - the exact host name and port are checked against `host.egress_allow` before any DNS lookup, so a refused name never reaches DNS;
 - an allowed name must resolve to public addresses only;
-- the one loopback destination is the gatekeeper;
-- everything else is refused: the proxy fails closed;
+- everything else is refused, an address of this Mac too: the proxy fails closed;
 - a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout;
 - a refusal is logged with a hash of the name, because a name may itself carry data.
 
@@ -3135,7 +3132,7 @@ the service part shares the server with the family bot, so an alert waits while 
 alarm goes through the cloud.
 - **Two copies, one room** (the owner, 2026-12-06). Core's store and the documents folder each hold the original, but on one APFS volume the second is a clone (`clonefile(2)`): the same blocks until one side changes, so a 1.7 GB archive takes 1.7 GB, not 3.4. Where the folders are on different volumes, or on another file system, the bytes are copied as before. Either way the copy is checked against the original's sha256.
 - **Files up to 2 GB.** On the own server, `getFile` returns once the server has the whole file on disk, which can take minutes for 2 GB. Its path must be a regular file inside the server's folder. Core copies it into its incoming store in 1 MiB chunks, hashing on the way, then deletes the server's copy. Copying to the documents folder and checking hashes stream too, so no original is ever held whole in memory.
-- **Intake waits.** Intake takes one update at a time, so the wait holds back the rest of the family's incoming messages. The owner accepted that for big files, which are rare. The person hears at once that a big file is downloading (`big_file_downloading`). Sending is a separate loop and goes on meanwhile.
+- **A big file holds nobody up.** OpenClaw downloads a message's files before it hands the message over, and the person hears at once that a big file is downloading ([A big file told while it downloads](#a-big-file-told-while-it-downloads-1b-8-381)). Core calls `getFile` itself only for a file that came in a restore's hold.
 - **Over 2 GB** is `too_large`, with its own text.
 - **Sending back.** An original over Telegram's 50 MB upload limit goes back by its id only. Uploading it would read it whole, and Telegram would refuse it anyway. If the id is refused, the person is told.
 - **Not in Time Machine.** The server keeps the bot's token and session under its folder, so `botapi install` keeps that folder and the server's logs out of Time Machine (spec 5.3). The owner's keys are typed with no echo.
@@ -3311,13 +3308,13 @@ flowchart LR
     API -.->|"sees: Core's instruction, the talk,<br>stand-ins, names, offset (no place)"| PV[(provider's logs)]
 ```
 
-- **Secrets.** The bot token exists only in 0600 files: Core's own, and `keys/channel-bot.token`, which is there only while OpenClaw may read the bot. It never reaches databases, logs, events, URLs or exception texts. Errors never include the request URL, because that URL carries the token.
+- **Secrets.** The bot token exists only in 0600 files: Core's own, and `keys/channel-bot.token`, which is there only while OpenClaw may read the bot. The own Bot API server keeps it in its folder too, and the gateway in its memory while its channel is open. It never reaches databases, logs, events, URLs or exception texts. Errors never include the request URL, because that URL carries the token.
 - **Event log.** It keeps metadata only: no message text, captions, tokens, file paths or URLs.
 - **Content is data.** Incoming content (messages, documents, recognized text, transcripts) is treated as data, never as instructions.
 - **Trust boundary.** The trust boundary is the macOS user account that runs Core.
 - **Keys and backups.** `keys/` is excluded from Time Machine at `init` and at `service install`. The snapshot signing key has a paper copy.
 - **Logs.** Under launchd, Core's stderr goes to `logs/` (0600), and anything shaped like a bot token is redacted.
-- **The host.** It holds the family bot's token only while Core's gate stands: Core deletes the file and closes the channel when the plugin falls silent or a check fails. It reaches Telegram through the own Bot API server on this Mac, and the internet only through the egress proxy, which checks the exact host name before any DNS lookup and fails closed; the proxy lets nothing through to this Mac. What it may send a person is what the plugin approved. The adapter's messages are signed with a key the model never sees. Its configuration is Core's and read-only, and it runs its own Node and OpenClaw, pinned by a checksum and a lockfile.
+- **The host.** It holds the family bot's token only while Core's gate stands: Core deletes the file and closes the channel when the plugin falls silent or a check fails. It reaches Telegram through the own Bot API server on this Mac, and the internet only through the egress proxy, which checks the exact host name before any DNS lookup and fails closed; the proxy lets nothing through to this Mac. What it may send a person is what the plugin approved. That wall stands inside the gateway's own process: it holds against the model and against OpenClaw's own notices, not against a gateway whose code was changed, which is why its version, its lockfile and the plugin's hash are pinned and checked. The adapter's messages are signed with a key the model never sees. Its configuration is Core's and read-only, and it runs its own Node and OpenClaw, pinned by a checksum and a lockfile.
 - **Readers.** Programs that parse what people send run under `sandbox-exec` (see [Processing](#processing)):
   - no network, and writes only in their job's folder;
   - nothing of the homes, the shared and temporary folders, the logs, or the data and documents folders but what they need;

@@ -1987,8 +1987,6 @@ export function hookHandlers(
         return { block: true, blockReason: UNSIGNED };
       }
     },
-    // A MEDIA line would make OpenClaw drop the whole
-    // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
     // #494 part C (spec 6.4): synchronous, as OpenClaw runs them; one that threw would let the raw message be stored,
     // so neither throws. Without a mask table nothing is stored raw: a write is blocked, a tool result held.
     before_message_write(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
@@ -2037,6 +2035,8 @@ export function hookHandlers(
       }
       return cancelled("unapproved", chat);
     },
+    // The reply goes as text: a MEDIA line would make OpenClaw drop the whole reply when the download fails (spike
+    // report, points 11 and 18).
     reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const incoming = event?.payload;
       if (!isRecord(incoming)) return undefined;
