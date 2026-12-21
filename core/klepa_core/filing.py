@@ -16,6 +16,7 @@ from .recurrence import next_date
 
 CATCHUP_AT = time(10, 0)
 FRESH_SECONDS = 86400
+AGAIN_SECONDS = 7 * 86400 - 3600  # a failed filing is taken again a week later, not every day (#602)
 _BACK_DAYS = 62  # before the current month's first day (R3.0.1, the owner's "from the current month")
 _AHEAD_DAYS = 365
 _KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
@@ -91,8 +92,10 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
     for row in rows:
         if row["extraction_id"] is None:
             continue
-        filed = conn.execute("SELECT state FROM filing WHERE extraction_id = ?", (row["extraction_id"],)).fetchone()
-        if filed is not None and filed["state"] != "failed":
+        filed = conn.execute(
+            "SELECT state, ended_at FROM filing WHERE extraction_id = ?", (row["extraction_id"],)
+        ).fetchone()
+        if filed is not None and (filed["state"] != "failed" or now - float(filed["ended_at"] or 0) < AGAIN_SECONDS):
             continue
         days = {
             day

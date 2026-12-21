@@ -117,6 +117,66 @@ def test_a_queued_filing_of_the_sender_holds_the_notice(scene):
     assert scene.notices.send_due() == 0
 
 
+def second_record(scene, sender="owner", received=NOW - 60):
+    """Another document of the sender's that is still being read."""
+    from datetime import UTC, datetime
+
+    store(scene.conn, "r-more", sender, "more.pdf", private=False)
+    scene.conn.execute(
+        "UPDATE evidence SET channel = 'telegram', received_at = ? WHERE id = 'r-more'",
+        (datetime.fromtimestamp(received, UTC).isoformat(),),
+    )
+    return "r-more"
+
+
+@pytest.mark.parametrize("work", ["job", "reading", "extraction"])
+def test_a_notice_waits_for_the_senders_document_still_being_read(scene, work):
+    """#602 M6: a second document sent at once got a notice of its own."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    record = second_record(scene)
+    if work == "job":
+        scene.conn.execute(
+            "INSERT INTO job(evidence_id, kind, state, created_at) VALUES (?, 'pdf', 'running', 1)", (record,)
+        )
+    elif work == "reading":
+        scene.conn.execute(
+            "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES (?, 1, 'shared', 'queued', 1)",
+            (record,),
+        )
+    else:
+        scene.conn.execute(
+            "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
+            "VALUES (?, 'h', 'shared', 'queued', 1)",
+            (record,),
+        )
+    assert scene.notices.send_due() == 0
+    scene.conn.execute(f"UPDATE {work} SET state = 'done' WHERE evidence_id = ?", (record,))
+    assert scene.notices.send_due() == 1
+
+
+def test_a_notice_waits_for_a_long_reading_half_an_hour_at_most(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    record = second_record(scene)
+    scene.conn.execute(
+        "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES (?, 1, 'shared', 'queued', 1)",
+        (record,),
+    )
+    scene.clock.now = NOW - 200 + 1801
+    assert scene.notices.send_due() == 1
+
+
+def test_another_persons_document_holds_no_notice(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    record = second_record(scene, "member")
+    scene.conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, created_at) VALUES (?, 'pdf', 'running', 1)", (record,)
+    )
+    assert scene.notices.send_due() == 1
+
+
 def test_two_records_in_a_row_make_one_notice(scene):
     gas, gas_row = bill(scene, "pay gas")
     water, water_row = bill(scene, "pay water")

@@ -115,6 +115,20 @@ def test_catchup_selects_by_window_link_and_filed(core_db):
     assert filing.catch_up(conn, TODAY, NOW + 60) == 0  # queued already
 
 
+def test_a_failed_filing_is_taken_again_only_a_week_later(core_db):
+    """#602 M9: it was queued again every day, for good."""
+    _, conn, _ = core_db
+    extraction = doc(conn, "failed", message_id=1, received=NOW - 30 * 86400)
+    fact(conn, "failed", "2027-02-13")
+    conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, attempts, queued_at, ended_at) "
+        "VALUES (?, 'failed', 0, 'failed', 3, 1, ?)",
+        (extraction, NOW),
+    )
+    assert filing.catch_up(conn, TODAY, NOW + 86400) == 0
+    assert filing.catch_up(conn, TODAY, NOW + 7 * 86400) == 1
+
+
 def test_catchup_orders_due_dates_first(core_db):
     """R2.2's two passes: what is still ahead first, then the rest; the oldest record first within each."""
     _, conn, _ = core_db
@@ -175,6 +189,14 @@ def test_reader_issues_a_fresh_filing_before_readings(worker):  # noqa: F811
     assert filings(conn) == [("d1", 1, "done")]
 
 
+def test_a_record_gone_since_it_was_queued_is_not_filed(worker):  # noqa: F811
+    reader, conn, clock, _, _, _, _ = worker
+    queued_filing(conn, "d1", fresh=True, message_id=50, received=clock())
+    conn.execute("UPDATE evidence SET state = 'deleted' WHERE id = 'd1'")
+    asyncio.run(reader.step())
+    assert filings(conn) == [("d1", 1, "cancelled")]
+
+
 def test_catchup_waits_for_quiet_hours_and_fresh_work(worker):  # noqa: F811
     reader, conn, clock, _, _, _, _ = worker
     queued_filing(conn, "s1", fresh=False, message_id=50, received=clock() - 30 * 86400)
@@ -203,7 +225,7 @@ def test_a_filing_failing_three_times_is_failed_and_logged(worker):  # noqa: F81
         asyncio.run(reader.step())
     assert filings(conn) == [("d1", 1, "failed")]
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'filing_failed'").fetchone()[0] == 1
-    assert filing.catch_up(conn, TODAY, clock()) == 1  # the next catch-up takes it again
+    assert filing.catch_up(conn, TODAY, clock() + 7 * 86400) == 1  # a week later  # the next catch-up takes it again
 
 
 def test_restore_requeues_running_filings(worker):  # noqa: F811
