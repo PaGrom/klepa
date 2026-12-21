@@ -420,7 +420,7 @@ async def test_the_system_tab_has_no_turns_whatever_the_dispatch_did(intake, pur
         assert turn.reason == "topic"
 
 
-async def test_in_channel_mode_a_failure_of_the_service_part_still_stops_core(intake):
+async def test_a_failure_of_the_service_part_still_stops_core(intake):
     import asyncio
 
     _, _, _, gatekeeper = intake

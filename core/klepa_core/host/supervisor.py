@@ -95,9 +95,8 @@ class HostTiming:
     # error, so the probe waits longer, and asks once more after a pause when the model erred or was silent.
     model_probe: float = 150.0
     model_retries: tuple[float, ...] = (30.0,)
-    release_within: float = 15.0  # the host's sends leave only while the heartbeat is this fresh
+    release_within: float = 15.0  # the channel is open, and turns run, only while the heartbeat is this fresh
     hold_after: float = 180.0  # HOLD after three minutes without a heartbeat
-    drop_after: float = 600.0  # a held send is dropped with Core's apology after ten minutes
     process_check: float = 2.0  # how often Core asks launchd about its own gateway's process
     channel_status: float = 30.0  # how often Core asks OpenClaw whether its Telegram channel runs
     tick: float = 1.0

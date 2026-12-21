@@ -19,7 +19,10 @@ def reader_peer(key: bytes, space_id: str) -> int:
 
 class Peers:
     def __init__(self, key: bytes, spaces: Iterable[str] = ()) -> None:
-        self._readers = {reader_peer(key, space): space for space in spaces}
+        names = list(spaces)
+        self._readers = {reader_peer(key, space): space for space in names}
+        if len(self._readers) != len(set(names)):  # one peer for two spaces would read one's records as the other's
+            raise ValueError("two spaces' reader peers clash: make a new adapter key")
 
     def reader_space(self, peer: int | None) -> str | None:
         """The space whose units a reader peer sends; None for any other id."""

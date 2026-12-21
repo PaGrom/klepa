@@ -67,14 +67,21 @@ async def run_until(cfg, predicate, *, timeout=15.0):
 
             async def journalled(update_id, update):
                 """The hold answers nothing here: the update waits in the journal."""
+                arrived.set()
 
-            async def settle():
+            async def usual_run():
+                """What the run after the hold does: settle takes the journalled updates once, and the file loop what
+                waits for a retry (ChannelIntake.settle and process_files)."""
                 while not stop.is_set():
-                    await gatekeeper.process_pending()
+                    if arrived.is_set():
+                        arrived.clear()
+                        await gatekeeper.process_pending()
+                    await gatekeeper.process_waiting()
                     await asyncio.sleep(0.05)
 
+            arrived = asyncio.Event()
             gatekeeper.holding = journalled
-            loops = [asyncio.create_task(gatekeeper.poll_forever(stop)), asyncio.create_task(settle()),
+            loops = [asyncio.create_task(gatekeeper.poll_forever(stop)), asyncio.create_task(usual_run()),
                      asyncio.create_task(outbox.run(stop))]  # fmt: skip
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout

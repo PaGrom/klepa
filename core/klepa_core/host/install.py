@@ -58,7 +58,7 @@ def install(
     runtime, layout = _parts(cfg)
     assert cfg.host is not None
     ensure_private_dir(cfg.data_dir)
-    key = load_or_create_key(cfg.adapter_key_path)
+    load_or_create_key(cfg.adapter_key_path)  # the plugin signs with it from its first start
     runtime.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     new = rt.state_is_new(layout)  # before the claim below, which writes OpenClaw's first state
     rt.ensure_node(runtime, fetch=fetch, run=run, say=say)
@@ -68,7 +68,7 @@ def install(
     except (memoryassets.AssetError, rt.HostRuntimeError, OSError) as exc:
         say(f"warning: {exc}; the members' memory search stays keyword-only until host install runs again")
     # #494: the agents of the members Core numbered already; Core binds any new one at its start, before the gateway
-    table = reference.table(reference.settings_of(cfg, key, indexes=standins.stored(cfg.core_db_path)), layout)
+    table = reference.table(reference.settings_of(cfg, indexes=standins.stored(cfg.core_db_path)), layout)
     gateway.prepare_host(runtime, layout, table, exclude=exclude, warn=lambda line: say(f"warning: {line}"))
     rt.validate_config(runtime, layout, run=run)
     rt.write_wrapper(runtime, layout)

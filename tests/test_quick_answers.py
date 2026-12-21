@@ -194,7 +194,7 @@ def test_an_answer_button_is_in_klepas_namespace_and_old_ones_still_resolve(setu
 
 # ---- channel mode (1b-8, #350): OpenClaw sends the model's answer; Core puts the buttons on it, and a press is the
 # person's word the replay brings to the model ----
-def test_in_channel_mode_the_offered_answers_go_on_the_sent_answer(setup):
+def test_the_offered_answers_go_on_the_sent_answer(setup):
     answers, _, _, _, conn = setup
     answers.offer(OWNER, 10, ["Set it", "At 22:00"])
     assert answers.attach(OWNER, 10, 4321) is True
@@ -210,13 +210,13 @@ def test_in_channel_mode_the_offered_answers_go_on_the_sent_answer(setup):
     assert answers.attach(OWNER, 10, 4322) is False  # once: a long answer's later parts get none
 
 
-def test_in_channel_mode_nothing_is_attached_without_an_offer(setup):
+def test_nothing_is_attached_without_an_offer(setup):
     answers, _, _, _, conn = setup
     assert answers.attach(OWNER, 10, 4321) is False
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
 
 
-async def test_in_channel_mode_a_press_is_a_message_the_replay_takes_at_once(setup):
+async def test_a_press_is_a_message_the_replay_takes_at_once(setup):
     answers, attachments, queue, journal, conn = setup
     answers.offer(OWNER, 10, ["Set it", "At 22:00"])
     answers.attach(OWNER, 10, 900)

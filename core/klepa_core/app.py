@@ -488,7 +488,7 @@ async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
     the usual run after the hold starts it again, as at every start, and forgets people's sessions first."""
     cfg.channel_token_path.unlink(missing_ok=True)
     try:
-        _, control = _gateway(cfg, load_or_create_key(cfg.adapter_key_path))
+        _, control = _gateway(cfg)
     except Exception as exc:  # no gateway of Core's to stop; the hold must start all the same (review, I2)
         if events is not None:
             events.log("restore_gateway_unknown", {"error": type(exc).__name__})
@@ -539,7 +539,7 @@ def _host(
     agents = Agents.of_members(cfg.members, indexes)
     turns = TurnRegistry(conn, queue, topics=journal.conn, agents=agents)
     hold_text = cfg.locale.text("hold")
-    expect, control = _gateway(cfg, key, indexes=indexes)
+    expect, control = _gateway(cfg, indexes=indexes)
     _memory_search(cfg, alerts)
     supervisor = Supervisor(
         conn,
@@ -852,9 +852,7 @@ def _memory_search(cfg: Config, alerts: Any) -> bool:
     return False
 
 
-def _gateway(
-    cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = None
-) -> tuple[Expectations, GatewayControl]:
+def _gateway(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> tuple[Expectations, GatewayControl]:
     """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1). `indexes`: the members' stand-in
     indexes Core just stored, for their agents (#494); else the ones stored before, read without writing."""
     assert cfg.host is not None
@@ -863,7 +861,7 @@ def _gateway(
     layout = reference.layout_of(cfg)
     if indexes is None:
         indexes = standins.stored(cfg.core_db_path)
-    table = reference.table(reference.settings_of(cfg, key, indexes=indexes), layout)
+    table = reference.table(reference.settings_of(cfg, indexes=indexes), layout)
     control = LaunchdGateway(
         Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=cfg.channel_token_path,
         command=cfg.locale.command, config=cfg.locale.config_path,

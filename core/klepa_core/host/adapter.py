@@ -5,9 +5,9 @@ A message is one JSON object, POSTed to /v1/message. It is signed with HMAC-SHA2
 echoes the pair. Order guards against confusion, not attacks: the signature and the duplicate check are the
 security (spec 4.5).
 
-Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch; `prompt_built` from before_prompt_build;
-`turn_start` from before_agent_run. In stage 1 before_dispatch answers people itself and every turn is blocked;
-the live probe is the one message before_dispatch lets through (spec 6.1).
+Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch, `press` from a button, `spooled` for what Core
+missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run; `turn_reply`, `turn_end` and
+`turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving.
 """
 
 from __future__ import annotations

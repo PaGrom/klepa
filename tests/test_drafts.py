@@ -1276,7 +1276,7 @@ async def test_a_draft_of_photos_another_member_sent_first_is_the_senders(d):
     assert d.conn.execute("SELECT person_id FROM draft WHERE id = ?", (draft,)).fetchone()[0] == "member"
 
 
-async def test_in_channel_mode_the_pdf_waits_until_the_answer_left_not_only_until_the_run_ended(d):
+async def test_the_pdf_waits_until_the_answer_left_not_only_until_the_run_ended(d):
     """1b-7a (F3): OpenClaw ends a run before it sends the run's reply; the PDF follows the answer the person reads."""
     d.drafts.hold = HOLD_SECONDS
     message = album(d, b"one", b"two")
@@ -1296,7 +1296,7 @@ async def test_in_channel_mode_the_pdf_waits_until_the_answer_left_not_only_unti
     assert d.renderer.calls == [("pdf", [b"one", b"two"])]
 
 
-async def test_in_channel_mode_a_run_whose_answer_never_leaves_holds_the_pdf_a_short_while_after_it_ended(d):
+async def test_a_run_whose_answer_never_leaves_holds_the_pdf_a_short_while_after_it_ended(d):
     """The final review's I3: a run of tool calls alone, a reply the plugin cancelled, or a lost report holds the
     chat's PDF only a short while after the run ended, not for its whole registration."""
     d.drafts.hold = HOLD_SECONDS
@@ -1317,7 +1317,7 @@ async def test_in_channel_mode_a_run_whose_answer_never_leaves_holds_the_pdf_a_s
     assert d.renderer.calls == [("pdf", [b"one", b"two"])]
 
 
-async def test_in_channel_mode_an_unsent_answer_holds_the_pdf_though_its_runs_registration_expired(d):
+async def test_an_unsent_answer_holds_the_pdf_though_its_runs_registration_expired(d):
     """The final re-review's I3: a run that ended just now holds the chat's PDF until its answer leaves (or the grace
     passes), whatever the registration's own expiry."""
     d.drafts.hold = HOLD_SECONDS

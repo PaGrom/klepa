@@ -608,9 +608,7 @@ async def test_a_status_button_sent_before_the_prefix_still_works(running, servi
 
 
 # ---- 1b-7b-3 (#319): one-bot channel mode: OpenClaw answered the callback; Core's word goes in the System tab ----
-async def test_in_channel_mode_an_expired_press_is_told_in_the_chat_and_answers_no_callback(
-    running, service_tg, service_api
-):
+async def test_an_expired_press_is_told_in_the_chat_and_answers_no_callback(running, service_tg, service_api):
     bot, outbox, _, now = running
     bot.channel = True
     await bot.send_status("daily:2026-10-05")
@@ -628,7 +626,7 @@ async def test_in_channel_mode_an_expired_press_is_told_in_the_chat_and_answers_
     assert edit["reply_markup"] == {"inline_keyboard": [[grey(status["text"])]]}
 
 
-async def test_in_channel_mode_a_double_tap_is_told_nothing(running, service_tg, service_api):
+async def test_a_double_tap_is_told_nothing(running, service_tg, service_api):
     """#377: the second of two quick taps finds its button used: no "no longer works" under it."""
     bot, outbox, _, now = running
     bot.channel = True
@@ -646,7 +644,7 @@ async def test_in_channel_mode_a_double_tap_is_told_nothing(running, service_tg,
     assert all(sent["params"].get("text") != EXPIRED for sent in service_tg.sent)
 
 
-async def test_in_channel_mode_a_good_press_answers_no_callback(running, service_tg, service_api):
+async def test_a_good_press_answers_no_callback(running, service_tg, service_api):
     bot, outbox, _, _ = running
     bot.channel = True
     await bot.send_status("daily:2026-10-06")
