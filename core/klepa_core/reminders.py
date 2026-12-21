@@ -899,6 +899,11 @@ class Reminders:
         lead = int(row["days_before"])
         due = [moment for moment in occurrences(rule, start, at, self.zone, after, now, lead) if moment <= now]
         following = next_occurrence(rule, start, at, self.zone, now, lead)
+        end = item_end(self.conn, row["item_id"])  # the owner, 2026-12-21: "about three days", not for life
+        if end is not None:
+            due = [moment for moment in due if not past_end(moment, lead, end, self.zone)]
+            if following is not None and past_end(following, lead, end, self.zone):
+                following = None
         if row["first_at"] is not None:  # a repeat's first moment today, before its rule's own (2026-12-11)
             first_at = self._local(float(row["first_at"]))
             if after < first_at <= now:
@@ -1234,6 +1239,31 @@ class Reminders:
                 if person in self.members:
                     self._mark_message(int(row["id"]), int(row["repeats"]), person, None)
 
+    def rearm(self, item: int) -> list[tuple[int, datetime]]:
+        """A repeating item's reminders that ended at its end come again when its end moved later (#586): each one
+        that did, with its next moment."""
+        end = item_end(self.conn, item)
+        if end is None:
+            return []
+        now = self._now()
+        back: list[tuple[int, datetime]] = []
+        for row in self.conn.execute("SELECT * FROM reminder WHERE item_id = ? AND state = 'done'", (item,)).fetchall():
+            rule = Rule.from_json(row["rule"])
+            if rule.kind == "once":
+                continue
+            start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+            lead = int(row["days_before"])
+            following = next_occurrence(rule, start, at, self.zone, now, lead)
+            if following is None or past_end(following, lead, end, self.zone):
+                continue
+            self.conn.execute(
+                "UPDATE reminder SET state = 'active', next_due = ?, fired_until = MAX(fired_until, ?) WHERE id = ?",
+                (following.timestamp(), now.timestamp(), row["id"]),
+            )
+            self.events.log("reminder_rearmed", {"reminder": int(row["id"])})
+            back.append((int(row["id"]), following))
+        return back
+
     def _advance(self, reminder: int, now: datetime, following: datetime | None) -> None:
         stamp = None if following is None else following.timestamp()
         self.conn.execute(
@@ -1357,6 +1387,23 @@ class Reminders:
         return datetime.fromtimestamp(stamp, UTC).astimezone(self.zone)
 
 
+def item_end(conn: sqlite3.Connection, item: object) -> date | None:
+    """The last day of a repeating item's occurrences (`plan`'s until on a repeat), or None: no end."""
+    if item is None:
+        return None
+    row = conn.execute("SELECT end_date, rule FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None or row["end_date"] is None or row["rule"] is None:
+        return None
+    if Rule.from_json(row["rule"]).kind == "once":
+        return None  # a one-off's end is its span's end: its one reminder is never past it
+    return date.fromisoformat(str(row["end_date"]))
+
+
+def past_end(moment: datetime, lead: int, end: date, zone: ZoneInfo) -> bool:
+    """A reminder's moment stands for the occurrence `lead` days after it; past the item's last day it is not one."""
+    return moment.astimezone(zone).date() + timedelta(days=lead) > end
+
+
 def skip_through(conn: sqlite3.Connection, zone: ZoneInfo, now: float, events: EventLog) -> int:
     """After a restore (stage 4c part 4B): every active reminder due by `now` moves on to its next occurrence without
     being sent, since it may have gone out before the restore. How many were passed over."""
@@ -1368,6 +1415,9 @@ def skip_through(conn: sqlite3.Connection, zone: ZoneInfo, now: float, events: E
         rule = Rule.from_json(row["rule"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
         following = next_occurrence(rule, start, at, zone, moment, int(row["days_before"]))
+        end = item_end(conn, row["item_id"])
+        if following is not None and end is not None and past_end(following, int(row["days_before"]), end, zone):
+            following = None
         stamp = None if following is None else following.timestamp()
         conn.execute(
             "UPDATE reminder SET fired_until = ?, next_due = ?, state = CASE WHEN ? IS NULL THEN 'done' ELSE state END "

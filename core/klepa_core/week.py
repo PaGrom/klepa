@@ -30,6 +30,7 @@ from .host.served import clean
 from .locale import Locale
 from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, occurrence_for, occurrences, place
+from .reminders import item_end
 
 MODES = ("on", "off", "skip_empty")
 WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
@@ -202,6 +203,9 @@ class Week:
                 for moment in occurrences(rule, begin, at, self.zone, after - shift, until - shift, lead)
                 if moment.timestamp() > float(row["created_at"])  # a time passed when it was set never comes
             ]
+            last = item_end(self.conn, row["item_id"])  # a course's end: none of its days after it (#586)
+            if last is not None:
+                moments = [moment for moment in moments if day_of(moment) <= last]
             if row["first_at"] is not None:  # a repeat's first time today ("today" means today, 2026-12-11)
                 first = datetime.fromtimestamp(float(row["first_at"]), UTC).astimezone(self.zone)
                 # its day is its own: the rule's passed time there never comes, even when a move kept created_at

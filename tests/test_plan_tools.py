@@ -1613,3 +1613,103 @@ def test_channel_the_question_goes_as_soon_as_openclaw_sent_the_answer(box):
     assert conn.execute("SELECT action FROM button_action").fetchone()[0].startswith("remind:")
     box[0].reminders.say_unsaid(older_than=0)
     assert len(texts(conn, "reminder_ask:")) == 1  # said once
+
+
+def test_a_daily_course_with_an_end_stops_reminding_after_its_last_day(box):
+    """The owner, 2026-12-21: "about three days", not for life. A repeat's until is the end of its days: its
+    reminders stop after the last one."""
+    owner(box)
+    call(box, "plan", {"text": "take the pills", "date": "2027-01-20", "until": "2027-01-22", "time": "10:00",
+                       "repeat": {"kind": "daily"}, "todo": False, "remind": [{}]})  # fmt: skip
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1  # the last day still reminds
+    at(box, 2027, 1, 23, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+    conn = box[0].conn
+    assert rows(conn, "SELECT state, next_due FROM reminder") == [("done", None)]
+    at(box, 2027, 1, 28, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+
+
+def course(box, **extra):
+    owner(box)
+    call(box, "plan", {"text": "take the pills", "date": "2027-01-20", "until": "2027-01-22", "time": "10:00",
+                       "repeat": {"kind": "daily"}, "todo": False, "remind": [{}]} | extra)  # fmt: skip
+
+
+def test_a_course_missed_across_its_end_catches_up_only_its_last_day(box):
+    course(box)
+    at(box, 2027, 1, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 1, 24, 10, 0, 1)  # Klepa was down from the 21st: the 23rd and the 24th were never its days
+    box[0].reminders.fire_due()
+    found = rows(box[0].conn, "SELECT item_occurrence FROM reminder_firing ORDER BY id")
+    assert found == [("2027-01-20",), ("2027-01-22",)]
+    assert rows(box[0].conn, "SELECT state FROM reminder") == [("done",)]
+
+
+def test_a_restore_after_a_courses_end_ends_its_reminder(box):
+    course(box)
+    conn = box[0].conn
+    stamp = datetime(2027, 1, 22, 10, 0, 1, tzinfo=ZONE).timestamp()
+    skip_through(conn, ZONE, stamp, EventLog(conn))
+    assert rows(conn, "SELECT state, next_due FROM reminder") == [("done", None)]
+
+
+def test_a_weekly_series_with_a_lead_reminds_the_evening_before_its_last_day_and_no_more(box):
+    owner(box)
+    call(box, "plan", {"text": "the course", "date": "2027-01-20", "until": "2027-02-03", "time": "10:00",
+                       "repeat": {"kind": "weekly", "weekdays": [2]}, "todo": False,
+                       "remind": [{"days_before": 1, "time": "19:00"}]})  # fmt: skip
+    at(box, 2027, 2, 2, 19, 0, 1)
+    assert box[0].reminders.fire_due() == 1  # for the 3rd of February, the last one
+    assert rows(box[0].conn, "SELECT state FROM reminder") == [("done",)]
+
+
+def test_the_matters_view_shows_no_next_day_past_a_courses_end(box):
+    course(box)
+    at(box, 2027, 1, 23, 9, 0)
+    assert loose(box)[0]["next"] is None
+
+
+def test_the_week_lists_a_course_only_on_its_days(box):
+    from klepa_core.week import Week
+
+    course(box)
+    tools = box[0]
+    reminders = tools.reminders
+    week = Week(tools.conn, tools.outbox, reminders.locale, reminders.members, ZONE, (time(23), time(8)), True,
+                EventLog(tools.conn), clock=lambda: NOW)  # fmt: skip
+    days = sorted({item.day for item in week.items("owner", date(2027, 1, 18), date(2027, 1, 31), left=False)})
+    assert days == [date(2027, 1, 20), date(2027, 1, 21), date(2027, 1, 22)]
+
+
+def test_a_later_until_brings_an_ended_course_back(box):
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(box[0].conn, "SELECT state FROM reminder") == [("done",)]
+    at(box, 2027, 1, 22, 12, 0)
+    call(box, "plan", {"id": "i1", "until": "2027-01-24"})
+    at(box, 2027, 1, 23, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 1, 25, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+
+
+def test_an_ended_course_keeps_its_repeat_until_planned_anew(box):
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    with pytest.raises(ToolRefused, match="repeat cannot change"):
+        call(box, "plan", {"id": "i1", "until": "2027-02-28", "repeat": {"kind": "weekly", "weekdays": [2]}})
+    assert rows(box[0].conn, "SELECT state FROM reminder") == [("done",)]
+
+
+def test_a_later_until_says_when_the_course_comes_again(box):
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    box[0].reminders.fire_due()
+    at(box, 2027, 1, 22, 12, 0)
+    answer = call(box, "plan", {"id": "i1", "until": "2027-01-24"})
+    assert [entry["status"] for entry in answer["reminders"]] == ["rearmed"]
