@@ -10,7 +10,6 @@ stays on the cloud: it is the channel that says the own server is down.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import plistlib
 import re
@@ -28,6 +27,7 @@ from typing import Any
 
 import aiohttp
 
+from .aio import sleep_or_stop
 from .config import Config
 from .db import transaction
 from .instance import label, program_root
@@ -247,58 +247,22 @@ def set_agent(
         run(["launchctl", "disable", f"{target}/{name}"])
 
 
-# ---- in use: switching, watching, falling back, coming back ---------------------------------------------------------
-NEXT_TRY_KEY = "botapi_next_try"  # after a fallback: when Core tries its own server again
-DELAY_KEY = "botapi_delay"
-BACK_KEY = "botapi_back_at"  # when Core last came back to its server by itself
+# ---- in use: switching and watching ---------------------------------------------------------------------------------
 CHECK_SECONDS = 30.0
 DOWN_ALERT_SECONDS = 120.0
-FALLBACK_SECONDS = 900.0  # the owner, 2026-12-05: 15 minutes without the server, then the cloud
-FIRST_TRY_SECONDS = 3600.0
-MAX_TRY_SECONDS = 24 * 3600.0
-LISTEN_SECONDS = 120.0  # the server must answer this long, without the bot's token, before the bot moves to it
-LISTEN_EVERY = 10.0
+LISTEN_SECONDS = 120.0  # how long `use` waits for the server to answer before the bot moves to it
 CLOUD_BACK_MINUTES = 10  # Telegram: the cloud takes a bot back 10 minutes after its logOut
 
 Http = Callable[..., tuple[int, str]]
 
 
-def _setting(conn: sqlite3.Connection, key: str) -> str | None:
-    row = conn.execute("SELECT value FROM host_setting WHERE key = ?", (key,)).fetchone()
-    return None if row is None else str(row[0])
-
-
-def _put(conn: sqlite3.Connection, key: str, value: str | None) -> None:
-    if value is None:
-        conn.execute("DELETE FROM host_setting WHERE key = ?", (key,))
-    else:
+def set_mode(conn: sqlite3.Connection, value: str, why: str) -> None:
+    """Which server the family bot is on, and why, in one transaction."""
+    with transaction(conn):
         conn.execute(
             "INSERT INTO host_setting(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
+            (MODE_KEY, value),
         )
-
-
-def set_mode(
-    conn: sqlite3.Connection,
-    value: str,
-    why: str,
-    *,
-    next_try: float | None = None,
-    delay: float | None = None,
-    back_at: float | None = None,
-) -> None:
-    """Which server the family bot is on, and why, in one transaction. The owner's own choice (use, leave) ends any
-    coming back and its back-off; a fallback schedules the next try; coming back keeps the back-off and its time."""
-    with transaction(conn):
-        _put(conn, MODE_KEY, value)
-        _put(conn, NEXT_TRY_KEY, None if next_try is None else repr(next_try))
-        if why in ("use", "leave"):
-            _put(conn, DELAY_KEY, None)
-            _put(conn, BACK_KEY, None)
-        if delay is not None:
-            _put(conn, DELAY_KEY, repr(delay))
-        if back_at is not None:
-            _put(conn, BACK_KEY, repr(back_at))
         conn.execute(
             "INSERT INTO event_log(at, kind, data) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'botapi_mode', ?)",
             (f'{{"mode": "{value}", "why": "{why}"}}',),
@@ -316,121 +280,42 @@ def status(cfg: Config) -> str:
 
 
 class Watch:
-    """Core's side loop while the config allows an own server.
-
-    On it: a server that does not answer at all, drops requests or refuses the bot for two minutes is told; for 15,
-    Core falls back to the cloud and restarts. One that is slow or answers 5xx is the home internet: the cloud would
-    not help, and the clock neither starts nor stops. Fallen back: Core tries its server again in an hour, then two,
-    four, up to a day (longer again soon after a return); only once it has answered for two minutes without the bot's
-    token, and then takes the bot, does the bot stay on it. A failing step is logged and the watch goes on: it never
-    takes intake down."""
+    """Core's side loop over the own Bot API server: one that does not answer at all, drops requests or refuses the bot
+    for two minutes is told, once until it is up again. One that is slow or answers 5xx is the home internet: the clock
+    neither starts nor stops. The bot is never moved: OpenClaw polls this server by its fixed apiRoot, and the owner
+    decides."""
 
     def __init__(
         self,
-        cfg: Config,
-        conn: sqlite3.Connection,
         alerts: Any,
         events: Any,
         *,
         probe: Callable[[], Awaitable[str]],
-        listening: Callable[[], Awaitable[bool]],
-        log_out_cloud: Callable[[], Awaitable[bool]],
-        set_agent: Callable[[bool], None],
         clock: Callable[[], float] = time.time,
-        pause: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        self.cfg, self.conn, self.alerts, self.events = cfg, conn, alerts, events
-        self.probe, self.listening, self.log_out_cloud, self.set_agent = probe, listening, log_out_cloud, set_agent
-        self.clock, self.pause = clock, pause
+        self.alerts, self.events, self.probe, self.clock = alerts, events, probe, clock
         self.down_since: float | None = None
         self.told = False
-        self.stop: asyncio.Event | None = None
-        # Channel mode (v3 phase 1b): OpenClaw polls this server by its fixed apiRoot, so the bot is never moved; a
-        # dead server is told, and the owner decides
-        self.may_fall_back = True
 
-    async def run(self, stop: asyncio.Event) -> bool:
-        """True when the bot moved and Core must restart on the other server."""
-        self.stop = stop
+    async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
-                switched = await self.step()
-            except Exception as exc:  # a side loop: logged, and tried again at the next check
+                await self.step()
+            except Exception as exc:  # logged, and tried again at the next check
                 self.events.log("botapi_watch_failed", {"error": type(exc).__name__})
-                switched = False
-            if switched:
-                stop.set()
-                return True
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=CHECK_SECONDS)
-        return False
+            await sleep_or_stop(stop, CHECK_SECONDS)
 
-    async def step(self) -> bool:
-        if self.cfg.bot_api != "local":
-            return False
-        if mode(self.conn) == "local":
-            return await self._watch()
-        return await self._try_again()
-
-    def _stopped(self) -> bool:
-        return self.stop is not None and self.stop.is_set()
-
-    async def _agent(self, enabled: bool) -> None:
-        await asyncio.to_thread(self.set_agent, enabled)  # launchctl may take seconds: never on the event loop
-
-    async def _watch(self) -> bool:
+    async def step(self) -> None:
         now = self.clock()
         state = await self.probe()
         if state == "up":
             self.down_since, self.told = None, False
-            return False
+            return
         if state != "down":  # slow or 5xx: neither starts nor stops the clock
-            return False
+            return
         self.down_since = now if self.down_since is None else self.down_since
-        down = now - self.down_since
-        if down >= DOWN_ALERT_SECONDS and not self.told:
+        if now - self.down_since >= DOWN_ALERT_SECONDS and not self.told:
             self.told = self.alerts.raise_("botapi_down") or True
-        if down < FALLBACK_SECONDS or not self.may_fall_back:
-            return False
-        await self._agent(False)  # a server that comes back by itself must not take the bot from the cloud
-        back = _setting(self.conn, BACK_KEY)
-        recent = back is not None and now - float(back) < MAX_TRY_SECONDS  # it came back lately: trust it less
-        previous = float(_setting(self.conn, DELAY_KEY) or FIRST_TRY_SECONDS)
-        delay = min(previous * 2, MAX_TRY_SECONDS) if recent else FIRST_TRY_SECONDS
-        set_mode(self.conn, "cloud", "fallback", next_try=now + delay, delay=delay)
-        self.alerts.raise_("botapi_fallback")
-        self.down_since, self.told = None, False  # a later return starts its own clock
-        return True
-
-    async def _try_again(self) -> bool:
-        due = _setting(self.conn, NEXT_TRY_KEY)
-        if due is None or self.clock() < float(due):
-            return False
-        await self._agent(True)
-        for _ in range(int(LISTEN_SECONDS / LISTEN_EVERY)):
-            if self._stopped():  # Core stops: the try ends at once, the server left off
-                await self._agent(False)
-                return False
-            if not await self.listening():
-                break
-            await self.pause(LISTEN_EVERY)
-        else:
-            # the bot leaves the cloud only for a server that then takes it
-            if not self._stopped() and await self.log_out_cloud():
-                if await self.probe() == "up":
-                    set_mode(self.conn, "local", "back", back_at=self.clock())
-                    self.alerts.raise_("botapi_back")
-                    return True
-                self.alerts.raise_(
-                    "botapi_fallback"
-                )  # it would not take the bot: the cloud takes it back in 10 minutes
-        await self._agent(False)
-        delay = min(float(_setting(self.conn, DELAY_KEY) or FIRST_TRY_SECONDS) * 2, MAX_TRY_SECONDS)
-        with transaction(self.conn):
-            _put(self.conn, DELAY_KEY, repr(delay))
-            _put(self.conn, NEXT_TRY_KEY, repr(self.clock() + delay))
-        self.events.log("botapi_try_failed", {"next_in": delay})
-        return False
 
 
 def _http(url: str, *, method: str = "GET", timeout: float = 10.0) -> tuple[int, str]:
@@ -611,21 +496,3 @@ async def probe(session: aiohttp.ClientSession, cfg: Config, token: str) -> str:
         return "unsure"
     except aiohttp.ClientError:  # refused, reset, disconnected: no answer at all
         return "down"
-
-
-async def listening(session: aiohttp.ClientSession, cfg: Config) -> bool:
-    """Any answer from the own server, without the bot's token: that takes nothing from the cloud."""
-    try:
-        async with session.get(f"{local_root(cfg)}/", timeout=aiohttp.ClientTimeout(total=5)):
-            return True
-    except (TimeoutError, aiohttp.ClientError):
-        return False
-
-
-async def log_out_cloud(session: aiohttp.ClientSession, cfg: Config, token: str) -> bool:
-    try:
-        url = f"{cfg.api_root}/bot{token}/logOut"
-        async with session.post(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-            return resp.status == 200
-    except (TimeoutError, aiohttp.ClientError):
-        return False

@@ -34,7 +34,7 @@ def wf(core_db, tmp_path):
     box = ToolBox(conn, KEY, persons, names, outbox, tmp_path, clock=lambda: NOW)
     box.knowledge = Knowledge(conn, events, clock=lambda: NOW)
     box.messages = OwnMessages(conn, journal)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     flows = Workflows(conn, events, owner="owner", members=names, clock=lambda: NOW)
     runner = Runner(conn, flows, outbox, None, box.knowledge, tmp_path, members, cfg.locale, tz=ZONE,
                     clock=lambda: NOW)  # fmt: skip

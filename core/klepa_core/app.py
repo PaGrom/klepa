@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import fcntl
 import functools
 import json
@@ -26,7 +25,7 @@ from . import botapi, db, filing, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
-from .config import NO_HOST, Config, ConfigError, bot_id, read_service_token, read_token, set_model
+from .config import NO_HOST, Config, ConfigError, read_service_token, read_token, set_model
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -42,7 +41,6 @@ from .host import runtime as rt
 from .host.adapter import AdapterServer
 from .host.agents import MAIN, Agents
 from .host.answers import QuickAnswers
-from .host.api import HostApi
 from .host.channel import ChannelGate
 from .host.cut import Cutter
 from .host.egress import EgressProxy
@@ -55,12 +53,11 @@ from .host.jobs import JobLauncher
 from .host.ledger import Ledger
 from .host.masks import Masks
 from .host.messages import OwnMessages
-from .host.outbox import HostOutbox, joined
 from .host.peek import ServicePeek
-from .host.peers import Peers, probe_peer
+from .host.peers import Peers
 from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
-from .host.reader import Reader, session_key
+from .host.reader import Reader
 from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
@@ -70,7 +67,7 @@ from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .host.voice import ReminderVoice
 from .journal import InboundJournal
-from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
+from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
@@ -143,11 +140,6 @@ def acquire_lock(path: Path) -> int:
         os.close(fd)
         raise AlreadyRunning(str(path)) from None
     return fd
-
-
-async def _sleep_unless(stop: asyncio.Event, seconds: float) -> None:
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
 def _stopped_unexpectedly(conn: sqlite3.Connection) -> bool:
@@ -422,7 +414,7 @@ async def _restore_hold(
     else:
         events.log("restore_report_unsent", {"epoch": epoch})
     await _quiet_channel(cfg, events)  # #279: before the hold's own poller takes the family bot's token
-    batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
+    batcher = ReceiptBatcher(journal, cfg.batch_window_seconds)
     gatekeeper = Gatekeeper(
         cfg, api, journal, store, outbox, batcher, events,
         copy_interval=copy_interval, retry_seconds=retry_seconds, alerts=alerts,
@@ -469,9 +461,8 @@ def _raw_updates(cfg: Config) -> Callable[[int], Coroutine[Any, Any, dict[str, A
 def _ingress_watch(
     cfg: Config, host: HostParts | None, api: BotApi, outbox: Outbox, events: EventLog
 ) -> IngressWatch | None:
-    """Channel mode with an own Bot API server (#381): a member's big file is told at once while OpenClaw downloads
-    it."""
-    if host is None or host.adapter is None or not host.adapter.channel or api.local_dir is None:
+    """A member's big file is told at once while OpenClaw downloads it (#381)."""
+    if host is None or api.local_dir is None:
         return None
     db_path = _openclaw_db(cfg)
     members = [member.telegram_id for member in cfg.members]
@@ -482,29 +473,25 @@ def _service_peek(
     cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, events: EventLog
 ) -> ServicePeek | None:
     """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed."""
-    if not cfg.service_in_family or host is None or host.adapter is None or host.adapter.intake is None:
+    if not cfg.service_in_family or host is None or host.adapter.intake is None:
         return None
     gate = host.supervisor.channel
-    if not isinstance(gate, ChannelGate):
+    if not isinstance(gate, ChannelGate):  # a test's
         return None
     owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
     return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events)
 
 
 async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
-    """#279: in channel mode a gateway that outlived Core may hold the family bot's token, and a poller of Core's
+    """#279: a gateway that outlived Core may hold the family bot's token, and a poller of Core's
     beside it would share the token (Telegram answers 409). Its token file goes, and Core's own gateway is stopped;
     the usual run after the hold starts it again, as at every start, and forgets people's sessions first."""
-    if cfg.host is None or cfg.host.mode != "channel":
-        return
     cfg.channel_token_path.unlink(missing_ok=True)
     try:
         _, control = _gateway(cfg, load_or_create_key(cfg.adapter_key_path))
     except Exception as exc:  # no gateway of Core's to stop; the hold must start all the same (review, I2)
         if events is not None:
             events.log("restore_gateway_unknown", {"error": type(exc).__name__})
-        return
-    if control is None:  # a gateway somebody else runs: the token file was its only way to the token
         return
     await control.stop()
     try:  # launchd's stop gives up quietly: the hold's poller may meet 409s, so say why
@@ -521,9 +508,8 @@ class HostParts:
     supervisor: Supervisor
     tools: ToolBox
     loops: list[tuple[str, Loop]]
-    adapter: AdapterServer | None = None
+    adapter: AdapterServer
     reader: Reader | None = None  # background readings by the model (stage 2c-2), with pictures
-    outbox: HostOutbox | None = None  # the host's sends: Core's line about a reminder joins its answer (stage 4a)
 
 
 def _host(
@@ -542,27 +528,16 @@ def _host(
     `readable`: the kinds of original Core reads now, for the tools to tell a text that waits."""
     if cfg.host is None:
         return None
-    if cfg.host.mode == "channel" and botapi.mode(conn) != "local":  # review of 1b-1, I3
-        raise ConfigError(
-            "host.mode = 'channel': the family bot is on the cloud; move it onto the own server with klepa botapi use"
-        )
-    if cfg.host.mode != "channel":
-        cfg.channel_token_path.unlink(missing_ok=True)  # left by an earlier channel mode: nobody else removes it
-    host_token = ensure_host_token(cfg.host_token_path, bot_id(token))
+    if botapi.mode(conn) != "local":  # review of 1b-1, I3: a restored core.db may say so
+        raise ConfigError("the family bot is on the cloud: move it onto the own server with klepa botapi use")
     key = load_or_create_key(cfg.adapter_key_path)
     members = cfg.members_by_telegram_id()
-    probe = probe_peer(key)
-    peers = Peers(key, members, probe, reference.reader_spaces(cfg))  # each space's reader too (stage 2c-2)
+    peers = Peers(key, reference.reader_spaces(cfg))  # each space's reader (stage 2c-2)
     queue = HostQueue(conn, journal, members, peers, readable=readable, burst_seconds=BURST_SECONDS)
-    indexes: dict[str, int] | None = None
-    agents = Agents()
-    if cfg.host.mode == "channel":  # #494: each member's agent, by the index their stand-in keeps for good
-        host_layout = reference.layout_of(cfg)
-        indexes = standins.assign(
-            conn, cfg.members, taken=standins.taken_on_disk(host_layout.state_dir, host_layout.host_dir)
-        )
-        agents = Agents.of_members(cfg.members, indexes)
-    turns = TurnRegistry(conn, queue, channel=cfg.host.mode == "channel", topics=journal.conn, agents=agents)
+    layout = reference.layout_of(cfg)  # #494: each member's agent, by the index their stand-in keeps for good
+    indexes = standins.assign(conn, cfg.members, taken=standins.taken_on_disk(layout.state_dir, layout.host_dir))
+    agents = Agents.of_members(cfg.members, indexes)
+    turns = TurnRegistry(conn, queue, topics=journal.conn, agents=agents)
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, key, indexes=indexes)
     _memory_search(cfg, alerts)
@@ -577,14 +552,9 @@ def _host(
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
         channel=_channel(cfg, events),
     )
-    if cfg.host.mode == "channel":  # the gate's probes through the agent RPC: OpenClaw no longer polls the fake API
-        supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)
-        # #494: the model probe on a member's agent, whose sign-in is inherited from main (spec 5.1)
-        supervisor.model_probe_agent = next(iter(agents.by_chat.values()), MAIN)
-    host_outbox = HostOutbox(
-        conn, api, supervisor, queue, turns, outbox, events, cfg.locale, timing=timing, alerts=alerts
-    )
-    host_api = HostApi(host_token, cfg.host.api_port, queue, supervisor, host_outbox, api, events, alerts=alerts)
+    supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)  # the gate's probes, by the agent RPC
+    # #494: the model probe on a member's agent, whose sign-in is inherited from main (spec 5.1)
+    supervisor.model_probe_agent = next(iter(agents.by_chat.values()), MAIN)
     persons = {member.telegram_id: member.person_id for member in cfg.members}
     names = {member.person_id: member.name for member in cfg.members}
     tools = ToolBox(conn, key, persons, names, outbox, cfg.incoming_dir, readable=readable)
@@ -605,26 +575,22 @@ def _host(
         queue,
         events,
         cfg.locale,
-        instruction(cfg.locale.code, channel=cfg.host.mode == "channel"),
+        instruction(cfg.locale.code),
         tools,
         alerts=alerts,
     )
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
-    adapter.channel = cfg.host.mode == "channel"  # its intake comes with the gatekeeper
-    if adapter.channel:  # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
-        adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
-        layout = reference.layout_of(cfg)  # #494 part C: each member's own memory after Core's instruction
-        adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
-    gatekeeper = [("127.0.0.1", cfg.host.api_port)]
-    egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, gatekeeper, events, alerts=alerts)
+    # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
+    adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
+    # #494 part C: each member's own memory after Core's instruction
+    adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
+    egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
-        ("host_api", host_api.serve_forever),
         ("adapter", adapter.serve_forever),
         ("egress", egress.serve_forever),
         ("supervisor", supervisor.run),
-        ("host_outbox", host_outbox.run),
     ]
-    return HostParts(queue, supervisor, tools, loops, adapter, outbox=host_outbox)
+    return HostParts(queue, supervisor, tools, loops, adapter)
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -697,11 +663,9 @@ def _offer_models_when_gone(
     supervisor.model_offered = functools.partial(model_offered, cfg)
 
 
-def _channel(cfg: Config, events: EventLog) -> ChannelGate | None:
-    """Channel mode (v3 phase 1b): the gate on the family bot's token, which only Core gives OpenClaw."""
+def _channel(cfg: Config, events: EventLog) -> ChannelGate:
+    """The gate on the family bot's token, which only Core gives OpenClaw (v3 phase 1b)."""
     assert cfg.host is not None
-    if cfg.host.mode != "channel":
-        return None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
     async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
@@ -725,7 +689,7 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
 
 
 def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
-    """Channel mode (1b-4): before a reader peer's next unit, every background job's session is deleted with its
+    """Before a reader peer's next unit, every background job's session is deleted with its
     transcript. Only one unit runs at a time, so each is over."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
@@ -756,10 +720,8 @@ def _spool_held(
 def _replay(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
 ) -> Replay:
-    """Channel mode (v3 phase 1b-2b): Core's replay of what OpenClaw lost, through the gateway's agent RPC, and the
+    """Core's replay (v3 phase 1b-2b) of what OpenClaw lost, through the gateway's agent RPC, and the
     adapter's spool folder, which only Core and the gateway (one user) read."""
-    assert cfg.host is not None
-    assert host.adapter is not None
     cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.spool_dir.chmod(0o700)
     supervisor, adapter = host.supervisor, host.adapter
@@ -793,10 +755,9 @@ def _filing_wiring(cfg: Config, conn: sqlite3.Connection, scheduler: Scheduler, 
 def _voice(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, reminders: Reminders, events: EventLog
 ) -> ReminderVoice:
-    """Channel mode (2026-12-18): each reminder message in the model's words, written by a turn as it fires, beside the
+    """2026-12-18: each reminder message in the model's words, written by a turn as it fires, beside the
     reader's units; while the gate is shut or Core holds the host, the template goes at once."""
     assert cfg.host is not None
-    assert host.adapter is not None
     supervisor, adapter = host.supervisor, host.adapter
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
@@ -819,9 +780,8 @@ def _voice(
 def _file_turns(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, journal: InboundJournal, events: EventLog
 ) -> FileTurns:
-    """Channel mode (v3 phase 1b-5): Core starts the turn of a member's files once they are read, through the gateway's
+    """Core starts the turn of a member's files once they are read, through the gateway's
     agent RPC, as its replay does."""
-    assert host.adapter is not None
     supervisor, adapter = host.supervisor, host.adapter
 
     def ready() -> bool:
@@ -837,8 +797,8 @@ def _file_turns(
 def _ledger_parts(
     cfg: Config, host: HostParts | None
 ) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[bool]] | None]:
-    """Channel mode: the gateway's boot now, and the reset of a session whose cut turn OpenClaw gave up (1b-2b)."""
-    if cfg.host is None or host is None or host.adapter is None:
+    """The gateway's boot now, and the reset of a session whose cut turn OpenClaw gave up (1b-2b)."""
+    if cfg.host is None or host is None:
         return (lambda: None), None
     runtime, layout, adapter = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter
 
@@ -849,7 +809,7 @@ def _ledger_parts(
 
 
 def _each(*calls: Callable[[int, int, int], object]) -> Callable[[int, int, int], None]:
-    """Channel mode: what goes once OpenClaw sent the model's answer to a person's message, in order: the quick answers'
+    """What goes once OpenClaw sent the model's answer to a person's message, in order: the quick answers'
     buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541)."""
 
     def sent(chat_id: int, reply_to: int, sent_message_id: int) -> None:
@@ -865,7 +825,7 @@ def _each(*calls: Callable[[int, int, int], object]) -> Callable[[int, int, int]
 def _agent_probes(
     cfg: Config,
 ) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
-    """Channel mode: one run of the gate's probe on its own session (deliver: false), and the session's forget."""
+    """One run of the gate's probe on its own session (deliver: false), and the session's forget."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
@@ -883,11 +843,9 @@ def _agent_probes(
 
 
 def _memory_search(cfg: Config, alerts: Any) -> bool:
-    """#494 part C (spec 5.4): False, and the owner told, when Core's own channel-mode gateway lacks the local search's
+    """#494 part C (spec 5.4): False, and the owner told, when Core's own gateway lacks the local search's
     files: a member's memory search is then keyword-only. The alert's period keeps restarts from repeating it."""
     assert cfg.host is not None
-    if cfg.host.mode != "channel" or cfg.host.gateway != "launchd":
-        return True
     if memoryassets.ready(cfg.host.runtime_dir) is not None:
         return True
     alerts.raise_("memory_search_degraded", command=cfg.locale.command, config=str(cfg.locale.config_path))
@@ -896,22 +854,18 @@ def _memory_search(cfg: Config, alerts: Any) -> bool:
 
 def _gateway(
     cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = None
-) -> tuple[Expectations | None, GatewayControl | None]:
-    """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1); or one somebody else runs,
-    which only the heartbeat and the live probe gate. `indexes`: the members' stand-in indexes Core just stored, for
-    their agents (#494); else the ones stored before, read without writing."""
+) -> tuple[Expectations, GatewayControl]:
+    """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1). `indexes`: the members' stand-in
+    indexes Core just stored, for their agents (#494); else the ones stored before, read without writing."""
     assert cfg.host is not None
-    if cfg.host.gateway != "launchd":
-        return None, None
     if cfg.host.model is None:
         raise ConfigError("host.model is not chosen: pick one the account offers with klepa setup --from model")
     layout = reference.layout_of(cfg)
     if indexes is None:
         indexes = standins.stored(cfg.core_db_path)
     table = reference.table(reference.settings_of(cfg, key, indexes=indexes), layout)
-    channel_token = cfg.channel_token_path if cfg.host.mode == "channel" else None
     control = LaunchdGateway(
-        Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=channel_token,
+        Runtime(cfg.host.runtime_dir), layout, table, cfg.host.gateway_port, channel_token=cfg.channel_token_path,
         command=cfg.locale.command, config=cfg.locale.config_path,
     )  # fmt: skip
     return reference.expectations(table, adapter_sha256(), OPENCLAW_VERSION), control
@@ -979,43 +933,13 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
     return ProcessingParts(jobs, workers, loops, readers)
 
 
-def _session_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
-    """Forget a reader peer's session in Core's own gateway after each reading: deleted with its transcript, the
-    archive removed, then reset (#93, proven live): off the event loop, as a CLI call starts Node."""
-    forget = _forget(cfg)
-
-    async def reset(peer: int) -> bool:
-        return await forget(session_key(peer))
-
-    return reset
-
-
 def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
-    """Channel mode (1b-7a): forget a person's chat, its topics' sessions too."""
+    """Forget a person's chat, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
     async def forget(key: str) -> bool:
         return await asyncio.to_thread(sessions.forget_chat, runtime, layout, key)
-
-    return forget
-
-
-def _channel_mode(cfg: Config) -> bool:
-    return cfg.host is not None and getattr(cfg.host, "mode", "fake_api") == "channel"
-
-
-def _forget_people(cfg: Config) -> Callable[[str], Awaitable[bool]]:
-    """What forgets a person's sessions: in channel mode their chat's, by its id (1b-7a, F5)."""
-    return _forget_chat(cfg) if _channel_mode(cfg) else _forget(cfg)
-
-
-def _forget(cfg: Config) -> Callable[[str], Awaitable[bool]]:
-    assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
-
-    async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.forget, runtime, layout, key)
 
     return forget
 
@@ -1046,26 +970,20 @@ def _drafts(
         album_quiet=cfg.album_quiet_seconds,
         pictures_dir=cfg.data_dir / "pictures",
     )
-    if cfg.host is not None and cfg.host.gateway == "launchd":
-        channel = cfg.host.mode == "channel"
-        host.reader = Reader(
-            conn,
-            host.queue,
-            host.supervisor,
-            _job_reset(cfg) if channel else _session_reset(cfg),
-            events,
-            alerts=alerts,
-            album_quiet=cfg.album_quiet_seconds,
-            archive_per_hour=cfg.archive_per_hour,  # #419
-        )
-        host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
-        if host.adapter is not None:
-            host.adapter.reader = host.reader
-            if channel:  # no fake chat serves a unit: Core starts each as a job of the agent RPC (v3 phase 1b-4)
-                adapter = host.adapter
-                host.reader.launch = JobLauncher(
-                    adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events
-                )
+    adapter = host.adapter
+    host.reader = adapter.reader = Reader(
+        conn,
+        host.queue,
+        host.supervisor,
+        _job_reset(cfg),
+        # Core starts each unit as a job of the agent RPC (v3 phase 1b-4)
+        JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events),
+        events,
+        alerts=alerts,
+        album_quiet=cfg.album_quiet_seconds,
+        archive_per_hour=cfg.archive_per_hour,  # #419
+    )
+    host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,
         host.queue,
@@ -1076,7 +994,6 @@ def _drafts(
         events,
         jobs_dir=cfg.jobs_dir,
         album_quiet_seconds=cfg.album_quiet_seconds,
-        channel=_channel_mode(cfg),
     )
     host.queue.drafts = True
     host.tools.drafts = drafts
@@ -1089,7 +1006,6 @@ def _attachments(
     host: HostParts | None,
     processing: ProcessingParts | None,
     outbox: Outbox,
-    api: BotApi,
     cfg: Config,
     events: EventLog,
     drafts: Drafts | None = None,
@@ -1102,17 +1018,14 @@ def _attachments(
         conn,
         host.queue,
         outbox,
-        api,
         cfg.locale,
         events,
         jobs=None if processing is None else processing.jobs,
         stop_reading=None if processing is None or not workers else processing.stop_reading,
         background=host.reader is not None,
     )
-    queue = host.queue
 
     def ended() -> None:  # a job ended: its batch may make a draft, go to the host, have its interim answer edited
-        queue.wake()
         attachments.wake.set()
         if drafts is not None:
             drafts.wake.set()
@@ -1129,28 +1042,16 @@ def _member_blocked(cfg: Config, alerts: Alerts, person_id: str) -> None:
 
 
 def _member_sessions(cfg: Config, host: HostParts) -> dict[str, tuple[int, str]]:
-    """Each member's Telegram id and the session key of their chat in Core's own gateway: in channel mode OpenClaw keys
-    it by the chat's id (1b-7a, F5), in fake_api mode by the member's stand-in."""
-    if _channel_mode(cfg):  # on each member's own agent (#494)
-        agents = host.adapter.turns.agents if host.adapter is not None else Agents()
-        return {m.person_id: (m.telegram_id, agents.person_key(m.telegram_id)) for m in cfg.members}
-    members = {}
-    for member in cfg.members:
-        peer = host.queue.peers.host_id(member.telegram_id)
-        if peer is not None:
-            members[member.person_id] = (member.telegram_id, session_key(peer))
-    return members
+    """Each member's Telegram id and the session key of their chat in Core's own gateway: OpenClaw keys it by the
+    chat's id (1b-7a, F5), on each member's own agent (#494)."""
+    agents = host.adapter.turns.agents
+    return {m.person_id: (m.telegram_id, agents.person_key(m.telegram_id)) for m in cfg.members}
 
 
-def _restore_forget(
-    cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog
-) -> sessions.RestoreForget | None:
-    """After a restore, Core's own gateway forgets people's sessions before any of their messages is served; a
-    gateway somebody else runs keeps them (Core cannot reach its sessions)."""
-    if cfg.host is None or cfg.host.gateway != "launchd":
-        return None
+def _restore_forget(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.RestoreForget:
+    """After a restore, Core's own gateway forgets people's sessions before any of their messages is served."""
     forget = sessions.RestoreForget(
-        conn, _member_sessions(cfg, host), _forget_people(cfg), events, ready=host.supervisor.may_release
+        conn, _member_sessions(cfg, host), _forget_chat(cfg), events, ready=host.supervisor.may_release
     )
     host.queue.held = forget.pending
     return forget
@@ -1158,8 +1059,7 @@ def _restore_forget(
 
 def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.MainPrune | None:
     """#494: once members have agents of their own, people's sessions left on Core's own gateway's main go, once."""
-    if cfg.host is None or cfg.host.gateway != "launchd" or cfg.host.mode != "channel" or host.adapter is None:
-        return None
+    assert cfg.host is not None
     if not host.adapter.turns.agents.by_chat:
         return None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
@@ -1210,10 +1110,9 @@ def _daily_jobs(
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
     if cfg.release_check_at is not None and service_bot is not None:
         jobs.append(DailyJob("release_check", cfg.release_check_at, service_bot.check_releases))
-    own = cfg.host is not None and cfg.host.gateway == "launchd"  # Core's own gateway (#93), with or without a reader
-    if own and host is not None and conn is not None:
+    if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
         pruner = sessions.SessionPruner(
-            conn, _member_sessions(cfg, host), _forget_people(cfg), cfg.timezone, EventLog(conn),
+            conn, _member_sessions(cfg, host), _forget_chat(cfg), cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
@@ -1288,7 +1187,7 @@ async def run_service(
                 try:
                     host = _host(cfg, conn, journal, api, outbox, alerts, events, token, host_timing, readable)
                 except (KeyFileError, OSError, ValueError) as exc:
-                    # Broken host secrets turn the host off. Core keeps receiving and answers text itself.
+                    # Broken host secrets turn the host off. OpenClaw does not run, so messages wait at Telegram.
                     events.log("host_off", {"error": type(exc).__name__})
                     log.warning("the host is off: %s", type(exc).__name__)
                     alerts.raise_("host_failed", reason=f"secrets:{type(exc).__name__}")
@@ -1302,6 +1201,8 @@ async def run_service(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
                     service_bot.on_upgrade = _start_upgrade(cfg)
+                    # one-bot mode: OpenClaw answers each press's callback (#319); in a restore hold Core does
+                    service_bot.channel = cfg.service_in_family
                 model_pick = ModelPick(cfg, stop)
                 if service_bot is not None and supervisor is not None and cfg.host is not None:
                     _offer_models_when_gone(cfg, supervisor, service_bot, model_pick, events)
@@ -1312,11 +1213,9 @@ async def run_service(
                     events,
                     privacy=functools.partial(mirror_pending, cfg.core_db_path, key, cfg.documents_dir),
                 )
-                batcher = ReceiptBatcher(
-                    outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None if host is None else host.queue
-                )
+                batcher = ReceiptBatcher(journal, cfg.batch_window_seconds, host=None if host is None else host.queue)
                 drafts = _drafts(conn, host, processing, outbox, store, cfg, events, alerts)
-                attachments = _attachments(conn, host, processing, outbox, api, cfg, events, drafts)
+                attachments = _attachments(conn, host, processing, outbox, cfg, events, drafts)
                 gatekeeper = Gatekeeper(
                     cfg,
                     api,
@@ -1333,17 +1232,8 @@ async def run_service(
                     attachments=attachments,
                 )
                 gatekeeper.topics = topics
-                if (
-                    host is not None
-                    and host.adapter is not None
-                    and cfg.host is not None
-                    and cfg.host.mode == "channel"
-                ):
+                if host is not None:
                     gatekeeper.channel_files = cfg.channel_files_dir  # 1b-5: the files Core takes from OpenClaw
-                    if gatekeeper.attachments is not None:  # #319: OpenClaw answered each press's callback already
-                        gatekeeper.attachments.channel = True
-                    if cfg.service_in_family and service_bot is not None:
-                        service_bot.channel = True
                     host.adapter.intake = ChannelIntake(  # v3: OpenClaw read it
                         gatekeeper,
                         journal,
@@ -1425,7 +1315,7 @@ async def run_service(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()
                     )
                 voice = None
-                if host is not None and host.adapter is not None and host.adapter.channel and host.reader is not None:
+                if host is not None and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
                 if host is not None:
                     host.tools.reminders = reminders
@@ -1434,9 +1324,6 @@ async def run_service(
                     # quick answers: buttons under the model's question, a press its person's message (2026-12-04)
                     answers = QuickAnswers(conn, outbox, host.queue)
                     host.tools.answers, host.queue.answered = answers, answers.withdraw
-                    if host.adapter is not None and host.adapter.channel:  # 1b-8 (#350): on OpenClaw's sent answer
-                        answers.channel = True
-                        host.adapter.answer_sent = answers.attach
                     # stage 5: workflows the family taught; Core runs them on a person's press
                     head = next(member.person_id for member in cfg.members if member.role == "owner")
                     flows = Workflows(conn, events, owner=head, members={m.person_id: m.name for m in cfg.members})
@@ -1449,10 +1336,8 @@ async def run_service(
                     host.queue.workflows_mark, host.queue.workflows_listing = flows.mark, flows.listing
                     scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
-                    if host.outbox is not None:
-                        host.outbox.addenda = joined(reminders.addendum, workflow_buttons.addendum, answers.addendum)
-                    if host.adapter is not None and host.adapter.channel:  # #541: OpenClaw's answer takes no addendum
-                        host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
+                    # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
+                    host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
                     if attachments is not None:
                         attachments.answers = answers
                         attachments.workflow_buttons = workflow_buttons
@@ -1461,6 +1346,10 @@ async def run_service(
                     attachments.notices = notices
                     attachments.nudges = nudges
                 side_loops: list[tuple[str, Loop]] = [
+                    (  # the own Bot API server, watched
+                        "botapi_watch",
+                        botapi.Watch(alerts, events, probe=functools.partial(botapi.probe, session, cfg, token)).run,
+                    ),
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
@@ -1482,36 +1371,32 @@ async def run_service(
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     restore_forget = _restore_forget(cfg, host, conn, events)
-                    if restore_forget is not None and restore_forget.pending():
+                    if restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))
                     main_prune = _main_prune(cfg, host, conn, events)
                     if main_prune is not None and not main_prune.done():
                         side_loops.append(("main_sessions", main_prune.run))
-                if supervisor is not None:  # stage 4c: a person's message without an answer for ten minutes
-                    gateway = supervisor
+                if host is not None:  # stage 4c: a person's message without an answer for ten minutes
+                    adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
-                    side_loops.append(("silence", silence.run))
-                    if cfg.host is not None and cfg.host.mode == "channel":  # v3: a lost message is told to the person
-                        boot, reset_session = _ledger_parts(cfg, host)
-                        intake = host.adapter.intake if host is not None and host.adapter is not None else None
-                        waits = intake.waits_for_files if intake is not None else (lambda row: False)
-                        agents = host.adapter.turns.agents if host is not None and host.adapter is not None else None
-                        ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
-                                        boot=boot, reset=reset_session, waits=waits, agents=agents)  # fmt: skip
-                        side_loops.append(("ledger", ledger.run))
-                        if host is not None and host.adapter is not None and host.adapter.replay is not None:
-                            side_loops.append(("replay", host.adapter.replay.run))
-                        if host is not None and host.adapter is not None and host.adapter.files is not None:
-                            side_loops.append(("file_turns", host.adapter.files.run))
-                            side_loops.append(("channel_files", host.adapter.intake.run_files))
-                        if host is not None and host.adapter is not None and host.adapter.masks is not None:
-                            side_loops.append(("masks", host.adapter.masks.run))
-                        ingress = _ingress_watch(cfg, host, api, outbox, events)
-                        if ingress is not None:  # #381: a big file is told while it downloads
-                            side_loops.append(("ingress", ingress.run))
-                        peek = _service_peek(cfg, host, api, journal, events)
-                        if peek is not None:  # #322: the System tab hears the owner while the channel is closed
-                            side_loops.append(("service_peek", peek.run))
+                    boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
+                                    boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
+                                    agents=adapter.turns.agents)  # fmt: skip
+                    side_loops += [
+                        ("silence", silence.run),
+                        ("ledger", ledger.run),
+                        ("replay", adapter.replay.run),
+                        ("file_turns", adapter.files.run),
+                        ("channel_files", adapter.intake.run_files),
+                        ("masks", adapter.masks.run),
+                    ]
+                    ingress = _ingress_watch(cfg, host, api, outbox, events)
+                    if ingress is not None:  # #381: a big file is told while it downloads
+                        side_loops.append(("ingress", ingress.run))
+                    peek = _service_peek(cfg, host, api, journal, events)
+                    if peek is not None:  # #322: the System tab hears the owner while the channel is closed
+                        side_loops.append(("service_peek", peek.run))
                 if processing is not None:
                     side_loops += processing.loops
                 if attachments is not None:
@@ -1524,32 +1409,15 @@ async def run_service(
                 if crashed:
                     alerts.raise_("restarted")
                 zone_watch: asyncio.Task[bool] | None = None
-                botapi_watch: asyncio.Task[bool] | None = None
                 try:
                     async with asyncio.TaskGroup() as tasks:
-                        if cfg.host is not None and cfg.host.gateway == "launchd" and host is not None:
+                        if host is not None:
                             zone = reference.placeless_zone(cfg.timezone)
                             now = functools.partial(reference.placeless_zone, cfg.timezone)
                             zone_watch = tasks.create_task(watch_zone(zone, now, stop))
-                        if cfg.bot_api == "local":  # an own Bot API server: watched, fallen back from, come back to
-                            watch = botapi.Watch(
-                                cfg,
-                                conn,
-                                alerts,
-                                events,
-                                probe=functools.partial(botapi.probe, session, cfg, token),
-                                listening=functools.partial(botapi.listening, session, cfg),
-                                log_out_cloud=functools.partial(botapi.log_out_cloud, session, cfg, token),
-                                set_agent=lambda enabled: botapi.set_agent(enabled, instance=cfg.instance),
-                                pause=functools.partial(_sleep_unless, stop),
-                            )
-                            watch.may_fall_back = cfg.host is None or cfg.host.mode != "channel"
-                            botapi_watch = tasks.create_task(watch.run(stop))
-                        # Family intake: when it fails, Core stops and launchd starts it again. In channel mode
-                        # OpenClaw polls the family bot, and a second poller on one token would conflict.
-                        if cfg.host is None or cfg.host.mode != "channel":
-                            tasks.create_task(gatekeeper.poll_forever(stop))
-                        elif host is not None and host.adapter is not None and host.adapter.intake is not None:
+                        # Family intake: when it fails, Core stops and launchd starts it again. OpenClaw polls the
+                        # family bot, and a second poller on one token would conflict.
+                        if host is not None:
                             tasks.create_task(_channel_intake(host.adapter.intake, gatekeeper, stop))
                         tasks.create_task(gatekeeper.copy_forever(stop))
                         tasks.create_task(outbox.run(stop))
@@ -1567,9 +1435,6 @@ async def run_service(
                 if model_pick.picked:
                     restart = True  # the owner picked the next model: Core starts again with it
                     events.log("core_restart_for_model")
-                if botapi_watch is not None and botapi_watch.result():
-                    restart = True  # the family bot moved: Core starts again on the other server
-                    events.log("core_restart_for_botapi")
                 events.log("core_stopped")
                 return restart
         finally:

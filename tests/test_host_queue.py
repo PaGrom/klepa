@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-from helpers import HOST_OWNER, MEMBER, OWNER, Clock, arrival, host_peers, job_of, record
+from helpers import MEMBER, OWNER, Clock, arrival, host_peers, job_of, record
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.queue import FORWARDED_MARK, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
+from klepa_core.host.queue import FORWARDED_MARK, HostQueue
 
 PEER = 2**51 + 7
 
@@ -14,7 +14,7 @@ PEER = 2**51 + 7
 def setup(core_db):
     cfg, conn, journal = core_db
     clock = Clock()
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     return queue, journal, conn, clock
 
 
@@ -32,7 +32,7 @@ def enqueue(queue, journal, update_id, sender, message_id, text="hello", date=1_
 
 
 def hand_over(queue):
-    """Channel mode: OpenClaw read the waiting texts itself, which counts as issued (HostQueue.handed_over)."""
+    """OpenClaw read the waiting texts itself, which counts as issued (HostQueue.handed_over)."""
     rows = queue.conn.execute(
         "SELECT m.id, m.source_update_id FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
         "WHERE u.update_id IS NULL AND m.kind = 'text' AND m.answered_at IS NULL ORDER BY m.id"
@@ -62,8 +62,8 @@ def test_serves_a_fixed_set_of_fields(setup):
     )
     assert queue.message_of(row_of(queue.conn)) == {
         "message_id": 10,
-        "from": {"id": HOST_OWNER, "is_bot": False, "first_name": "Owner"},  # the host never learns a Telegram id
-        "chat": {"id": HOST_OWNER, "type": "private", "first_name": "Owner"},
+        "from": {"id": OWNER, "is_bot": False, "first_name": "Owner"},
+        "chat": {"id": OWNER, "type": "private", "first_name": "Owner"},
         "date": 1_700_000_000,
         "text": "hello",
     }
@@ -93,85 +93,6 @@ def test_update_ids_never_go_down_even_when_the_clock_does(setup):
     assert second > first
 
 
-def test_the_probe_is_a_message_of_its_own_peer_and_is_never_served_after_it_is_retired(setup):
-    queue, _, _, _ = setup
-    probe = queue.add_probe()
-    message = queue.message_of(row_of(queue.conn, probe, "probe"))
-    assert (message["from"]["id"], message["chat"]["id"], message["text"]) == (PEER, PEER, PROBE_TEXT)
-    stale = queue.add_probe()
-    queue.retire(stale)
-    assert queue.unanswered(PEER) == []  # the first retired by the second, the second by retire
-
-
-def test_probe_message_ids_grow_with_the_clock(setup):
-    queue, _, conn, clock = setup
-    first = queue.add_probe()
-    clock.advance(-10_000)
-    second = queue.add_probe()
-    ids = [row[0] for row in conn.execute("SELECT message_id FROM host_message WHERE id IN (?, ?)", (first, second))]
-    assert ids[1] > ids[0] >= int(clock()) - 1
-
-
-def test_a_conversation_stays_open_ten_minutes_after_the_answer(setup):
-    queue, journal, _, clock = setup
-    enqueue(queue, journal, 1, OWNER, 10)
-    assert not queue.conversation_open(OWNER)  # not issued yet
-    hand_over(queue)
-    assert queue.conversation_open(OWNER)
-    queue.mark_answered(OWNER)
-    clock.advance(599)
-    assert queue.conversation_open(OWNER)
-    clock.advance(2)
-    assert not queue.conversation_open(OWNER)
-    assert not queue.conversation_open(MEMBER)
-
-
-def test_an_answer_goes_to_the_oldest_without_a_turn(setup):
-    queue, journal, _, _ = setup
-    enqueue(queue, journal, 1, OWNER, 10)
-    enqueue(queue, journal, 2, OWNER, 11)
-    hand_over(queue)
-    oldest = queue.oldest_unanswered(OWNER)["id"]
-    assert queue.mark_answered(OWNER) == oldest
-    assert queue.mark_answered(OWNER) == oldest + 1
-    assert queue.mark_answered(OWNER) is None
-
-
-def test_a_turns_answer_closes_the_older_messages_but_one_a_live_turn_answers(setup):
-    """The gateway runs a chat's messages in order: an older one with no turn of its own never gets one."""
-    queue, journal, _, clock = setup
-    for n in range(3):
-        enqueue(queue, journal, n + 1, OWNER, 10 + n)
-    hand_over(queue)
-    _, second, third = (int(row["id"]) for row in queue.unanswered(OWNER))
-    queue.conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, expires_at) "
-        "VALUES ('run-2', 'b', ?, ?, ?, ?)",
-        (OWNER, OWNER, second, clock() + 60),
-    )
-    assert queue.mark_answered(OWNER, prefer=third) == third
-    assert [int(row["id"]) for row in queue.unanswered(OWNER)] == [second]
-
-
-def test_oldest_unanswered_skips_other_senders_and_busy_messages(setup):
-    queue, journal, _, _ = setup
-    enqueue(queue, journal, 1, OWNER, 10)
-    enqueue(queue, journal, 2, OWNER, 11)
-    hand_over(queue)
-    first = queue.oldest_unanswered(OWNER)
-    assert queue.oldest_unanswered(OWNER, sender_id=MEMBER) is None
-    assert queue.oldest_unanswered(OWNER, exclude={first["id"]})["message_id"] == 11
-
-
-def test_issued_in_chat_knows_only_issued_messages_of_that_chat(setup):
-    queue, journal, _, _ = setup
-    enqueue(queue, journal, 1, OWNER, 10)
-    assert not queue.issued_in_chat(OWNER, 10)
-    hand_over(queue)
-    assert queue.issued_in_chat(OWNER, 10)
-    assert not queue.issued_in_chat(MEMBER, 10)
-
-
 def test_hold_replies_go_once_per_new_message_at_most_every_ten_minutes(setup):
     """#418: one waiting message got the notice every ten minutes for hours; once is enough until another comes."""
     queue, journal, conn, clock = setup
@@ -199,23 +120,11 @@ def test_a_message_without_its_journal_entry_is_skipped_and_never_waits_again(se
     assert queue.waiting_chats() == []
 
 
-def test_the_model_probe_asks_the_model_and_a_new_probe_retires_both_kinds(setup):
-    queue, _, conn, _ = setup
-    hook = queue.add_probe()
-    model = queue.add_probe("model_probe")  # the gate's second probe; retires the first
-    message = queue.message_of(row_of(conn, model, "model_probe"))
-    assert (message["chat"]["id"], message["text"]) == (PEER, MODEL_PROBE_TEXT)
-    queue.add_probe()  # a new gate retires the model probe too
-    kinds = dict(conn.execute("SELECT id, answered_at IS NOT NULL FROM host_message WHERE id IN (?, ?)", (hook, model)))
-    assert kinds == {hook: 1, model: 1}
-    queue.retire(model)  # retiring twice changes nothing
-
-
 # ---- attachments (stage 2b-2) --------------------------------------------------------------------------------------
 
 
 def served_texts(queue):
-    """Channel mode (1b-5): the file turns Core starts itself, each batch once its files were read (HostQueue.issue)."""
+    """The file turns (1b-5) Core starts itself, each batch once its files were read (HostQueue.issue)."""
     rows = queue.conn.execute(
         "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id WHERE u.update_id IS NULL "
         "AND m.kind = 'attachment' AND m.answered_at IS NULL AND m.joined_to IS NULL ORDER BY m.id"
@@ -236,7 +145,7 @@ def test_an_attachment_waits_for_its_reading(setup):
         "VALUES ('ev1', 1, 'buy milk', 't', 1)"
     )
     assert served_texts(queue) == [
-        (HOST_OWNER, "remind me\n⟦voice message · record ev1 · its transcript:⟧\nbuy milk\n⟦end of the voice message⟧")
+        (OWNER, "remind me\n⟦voice message · record ev1 · its transcript:⟧\nbuy milk\n⟦end of the voice message⟧")
     ]
 
 
@@ -247,7 +156,7 @@ def test_a_batch_is_one_message_with_its_files_in_order(setup):
     job_of(conn, "ev1", "image", "done", "Contract no. 7")
     assert queue.enqueue_attachment(OWNER, [(1, 10, "ev1"), (2, 11, "ev2")]) is not None
     message = queue.issue(row_of(conn, kind="attachment"))  # channel mode: Core's own file turn (1b-5)
-    assert (message["message_id"], message["from"]["id"], message["date"]) == (10, HOST_OWNER, 1_700_000_000)
+    assert (message["message_id"], message["from"]["id"], message["date"]) == (10, OWNER, 1_700_000_000)
     assert message["text"] == (
         "the contract\n"
         "⟦photo · record ev1 · its text:⟧\nContract no. 7\n⟦end of the photo⟧\n"
@@ -265,7 +174,7 @@ def test_a_batch_redone_after_a_crash_is_given_once(setup):
 
 def test_a_file_whose_reading_waits_for_the_owner_does_not_hold_its_chat(core_db):
     cfg, conn, journal = core_db
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER), readable=lambda: {"pdf"})
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), readable=lambda: {"pdf"})
     record(conn, "ev1", chat_id=OWNER, message_id=10, kind="voice")
     job_of(conn, "ev1", "voice", "queued")  # whisper is missing: voice waits
     queue.enqueue_attachment(OWNER, [(1, 10, "ev1")])

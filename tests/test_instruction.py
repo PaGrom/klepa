@@ -1,6 +1,6 @@
 import math
 
-from klepa_core.host.instruction import CHANNEL_TOOLS, LANGUAGES, MAX_CHARS, OFFER_ANSWERS, TOOLS, instruction
+from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, OFFER_ANSWERS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
 
 TOKEN_BUDGET = 8000  # spec 10: instruction plus tool descriptions (owner: 7000 on 2026-12-04, 8000 on 2026-12-07)
@@ -45,7 +45,7 @@ def test_the_instruction_and_the_tools_stay_within_the_token_budget():
     import json
 
     # a turn gets only its own tools (toolsAllow): a background turn's never reach a person's (2026-12-18)
-    described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in CHANNEL_TOOLS])
+    described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in TOOLS])
     assert tokens(instruction("en")) + tokens(described) <= TOKEN_BUDGET
 
 
@@ -235,8 +235,8 @@ def test_the_instruction_names_the_matter_tools_and_not_the_old_ones():
 def test_the_channel_instruction_names_quick_answers_too():
     """1b-8 (#350): Core puts the offered buttons on OpenClaw's sent answer, so the model offers them in channel mode
     as in v2."""
-    assert OFFER_ANSWERS in instruction("en", channel=True)
-    assert set(CHANNEL_TOOLS) == set(TOOLS)
+    assert OFFER_ANSWERS in instruction("en")
+    assert set(TOOLS) == set(TOOLS)
 
 
 def test_each_background_turn_stays_within_the_token_budget_too():

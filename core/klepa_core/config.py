@@ -34,8 +34,6 @@ _MAX_SOCKET_PATH_BYTES = 103  # sun_path on macOS holds 104 bytes with the closi
 DEFAULT_HOST_API_PORT = 19201
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
-GATEWAY_MODES = ("launchd", "external")  # "external": only tests, until #442 PR 3b removes it with the code
-HOST_MODES = ("fake_api", "channel")
 NO_HOST = (
     "this config has no [host]: Klepa runs only with Core's own gateway in channel mode; run klepa setup "
     "(docs/setup.md) or add [host] as docs/configuration.md says"
@@ -75,19 +73,13 @@ class Member:
 class HostConfig:
     """The agent host behind the gatekeeper (docs/architecture.md: Host interface)."""
 
-    api_port: int
     proxy_port: int
     egress_allow: tuple[tuple[str, int], ...]
     socket_path: Path
-    gateway: str = "launchd"  # Core runs the gateway under launchd; "external": somebody else runs it (tests)
     gateway_port: int = DEFAULT_GATEWAY_PORT
     provider: Literal["anthropic", "openai"] = "anthropic"  # whose model: Anthropic's API, or a ChatGPT account
     model: str | None = None  # none until the person picks one: Core then starts no gateway
     runtime_dir: Path = program_root(None) / "openclaw"  # Node, OpenClaw and the adapter: program files, not data
-    # v3 phase 1b: "fake_api" (v2: the host polls Core's fake Bot API) or "channel" (OpenClaw polls the family bot
-    # through the local Bot API, behind the Klepa plugin). Channel mode is a preview until phase 1b is complete.
-    mode: Literal["fake_api", "channel"] = "fake_api"
-    channel_preview: bool = False  # 1b-6: no longer needed for channel mode; an old config's key is still read
 
 
 @dataclass(frozen=True)
@@ -197,14 +189,9 @@ class Config:
 
     @property
     def spool_dir(self) -> Path:
-        """Channel mode (v3 phase 1b-2b): the messages Core did not take while it was down, one file each, written by
+        """The messages Core did not take while it was down, one file each, written by
         the adapter and read by Core. People's words: data, 0700."""
         return self.data_dir / "spool"
-
-    @property
-    def host_token_path(self) -> Path:
-        """The host's fake family bot token (spec 4.6): a secret of its own, never the real token."""
-        return self.keys_dir / "host-bot.token"
 
     @property
     def host_dir(self) -> Path:
@@ -319,10 +306,8 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         return None
     if not isinstance(raw, dict):
         raise ConfigError("[host] must be a table")
-    api_port = _port(raw.get("api_port", DEFAULT_HOST_API_PORT), "host.api_port")
+    _port(raw.get("api_port", DEFAULT_HOST_API_PORT), "host.api_port")  # an old key: read, and not used
     proxy_port = _port(raw.get("proxy_port", DEFAULT_EGRESS_PORT), "host.proxy_port")
-    if api_port == proxy_port:
-        raise ConfigError("host.api_port and host.proxy_port must differ")
     items = raw.get("egress_allow", [])
     if not isinstance(items, list):
         raise ConfigError("host.egress_allow must be a list")
@@ -332,11 +317,11 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         raise ConfigError(
             'host.gateway = "external" is no longer supported: remove it, Core runs its own gateway (#442)'
         )
-    if gateway not in GATEWAY_MODES:
+    if gateway != "launchd":
         raise ConfigError("host.gateway must be 'launchd'")
     gateway_port = _port(raw.get("gateway_port", DEFAULT_GATEWAY_PORT), "host.gateway_port")
-    if gateway_port in (api_port, proxy_port):
-        raise ConfigError("host.gateway_port must differ from host.api_port and host.proxy_port")
+    if gateway_port == proxy_port:
+        raise ConfigError("host.gateway_port and host.proxy_port must differ")
     model = raw.get("model")
     if model is not None and (not isinstance(model, str) or not _MODEL.match(model)):
         raise ConfigError("host.model must be an Anthropic or a ChatGPT model: 'anthropic/<id>' or 'openai/<id>'")
@@ -366,24 +351,16 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
         raise ConfigError(
             CHANNEL_ONLY if mode in (None, "fake_api") else f"host.mode must be 'channel'; {CHANNEL_ONLY}"
         )
-    channel_preview = raw.get("channel_preview", False)
-    if not isinstance(channel_preview, bool):
+    if not isinstance(raw.get("channel_preview", False), bool):  # an old key: read, and not used
         raise ConfigError("host.channel_preview must be true or false")
-    if mode == "channel" and gateway != "launchd":
-        # Core gives the token to, and takes it from, the gateway it runs itself (design §6)
-        raise ConfigError("host.mode = 'channel' needs Core's own gateway (host.gateway = 'launchd')")
     return HostConfig(
-        api_port=api_port,
         proxy_port=proxy_port,
         egress_allow=egress_allow,
         socket_path=socket_path,
-        gateway=gateway,
         gateway_port=gateway_port,
         provider=provider,
         model=model,
         runtime_dir=runtime_dir,
-        mode=mode,
-        channel_preview=channel_preview,
     )
 
 
@@ -540,7 +517,7 @@ def load_config(path: Path) -> Config:
     if _is_test_folder(shared_folder):
         raise ConfigError(f"spaces.shared_folder must not be {TEST_FOLDER}, the self-check's own")
     host = _host(raw.get("host"), data_dir, name)
-    if host is not None and host.mode == "channel" and bot_api != "local":
+    if host is not None and bot_api != "local":
         # OpenClaw's apiRoot is the own server's address, fixed in its config (review of 1b-1, I3)
         raise ConfigError(
             "host.mode = 'channel' needs the family bot on the own Bot API server (telegram.bot_api = 'local')"

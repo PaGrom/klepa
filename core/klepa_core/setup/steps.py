@@ -458,10 +458,7 @@ def model(ctx: Context) -> None:
     ctx.progress.set_answer("model", None)  # a model picked before may be another provider's
     cfg = ctx.config()
     ctx.say("host_installing")
-    if ctx.move_from is not None:  # the token file is written only at the move: the bot's id from the old token
-        ctx.host_install(cfg, bot=bot_id(_old_token(ctx)))
-    else:
-        ctx.host_install(cfg)
+    ctx.host_install(cfg)
     if choice == "chatgpt" and ctx.move_from is not None:
         ctx.write_config()  # the sign-in and the model come at the move itself (klepa move)
         ctx.say("move_login_later")

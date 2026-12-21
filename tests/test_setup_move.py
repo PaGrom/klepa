@@ -130,7 +130,7 @@ def test_the_gateway_installs_without_the_token_file(tmp_path, short_dir, make_c
     from klepa_core.host import install as host
 
     allow = ("chatgpt.com:443", "auth.openai.com:443")
-    cfg = make_config(text=with_host(BASE_CONFIG, short_dir / "s.sock", 1, 2, allow=allow, gateway="launchd",
+    cfg = make_config(text=with_host(BASE_CONFIG, short_dir / "s.sock", 2, allow=allow,
                                      model="openai/gpt-test"))  # fmt: skip
     cfg.token_file.unlink()
 
@@ -139,7 +139,6 @@ def test_the_gateway_installs_without_the_token_file(tmp_path, short_dir, make_c
 
     with pytest.raises((Reached, HostRuntimeError)):  # off a Mac the pinned Node is refused, after the token
         host.install(cfg, bot="123", run=stop, fetch=stop, say=lambda line: None)
-    assert cfg.host_token_path.exists()
 
 
 async def test_the_model_step_gives_the_old_bots_id(move_ctx) -> None:

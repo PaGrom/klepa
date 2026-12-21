@@ -35,9 +35,6 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_failed": 3600,
     "host_silent": 3600,
     "host_exited": 3600,
-    "host_conflict": 3600,
-    "host_not_polling": 3600,
-    "host_send_failed": 3600,
     "host_send_refused": 3600,
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
@@ -52,8 +49,6 @@ DEFAULT_LIMITS: dict[str, float] = {
     "reader_reset_failed": 3600,
     "jobs_not_starting": 6 * 3600,  # v3 1b-4: the gateway refuses the background units' jobs
     "botapi_down": 3600,  # an own Bot API server (#137)
-    "botapi_fallback": 0,
-    "botapi_back": 0,
     "topics_unavailable": 24 * 3600,  # the family bot's tabs could not be turned on or read
     "silence": 3600,  # stage 4c: a person's message without an answer for ten minutes
     "repair_done": 0,  # stage 4c: repair step 1 (spec 9.4)

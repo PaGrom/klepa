@@ -39,7 +39,7 @@ from klepa_core.host import install as host
 from klepa_core.host import memoryassets, reference
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
-from klepa_core.host.instruction import CHANNEL_TOOLS
+from klepa_core.host.instruction import TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 from klepa_core.host.supervisor import HostTiming
 
@@ -375,7 +375,7 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         # list is refused, by OpenClaw and by the plugin. In channel mode the person's turn runs on their own agent
         # (#494), which also has its memory tools and the flush's read and write; the plugin refuses the two in a turn
         offered = set(fake_model.requests[-1].tools)
-        assert set(CHANNEL_TOOLS) <= offered
+        assert set(TOOLS) <= offered
         # OpenClaw adds apply_patch with write, though no list names it: the plugin refuses it in every run
         own = {*reference.MEMBER_TOOLS, "apply_patch"}
         assert not [name for name in offered if not name.startswith("klepa__") and name not in own]

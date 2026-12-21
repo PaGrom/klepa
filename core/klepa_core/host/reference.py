@@ -22,7 +22,6 @@ from .. import instance
 from ..config import Config
 from . import memoryassets, standins
 from .memoryassets import MemoryAssets
-from .peers import probe_peer, reader_peer, stand_in
 from .supervisor import (
     CHANNEL_HOOKS,
     PRESS_REGISTRATION,
@@ -293,27 +292,22 @@ class HostSettings:
     """What differs between installations."""
 
     gateway_port: int
-    api_port: int
     proxy_port: int
     socket_path: Path
     adapter_key_path: Path
-    host_token_path: Path
-    allowed: tuple[int, ...]  # the members' stand-ins and the probe peer
     model: str | None  # none before the person picks one: the gateway is installed and lists the account's models
     provider: str  # the model's provider plugin (tests' scripted model runs under "anthropic", needing no plugin)
     time_zone: str  # the family's offset without its place: placeless_zone()
-    readers: tuple[int, ...] = ()  # each space's reader peer (stage 2c-2), in reader_spaces() order
-    # v3 phase 1b: in channel mode OpenClaw polls the family bot through the local Bot API with the real token, from a
-    # file only Core writes; it admits the members by their Telegram ids, and no reader peer exists
-    mode: str = "fake_api"
-    bot_api_port: int = 8081
-    channel_token_path: Path | None = None
-    member_ids: tuple[int, ...] = ()
-    spool_dir: Path | None = None  # channel mode: the messages Core did not take, one file each, written by the adapter
-    botapi_dir: Path | None = None  # channel mode: the local Bot API server's files, which OpenClaw reads itself
-    # channel mode, #494: (Telegram id, agent id) of each member with a stored stand-in index (host/standins.py)
+    # OpenClaw polls the family bot through the local Bot API with the real token, from a file only Core writes; it
+    # admits the members by their Telegram ids
+    bot_api_port: int
+    channel_token_path: Path
+    member_ids: tuple[int, ...]
+    spool_dir: Path  # the messages Core did not take, one file each, written by the adapter
+    botapi_dir: Path  # the local Bot API server's files, which OpenClaw reads itself
+    # #494: (Telegram id, agent id) of each member with a stored stand-in index (host/standins.py)
     member_agents: tuple[tuple[int, str], ...] = ()
-    # channel mode, #494 part C: llama-server and the embedding model, when both check out (host/memoryassets.py)
+    # #494 part C: llama-server and the embedding model, when both check out (host/memoryassets.py)
     memory_assets: MemoryAssets | None = None
 
 
@@ -344,25 +338,18 @@ def agent_workspace(layout: HostLayout, agent: str) -> Path:
 
 
 def settings_of(cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = None) -> HostSettings:
-    """The installation's values: the members' stand-ins in their config order, then the probe peer (spec 4.6). The
-    gateway admits people by the ids Core gives it, never by their Telegram ids. `indexes`: each member's stored
-    stand-in index (person id -> k), for their agent in channel mode; a member without one has no agent yet, and
-    their messages wait for Core, which stores it at its start."""
+    """The installation's values. `indexes`: each member's stored stand-in index (person id -> k), for their agent; a
+    member without one has no agent yet, and their messages wait for Core, which stores it at its start."""
     assert cfg.host is not None
     indexes = indexes or {}
     return HostSettings(
         gateway_port=cfg.host.gateway_port,
-        api_port=cfg.host.api_port,
         proxy_port=cfg.host.proxy_port,
         socket_path=cfg.host.socket_path,
         adapter_key_path=cfg.adapter_key_path,
-        host_token_path=cfg.host_token_path,
-        allowed=(*(stand_in(key, member.person_id) for member in cfg.members), probe_peer(key)),
         model=cfg.host.model,
         provider=cfg.host.provider,
         time_zone=placeless_zone(cfg.timezone),
-        readers=tuple(reader_peer(key, space) for space in reader_spaces(cfg)),
-        mode=cfg.host.mode,
         bot_api_port=cfg.bot_api_port,
         channel_token_path=cfg.channel_token_path,
         member_ids=tuple(member.telegram_id for member in cfg.members),
@@ -373,7 +360,7 @@ def settings_of(cfg: Config, key: bytes, *, indexes: Mapping[str, int] | None = 
             for member in cfg.members
             if member.person_id in indexes
         ),
-        memory_assets=memoryassets.ready(cfg.host.runtime_dir) if cfg.host.mode == "channel" else None,
+        memory_assets=memoryassets.ready(cfg.host.runtime_dir),
     )
 
 
@@ -432,11 +419,6 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             "path": str(layout.gateway_token),
             "mode": "singleValue",
         },
-        "channels.telegram.apiRoot": f"http://127.0.0.1:{settings.api_port}",  # exactly: the Host check (plan 1c-1)
-        "channels.telegram.tokenFile": str(settings.host_token_path),
-        "channels.telegram.allowFrom": [str(peer) for peer in (*settings.allowed, *settings.readers)],
-        # a reader's session keeps one turn: a second wall beside Core's reset after every reading (stage 2c-2)
-        "channels.telegram.dms": {str(peer): {"historyLimit": 1} for peer in settings.readers},
         "proxy.proxyUrl": f"http://127.0.0.1:{settings.proxy_port}",
         "agents.defaults.workspace": str(layout.workspace),
         "agents.defaults.userTimezone": settings.time_zone,
@@ -451,59 +433,56 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         },
         "logging.file": str(layout.gateway_log),
     }
-    if settings.mode == "channel":
-        assert settings.channel_token_path is not None
-        assert settings.botapi_dir is not None
-        values |= {
-            "channels.telegram.apiRoot": f"http://127.0.0.1:{settings.bot_api_port}",  # the local Bot API server
-            "channels.telegram.tokenFile": str(settings.channel_token_path),
-            "channels.telegram.allowFrom": [str(member) for member in settings.member_ids],
-            "channels.telegram.dms": {},
-            # a file over the limit makes OpenClaw tell the person in English, past every hook (spike round 3 #19)
-            "channels.telegram.mediaMaxMb": 2000,
-            # the local Bot API's getFile gives an absolute path, which OpenClaw reads only under these roots: else it
-            # tells the person in English that the download failed (#341)
-            "channels.telegram.trustedLocalFileRoots": [str(settings.botapi_dir)],
-            # presses of Core's buttons reach the plugin only with buttons on: off, OpenClaw answers a press and drops
-            # it (1b-3 live capture). A reply's own buttons are dropped in reply_payload_sending: only Core's
-            # outbox sends buttons.
-            "channels.telegram.capabilities.inlineButtons": "dm",
-            # a person's turn writes to its own chat only (spike round 4 #24)
-            "tools.message.crossContext.allowWithinProvider": False,
-            "tools.message.crossContext.allowAcrossProviders": False,
-            # #494: one agent per member, so what OpenClaw remembers and learns never mixes people; main stays Core's
-            # (jobs, readers, probes) and the sign-in's owner, and takes what no member's binding takes
-            "agents.ownership": "explicit",
-            "agents.defaults.systemAgent": {"agentId": "main"},
-            "agents.defaults.authInheritance": {"agentId": "main"},
-            "agents.entries": {
-                "main": {"workspace": str(layout.workspace), "memory": {"search": {"enabled": False}}},
-                **{
-                    agent: {
-                        "workspace": str(agent_workspace(layout, agent)),
-                        "tools": {"alsoAllow": [*FIXED["tools.alsoAllow"], *MEMBER_TOOLS]},
-                    }
-                    for _, agent in settings.member_agents
-                },
+    values |= {
+        "channels.telegram.apiRoot": f"http://127.0.0.1:{settings.bot_api_port}",  # the local Bot API server
+        "channels.telegram.tokenFile": str(settings.channel_token_path),
+        "channels.telegram.allowFrom": [str(member) for member in settings.member_ids],
+        "channels.telegram.dms": {},
+        # a file over the limit makes OpenClaw tell the person in English, past every hook (spike round 3 #19)
+        "channels.telegram.mediaMaxMb": 2000,
+        # the local Bot API's getFile gives an absolute path, which OpenClaw reads only under these roots: else it
+        # tells the person in English that the download failed (#341)
+        "channels.telegram.trustedLocalFileRoots": [str(settings.botapi_dir)],
+        # presses of Core's buttons reach the plugin only with buttons on: off, OpenClaw answers a press and drops
+        # it (1b-3 live capture). A reply's own buttons are dropped in reply_payload_sending: only Core's
+        # outbox sends buttons.
+        "channels.telegram.capabilities.inlineButtons": "dm",
+        # a person's turn writes to its own chat only (spike round 4 #24)
+        "tools.message.crossContext.allowWithinProvider": False,
+        "tools.message.crossContext.allowAcrossProviders": False,
+        # #494: one agent per member, so what OpenClaw remembers and learns never mixes people; main stays Core's
+        # (jobs, readers, probes) and the sign-in's owner, and takes what no member's binding takes
+        "agents.ownership": "explicit",
+        "agents.defaults.systemAgent": {"agentId": "main"},
+        "agents.defaults.authInheritance": {"agentId": "main"},
+        "agents.entries": {
+            "main": {"workspace": str(layout.workspace), "memory": {"search": {"enabled": False}}},
+            **{
+                agent: {
+                    "workspace": str(agent_workspace(layout, agent)),
+                    "tools": {"alsoAllow": [*FIXED["tools.alsoAllow"], *MEMBER_TOOLS]},
+                }
+                for _, agent in settings.member_agents
             },
-            "bindings": [
-                *(
-                    {
-                        "agentId": agent,
-                        "match": {
-                            "channel": "telegram",
-                            "accountId": "*",
-                            "peer": {"kind": "direct", "id": str(member)},
-                        },
-                    }
-                    for member, agent in settings.member_agents
-                ),
-                {"agentId": "main", "match": {"channel": "telegram", "accountId": "*"}},
-            ],
-        }
-        values |= _memory(settings)
-        if settings.memory_assets is not None:
-            values["plugins.allow"] = [*values["plugins.allow"], LLAMA_PLUGIN]
+        },
+        "bindings": [
+            *(
+                {
+                    "agentId": agent,
+                    "match": {
+                        "channel": "telegram",
+                        "accountId": "*",
+                        "peer": {"kind": "direct", "id": str(member)},
+                    },
+                }
+                for member, agent in settings.member_agents
+            ),
+            {"agentId": "main", "match": {"channel": "telegram", "accountId": "*"}},
+        ],
+    }
+    values |= _memory(settings)
+    if settings.memory_assets is not None:
+        values["plugins.allow"] = [*values["plugins.allow"], LLAMA_PLUGIN]
     if model is not None:
         values |= {
             "agents.defaults.model.primary": model,
@@ -515,11 +494,9 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "socket": str(settings.socket_path),
         "keyFile": str(settings.adapter_key_path),
         "policy": sorted(key for key in (FIXED | values) if key not in UNREPORTED),
+        "mode": "channel",  # the plugin still has its v2 switch until #442 PR 3c
+        "spoolDir": str(settings.spool_dir),
     }
-    if settings.mode == "channel":
-        values[f"plugins.entries.{PLUGIN_ID}.config"]["mode"] = "channel"
-        if settings.spool_dir is not None:
-            values[f"plugins.entries.{PLUGIN_ID}.config"]["spoolDir"] = str(settings.spool_dir)
     result = FIXED | values
     check_table(result)
     return result
@@ -544,11 +521,8 @@ def policy(reference: Mapping[str, Any]) -> dict[str, Any]:
 def expectations(reference: Mapping[str, Any], adapter_sha256: str, version: str) -> Expectations:
     """What Core checks in every heartbeat of a gateway it runs itself (spec 4.6, 7.1): the adapter it shipped, the
     table, the model, the runtime, and the OpenClaw release the adapter was proven with (spec 14.1)."""
-    channel = reference[f"plugins.entries.{PLUGIN_ID}.config"].get("mode") == "channel"
     return Expectations(
-        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS | {PRESS_REGISTRATION, STRIP_REGISTRATION, RENDER_REGISTRATION}
-        if channel
-        else REQUIRED_HOOKS,
+        hooks=REQUIRED_HOOKS | CHANNEL_HOOKS | {PRESS_REGISTRATION, STRIP_REGISTRATION, RENDER_REGISTRATION},
         plugin_sha256=adapter_sha256,
         policy=policy(reference),
         model=str(reference["agents.defaults.model.primary"]),

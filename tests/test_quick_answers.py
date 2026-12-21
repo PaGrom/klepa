@@ -32,7 +32,7 @@ def setup(core_db):
     cfg, conn, journal = core_db
     clock = Clock()
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     outbox = Outbox(conn, None, events, clock=clock)
     api = Api()
     attachments = Attachments(
@@ -225,7 +225,6 @@ def test_an_answer_button_is_in_klepas_namespace_and_old_ones_still_resolve(setu
 # person's word the replay brings to the model ----
 def test_in_channel_mode_the_offered_answers_go_on_the_sent_answer(setup):
     answers, _, _, _, conn, _ = setup
-    answers.channel = True
     answers.offer(OWNER, 10, ["Set it", "At 22:00"])
     assert answers.attach(OWNER, 10, 4321) is True
     edit = conn.execute("SELECT method, chat_id, payload FROM outbound WHERE idempotency_key = ?",
@@ -242,15 +241,12 @@ def test_in_channel_mode_the_offered_answers_go_on_the_sent_answer(setup):
 
 def test_in_channel_mode_nothing_is_attached_without_an_offer(setup):
     answers, _, _, _, conn, _ = setup
-    answers.channel = True
     assert answers.attach(OWNER, 10, 4321) is False
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
 
 
 async def test_in_channel_mode_a_press_is_a_message_the_replay_takes_at_once(setup):
     answers, attachments, queue, journal, conn, _ = setup
-    answers.channel = True
-    attachments.channel = True
     answers.offer(OWNER, 10, ["Set it", "At 22:00"])
     answers.attach(OWNER, 10, 900)
     conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 900")  # as the send loop confirms

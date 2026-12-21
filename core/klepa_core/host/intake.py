@@ -200,7 +200,7 @@ class ChannelIntake:
                     (self.clock(), row["id"]),
                 )
                 return True
-            # the run's prompt is this text: its digest pairs the run with this row, as v2's serving does
+            # the run's prompt is this text: its digest pairs the run with this row
             self.queue.handed_over(int(row["id"]), text)
             return False
 
@@ -299,8 +299,8 @@ class ChannelIntake:
         return True
 
     async def settle(self) -> None:
-        """At the start: updates journaled but left 'new' by a stop or a failure go through the gatekeeper, as the
-        poller's start does in fake_api mode (review of 1b-3, I4). Then the files Core took that no update needs any
+        """At the start: updates journaled but left 'new' by a stop or a failure go through the gatekeeper
+        (review of 1b-3, I4). Then the files Core took that no update needs any
         more go."""
         async with self._lock, self._files_lock:  # the file loop's parts are its own (re-review of 1b-5, N1)
             await self.gatekeeper.process_pending()

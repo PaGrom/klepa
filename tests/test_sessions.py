@@ -289,7 +289,7 @@ def test_the_nightly_forget_runs_only_with_cores_own_gateway(core_db, monkeypatc
     monkeypatch.setattr(app, "_forget", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     backups = SimpleNamespace(daily=None)
-    peers = host_peers(cfg, 2**51 + 7)
+    peers = host_peers()
     own = SimpleNamespace(reader=None, queue=SimpleNamespace(peers=peers), supervisor=SimpleNamespace(may_release=bool))
     cfg = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd"))  # with or without a reader (review M2)
     jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, own, conn)}
@@ -389,7 +389,7 @@ def test_the_restore_forget_runs_only_with_cores_own_gateway(core_db, monkeypatc
     monkeypatch.setattr(app, "_forget", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     mark(conn)
-    peers = host_peers(cfg, 2**51 + 7)
+    peers = host_peers()
     queue = SimpleNamespace(peers=peers, held=lambda: False)
     host = SimpleNamespace(queue=queue, supervisor=SimpleNamespace(may_release=bool))
     own = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd"))
@@ -503,7 +503,7 @@ def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_c
     monkeypatch.setattr(app, "_forget_chat", lambda cfg: forgets)
     cfg, conn, _ = core_db
     mark(conn)
-    peers = host_peers(cfg, 2**51 + 7)
+    peers = host_peers()
     queue = SimpleNamespace(peers=peers, held=lambda: False)
     first, *rest = cfg.members
     agents = Agents({first.telegram_id: "m1"})  # #494: a member with an agent of their own, the rest still on main

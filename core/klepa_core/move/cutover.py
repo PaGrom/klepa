@@ -101,7 +101,7 @@ def _gateway_installed(cfg: Config) -> bool:
     from ..host import reference
     from ..host import runtime as rt
 
-    if cfg.host is None or cfg.host.gateway != "launchd":
+    if cfg.host is None:
         return False
     return rt.Runtime(cfg.host.runtime_dir).openclaw_entry.exists() and reference.layout_of(cfg).config_path.exists()
 

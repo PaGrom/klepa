@@ -311,9 +311,6 @@ class BotApi:
             params["reply_markup"] = reply_markup
         await self.call("editMessageText", params, timeout=30)
 
-    async def send_chat_action(self, chat_id: int, action: str) -> None:
-        await self.call("sendChatAction", {"chat_id": chat_id, "action": action}, timeout=10)
-
     async def get_me(self) -> dict[str, Any]:
         return await self._call_for_object("getMe", {}, timeout=30)
 

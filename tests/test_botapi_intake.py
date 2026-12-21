@@ -54,7 +54,7 @@ async def run_until(cfg, predicate, *, timeout=15.0):
             root, local_dir = botapi.family_root(cfg, conn)
             api = BotApi(session, root, read_token(cfg), local_dir=local_dir)
             outbox = Outbox(conn, api, events)
-            batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
+            batcher = ReceiptBatcher(journal, cfg.batch_window_seconds)
             gatekeeper = Gatekeeper(cfg, api, journal, store, outbox, batcher, events, copy_interval=0.05,
                                     retry_seconds=0.2)  # fmt: skip
             loops = [asyncio.create_task(gatekeeper.poll_forever(stop)), asyncio.create_task(outbox.run(stop))]

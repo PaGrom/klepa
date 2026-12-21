@@ -33,7 +33,7 @@ def setup(core_db):
     cfg, conn, journal = core_db
     clock = Clock()
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     outbox = Outbox(conn, None, events, clock=clock)
     jobs = Jobs(conn, events, clock=clock)
     stopped = []
@@ -1002,7 +1002,6 @@ async def test_a_late_not_needed_says_it_is_gone_already(setup):
 @pytest.mark.parametrize("problem", ["expired", "used", "unknown"])
 async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):
     attachments, queue, conn, clock, api, _ = setup
-    attachments.channel = True
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
@@ -1031,7 +1030,6 @@ async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setu
 async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
     """#377: one tap often lands twice; the second is no press worth a reply."""
     attachments, queue, conn, clock, _api, _ = setup
-    attachments.channel = True
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
@@ -1044,7 +1042,6 @@ async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(set
 
 async def test_in_channel_mode_a_good_press_answers_no_callback(setup):
     attachments, queue, conn, clock, api, _ = setup
-    attachments.channel = True
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()

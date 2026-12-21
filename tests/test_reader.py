@@ -134,7 +134,7 @@ def worker(core_db):
 
     cfg, conn, journal = core_db
     clock = Clock()
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     gate, resets, alerts = Gate(), Resets(), Alerts()
     reader = Reader(conn, queue, gate, resets, EventLog(conn), alerts=alerts, album_quiet=60.0, clock=clock)
     return reader, conn, clock, gate, resets, alerts, queue

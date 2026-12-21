@@ -40,7 +40,7 @@ class Sessions:
 def voice(core_db):
     cfg, conn, journal = core_db
     clock = Clock()
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     outbox = Outbox(conn, None, EventLog(conn), clock=clock)
     members = {member.person_id: member for member in cfg.members}
     reminders = Reminders(conn, outbox, cfg.locale, members, ZONE, (time(23), time(8)), True, EventLog(conn),
@@ -211,7 +211,7 @@ def test_a_reminders_words_run_and_end_on_the_recipients_agent(voice):
     fired(reminders, clock)
     asyncio.run(voice_.step())
     row = conn.execute("SELECT id, host_message_id, person_id FROM reminder_words").fetchone()
-    turns = TurnRegistry(conn, queue, clock=clock, channel=True, agents=Agents(by_person={row["person_id"]: "m2"}))
+    turns = TurnRegistry(conn, queue, clock=clock, agents=Agents(by_person={row["person_id"]: "m2"}))
     voice_.key = turns.say_key
     assert turns.say_key(row["host_message_id"]) == f"agent:m2:klepa-say:{row['host_message_id']}"
     reminders.say(row["id"], "Owner, the bill")

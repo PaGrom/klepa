@@ -6,31 +6,29 @@ import pytest
 from helpers import BASE_CONFIG, channel_host
 from klepa_core.host import reference as ref
 from klepa_core.host.memoryassets import MemoryAssets
-from klepa_core.host.peers import probe_peer, stand_in
 from klepa_core.host.supervisor import REQUIRED_HOOKS, check_heartbeat
 
 LAYOUT = ref.HostLayout(runtime_dir=Path("/runtime"), host_dir=Path("/data/host"))
 SETTINGS = ref.HostSettings(
     gateway_port=19300,
-    api_port=19201,
     proxy_port=19202,
     socket_path=Path("/data/run/adapter.sock"),
     adapter_key_path=Path("/data/keys/adapter.key"),
-    host_token_path=Path("/data/keys/host-bot.token"),
-    allowed=(111111, 222222, 2**51 + 5),
     model="anthropic/claude-sonnet-5",
     provider="anthropic",
     time_zone="UTC",
+    bot_api_port=8081,
+    channel_token_path=Path("/data/keys/channel-bot.token"),
+    member_ids=(111111, 222222),
+    spool_dir=Path("/data/spool"),
+    botapi_dir=Path("/data/botapi"),
 )
 
 
 def test_the_table_carries_the_installation_values():
     table = ref.table(SETTINGS, LAYOUT)
     assert table["gateway.port"] == 19300
-    assert table["channels.telegram.apiRoot"] == "http://127.0.0.1:19201"  # exactly: the gatekeeper checks Host
     assert table["proxy.proxyUrl"] == "http://127.0.0.1:19202"
-    assert table["channels.telegram.tokenFile"] == "/data/keys/host-bot.token"
-    assert table["channels.telegram.allowFrom"] == ["111111", "222222", str(2**51 + 5)]
     assert table["agents.defaults.model.primary"] == "anthropic/claude-sonnet-5"
     assert table["agents.defaults.models"] == {"anthropic/claude-sonnet-5": {"agentRuntime": {"id": "openclaw"}}}
     assert table["agents.defaults.modelPolicy.allow"] == ["anthropic/claude-sonnet-5"]
@@ -219,10 +217,8 @@ def test_settings_follow_the_config(make_config, short_dir):
         f'socket = "{short_dir / "run" / "adapter.sock"}"\ngateway_port = 19400\nmodel = "anthropic/claude-opus-5-5"\n'
     )
     cfg = make_config(text=channel_host(BASE_CONFIG + text))
-    key = b"k" * 32
-    settings = ref.settings_of(cfg, key)
-    # The gateway admits the members by their stand-ins, never by their Telegram ids, and the probe peer.
-    assert settings.allowed == (stand_in(key, "owner"), stand_in(key, "member"), probe_peer(key))
+    settings = ref.settings_of(cfg, b"k" * 32)
+    assert settings.member_ids == (111111, 222222)
     assert (settings.gateway_port, settings.model) == (19400, "anthropic/claude-opus-5-5")
     assert ref.layout_of(cfg).host_dir == cfg.data_dir / "host"
     assert ref.layout_of(cfg).home == cfg.data_dir / "host" / "home"
@@ -293,21 +289,6 @@ def test_the_table_carries_the_placeless_zone():
     assert table["agents.defaults.userTimezone"] == "+01:00"
     assert "agents.defaults.userTimezone" in ref.policy(table)
 
-
-def test_each_spaces_reader_peer_is_in_the_settings(make_config, short_dir):
-    """Stage 2c-2: one reader peer per space Core reads into."""
-    from klepa_core.host.peers import reader_peer
-
-    cfg = make_config(
-        text=channel_host(
-            BASE_CONFIG
-            + f'\n[host]\nmodel = "anthropic/claude-test"\nsocket = "{short_dir / "run" / "adapter.sock"}"\n'
-        )
-    )
-    key = b"k" * 32
-    settings = ref.settings_of(cfg, key)
-    spaces = ("shared", "personal:owner", "personal:member")
-    assert settings.readers == tuple(reader_peer(key, space) for space in spaces)
     # what channel mode's table makes of them: test_channel_table_points_openclaw_at_the_local_bot_api
 
 
@@ -340,19 +321,11 @@ def test_a_dotted_model_id_stays_one_key():
 
 
 def test_anthropic_render_is_unchanged():
-    """An install that keeps Claude gets the same openclaw.json as before the ChatGPT route existed."""
+    """The whole openclaw.json, against the one the code before #442 PR 3b wrote for the same install."""
     import json
 
     expected = json.loads((Path(__file__).parent / "reference_anthropic.json").read_text())
-    rendered = json.loads(json.dumps(ref.render(ref.table(SETTINGS, LAYOUT))))
-    # The one change: the heartbeat checks the model entry as one value now, so the adapter's policy names it so.
-    policy = expected["plugins"]["entries"]["klepa-adapter"]["config"]["policy"]
-    policy.remove("agents.defaults.models.anthropic/claude-sonnet-5.agentRuntime.id")
-    policy.append("agents.defaults.models")
-    got = rendered["plugins"]["entries"]["klepa-adapter"]["config"]["policy"]
-    assert sorted(got) == sorted(policy)
-    rendered["plugins"]["entries"]["klepa-adapter"]["config"]["policy"] = policy
-    assert rendered == expected
+    assert json.loads(json.dumps(ref.render(ref.table(SETTINGS, LAYOUT)))) == expected
 
 
 def test_model_profile_per_provider():
@@ -365,20 +338,8 @@ def test_provider_of_a_table():
     assert ref.provider_of(ref.table(SETTINGS, LAYOUT)) == "anthropic"
 
 
-CHANNEL = dataclasses.replace(
-    SETTINGS,
-    mode="channel",
-    bot_api_port=8081,
-    channel_token_path=Path("/data/keys/channel-bot.token"),
-    spool_dir=Path("/data/spool"),
-    botapi_dir=Path("/data/botapi"),
-    member_ids=(111111, 222222),
-    readers=(2**51 + 7,),
-)
-
-
 def test_channel_table_points_openclaw_at_the_local_bot_api():
-    table = ref.table(CHANNEL, LAYOUT)
+    table = ref.table(SETTINGS, LAYOUT)
     assert table["channels.telegram.apiRoot"] == "http://127.0.0.1:8081"
     assert table["channels.telegram.tokenFile"] == "/data/keys/channel-bot.token"
     assert table["channels.telegram.allowFrom"] == ["111111", "222222"]  # the members' Telegram ids, no peers
@@ -397,7 +358,7 @@ def test_channel_table_points_openclaw_at_the_local_bot_api():
 def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks():
     from klepa_core.host.supervisor import CHANNEL_HOOKS, REQUIRED_HOOKS
 
-    table = ref.table(CHANNEL, LAYOUT)
+    table = ref.table(SETTINGS, LAYOUT)
     assert table["plugins.entries.klepa-adapter.config"]["mode"] == "channel"
     assert table["plugins.entries.klepa-adapter.config"]["spoolDir"] == "/data/spool"
     # and OpenClaw took the press handler: without it a klepa: press would be a message (review of 1b-3, I1)
@@ -408,19 +369,6 @@ def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks()
     }
     persist = {"before_message_write", "tool_result_persist"}  # #494 part C: what OpenClaw stores is masked
     assert {"message_received", "llm_input", "agent_end", "message_sent", *persist} == CHANNEL_HOOKS
-    fake = ref.table(SETTINGS, LAYOUT)
-    assert "mode" not in fake["plugins.entries.klepa-adapter.config"]  # fake_api: the adapter's default
-    assert "spoolDir" not in fake["plugins.entries.klepa-adapter.config"]
-    assert ref.expectations(fake, "a" * 64, "1").hooks == REQUIRED_HOOKS
-
-
-def test_the_fake_api_table_keeps_its_shape():
-    table = ref.table(dataclasses.replace(SETTINGS, readers=(2**51 + 7,)), LAYOUT)
-    assert "channels.telegram.mediaMaxMb" not in table
-    assert "channels.telegram.trustedLocalFileRoots" not in table
-    assert table["channels.telegram.capabilities.inlineButtons"] == "off"
-    assert "tools.message.crossContext.allowWithinProvider" not in table
-    assert table["channels.telegram.dms"] == {str(2**51 + 7): {"historyLimit": 1}}
 
 
 def test_channel_settings_follow_the_config(make_config, short_dir):
@@ -428,7 +376,6 @@ def test_channel_settings_follow_the_config(make_config, short_dir):
     local = BASE_CONFIG.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     cfg = make_config(text=local + text)
     settings = ref.settings_of(cfg, b"k" * 32)
-    assert settings.mode == "channel"
     assert settings.channel_token_path == cfg.channel_token_path
     assert settings.bot_api_port == cfg.bot_api_port
     assert settings.member_ids == tuple(member.telegram_id for member in cfg.members)

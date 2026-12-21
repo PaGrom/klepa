@@ -1,16 +1,14 @@
-"""What the host receives (docs/architecture.md: Host interface; spec 4.2, 4.6, 6.1).
+"""What people sent, as the model gets it (docs/architecture.md: Host interface; spec 4.2, 4.6, 6.1).
 
-Members' messages wait here until the host may have them. The host takes them with getUpdates, under Core's own
-update numbering, each chat strictly in order. A served message is built from a fixed list of fields when the host
-polls: a text from the inbound journal (message text never lands in core.db, which snapshots copy), an attachment from
-what Core read of its files (spec 6.1 item 4). An attachment waits for its reading, and its chat's later messages wait
-behind it (spec 6.1 item 5): a voice note asking for something, then "cancel", must not reach the host the other way
-round.
+Every message of a member's and every background unit of Core's is a row here. OpenClaw reads a text itself and Core's
+registry matches its turn to the row (host/turns.py); a batch of files and a background unit are issued by Core, which
+starts their turns. An issued message is built when it is issued: a text from the inbound journal (message text never
+lands in core.db, which snapshots copy), an attachment from what Core read of its files (spec 6.1 item 4), once their
+reading ended.
 """
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import math
@@ -43,16 +41,11 @@ from .served import (
 if TYPE_CHECKING:
     from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
 
-MAX_UPDATES = 100
-PART_STRIDE = 2**32  # channel mode: the message id of a message's file i is its own plus i times this (1b-5)
-FILE_WAIT_SECONDS = 60.0  # the most a text waits for a file sent with it, downloaded and read (#198)
+PART_STRIDE = 2**32  # the message id of a message's file i is its own plus i times this (1b-5)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
-ANSWER_WINDOW_SECONDS = 600.0  # the host may go on writing to a chat this long after an answer (spec 4.2)
 NOTICE_EVERY_SECONDS = 600.0  # a fixed notice goes to a chat at most once per ten minutes (spec 4.6)
-PROBE_NAME = "Klepa probe"
 PROBE_TEXT = "Klepa start probe"
 MODEL_PROBE_TEXT = "Klepa start check: answer with one word."
-PROBE_KINDS = ("probe", "model_probe")
 READING_NAME = "Klepa reader"  # stage 2c-2: the sender of background readings, in each space's reader chat
 
 
@@ -81,10 +74,8 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
 
 FORWARDED_MARK = "[forwarded message]"
 
-MayServe = Callable[[int, str], bool]
 OFFER_SECONDS = 3600.0  # photos sent this soon after the chat's document draft changed are offered to it as pages
 LOOSE_MAX = 10  # at most this many, the latest
-FRAGMENT_CHARS = 4000  # a text this long is joined with the next message (OpenClaw since 2026.9.4, Telegram ingress)
 KEEP_DIGESTS = 1000
 
 
@@ -108,17 +99,12 @@ class HostQueue:
     ) -> None:
         self.conn = conn
         self.burst_seconds = burst_seconds  # the app holds texts BURST_SECONDS; 0 serves each at once
-        # A file of the chat is downloading or its batch is open: a text sent with it waits for it (#198). The
-        # receipt batcher sets it.
-        self.files_open: Callable[[int], bool] = lambda chat_id: False
         self.journal = journal
         self.members = members
-        self.peers = peers  # the host knows people by stand-ins, never by their Telegram ids
-        self.probe_peer = peers.probe
+        self.peers = peers  # the reader peer of each space
         self.readable = readable  # the kinds Core reads now: a file of another kind waits, and its chat must not
         self.clock = clock
         self.drafts = False  # True once Core makes drafts of documents: a batch waits until it was looked at for one
-        self.changed = asyncio.Event()
         self.answered: Callable[[int], object] | None = None  # the person wrote in a chat (quick answers go)
         # The digests of served texts, by message, in memory only: core.db never holds what people wrote, nor a
         # digest a short text could be guessed from. After a restart a turn takes its chat's oldest message.
@@ -132,11 +118,7 @@ class HostQueue:
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
-        self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: probes only
-
-    def wake(self) -> None:
-        """Something may have become servable: a waiting getUpdates looks again."""
-        self.changed.set()
+        self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: no turn starts
 
     def enqueue(
         self, update_id: int, chat_id: int, message_id: int, sender_id: int, date: int, *, forwarded: bool = False
@@ -149,7 +131,6 @@ class HostQueue:
             "forwarded, created_at) VALUES (?, 'text', ?, ?, ?, ?, ?, ?)",
             (update_id, chat_id, message_id, sender_id, date, int(forwarded), self.clock()),
         )
-        self.wake()
         return cursor.rowcount == 1
 
     def enqueue_attachment(self, chat_id: int, items: Sequence[tuple[int, int, str]]) -> int | None:
@@ -199,34 +180,7 @@ class HostQueue:
                 "VALUES (?, ?, ?, ?)",
                 [(host_message_id, position, item[2], key) for position, (item, key) in enumerate(fresh)],
             )
-        self.wake()
         return host_message_id
-
-    def add_probe(self, kind: str = "probe") -> int:
-        """The synthetic message of the live probe (spec 4.6), in the probe peer's own chat. Every earlier probe is
-        retired first.
-
-        Its message id grows with the clock as well, so the host, which remembers chat_id:message_id pairs on
-        disk, never takes a new probe for a repeat, even after core.db was replaced.
-        """
-        now = self.clock()
-        with transaction(self.conn):
-            # A probe that a stopped Core never retired must not take this probe's turn.
-            self.conn.execute(
-                "UPDATE host_message SET answered_at=? WHERE kind IN ('probe', 'model_probe') AND answered_at IS NULL",
-                (now,),
-            )
-            last = self.conn.execute(
-                "SELECT COALESCE(MAX(message_id), 0) FROM host_message WHERE chat_id=?", (self.probe_peer,)
-            ).fetchone()[0]
-            cursor = self.conn.execute(
-                "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
-                "VALUES (NULL, ?, ?, ?, ?, ?, ?)",
-                (kind, self.probe_peer, max(int(last) + 1, int(now)), self.probe_peer, int(now), now),
-            )
-        self.wake()
-        assert cursor.lastrowid is not None
-        return cursor.lastrowid
 
     def add_reading(self, reading_id: int, peer: int) -> int:
         """A background reading's message (stage 2c-2), in the reader peer's own chat, and the reading's current
@@ -243,7 +197,6 @@ class HostQueue:
                 (peer, max(int(last) + 1, math.ceil(now)), peer, math.ceil(now), now),
             )
             self.conn.execute("UPDATE reading SET host_message_id=? WHERE id=?", (cursor.lastrowid, reading_id))
-        self.wake()
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
@@ -251,35 +204,30 @@ class HostQueue:
         """An extraction's message (stage 3b): a background turn of the reader peer, as a reading's."""
         message = self._background(peer)
         self.conn.execute("UPDATE extraction SET host_message_id=? WHERE id=?", (message, extraction_id))
-        self.wake()
         return message
 
     def add_arrange(self, group_id: int, peer: int) -> int:
         """An imported group's message (#412): a background turn of the reader peer, as an extraction's."""
         message = self._background(peer)
         self.conn.execute("UPDATE import_group SET host_message_id=? WHERE id=?", (message, group_id))
-        self.wake()
         return message
 
     def add_filing(self, extraction_id: int, peer: int) -> int:
         """A record's filing's message (bills PR 2a): a background turn of the reader peer, as an extraction's."""
         message = self._background(peer)
         self.conn.execute("UPDATE filing SET host_message_id=? WHERE extraction_id=?", (message, extraction_id))
-        self.wake()
         return message
 
     def add_week(self, summary_id: int, peer: int) -> int:
         """A Monday summary's message (stage 4b part 3): a background turn of the person's reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE week_summary SET host_message_id=? WHERE id=?", (message, summary_id))
-        self.wake()
         return message
 
     def add_nudge(self, nudge_id: int, peer: int) -> int:
         """A morning's bill nudge's message (bills PR 2b): a background turn of the person's reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE bill_nudge SET host_message_id=? WHERE id=?", (message, nudge_id))
-        self.wake()
         return message
 
     def add_reminder(self, words_id: int, peer: int) -> int:
@@ -311,87 +259,15 @@ class HostQueue:
         return cursor.lastrowid
 
     def retire(self, host_message_id: int) -> None:
-        """A probe or a reading that is over is never served later."""
+        """A background unit that is over is never issued later."""
         self.conn.execute(
-            "UPDATE host_message SET answered_at=COALESCE(answered_at, ?) "
-            "WHERE id=? AND kind IN ('probe', 'model_probe', 'reading')",
+            "UPDATE host_message SET answered_at=COALESCE(answered_at, ?) WHERE id=? AND kind = 'reading'",
             (self.clock(), host_message_id),
         )
 
-    def serve(self, offset: int | None, limit: int, may_serve: MayServe) -> list[dict[str, Any]]:
-        """getUpdates: acknowledge what lies below `offset`, repeat what the host has not acknowledged yet, then
-        issue waiting messages, oldest first. Only what `may_serve` allows is served, repeats included."""
-        now = self.clock()
-        limit = max(1, min(limit, MAX_UPDATES))
-        if self.held():
-            allowed = may_serve
-            may_serve = lambda host_message_id, kind: kind in PROBE_KINDS and allowed(host_message_id, kind)  # noqa: E731
-        updates: list[dict[str, Any]] = []
-        with transaction(self.conn):
-            if offset is not None and offset > 0:
-                self.conn.execute(
-                    "UPDATE host_update SET acked_at=? WHERE update_id < ? AND acked_at IS NULL", (now, offset)
-                )
-            issued = self.conn.execute(
-                "SELECT u.update_id, m.* FROM host_update u JOIN host_message m ON m.id = u.host_message_id "
-                "WHERE u.acked_at IS NULL AND u.update_id >= ? ORDER BY u.update_id LIMIT ?",
-                (max(offset or 0, 0), limit),
-            ).fetchall()
-            for row in issued:
-                if not may_serve(int(row["id"]), str(row["kind"])):
-                    continue  # a gateway that has not passed the start gate gets nothing, not even repeats
-                message = self._message(row)
-                if message is not None:
-                    self._keep_digest(int(row["id"]), message)
-                    updates.append({"update_id": int(row["update_id"]), "message": message})
-            behind: set[int] = set()  # chats whose oldest waiting message is not served now: the rest wait behind it
-            joined: set[int] = set()  # texts this serving joined to the first of their burst
-            for row in self._waiting():
-                if len(updates) >= limit:
-                    break
-                if int(row["id"]) in joined:
-                    continue
-                chat_id = int(row["chat_id"])
-                if chat_id in behind or not self.ready(row) or not may_serve(int(row["id"]), str(row["kind"])):
-                    behind.add(chat_id)
-                    continue
-                if row["kind"] == "text" and self.burst_seconds > 0:
-                    with_file = self._file_of_burst(row)
-                    too_long = now - float(row["created_at"]) >= FILE_WAIT_SECONDS
-                    if with_file is not None and too_long and not self.ready(with_file[0]):
-                        with_file = None  # read for too long: the words go on their own
-                    if with_file is not None:  # sent with a file: one message, carried by the file's (#198)
-                        attachment, before = with_file
-                        if not self.ready(attachment) or not may_serve(int(attachment["id"]), "attachment"):
-                            behind.add(chat_id)
-                            continue
-                        self._join(attachment, before)
-                        joined.update(int(part["id"]) for part in before)
-                        joined.add(int(attachment["id"]))
-                        row = attachment
-                    elif self.files_open(chat_id) and now - float(row["created_at"]) < FILE_WAIT_SECONDS:
-                        behind.add(chat_id)  # a file of the chat is still coming: it may be sent with this text
-                        continue
-                if row["kind"] in ("text", "attachment"):
-                    joined.update(self._join_burst(row))
-                message = self._message(row)
-                if message is None:  # its journal entry is gone: never leave the chat waiting on it
-                    self.conn.execute(
-                        "UPDATE host_message SET answered_at=? WHERE id=? OR joined_to=?", (now, row["id"], row["id"])
-                    )
-                    continue
-                update_id = self._next_update_id(now)
-                self.conn.execute(
-                    "INSERT INTO host_update(update_id, host_message_id, issued_at) VALUES (?, ?, ?)",
-                    (update_id, row["id"], now),
-                )
-                self._keep_digest(int(row["id"]), message)
-                updates.append({"update_id": update_id, "message": message})
-        return updates
-
     def issue(self, row: sqlite3.Row) -> dict[str, Any] | None:
-        """Channel mode (1b-5): one waiting batch of files, issued and acknowledged at once for Core's own start of
-        its turn. Never a burst of texts joined to it: OpenClaw has those. None when its journal entry is gone."""
+        """One waiting batch of files, issued and acknowledged at once for Core's own start of its turn (1b-5). None
+        when its journal entry is gone."""
         now = self.clock()
         message = self._message(row)
         if message is None:  # never leave the chat waiting on it
@@ -405,7 +281,7 @@ class HostQueue:
         return message
 
     def message_of(self, row: sqlite3.Row) -> dict[str, Any] | None:
-        """The message a row was served as, made again (channel mode: a file turn started once more)."""
+        """The message a row was served as, made again: a file turn started once more."""
         return self._message(row)
 
     def _keep_digest(self, host_message_id: int, message: dict[str, Any]) -> None:
@@ -415,12 +291,6 @@ class HostQueue:
             kept.append(digest)
         while len(self.digests) > KEEP_DIGESTS:
             del self.digests[next(iter(self.digests))]
-
-    def _waiting(self) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE u.update_id IS NULL AND m.answered_at IS NULL AND m.joined_to IS NULL ORDER BY m.id"
-        ).fetchall()
 
     def _burst_after(self, row: sqlite3.Row) -> list[sqlite3.Row]:
         """The waiting texts of the chat that follow this one with no gap over the burst, both as Core got them and
@@ -441,34 +311,6 @@ class HostQueue:
             parts.append(later)
             last, sent = float(later["created_at"]), int(later["date"])
         return parts
-
-    def _join_burst(self, row: sqlite3.Row) -> list[int]:
-        if self.burst_seconds <= 0:
-            return []
-        parts = self._burst_after(row)
-        self._join(row, parts)
-        return [int(part["id"]) for part in parts]
-
-    def _join(self, carrier: sqlite3.Row, parts: Sequence[sqlite3.Row]) -> None:
-        self.conn.executemany(
-            "UPDATE host_message SET joined_to=? WHERE id=?", [(carrier["id"], part["id"]) for part in parts]
-        )
-
-    def _file_of_burst(self, row: sqlite3.Row) -> tuple[sqlite3.Row, list[sqlite3.Row]] | None:
-        """The file message the text's burst was sent with, if one follows it in the chat within a second (#198)."""
-        texts = [row, *self._burst_after(row)]
-        last = texts[-1]
-        after = self.conn.execute(
-            "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.chat_id = ? AND m.id > ? AND u.update_id IS NULL AND m.answered_at IS NULL "
-            "AND m.joined_to IS NULL ORDER BY m.id LIMIT 1",
-            (row["chat_id"], last["id"]),
-        ).fetchone()
-        if after is None or after["kind"] != "attachment" or after["sender_id"] != row["sender_id"]:
-            return None
-        if abs(int(after["date"]) - int(last["date"])) > 1:
-            return None
-        return after, texts
 
     def ready(self, row: sqlite3.Row) -> bool:
         """A text or an attachment waits while texts sent right after it may still come: the newest of them is younger
@@ -658,7 +500,7 @@ class HostQueue:
         )
 
     def channel_digests(self, row: sqlite3.Row) -> list[tuple[str, int]]:
-        """Channel mode: the digest of a handed-over row's text. After a Core restart it comes from the journal, which
+        """The digest of a handed-over row's text. After a Core restart it comes from the journal, which
         keeps the update Core rebuilt for it."""
         kept = self.digests.get(int(row["id"]))
         if kept is not None:
@@ -671,8 +513,8 @@ class HostQueue:
         return self.digests[int(row["id"])]
 
     def handed_over(self, host_message_id: int, text: str) -> None:
-        """Channel mode (v3): OpenClaw read the message itself and runs its turn, so it counts as issued, as when the
-        fake API served it, with its text's digest for the run that answers it. Once per message."""
+        """OpenClaw read the message itself and runs its turn, so it counts as issued, with its text's digest for the
+        run that answers it. Once per message."""
         now = self.clock()
         self.conn.execute(
             "INSERT INTO host_update(update_id, host_message_id, issued_at, acked_at) "
@@ -689,7 +531,7 @@ class HostQueue:
 
     def background_text(self, host_message_id: int) -> str | None:
         """A background unit's text (a reading, an extraction, an imported group, a reminder or a Monday summary), as
-        the fake Bot API serves it and as channel mode hands it to the gateway's agent RPC (1b-4); None otherwise."""
+        Core hands it to the gateway's agent RPC (1b-4); None otherwise."""
         reading = self.conn.execute(
             "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (host_message_id,)
         ).fetchone()
@@ -738,15 +580,9 @@ class HostQueue:
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:
-        """The served message: message_id, from, chat, date and text, nothing else (spec 4.5), from and to the
-        sender's stand-in."""
+        """The issued message: message_id, from, chat, date and text, nothing else (spec 4.5)."""
         sender_id = int(row["sender_id"])
-        host_id = self.peers.host_id(sender_id)
-        if host_id is None:
-            return None
-        if row["kind"] in PROBE_KINDS:
-            name, text = PROBE_NAME, PROBE_TEXT if row["kind"] == "probe" else MODEL_PROBE_TEXT
-        elif row["kind"] == "reading":
+        if row["kind"] == "reading":
             background = self.background_text(int(row["id"]))
             if background is None:  # superseded by a newer attempt
                 return None
@@ -795,11 +631,11 @@ class HostQueue:
             if not texts:
                 return None
             name, text = member.name, "\n\n".join(texts)
-        person = {"id": host_id, "is_bot": False, "first_name": name}
+        person = {"id": sender_id, "is_bot": False, "first_name": name}
         return {
             "message_id": int(row["message_id"]),
             "from": person,
-            "chat": {"id": host_id, "type": "private", "first_name": name},  # a private chat's id is its person's
+            "chat": {"id": sender_id, "type": "private", "first_name": name},  # a private chat's id is its person's
             "date": int(row["date"]),
             "text": text,
         }
@@ -852,24 +688,6 @@ class HostQueue:
         return f"{block}\n{text}"
 
     # ---- conversations -------------------------------------------------------------------------------------------
-    def conversation_open(self, chat_id: int) -> bool:
-        """The host may write to a chat that has an issued message without an answer, or whose last answer came
-        less than ten minutes ago (spec 4.2)."""
-        row = self.conn.execute(
-            "SELECT 1 FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.chat_id=? AND (m.answered_at IS NULL OR m.answered_at >= ?) LIMIT 1",
-            (chat_id, self.clock() - ANSWER_WINDOW_SECONDS),
-        ).fetchone()
-        return row is not None
-
-    def issued_in_chat(self, chat_id: int, message_id: int) -> bool:
-        row = self.conn.execute(
-            "SELECT 1 FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.chat_id=? AND m.message_id=?",
-            (chat_id, message_id),
-        ).fetchone()
-        return row is not None
-
     def unanswered(
         self, chat_id: int, sender_id: int | None = None, exclude: Collection[int] = ()
     ) -> list[sqlite3.Row]:
@@ -882,41 +700,6 @@ class HostQueue:
         return [
             row for row in rows if (sender_id is None or row["sender_id"] == sender_id) and row["id"] not in exclude
         ]
-
-    def oldest_unanswered(
-        self, chat_id: int, sender_id: int | None = None, exclude: Collection[int] = ()
-    ) -> sqlite3.Row | None:
-        """The oldest issued message of a chat that has no answer yet."""
-        rows = self.unanswered(chat_id, sender_id, exclude)
-        return rows[0] if rows else None
-
-    def mark_answered(self, chat_id: int, prefer: int | None = None) -> int | None:
-        """Record that the host wrote to a chat: the answer belongs to the message of the turn that wrote it, and
-        without a turn (stage 1 answers in before_dispatch) to the oldest message still waiting for one.
-
-        The turn's answer closes its chat's older issued messages too, but for one a live turn of its own answers:
-        the gateway runs a chat's messages in order, so an older one without a turn was joined to this turn, or never
-        gets one (the live run of 2026-10-26)."""
-        now = self.clock()
-        if prefer is not None:
-            row = self.conn.execute(
-                "SELECT id, answered_at FROM host_message WHERE id=? AND chat_id=?", (prefer, chat_id)
-            ).fetchone()
-            if row is not None:
-                if row["answered_at"] is None:
-                    self.conn.execute("UPDATE host_message SET answered_at=? WHERE id=?", (now, prefer))
-                self.conn.execute(
-                    "UPDATE host_message SET answered_at=? WHERE chat_id=? AND id<? AND answered_at IS NULL "
-                    "AND id IN (SELECT host_message_id FROM host_update) AND NOT EXISTS (SELECT 1 FROM host_run r "
-                    "WHERE r.host_message_id = host_message.id AND r.expires_at > ? AND r.ended_at IS NULL)",
-                    (now, chat_id, prefer, now),
-                )
-                return prefer
-        oldest = self.oldest_unanswered(chat_id)
-        if oldest is None:
-            return None
-        self.conn.execute("UPDATE host_message SET answered_at=? WHERE id=?", (now, oldest["id"]))
-        return int(oldest["id"])
 
     # ---- notices -------------------------------------------------------------------------------------------------
     def waiting_chats(self) -> list[int]:

@@ -10,7 +10,7 @@ import dataclasses
 import functools
 import re
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from importlib.resources.abc import Traversable
@@ -20,7 +20,6 @@ from typing import Any
 from .instance import GENERIC_COMMAND
 
 TEXT_KEYS = (
-    "stage1",
     "start",
     "no_commands",
     "unsupported",
@@ -29,7 +28,6 @@ TEXT_KEYS = (
     "big_file_downloading",
     "failed",
     "hold",
-    "held_dropped",
     "turn_failed",
     "turn_failed_owner",
     "spooled",
@@ -46,7 +44,6 @@ TEXT_KEYS = (
     "reminder_ask",
     "reminder_button",
     "reminder_not_set",
-    "reminder_ask_line",
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
@@ -328,9 +325,6 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_model_unavailable": ("reason",),
     "alert_host_silent": (),
     "alert_host_exited": (),
-    "alert_host_conflict": (),
-    "alert_host_not_polling": (),
-    "alert_host_send_failed": ("error",),
     "alert_host_send_refused": ("reason",),
     "alert_egress_failed": ("error",),
     "alert_processing_unavailable": ("missing",),
@@ -339,8 +333,6 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_reader_reset_failed": ("klepa", "config"),
     "alert_jobs_not_starting": ("klepa", "config"),
     "alert_botapi_down": (),
-    "alert_botapi_fallback": (),
-    "alert_botapi_back": (),
 }
 # Background reading's progress (2026-12-01): each text and the fields it must name; units after a number ("21
 # pages") and after "of N" ("of 21 pages"), whose form some languages choose by N differently.
@@ -391,10 +383,6 @@ class Locale:
     code: str
     plural: str
     texts: Mapping[str, str]
-    one_file: str
-    one_voice: str
-    voices: str
-    files: Mapping[str, str]
     service: Mapping[str, str]
     shared_folder: str
     private_keywords: tuple[str, ...]
@@ -422,14 +410,6 @@ class Locale:
             units=self.progress_units[kind][category],
             of_units=self.progress_units[kind + "_of"][category],
         )
-
-    def receipt(self, kinds: Sequence[str]) -> str:
-        n = len(kinds)
-        if n == 1:
-            return self.one_voice if kinds[0] == "voice" else self.one_file
-        if all(kind == "voice" for kind in kinds):
-            return self.voices.format(n=n)
-        return self.files[plural_category(self.plural, n)].format(n=n)
 
 
 def _packaged() -> Traversable:
@@ -499,16 +479,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
             texts[key].format(**dict.fromkeys(fields, "x"))
         except (KeyError, IndexError, ValueError):
             raise fail(f"texts.{key} has an unknown placeholder") from None
-    receipts = raw.get("receipts") or {}
-    for key in ("one_file", "one_voice"):
-        if not is_text(receipts.get(key)):
-            raise fail(f"missing receipts.{key}")
-    if not is_text(receipts.get("voices"), template=True):
-        raise fail("receipts.voices needs {n}")
-    files = receipts.get("files") or {}
-    for category in PLURAL_RULES[rule][0]:
-        if not is_text(files.get(category), template=True):
-            raise fail(f"receipts.files.{category} needs {{n}}")
     spaces = raw.get("spaces") or {}
     if not is_text(spaces.get("shared_folder")):
         raise fail("missing spaces.shared_folder")
@@ -562,10 +532,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         code=code,
         plural=rule,
         texts={key: texts[key] for key in TEXT_KEYS},
-        one_file=receipts["one_file"],
-        one_voice=receipts["one_voice"],
-        voices=receipts["voices"],
-        files={category: files[category] for category in PLURAL_RULES[rule][0]},
         service={key: service[key] for key in SERVICE_FIELDS},
         shared_folder=spaces["shared_folder"],
         private_keywords=tuple(keywords),

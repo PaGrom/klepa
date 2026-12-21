@@ -1,12 +1,11 @@
-"""Channel mode (v3 phase 1b-5): Core starts the turn of a member's files.
+"""Core starts the turn of a member's files (v3 phase 1b-5).
 
 OpenClaw sends a photo to the model as an image and inlines a text file whenever a turn runs on a message with files,
 and nothing in its config or its hooks stops that (the 1b-5 live capture). So Core takes such a message's files at
-dispatch and OpenClaw runs no turn on it (host/intake.py). The files go through v2's gatekeeper into one batch, a
-host_message of kind 'attachment', which v2's fake Bot API served once it was ready: read, and looked at for a draft.
-Here nothing serves it, so Core starts the person's turn itself, as its replay does (host/replay.py): it registers the
-run first, then asks the gateway's agent RPC to run v2's served text of the batch on the person's own session, with
-delivery on. The run is admitted, prompted and closed as a replay is.
+dispatch and OpenClaw runs no turn on it (host/intake.py). The files go through the gatekeeper into one batch, a
+host_message of kind 'attachment'. Once it is ready (read, and looked at for a draft) Core starts the person's turn
+itself, as its replay does (host/replay.py): it registers the run first, then asks the gateway's agent RPC to run the
+batch's text on the person's own session, with delivery on. The run is admitted, prompted and closed as a replay is.
 
 A turn with no answer the person got (blocked by a pause, refused, its reply never sent, or dead with its gateway) is
 started once more, under a key of its own; one whose start's call failed, under the same key, unless its run came

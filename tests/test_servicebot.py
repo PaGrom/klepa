@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from gatefakes import supervisor_of
 from helpers import MEMBER, OWNER, STRANGER, host_peers, wait_until
 from klepa_core import __version__, db, upgrade_job
 from klepa_core.buttons import button_id
@@ -13,7 +14,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.health import Health, Probe
 from klepa_core.host.queue import HostQueue
-from klepa_core.host.supervisor import GatewayState, Supervisor
+from klepa_core.host.supervisor import GatewayState
 from klepa_core.journal import InboundJournal
 from klepa_core.releases import Release
 from klepa_core.servicebot import (
@@ -219,10 +220,8 @@ async def test_an_update_that_fails_is_skipped_and_the_bot_goes_on(running, serv
 async def test_pause_and_resume_buttons_hold_and_restart_the_host(running, setup, service_tg, service_api, tmp_path):
     bot, outbox, events, _ = running
     cfg, conn = setup
-    queue = HostQueue(
-        conn, InboundJournal(tmp_path / "host-inbound.db"), cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7)
-    )
-    bot.supervisor = Supervisor(conn, queue, events)
+    queue = HostQueue(conn, InboundJournal(tmp_path / "host-inbound.db"), cfg.members_by_telegram_id(), host_peers())
+    bot.supervisor = supervisor_of(conn, queue, events)
     bot.health.host_state = bot.supervisor.describe
     assert await bot.send_status("status:1")
     await outbox.send_due()
@@ -247,10 +246,8 @@ async def test_pause_and_resume_buttons_hold_and_restart_the_host(running, setup
 
 def with_host(bot, setup, events, tmp_path):
     cfg, conn = setup
-    queue = HostQueue(
-        conn, InboundJournal(tmp_path / "host-inbound.db"), cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7)
-    )
-    bot.supervisor = Supervisor(conn, queue, events)
+    queue = HostQueue(conn, InboundJournal(tmp_path / "host-inbound.db"), cfg.members_by_telegram_id(), host_peers())
+    bot.supervisor = supervisor_of(conn, queue, events)
     bot.health.host_state = bot.supervisor.describe
     return bot.supervisor
 
