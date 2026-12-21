@@ -400,6 +400,105 @@ def test_another_repeat_drops_a_button_that_would_set_the_old_one(box):
     assert (state, json.loads(rule)["weekdays"]) == ("active", [4])
 
 
+def test_a_new_date_puts_the_waiting_button_off_and_says_so(box):
+    """#614: the press would set the reminder on the old date, and cancel the one that moved rightly."""
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    answer = call(box, "plan", {"id": "i1", "date": "2027-02-21"})
+    [off] = [entry for entry in answer["reminders"] if entry["status"] == "button_off"]
+    assert (off["days_before"], off["time"], off["for"]) == (0, "10:00", ["Owner", "Member"])
+    assert "remind" in off["say"]
+    assert not box[0].reminders.pressed(buttons[0], "owner")
+    assert rows(box[0].conn, "SELECT start_date, recipients, state FROM reminder") == [
+        ("2027-02-21", '["owner"]', "active")
+    ]
+
+
+def test_a_new_time_puts_the_waiting_button_off_too(box):
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    call(box, "plan", {"id": "i1", "time": "15:00"})
+    assert not box[0].reminders.pressed(buttons[0], "owner")
+
+
+@pytest.mark.parametrize("change", [
+    {"date": "2027-02-22", "remind": [{}]},
+    {"repeat": {"kind": "monthly", "day": 20}},
+])  # fmt: skip
+def test_another_persons_change_puts_the_waiting_button_off_and_says_whose_it_was(box, change):
+    """The review of #614, I1: the owner's button stayed, and its press set the reminder on the old day."""
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    call(box, "matter", {"title": "Family"})  # a thing both see
+    box[0].conn.execute("UPDATE item SET matter_id = 1")
+    turn(box, MEMBER, "run-2", "move it", 20)
+    answer = call(box, "plan", {"id": "i1", **change}, run_id="run-2")
+    [off] = [entry for entry in answer["reminders"] if entry["status"] == "button_off"]
+    assert off["asked_by"] == "Owner"
+    assert box[0].reminders.waiting(1) == []
+    assert not box[0].reminders.pressed(buttons[0], "owner")
+
+
+def test_another_repeat_says_that_the_waiting_button_is_off(box):
+    """The review of #614, I2: the button greyed, and the model said only that the item changed."""
+    for_both_after_a_letter(box, [{"for": "both"}])
+    answer = call(box, "plan", {"id": "i1", "repeat": {"kind": "monthly", "day": 20}})
+    assert [entry["for"] for entry in answer["reminders"] if entry["status"] == "button_off"] == [["Owner", "Member"]]
+
+
+def test_a_question_still_queued_never_goes_once_it_is_off(box):
+    for_both_after_a_letter(box, [{"for": "both"}])
+    call(box, "plan", {"id": "i1", "date": "2027-02-21"})
+    states = rows(box[0].conn, "SELECT state, last_error FROM outbound WHERE idempotency_key LIKE 'reminder_ask:%'")
+    assert states == [("FAILED", "withdrawn")]
+
+
+def test_a_question_a_restart_lost_does_not_wait(box):
+    owner(box)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by Friday.")
+    call(box, "get", {"id": "ev-letter"})
+    call(box, "plan", {"text": "pay", "date": "2027-01-22", "time": "10:00", "remind": [{"for": "member"}]})
+    assert len(box[0].reminders.waiting(1)) == 1
+    box[0].reminders._unsaid.clear()  # Core started again before it was said
+    assert box[0].reminders.waiting(1) == []
+
+
+def test_a_new_name_goes_into_the_reminder_that_waits_for_its_button(box):
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    answer = call(box, "plan", {"id": "i1", "text": "Anna's birthday"})
+    assert not [entry for entry in answer["reminders"] if entry["status"] == "button_off"]
+    assert box[0].reminders.pressed(buttons[0], "owner")
+    assert rows(box[0].conn, "SELECT text FROM reminder WHERE state = 'active'") == [("Anna's birthday",)]
+
+
+def test_a_change_that_leaves_the_days_leaves_the_waiting_button(box):
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    call(box, "plan", {"id": "i1", "date": "2027-02-20", "in_summary": False})
+    assert box[0].reminders.pressed(buttons[0], "owner")
+
+
+def test_a_button_put_off_is_greyed_on_its_message(box):
+    """#614: it looked alive, and a press said that it no longer works."""
+    for_both_after_a_letter(box, [{"for": "both"}])
+    conn = box[0].conn
+    conn.execute(
+        "UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 77 WHERE idempotency_key LIKE 'reminder_ask:%'"
+    )
+    call(box, "plan", {"id": "i1", "date": "2027-02-21"})
+    [(payload,)] = rows(conn, "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup'")
+    edit = json.loads(payload)
+    assert edit["message_id"] == 77
+    assert "disabled" in edit["reply_markup"]["inline_keyboard"][0][0]
+
+
+def test_matters_shows_a_reminder_that_waits_for_its_button(box):
+    """#614: in a later turn the model could not say that a button still waits."""
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
+    [item] = [i for i in call(box, "matters", {})["loose"] if i["id"] == "i1"]
+    assert item["waits_for_button"] == [{"days_before": 0, "time": "10:00", "for": ["Owner", "Member"]}]
+    assert box[0].reminders.pressed(buttons[0], "owner")
+    [item] = [i for i in call(box, "matters", {})["loose"] if i["id"] == "i1"]
+    assert "waits_for_button" not in item
+
+
 def test_a_question_dropped_before_it_was_said_is_never_said(box):
     owner(box)
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")

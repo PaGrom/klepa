@@ -326,6 +326,9 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
             "reminders": shown,
         }
     )
+    asked = reminders.waiting(int(item["id"]))
+    if asked:  # #614: not set until the person presses
+        view["waits_for_button"] = [_asked_view(reminders, entry) for entry in asked]
     if rule.kind != "once":
         view["repeats"] = rule.words(on_date or today)
     rows = box.conn.execute(  # bills PR 2a: a bill's periods, open ones and the last three paid
@@ -595,6 +598,24 @@ def _kept_for_the_press(box: ToolBox, caller: Caller, plan: dict[str, Any]) -> d
         if not kept[nth] and left:
             kept[nth].append(left.pop(0))
     return kept
+
+
+def _asked_view(reminders: Reminders, asked: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "days_before": int(asked.get("days_before", 0)),
+        "time": asked["at"],
+        "for": reminders.names([str(person) for person in asked["recipients"]]),
+    }
+
+
+def _button_off(reminders: Reminders, caller: Caller, person: str, asked: dict[str, Any]) -> dict[str, Any]:
+    """#614: the item moved, and the press would set the reminder on the old day."""
+    say = "Its question with the button is off, as the item moved: "
+    answer = {"status": "button_off", **_asked_view(reminders, asked)}
+    if person == caller.person_id:
+        return answer | {"say": say + "if it is still wanted, name every reminder with remind"}
+    name = reminders.names([person])[0]
+    return answer | {"asked_by": name, "say": f"{say}{name} asked for it; say so"}
 
 
 def _add(
@@ -972,6 +993,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
+        reminders.rename_asked(item, text)
     if fields["on_date"] != row["on_date"] or fields["rule"] != row["rule"]:  # its days moved: so do its periods
         periods.reanchored(box.conn, item, reminders.zone_now().date(), reminders.zone, now)
     answers: list[dict[str, Any]] = []
@@ -999,9 +1021,13 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 answers.append(_cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS))
         until_press = _kept_for_the_press(box, caller, plan)
         waiting = {int(old["id"]): old for kept in until_press.values() for old in kept}
-        # the whole set, named anew, or another repeat: what an earlier call asked is off (the reviews of #612, #597)
-        if wanted is not None or new_rule is not None:
-            reminders.forget_asked(caller.person_id, item)
+        # a waiting button would set the reminder on the old days once the item moved, whoever asked it (#614); the
+        # whole set named anew puts off the caller's own (the reviews of #612, #597)
+        shifted = any(fields.get(name, row[name]) != row[name] for name in ("on_date", "at_time", "rule"))
+        if shifted or wanted is not None:
+            for person, asked in reminders.forget_asked(None if shifted else caller.person_id, item):
+                if wanted is None or person != caller.person_id:  # else the model named its own anew just now
+                    answers.append(_button_off(reminders, caller, person, asked))
         for reminder in waiting.values() if todo != bool(row["todo"]) else ():
             _cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS)
         for reminder in [*(gone for gone in plan["gone"] if int(gone["id"]) not in waiting), *ended, *replaced]:
@@ -1146,7 +1172,7 @@ PLAN_TOOL = Tool(
         "date": {
             "type": "string",
             "description": "YYYY-MM-DD. None given: ask when, once, with offer_answers by day (Tonight / Tomorrow / "
-            "At the weekend); never ask for an hour the thing does not have",
+            "At the weekend); never ask for an hour the thing does not have. New repeat: its first day",
         },
         "time": {
             "type": "string",
@@ -1159,7 +1185,7 @@ PLAN_TOOL = Tool(
         "kind": {
             "type": "string",
             "description": "event for what happens (a visit, a flight, a course of pills), due for what must be done "
-            "by a day (a bill, a renewal, a call on Thursday), task for a to-do with no real day; left out, due for a "
+            "by a day (a bill, a renewal), task for a to-do with no real day; left out, due for a "
             "to-do, else event",
         },
         "fact": {"type": "string", "description": "The deadline's fact id"},
@@ -1167,7 +1193,7 @@ PLAN_TOOL = Tool(
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
-        "nudge": {"type": "boolean", "description": "A bill: Core reminds two days before and each morning till paid"},
+        "nudge": {"type": "boolean", "description": "A bill: reminded two days before and each morning till paid"},
         "in_summary": {"type": "boolean", "description": "false: not in summaries"},
         "period": {
             "type": "object",

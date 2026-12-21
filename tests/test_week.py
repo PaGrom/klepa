@@ -81,7 +81,7 @@ def test_config_week_summary_when_empty(make_config):
         make_config(text=BASE_CONFIG + '\n[reminders]\nweek_summary_when_empty = "yes"\n')
 
 
-# ---- the Monday summary ----------------------------------------------------------------------------------------------
+# ---- the week summary ------------------------------------------------------------------------------------------------
 def summaries(conn):
     return [tuple(row) for row in conn.execute("SELECT person_id, week_start, state FROM week_summary ORDER BY id")]
 
@@ -91,12 +91,12 @@ def sent(conn):
     return [tuple(row) for row in rows]
 
 
-def test_queue_monday_queues_one_per_person(core_db):
+def test_a_monday_queues_one_per_person(core_db):
     week = make_week(core_db)
     reminder(week.conn, recipients=("owner",))
     week.set_mode("member", "skip_empty")  # an empty week: nothing for the member
-    assert week.queue_monday("2027-01-12") == 0  # a Tuesday
-    assert week.queue_monday("2027-01-11") == 1
+    assert week.queue_day("2027-01-12") == 0  # a Tuesday
+    assert week.queue_day("2027-01-11") == 1
     assert summaries(week.conn) == [("owner", "2027-01-11", "queued"), ("member", "2027-01-11", "dropped")]
     row = week.conn.execute("SELECT items, template FROM week_summary").fetchone()
     assert [item["id"] for item in json.loads(row["items"])] == ["e1@2027-01-11"]
@@ -106,14 +106,14 @@ def test_queue_monday_queues_one_per_person(core_db):
 def test_an_empty_week_is_queued_unless_skipped(core_db):
     week = make_week(core_db)
     week.set_mode("member", "off")
-    assert week.queue_monday("2027-01-11") == 1
+    assert week.queue_day("2027-01-11") == 1
     assert summaries(week.conn) == [("owner", "2027-01-11", "queued")]
     assert week.conn.execute("SELECT template FROM week_summary").fetchone()[0] == week.locale.text("week_empty")
 
 
 def test_one_summary_per_person_per_week(wk):
-    assert wk.queue_monday("2027-01-11") == 2
-    assert wk.queue_monday("2027-01-11") == 0
+    assert wk.queue_day("2027-01-11") == 2
+    assert wk.queue_day("2027-01-11") == 0
     assert len(summaries(wk.conn)) == 2
 
 
@@ -122,7 +122,7 @@ def test_tuesday_start_sends_nothing(core_db):
 
     clock = Clock(AT_NINE + 86400)  # Core comes up on Tuesday at 09:00
     week = make_week(core_db, clock=clock)
-    scheduler = Scheduler(week.conn, "Europe/Berlin", [DailyJob("week_summary", time(9), week.on_monday)],
+    scheduler = Scheduler(week.conn, "Europe/Berlin", [DailyJob("week_summary", time(9), week.on_day)],
                           EventLog(week.conn), clock=clock)  # fmt: skip
     asyncio.run(scheduler.run_due())
     assert summaries(week.conn) == []
@@ -138,7 +138,7 @@ def queued(week, person="owner"):
     """The person's summary, queued; the other one wants none."""
     week.set_mode("member" if person == "owner" else "owner", "off")
     reminder(week.conn, recipients=(person,))
-    week.queue_monday("2027-01-11")
+    week.queue_day("2027-01-11")
     return week.conn.execute("SELECT id FROM week_summary WHERE person_id = ?", (person,)).fetchone()[0]
 
 
@@ -449,7 +449,7 @@ def test_one_persons_broken_week_leaves_the_others_theirs(core_db, monkeypatch):
         return real(person, start, end, left=left, month=month)
 
     monkeypatch.setattr(week, "items", items)
-    assert week.queue_monday("2027-01-11") == 1
+    assert week.queue_day("2027-01-11") == 1
     assert summaries(week.conn) == [("member", "2027-01-11", "queued")]
 
 

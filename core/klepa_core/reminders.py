@@ -835,22 +835,63 @@ class Reminders:
             )
         self.tell(key, chat_id, text, reply_to, markup)
 
-    def forget_asked(self, person: str, item: int) -> None:
-        """What still waits for the person's button on this item is off: its press sets nothing, and a question not yet
-        said is never said (the review of #612)."""
-        keys = {
-            ASK_KEY + str(row[0])
+    def waiting(self, item: int) -> list[dict[str, Any]]:
+        """The item's reminders that wait for a person's button, as asked, while a press can still set them."""
+        return [asked for _, asked in self._asked(item)]
+
+    def _asked(self, item: int, person: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+        """Who asked, and what: a question whose button is live, or one still to be said. One a restart lost before it
+        was said has neither, and waits for nothing."""
+        unsaid = {line[1] for said in self._unsaid.values() for line in said}
+        found = []
+        for row in self.conn.execute(
+            "SELECT p.action_id, p.person_id, p.payload, b.id AS button, b.used_at, b.expires_at "
+            "FROM pending_reminder p LEFT JOIN button_action b ON b.id = p.action_id "
+            "WHERE json_extract(p.payload, '$.item') = ? AND (? IS NULL OR p.person_id = ?) "
+            "ORDER BY p.created_at, p.rowid",
+            (item, person, person),
+        ):
+            if row["button"] is None:
+                live = ASK_KEY + str(row["action_id"]) in unsaid
+            else:
+                live = row["used_at"] is None and float(row["expires_at"]) > self.clock()
+            if live:
+                found.append((str(row["person_id"]), json.loads(row["payload"])))
+        return found
+
+    def forget_asked(self, person: str | None, item: int) -> list[tuple[str, dict[str, Any]]]:
+        """What still waits for the person's button on this item (anyone's, with none named) is off: its press sets
+        nothing, its button greys on its message, and a question not yet said or sent never goes (the review of #612,
+        #614). Those a press could still have set, with who asked."""
+        live = self._asked(item, person)
+        asked = {
+            ASK_KEY + str(row["action_id"]): int(row["chat_id"])
             for row in self.conn.execute(
-                "SELECT action_id FROM pending_reminder WHERE person_id = ? AND json_extract(payload, '$.item') = ?",
-                (person, item),
+                "SELECT action_id, chat_id FROM pending_reminder WHERE json_extract(payload, '$.item') = ? "
+                "AND (? IS NULL OR person_id = ?)",
+                (item, person, person),
             )
         }
-        with transaction(self.conn):
-            self.conn.executemany(
-                "DELETE FROM pending_reminder WHERE action_id = ?", [(key.removeprefix(ASK_KEY),) for key in keys]
-            )
         for said in self._unsaid.values():
-            said[:] = [line for line in said if line[1] not in keys]
+            said[:] = [line for line in said if line[1] not in asked]
+        for key, chat_id in asked.items():
+            action_id = key.removeprefix(ASK_KEY)
+            with transaction(self.conn):
+                self.conn.execute("DELETE FROM pending_reminder WHERE action_id = ?", (action_id,))
+                self.conn.execute(
+                    "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (utc_now_iso(), action_id)
+                )
+            if not self.outbox.withdraw(key):
+                self.outbox.retire_buttons(key, chat_id)
+        return live
+
+    def rename_asked(self, item: int, text: str) -> None:
+        """The item's new name goes into what waits for a button too."""
+        self.conn.execute(
+            "UPDATE pending_reminder SET payload = json_set(payload, '$.text', ?) "
+            "WHERE json_extract(payload, '$.item') = ?",
+            (text, item),
+        )
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """The creator's own press sets the reminder that waited; anyone else's does nothing."""
@@ -942,6 +983,10 @@ class Reminders:
             self._advance(int(row["id"]), now, following)
             return 0
         latest = due[-1]
+        # the times before the stored next one were never promised: a rule may have come to name days it skipped when
+        # that was stored (#616). A next time after the latest is only the quiet hours' wait
+        promised = float(row["next_due"])
+        missed = sum(1 for moment in due[:-1] if promised > latest.timestamp() or moment.timestamp() >= promised)
         # a soon firing stands for the day that was current when it was set, even when the night pushed it past that
         # day (#265's final review M1); until it comes, fired_until is the moment it was set
         soon = row["first_at"] is not None and latest == self._local(float(row["first_at"]))
@@ -973,7 +1018,7 @@ class Reminders:
                     row["version"],
                     latest.isoformat(),
                     latest.timestamp(),
-                    len(due) - 1,
+                    missed,
                     state,
                     now.timestamp(),
                     occurrence,
@@ -985,7 +1030,7 @@ class Reminders:
                 self._end_repeats(int(row["id"]), fired_id, int(row["item_id"]), occurrence)
                 for person in json.loads(row["recipients"]):
                     if person in self.members:
-                        self._deliver(row, fired_id, 0, person, late, len(due) - 1, row["until_done"])
+                        self._deliver(row, fired_id, 0, person, late, missed, row["until_done"])
                 if row["until_done"]:
                     self.conn.execute(
                         "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?",

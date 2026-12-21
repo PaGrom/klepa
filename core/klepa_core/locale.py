@@ -58,14 +58,17 @@ TEXT_KEYS = (
     "summary_every_day",  # bills PR 3: the month and week summaries over items
     "summary_every_day_until",
     "summary_often",
+    "summary_often_until",
     "summary_open",
     "summary_more",
     "month_head",
+    "month_head_late",
     "month_empty",
     "fact_moved",  # bills PR 2a: a deadline moved with its document
     "fact_back_button",
     "fact_moved_back",
     "fact_reminder_dropped",
+    "fact_button_off",
     "filed_added",  # bills PR 2a: what a fresh filing did
     "filed_closed",
     "filed_period",

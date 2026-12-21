@@ -279,6 +279,23 @@ def test_a_missed_count_never_counts_the_one_already_sent(setup):
     assert "(1 more were missed" in texts[1]
 
 
+def test_a_day_the_old_rule_skipped_is_not_called_missed(setup):
+    """#616: before #591 a reminder on the 31st skipped February, so its stored next time is March's; the first firing
+    after the upgrade must not say that one more was missed."""
+    reminders, conn, clock, _ = setup
+    made = make(reminders, "pay the rent", rule=Rule.parse({"kind": "monthly", "day": 31}), start=date(2027, 1, 31),
+                when=time(10), until_done=False)  # fmt: skip
+    at(clock, 2027, 1, 31, 10)
+    reminders.fire_due()
+    stored = datetime(2027, 3, 31, 10, tzinfo=reminders.zone).timestamp()
+    conn.execute("UPDATE reminder SET next_due = ? WHERE id = ?", (stored, made.id))
+    at(clock, 2027, 3, 31, 10)
+    reminders.fire_due()
+    texts = [text for _, text, _ in sent(conn)]
+    assert len(texts) == 2
+    assert "missed" not in texts[1]
+
+
 @pytest.mark.parametrize("kind", ["daily", "monthly", "yearly"])
 def test_every_is_refused_where_it_means_nothing(kind):
     """The final review's M2."""

@@ -621,7 +621,8 @@ class Reader:
         """The next queued filing (bills PR 2a), on its record's space's reader, as an extraction: True when one was
         issued. `fresh_only`: what a person sent in the last day, ahead of everything but the week."""
         rows = self.conn.execute(
-            "SELECT f.extraction_id, e.space_id FROM filing f JOIN evidence e ON e.id = f.evidence_id "
+            "SELECT f.extraction_id, f.fresh, e.space_id, e.state FROM filing f "
+            "JOIN evidence e ON e.id = f.evidence_id "
             "WHERE f.state = 'queued' AND f.not_before <= ? AND (f.fresh = 1 OR NOT ?) "
             "ORDER BY f.queued_at, f.extraction_id",
             (self.clock(), fresh_only),
@@ -629,10 +630,11 @@ class Reader:
         peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
         for row in rows:
             unit, peer = int(row["extraction_id"]), peers.get(str(row["space_id"]))
-            if peer is None:
+            gone = row["state"] not in READABLE  # removed or set aside since it was queued (#602)
+            if peer is None or gone:
                 self.conn.execute(
                     "UPDATE filing SET state = 'cancelled', ended_at = ?, error = ? WHERE extraction_id = ?",
-                    (self.clock(), NO_READER, unit),
+                    (self.clock(), "record gone" if gone else NO_READER, unit),
                 )
                 continue
             with transaction(self.conn):
@@ -646,7 +648,7 @@ class Reader:
                 )
             message = self.queue.add_filing(unit, peer)
             self.current = _Current(unit, message, peer, kind="filing")
-            self.events.log("filing_issued", {"fresh": bool(fresh_only)})
+            self.events.log("filing_issued", {"fresh": bool(row["fresh"])})
             return True
         return False
 

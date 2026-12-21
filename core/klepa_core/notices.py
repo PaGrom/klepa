@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 import time as _time
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 
 from . import matters
 from .aio import sleep_or_stop
@@ -24,6 +24,7 @@ from .buttons import callback_data
 from .config import Member
 from .db import transaction
 from .events import EventLog
+from .filing import FRESH_SECONDS
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .recurrence import in_quiet_hours
@@ -32,6 +33,7 @@ from .reminders import ReminderRefused, Reminders
 NO_ACTION = "filing_no:"
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
+READING_SECONDS = 1800  # and this long at most for a document of theirs still being read
 QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
 EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
 NO_BUTTONS = 8
@@ -112,7 +114,26 @@ class Notices:
             "JOIN evidence ev ON ev.id = f.evidence_id WHERE f.fresh = 1 AND ev.authenticated_subject = ?",
             (sender,),
         ).fetchone()
-        return not row[0] and (row[1] is None or float(row[1]) <= now - WAIT_SECONDS)
+        if row[0] or (row[1] is not None and float(row[1]) > now - WAIT_SECONDS):
+            return False
+        if row[1] is None or float(row[1]) <= now - READING_SECONDS:  # a long scan holds it no longer
+            return True
+        return not self._reads(sender, now)
+
+    def _reads(self, sender: str, now: float) -> bool:
+        """A document the sender sent in the last day is still read or its facts found: its filing comes too (#602)."""
+        since = datetime.fromtimestamp(now - FRESH_SECONDS, UTC).isoformat()
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM evidence e WHERE e.channel = 'telegram' AND e.authenticated_subject = ? "
+                "AND julianday(e.received_at) >= julianday(?) AND ("
+                "EXISTS (SELECT 1 FROM job j WHERE j.evidence_id = e.id AND j.state IN ('queued', 'running')) "
+                "OR EXISTS (SELECT 1 FROM reading r WHERE r.evidence_id = e.id AND r.state IN ('queued', 'running')) "
+                "OR EXISTS (SELECT 1 FROM extraction x WHERE x.evidence_id = e.id "
+                "AND x.state IN ('queued', 'running'))) LIMIT 1",
+                (sender, since),
+            ).fetchone()
+        )
 
     def _concerned(self, effect: sqlite3.Row, sender: str) -> set[str]:
         """Who hears of an effect: a question, the person asked; else the sender and the person the item reminds."""
