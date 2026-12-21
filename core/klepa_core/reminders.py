@@ -18,7 +18,6 @@ while its reminder is still wanted; one a crash cut is never sent again by itsel
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import secrets
 import sqlite3
@@ -150,9 +149,12 @@ class Reminders:
         source: str = "person",
         item: int | None = None,
         days_before: int = 0,
+        replaces: Sequence[int] = (),
     ) -> Created:
         """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11). `item`:
-        the reminder hangs on that item, `days_before` its occurrences (matters PR 2/4); else it gets a loose one."""
+        the reminder hangs on that item, `days_before` its occurrences (matters PR 2/4); else it gets a loose one.
+        `replaces`: the reminders it takes the place of, cancelled with it or not at all; one that is gone already stays
+        as it is (#612)."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(creator, people, text, rule, start, at, exact, night_ok, lead=days_before)
@@ -212,7 +214,19 @@ class Reminders:
             reminder = int(cursor.lastrowid or 0)
             if fact is not None:
                 matters.bind_fact(self.conn, reminder, fact[0], fact[1])
+            gone = [
+                row
+                for old in replaces
+                for row in self.conn.execute(
+                    "SELECT * FROM reminder WHERE id = ? AND state IN ('active', 'done')", (old,)
+                ).fetchall()
+            ]
+            for row in gone:
+                self._cancelled(row, False)
+                self._tell_author(row, creator, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_set", {"reminder": reminder, "recipients": len(people)})
+        for row in gone:
+            self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
         self.wake.set()
         return Created(reminder, first)
 
@@ -829,10 +843,6 @@ class Reminders:
         button = self.locale.text("reminder_button")
         markup = {"inline_keyboard": [[{"text": button, "callback_data": callback_data(action_id)}]]}
         with transaction(self.conn):
-            if payload.get("replaces") is not None:  # asked again: the earlier button would set a second one (#612)
-                self.conn.execute(
-                    "DELETE FROM pending_reminder WHERE json_extract(payload, '$.replaces') = ?", (payload["replaces"],)
-                )
             self.conn.execute(
                 "INSERT INTO pending_reminder(action_id, run_id, person_id, chat_id, payload, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
@@ -842,11 +852,22 @@ class Reminders:
             key, chat_id, line, reply_to, markup, alone
         )  # under the model's answer: one message (the owner, 2026-12-04)
 
-    def _replaced(self, reminder: int, person: str) -> None:
-        """The reminder a pressed button's one took the place of; one cancelled meanwhile stays as it is."""
-        row = self.conn.execute("SELECT created_by FROM reminder WHERE id = ?", (reminder,)).fetchone()
-        with contextlib.suppress(ReminderRefused):
-            self.cancel(str(row["created_by"]), reminder, item_too=False, by=person)
+    def forget_asked(self, person: str, item: int) -> None:
+        """What still waits for the person's button on this item is off: its press sets nothing, and a question not yet
+        said is never said (the review of #612)."""
+        keys = {
+            ASK_KEY + str(row[0])
+            for row in self.conn.execute(
+                "SELECT action_id FROM pending_reminder WHERE person_id = ? AND json_extract(payload, '$.item') = ?",
+                (person, item),
+            )
+        }
+        with transaction(self.conn):
+            self.conn.executemany(
+                "DELETE FROM pending_reminder WHERE action_id = ?", [(key.removeprefix(ASK_KEY),) for key in keys]
+            )
+        for said in self._unsaid.values():
+            said[:] = [line for line in said if line[1] not in keys]
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """The creator's own press sets the reminder that waited; anyone else's does nothing."""
@@ -881,6 +902,7 @@ class Reminders:
                 first_at=None if not payload.get("first_at") else datetime.fromisoformat(payload["first_at"]),
                 item=payload.get("item"),
                 days_before=int(payload.get("days_before", 0)),
+                replaces=payload.get("replaces") or (),
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
@@ -888,8 +910,6 @@ class Reminders:
                 f"reminder_not_set:{action_id}", int(pending["chat_id"]), self.locale.text("reminder_not_set")
             )
             return True
-        if payload.get("replaces") is not None:  # after the new one is set, so the item is never without (#612)
-            self._replaced(int(payload["replaces"]), person)
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(
             when=self.when(created.first), who=self.who(person, payload["recipients"])
