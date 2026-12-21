@@ -1014,22 +1014,21 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     today = datetime.fromtimestamp(box.clock(), box.week.zone).date()
     sunday = today + timedelta(days=6 - today.weekday())
     items = [item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False)]
-    shown = {str(item["id"]).partition("@")[0] for item in items}
-    other = sum(  # #484: the model answered "what reminders are set" from this week alone
+    other = sum(  # #484: the model answered "what reminders are set" from this week alone; none is in it (PR 3)
         1
         for row in box.conn.execute(
-            "SELECT r.id, r.recipients FROM reminder r JOIN item i ON i.id = r.item_id "
+            "SELECT r.recipients FROM reminder r JOIN item i ON i.id = r.item_id "
             "WHERE r.state = 'active' AND i.state = 'open'"
         )
-        if caller.person_id in json.loads(row["recipients"]) and f"r{row['id']}" not in shown
+        if caller.person_id in json.loads(row["recipients"])
     )
     return {
         "today": today.isoformat(),
         "items": items,
         "other_reminders": other,
         "summary": box.week.mode(caller.person_id),
-        "say": "Answer from these in your own words, by day; never show ids. This is this week only: asked which "
-        "reminders are set, do not answer from this, call klepa__matters and list every one",
+        "say": "Answer from these in your own words, by day; never show ids. This is what awaits this week, never "
+        "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one",
     }
 
 
@@ -1710,16 +1709,15 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "week",
-        "The person's week from today to Sunday: reminders by day, deadlines from documents, this week only; all "
-        "of Klepa's reminders are in klepa__matters. Answer what's on this week from it. summary says whether their "
-        "Monday summary comes.",
+        "What awaits the person from today to Sunday, by day; reminders are in klepa__matters. summary: whether "
+        "their summaries come.",
         {},
         (),
         _week,
     ),
     Tool(
         "week_summary",
-        "Turn the person's Monday summary of the week on, off, or off for empty weeks, when they ask. Only theirs.",
+        "Turn the person's week and month summaries on, off, or off when empty, when they ask. Only theirs.",
         {"mode": {"type": "string", "enum": ["on", "off", "skip_empty"]}},
         ("mode",),
         _week_summary,

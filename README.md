@@ -183,6 +183,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 | 4 | Reminders (until done, deadlines from documents, this week), self-checks, watchdog, repair, restore, fenced outbound delivery | done |
 | 5 | Workflows the family teaches by example | done |
 | v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, Core as its gatekeeper (channel mode) | done |
+| Bills | Bills from documents linked to payments, a morning nudge until paid, one month and one week summary of what awaits (no reminder times) | done; released with the move |
 | 6 | Move from the old Klepa: `setup --move-from`, `move`, `move --back` | in progress: built, rehearsal under way |
 | 7–11 | Maintenance agent, setup dialog (install.sh already runs a guided setup), metrics, Hermes, code generation | planned |
 
