@@ -4,7 +4,7 @@ open to-dos in one closing line. Never a reminder, never a reminder's time (desi
 #598)."""
 
 import json
-from datetime import date
+from datetime import date, datetime, time
 
 import pytest
 
@@ -174,3 +174,109 @@ def test_the_week_tool_lists_no_reminder_time(tbox):  # noqa: F811
     assert [each["id"] for each in answer["items"]] == [f"d{made}@2027-01-16"]
     assert "10:30" not in json.dumps(answer)
     assert answer["other_reminders"] == 1
+
+
+# ---- the month (Task 3) ----------------------------------------------------------------------------------------------
+def nine(day):
+    from test_week import ZONE, Clock
+
+    return Clock(datetime.combine(date.fromisoformat(day), time(9), tzinfo=ZONE).timestamp())
+
+
+def rows_of(conn):
+    return [
+        tuple(row) for row in conn.execute("SELECT person_id, period, week_start, state FROM week_summary ORDER BY id")
+    ]
+
+
+def test_the_month_is_queued_on_the_first(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    item(week.conn, "Nexgard", day="2027-04-11")
+    assert week.queue_day("2027-04-01") == 2
+    assert rows_of(week.conn) == [
+        ("owner", "month", "2027-04-01", "queued"),
+        ("member", "month", "2027-04-01", "queued"),
+    ]
+    template = week.conn.execute("SELECT template FROM week_summary").fetchone()[0]
+    assert template.splitlines()[0] == week.locale.text("month_head")
+    assert "11.04 · Nexgard" in template
+
+
+def test_a_monday_the_first_gets_the_month_only(core_db):
+    week = make_week(core_db, clock=nine("2027-02-01"))
+    assert week.queue_day("2027-02-01") == 2
+    assert {row[1] for row in rows_of(week.conn)} == {"month"}
+
+
+def test_a_monday_not_the_first_gets_the_week(core_db):
+    week = make_week(core_db, clock=nine("2027-01-11"))
+    assert week.queue_day("2027-01-11") == 2
+    assert {row[1] for row in rows_of(week.conn)} == {"week"}
+
+
+def test_a_month_missed_on_the_first_goes_on_the_second_once(core_db):
+    week = make_week(core_db, clock=nine("2027-04-02"))
+    assert week.queue_day("2027-04-02") == 2
+    assert {row[2] for row in rows_of(week.conn)} == {"2027-04-01"}
+    assert week.queue_day("2027-04-03") == 0
+
+
+def test_a_skipped_empty_month_is_not_queued_again(core_db):
+    week = make_week(core_db, clock=nine("2027-04-01"))
+    week.set_mode("owner", "off")
+    week.set_mode("member", "skip_empty")
+    item(week.conn, "find a vet", kind="due", day=None, todo=True, creator="member", space="personal:member")
+    assert week.queue_day("2027-04-01") == 0  # only an open line: empty
+    assert rows_of(week.conn) == [("member", "month", "2027-04-01", "dropped")]
+    assert week.queue_day("2027-04-02") == 0
+    assert len(rows_of(week.conn)) == 1
+
+
+def test_no_month_after_the_third(core_db):
+    week = make_week(core_db, clock=nine("2027-04-04"))
+    assert week.queue_day("2027-04-04") == 0
+    assert rows_of(week.conn) == []
+
+
+def test_an_unsent_month_is_dropped_after_the_third(core_db):
+    clock = nine("2027-04-01")
+    week = make_week(core_db, clock=clock)
+    week.set_mode("member", "off")
+    week.queue_day("2027-04-01")
+    week.conn.execute("UPDATE week_summary SET state = 'failed'")
+    clock.now = nine("2027-04-04").now
+    assert week.send_pending() == 0
+    assert rows_of(week.conn)[0][3] == "dropped"
+
+
+def test_an_unsent_month_still_goes_on_the_third(core_db):
+    clock = nine("2027-04-01")
+    week = make_week(core_db, clock=clock)
+    week.set_mode("member", "off")
+    week.queue_day("2027-04-01")
+    week.conn.execute("UPDATE week_summary SET state = 'failed'")
+    clock.now = nine("2027-04-03").now
+    assert week.send_pending() == 1
+
+
+def test_the_month_template_on_a_monday_the_first_shows_its_first_week_by_day(core_db):
+    week = make_week(core_db, clock=nine("2027-02-01"))
+    item(week.conn, "dentist", day="2027-02-03", at="14:30")
+    item(week.conn, "Nexgard", day="2027-02-20")
+    items = week.items("owner", date(2027, 2, 1), date(2027, 2, 28), left=True)
+    lines = week.template("owner", items, date(2027, 2, 1), period="month").splitlines()
+    weekdays = [name.strip() for name in week.locale.text("week_weekdays").split(",")]
+    assert f"{weekdays[2]}, 03.02" in lines
+    assert "14:30 · dentist" in lines
+    assert "20.02 · Nexgard" in lines
+
+
+def test_the_month_turn_text_names_the_month(core_db):
+    week = make_week(core_db, clock=nine("2027-04-02"))
+    week.set_mode("member", "off")
+    week.queue_day("2027-04-02")
+    summary = week.conn.execute("SELECT id FROM week_summary").fetchone()[0]
+    head = week.turn_text(summary).splitlines()[0]
+    assert "The month of" in head
+    assert "2027-04-01 to 2027-04-30" in head
+    assert "Sent late, on 2027-04-02" in head

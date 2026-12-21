@@ -37,6 +37,7 @@ WEEK_TURN_SECONDS = 600.0  # the model's one chance to write it; then Core's tem
 TEXT_CHARS = 3500  # inside Telegram's 4096 for one message
 TEMPLATE_CHARS = 4000
 TICK_SECONDS = 30.0
+MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2.0.9)
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
 OFTEN_DAYS = 7  # a rule more often than this is listed once, at the top (#585)
@@ -295,42 +296,77 @@ class Week:
         self.events.log("week_mode_set", {"mode": mode})
 
     # ---- the Monday summary ------------------------------------------------------------------------------------------
+    def queue_day(self, day: str) -> int:
+        """The daily job at 09:00 (R2.0.5-9): on the 1st to the 3rd, the month for each person who has none yet (a Mac
+        asleep on the 1st catches up once); on a Monday that is not the 1st, the week. A Monday the 1st gets the month
+        only. How many were queued."""
+        today = date.fromisoformat(day)
+        queued = 0
+        if today.day <= MONTH_LATE_DAYS:
+            queued += self._queue("month", today.replace(day=1))
+        if today.weekday() == 0 and today.day != 1:
+            queued += self._queue("week", today)
+        if queued:
+            self.events.log("week_queued", {"summaries": queued})
+        return queued
+
     def queue_monday(self, day: str) -> int:
-        """The daily job at 09:00: on a Monday, a summary for each person who wants one. How many were queued."""
+        """The week's part of `queue_day`, kept for its callers."""
         monday = date.fromisoformat(day)
         if monday.weekday() != 0:
             return 0
+        queued = self._queue("week", monday)
+        if queued:
+            self.events.log("week_queued", {"summaries": queued})
+        return queued
+
+    def _queue(self, period: str, start: date) -> int:
+        end = _month_end(start) if period == "month" else start + timedelta(days=6)
         queued = 0
         for person in self.members:
             mode = self.mode(person)
             if mode == "off":
                 continue
-            try:  # one person's broken week leaves the others theirs (the final review's I1)
-                items = self.items(person, monday, monday + timedelta(days=6), left=True)
+            if self.conn.execute(
+                "SELECT 1 FROM week_summary WHERE person_id = ? AND period = ? AND week_start = ?",
+                (person, period, start.isoformat()),
+            ).fetchone():
+                continue
+            try:  # one person's broken summary leaves the others theirs (the final review's I1)
+                items = self.items(person, start, end, left=True)
             except Exception as exc:
                 self.events.log("week_failed", {"error": type(exc).__name__})
                 continue
-            if not items and mode == "skip_empty":
+            empty = not any(item.kind != "open" for item in items)
+            if empty and mode == "skip_empty":  # kept as dropped: a later day of the catch-up does not queue it
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO week_summary(person_id, period, week_start, items, template, state, "
+                    "queued_at, ended_at, error) VALUES (?, ?, ?, '[]', '', 'dropped', ?, ?, 'empty')",
+                    (person, period, start.isoformat(), self.clock(), self.clock()),
+                )
                 continue
             cursor = self.conn.execute(
                 "INSERT OR IGNORE INTO week_summary(person_id, period, week_start, items, template, state, queued_at) "
-                "VALUES (?, 'week', ?, ?, ?, 'queued', ?)",
+                "VALUES (?, ?, ?, ?, ?, 'queued', ?)",
                 (
                     person,
-                    monday.isoformat(),
+                    period,
+                    start.isoformat(),
                     json.dumps([item.as_data() for item in items], ensure_ascii=False),
-                    self.template(person, items, monday),
+                    self.template(person, items, start, period=period),
                     self.clock(),
                 ),
             )
             queued += cursor.rowcount
-        if queued:
-            self.events.log("week_queued", {"summaries": queued})
         return queued
 
+    async def on_day(self, day: str) -> None:
+        """The daily job's form of `queue_day`."""
+        self.queue_day(day)
+
     async def on_monday(self, day: str) -> None:
-        """The daily job's form of `queue_monday`."""
-        self.queue_monday(day)
+        """The old name of `on_day`, kept for its callers."""
+        self.queue_day(day)
 
     def summary_items(self, summary: int) -> list[WeekItem]:
         row = self.conn.execute("SELECT items FROM week_summary WHERE id = ?", (summary,)).fetchone()
@@ -408,9 +444,10 @@ class Week:
         now = self.clock()
         today = datetime.fromtimestamp(now, self.zone).date().isoformat()
         dropped = self.conn.execute(
-            "UPDATE week_summary SET state = 'dropped', ended_at = ? WHERE week_start < ? AND sent_at IS NULL "
-            "AND state NOT IN ('sent', 'dropped')",
-            (now, today),
+            "UPDATE week_summary SET state = 'dropped', ended_at = ? WHERE sent_at IS NULL "
+            "AND state NOT IN ('sent', 'dropped') AND ((period = 'week' AND week_start < ?) "
+            "OR (period = 'month' AND week_start < date(?, ?)))",
+            (now, today, today, f"-{MONTH_LATE_DAYS - 1} days"),
         ).rowcount
         if dropped:
             self.events.log("week_dropped", {"summaries": dropped})

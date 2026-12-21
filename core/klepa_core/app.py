@@ -1407,7 +1407,7 @@ async def run_service(
                     cfg.week_summary_when_empty,
                     events,
                 )
-                scheduler.jobs.append(DailyJob("week_summary", WEEK_AT, week.on_monday))
+                scheduler.jobs.append(DailyJob("week_summary", WEEK_AT, week.on_day))
                 keeper = periods.Keeper(conn, ZoneInfo(cfg.timezone))  # schema 46: each bill's periods, 35 days ahead
                 keeper.run_now()
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))

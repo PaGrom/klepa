@@ -97,7 +97,7 @@ def test_queue_monday_queues_one_per_person(core_db):
     week.set_mode("member", "skip_empty")  # an empty week: nothing for the member
     assert week.queue_monday("2027-01-12") == 0  # a Tuesday
     assert week.queue_monday("2027-01-11") == 1
-    assert summaries(week.conn) == [("owner", "2027-01-11", "queued")]
+    assert summaries(week.conn) == [("owner", "2027-01-11", "queued"), ("member", "2027-01-11", "dropped")]
     row = week.conn.execute("SELECT items, template FROM week_summary").fetchone()
     assert [item["id"] for item in json.loads(row["items"])] == ["e1@2027-01-11"]
     assert "water the flowers" in row["template"]
