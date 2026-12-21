@@ -141,9 +141,15 @@ class Gatekeeper:
         return sorted(due | free)
 
     async def process_waiting(self) -> None:
-        for update_id in self.waiting():
+        """Take them in order; what one lets go on is taken in the same pass."""
+        taken: set[int] = set()
+        while due := [update_id for update_id in self.waiting() if update_id not in taken]:
+            update_id = due[0]
+            taken.add(update_id)
             self._behind.pop(update_id, None)
-            if self.journal.state(update_id) == "new" and not self.batcher.has_update(update_id):
+            if self.journal.state(update_id) != "new":
+                self._settled(update_id)  # settled another way: nothing of it waits
+            elif not self.batcher.has_update(update_id):
                 await self.process(update_id, self.journal.get(update_id) or {})
 
     def _is_answer(self, c: Classified) -> bool:
@@ -271,8 +277,10 @@ class Gatekeeper:
         return True
 
     def _behind_a_retry(self, update_id: int, chat_id: int | None) -> bool:
-        """An earlier update of this chat waits to fetch its file again: nothing of the chat may overtake it."""
-        return any(chat == chat_id and earlier < update_id for earlier, chat in self._retry_chat.items())
+        """An earlier update of this chat waits to keep its file again, or waits behind one: nothing of the chat may
+        overtake it."""
+        earlier = (*self._retry_chat.items(), *self._behind.items())
+        return any(chat == chat_id and waits < update_id for waits, chat in earlier)
 
     def _settled(self, update_id: int) -> None:
         """The update's file was stored, refused or given up: the chat's later updates go on."""

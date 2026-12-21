@@ -642,3 +642,20 @@ async def test_a_text_left_new_by_a_stop_or_a_hold_is_the_replays_after_settle(c
     await intake.settle()
     assert journal.state(5002) == "done"
     assert conn.execute("SELECT spooled_at FROM host_message WHERE kind = 'text'").fetchone()[0] == NOW
+
+
+async def test_a_text_never_overtakes_one_that_still_waits_behind_a_file(ch, monkeypatch):
+    """The re-review: the file is kept, but the text after it waits for the file loop's pass; a newer one goes behind."""
+    intake, conn, _journal, inbound, _ = ch
+    failing_store(intake, monkeypatch, 1)
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8 a photo", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await settled(intake)  # the save fails
+    none = {"media": None, "files": None}
+    await intake.dispatch(facts([], text="first", message_id=11, update_id="5002") | none)
+    await intake.gatekeeper.process_taken()  # the file is kept, and nothing took the text yet
+    assert await intake.dispatch(facts([], text="second", message_id=12, update_id="5003") | none) is True
+    await settled(intake)
+    rows = conn.execute("SELECT message_id FROM host_message WHERE kind = 'text' ORDER BY id").fetchall()
+    assert [row[0] for row in rows] == [11, 12]
+    assert intake.gatekeeper.waiting() == []

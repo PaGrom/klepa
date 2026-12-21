@@ -1214,7 +1214,7 @@ async def test_the_owner_is_never_told_that_the_owner_knows(channel):
     assert "owner" not in adapter_server.locale.text("turn_failed_owner")
 
 
-async def test_the_heartbeat_answer_carries_the_spooled_text_in_channel_mode(channel):
+async def test_the_heartbeat_answer_carries_the_spooled_text(channel):
     """#297: with Core down at the turn the plugin says it itself, so it keeps Core's last word for it."""
     adapter_server, adapter, _, _ = channel
     _, answer = await adapter.send("heartbeat", registrations=[])

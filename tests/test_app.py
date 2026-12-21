@@ -536,9 +536,7 @@ class StoppedGateway:
         return "process-1" if self.stays or not self.stopped else None
 
 
-async def test_a_restore_in_channel_mode_takes_the_token_and_stops_the_gateway(
-    make_config, short_dir, tmp_path, monkeypatch
-):
+async def test_a_restore_takes_the_token_and_stops_the_gateway(make_config, short_dir, tmp_path, monkeypatch):
     from klepa_core import db
     from klepa_core.events import EventLog
 
