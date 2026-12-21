@@ -39,9 +39,6 @@ TOOLS = (
     WEEK_SUMMARY,
     WORKFLOWS,
 )  # a person's turn
-# Channel mode (v3): OpenClaw sends the model's answer to Telegram itself; Core puts the offered quick answers on it
-# once it is sent (1b-8, #350), so a person's turn has the same tools in both modes.
-CHANNEL_TOOLS = TOOLS
 SAVE_TEXT = "klepa__save_text"
 READER_TOOLS = (VIEW_PAGE, SAVE_TEXT)  # a background reading's turn (stage 2c-2)
 WRITE_WEEK = "klepa__write_week"
@@ -280,7 +277,7 @@ reminder. When asked, say so: never claim it done, never promise it for later.
 """
 
 
-def instruction(locale_code: str, *, channel: bool = False) -> str:
+def instruction(locale_code: str) -> str:
     text = _TEMPLATE.format(
         search=SEARCH,
         get=GET,

@@ -129,11 +129,9 @@ async def test_family_sends_go_into_the_chats_topic(fake_tg, topics_for):
     api, topics = await family(fake_tg, topics_for)
     await api.send_message(OWNER, "hello")
     await api.send_document(OWNER, b"%PDF-1", "a.pdf", "application/pdf")
-    await api.send_chat_action(OWNER, "typing")
     thread = await topics.thread(OWNER)
     assert fake_tg.sent[-1]["params"]["message_thread_id"] == thread
     assert int(fake_tg.documents[-1]["params"]["message_thread_id"]) == thread
-    assert fake_tg.actions[-1]["message_thread_id"] == thread
 
 
 async def test_an_explicit_thread_wins(fake_tg, topics_for):

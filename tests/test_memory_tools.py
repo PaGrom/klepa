@@ -24,7 +24,7 @@ def mem(core_db, tmp_path):
     )
     box.knowledge = Knowledge(conn, EventLog(conn), clock=lambda: NOW)
     box.messages = OwnMessages(conn, journal)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     return box, queue, journal
 
 

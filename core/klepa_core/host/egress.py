@@ -1,10 +1,9 @@
 """The egress proxy for all of the host's HTTP (spec 4.3, D29; spike report, points 9-13).
 
-The host sends every request here (proxy.proxyUrl), its calls to the gatekeeper included: CONNECT tunnels, and
-plain requests with an absolute URI. The exact host name and port are checked against the allow-list before
-any DNS lookup, so a refused name never reaches DNS. An allowed name is resolved and must give public addresses
-only; the one loopback destination is the gatekeeper, named by address. Anything else, or anything unexpected,
-is refused: the proxy fails closed.
+The host sends every request here (proxy.proxyUrl): CONNECT tunnels, and plain requests with an absolute URI. The exact
+host name and port are checked against the allow-list before any DNS lookup, so a refused name never reaches DNS. An
+allowed name is resolved and must give public addresses only. Anything else, a loopback address too, or anything
+unexpected, is refused: the proxy fails closed.
 """
 
 from __future__ import annotations
@@ -103,7 +102,6 @@ class EgressProxy:
         self,
         port: int,
         allow: Iterable[tuple[str, int]],
-        loopback: Iterable[tuple[str, int]],
         events: EventLog,
         *,
         alerts: Alerts | None = None,
@@ -115,7 +113,6 @@ class EgressProxy:
     ) -> None:
         self.port = port
         self.allow = frozenset((_name(host), port) for host, port in allow)
-        self.loopback = frozenset(loopback)
         self.events = events
         self.alerts = alerts
         self.resolve = resolve
@@ -172,9 +169,7 @@ class EgressProxy:
 
     async def _open(self, target: Target) -> Streams:
         key = (target.host, target.port)
-        if key in self.loopback:
-            addresses = [target.host]
-        elif key in self.allow:
+        if key in self.allow:
             try:
                 addresses = await asyncio.wait_for(self.resolve(target.host, target.port), DNS_TIMEOUT_SECONDS)
             except (OSError, TimeoutError):

@@ -352,7 +352,7 @@ def upgrade(
                 return Outcome.FAILED_EARLY
         try:
             ready = installed_version(new_py, run)
-            own_gateway = cfg.host is not None and cfg.host.gateway == "launchd"
+            own_gateway = cfg.host is not None
             pins_changed = own_gateway and runtime_pins(new_py, run) != runtime_pins(old_py, run)
         except UpgradeError as exc:
             ready, pins_changed = str(exc), False

@@ -3,18 +3,18 @@
 Klepa splits a family assistant into two parts.
 
 - **Core** is this repository, written in Python. It:
-  - owns the family bot;
+  - owns the family bot: its token, and when OpenClaw may read it;
   - stores every original;
   - decides who may see what;
   - sends its own messages;
   - later, runs reminders, search and self-checks.
-- **The agent host** (OpenClaw first, Hermes later) runs the language model, conversation sessions and the tool loop. It never holds the real bot token and never touches storage directly.
+- **The agent host** (OpenClaw first, Hermes later) runs the language model, conversation sessions and the tool loop. It reads the family bot only while Core lets it, hands every message to Core first, and never touches storage directly.
 
 The rule between them: **the model thinks, Core acts.** Every action the model asks for is a proposal. Core checks the rights, the format and the source, then executes it or refuses with a clear reason. All the valuable state lives in Core, so the host is replaceable and its conversation history can be reset without loss.
 
 ## Components
 
-What runs, and who talks to whom (stages to come are dashed):
+What runs, and who talks to whom:
 
 ```mermaid
 flowchart LR
@@ -25,10 +25,10 @@ flowchart LR
     end
     subgraph mac[The Mac, one user account]
         subgraph core["Core: klepa.core (launchd), Python"]
-            GK[Gatekeeper<br>intake, journal, filter, receipts]
+            CI[Channel intake + gatekeeper<br>journal, filter, files]
             ST[(core.db, incoming/,<br>snapshots)]
             PR[Processing<br>jobs, readers in a sandbox]
-            HI[Host interface<br>Telegram-shaped API, queue, outbox]
+            OB[Outbox<br>Core's own messages, buttons, files]
             AL[Adapter link + Core's tools<br>Unix socket, HMAC]
             SV[Supervisor<br>STARTING / RUNNING / HOLD / STOPPED]
             EP[Egress proxy<br>model API only]
@@ -40,58 +40,61 @@ flowchart LR
             AD[Adapter plugin<br>hooks, heartbeat]
             MCP[MCP server<br>Core's tools, no key]
         end
+        BA[own Bot API server<br>klepa.botapi]
         DOCS[Documents folder]
-        WD[Watchdog]:::later
+        WD[Watchdog]
     end
-    FB <-->|getUpdates, sends, files| GK
-    GK --> ST
+    FB <--> BA
+    BA <-->|getUpdates, answers| CH
+    OB -->|sends, edits| BA
+    CH --> AD
+    AD <-->|every message first,<br>every turn's gate: signed| AL
+    AL --> CI
+    CI --> ST
     ST --> PR
     ST -->|verified copy + card| DOCS
-    GK --> HI
-    CH -->|getUpdates, sendMessage<br>fake token| EP
-    EP -->|the gatekeeper:<br>its one loopback address| HI
-    AD <-->|signed messages| AL
+    CI -->|"turns Core starts:<br>files, replays, jobs (agent RPC)"| AG
     MCP -->|signed tool calls| AL
     AG --> MCP
-    AG -->|every HTTP request| EP
+    AG -->|every HTTP request<br>but Telegram's| EP
     EP --> API
-    SV -->|launchctl, probes| gw
+    SV -->|launchctl, probes,<br>the token file| gw
     SBC <--> SB
-    classDef later stroke-dasharray: 5 5
+    WD -.->|a fixed alarm| SB
 ```
 
-- **Gatekeeper.** The only process that talks to the family bot. It journals updates, takes attachments in, filters senders, and sends Core's own messages and buttons. From stage 1c it serves the host text-only updates through a Telegram-compatible API with an exact method allow-list.
+- **Channel intake and gatekeeper.** OpenClaw reads the family bot, and its plugin hands Core every message before anything else happens to it. Core journals it, takes files in, filters senders, and decides whether a turn runs. Core sends its own messages, buttons and files itself, through its outbox.
 - **Supervision** (stage 1c). Core starts, holds and stops the host gateway: RUNNING, HOLD, STOPPED.
 - **Egress proxy** (stage 1c). The host's other HTTP traffic may reach only the model API. It fails closed.
 - **Storage.** `core.db`, the originals, the documents folder, signed cards and signed snapshots.
 - **Service bot.** Alerts, the daily line and a Status button for the owner, with no model behind them.
-- **Watchdog** (stage 4). A tiny launchd job that can only send a fixed alarm.
+- **Watchdog.** A tiny launchd job that can only send a fixed alarm.
 - **Maintenance agent** (stage 7). It works in a strict mode, and Core executes its plan from an allow-list.
 
-Stages 1a and 1b implement the gatekeeper's intake, storage, receipts and spaces, the service bot, snapshots and the launchd service. Stage 1c puts OpenClaw behind the gatekeeper: the gatekeeper's API for the host, supervision, the egress proxy, and Core's own OpenClaw gateway with its pinned runtime, its reference configuration and the adapter plugin (see [Host interface](#host-interface)). Stage 2a lets the host's turns reach the model with Core's instruction, and gives the model Core's first tools, each call signed (see [Core's tools](#cores-tools)). The parts marked with a stage come later (see [Roadmap](#roadmap)).
+How OpenClaw and Core share the bot is under [Host interface](#host-interface), what the model may do under [Core's tools](#cores-tools), and what comes when under [Roadmap](#roadmap).
 
 ## Intake
 
 Code: `klepa_core/gatekeeper/`, `klepa_core/journal.py`, `klepa_core/telegram/`.
 
-1. **One poller.** Core long-polls `getUpdates` for `message` and `callback_query` updates. No other process may use the token.
-2. **Journal first.** Each batch is stored in the inbound journal before the next `getUpdates` offset acknowledges it. The journal is a separate SQLite file, so restoring `core.db` never touches it; it also keeps the family bot's tab ids (Topics). It is written in one durable transaction. After a crash an update is either redelivered by Telegram or already in the journal.
-   **Two loops** (#116). The poller journals and answers a press of Core's buttons at once. Every other update goes, in
-   the journal's order, through a second loop, where a file's download holds up the updates behind it (spec 6.1 item
-   5). So a press never waits behind a download, and Telegram's callback does not expire first. A quick answer is the
-   person's message, though: when something the chat sent before it is still on its way to the host, the poller only
-   answers its callback and leaves the press to the update loop, which takes it in its place. The two run as one
-   task group: when one fails, both stop and the failure goes up.
+1. **One poller.** OpenClaw polls the family bot, through the own Bot API server, while Core lets it
+   ([How OpenClaw reads the family bot](#how-openclaw-reads-the-family-bot)). Core polls it itself only in a restore's
+   hold, when no gateway runs, and in one-bot mode peeks at the owner's tab while the channel is closed. No other process may use the token.
+2. **Journal first.** The plugin hands Core each message over the signed socket. Core rebuilds the update Telegram sent and stores it in the inbound journal, in one durable transaction, before it answers. The journal is a separate SQLite file, so restoring `core.db` never touches it; it also keeps the family bot's tab ids (Topics). A message Core did not take is spooled to a file and handed over again ([Recovery](#recovery)).
+   A press of Core's buttons and a text are handled at once, but a text sent after a file that could not be kept yet
+   waits for it (its turn is then the replay's, as for a text that came in a restore's hold); a message's files go through a loop of their own, in the
+   journal's order, so a press or a text never waits behind a download.
 
 ```mermaid
 flowchart LR
-    T[Telegram getUpdates] --> P[poller]
-    P --> J[(inbound journal)]
-    P -->|a press| A[answered at once]
-    P -->|a quick answer behind the chat's queue: callback only| J
-    J -->|every other update, in order| W[update loop]
-    W -->|a file| D[download, then store]
-    W -->|a text| H[host queue]
+    T[Telegram] --> G[OpenClaw]
+    G -->|message_received, before_dispatch| P[adapter plugin]
+    P -->|signed| J[(inbound journal)]
+    P -.->|Core did not answer| SP[spool file] -.->|again| J
+    J -->|a press| A[handled at once]
+    J -->|a text| H[a row for its turn]
+    J -->|files| W[file loop: store, batch, read]
+    W --> F[Core starts the turn]
 ```
 3. **Classification.** A message is accepted only if all of these hold:
    - it is a `message` update;
@@ -105,11 +108,11 @@ flowchart LR
    Strangers, groups and channels are rejected, and other update types are ignored. Both are logged without message text.
 4. **Attachments.**
    - Kinds: documents, photos (the largest size), voice messages, audio and video.
-   - Size: the Bot API hands bots at most 20 MB. Larger files are recorded as `too_large`, and the sender is asked to send them another way.
-   - Failures: a failed download or save is retried. After five failures the sender is asked to send the file again. A silent connection times out after 60 seconds.
-5. **Text.** Without a host, text and commands get fixed replies. With a host set up, members' text goes to the host (see [Host interface](#host-interface)). Commands never do: Core answers them itself.
+   - Size: up to 2000 MB, as the own Bot API server hands them over. Larger files are recorded as `too_large`, and the sender is asked to send them another way.
+   - Failures: a failed save is retried. After five failures the sender is asked to send the file again.
+5. **Text.** Members' text goes to the model (see [Host interface](#host-interface)). Commands never do: Core answers them itself.
 
-**Identity comes from Telegram.** A file's sender (`authenticated_subject`) is the Telegram sender of the update Core received itself, never a name claimed in a caption.
+**Identity comes from Telegram.** A file's sender (`authenticated_subject`) is the Telegram sender the plugin's signed message names, never a name claimed in a caption.
 
 **One document, many arrivals** (#62; the owner, 2026-12-03). A space keeps one record per content (SHA-256). Each Telegram message that carries a file is an **arrival** (`arrival`): who sent it, when, its caption, its update, forwarded or not. A file the space already holds in a settled document is an arrival of that document:
 - no file is written, nothing is copied, and the document is not read again;
@@ -152,7 +155,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 
 ```
 <data_dir>/
-├─ keys/                      0700: the signing key, the bot tokens, the host's fake token and the adapter key, each 0600
+├─ keys/                      0700: the signing key, the bot tokens and the adapter key, each 0600
 ├─ incoming/YYYY/MM/          originals, <evidence id>-<name>
 ├─ inbound-journal/inbound.db
 ├─ core.db                    members, spaces, evidence, outbound, event log; jobs, texts, the search index
@@ -162,8 +165,8 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 ├─ core.lock                  one Core per data directory
 ├─ snapshots/                 signed snapshots of core.db, <day>-g<generation>/
 ├─ logs/                      Core's stdout and stderr under launchd, 0600, tokens redacted
-├─ run/adapter.sock           the adapter plugin's Unix socket, 0600 (with a host)
-├─ host/                      0700, out of Time Machine and snapshots: Core's own gateway (with a host)
+├─ run/adapter.sock           the adapter plugin's Unix socket, 0600
+├─ host/                      0700, out of Time Machine and snapshots: Core's own gateway
 │  ├─ openclaw.json           the reference config Core writes; OpenClaw may not change it
 │  ├─ gateway.token           0600: the gateway's own auth token, a secret like those in keys/
 │  ├─ applied.sha256          the digest of the config, adapter, plist and Core's tools Core last loaded
@@ -223,7 +226,7 @@ flowchart LR
 **How an original is written.**
 1. It goes to `incoming/YYYY/MM/` through a temporary file flushed with `F_FULLFSYNC`, followed by a rename that never replaces. A complete file left by an interrupted attempt is adopted. Other bytes under the same name are refused.
 2. Its row is inserted into `core.db` (WAL, `synchronous=FULL`, `fullfsync=ON`).
-3. After the batch is closed (its receipt queued, or with a host its message for the host), the file is copied to the documents folder. The copy is written the same way, read back and compared by SHA-256. A signed card, `<id>.card.json`, is written next to it.
+3. After the batch is closed (its message for the model queued), the file is copied to the documents folder. The copy is written the same way, read back and compared by SHA-256. A signed card, `<id>.card.json`, is written next to it.
 
 **Guarantees:**
 - a row never points to a missing file, except an `expired` voice record, whose audio went after its days (#392);
@@ -252,7 +255,7 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 
 **The documents folder is a plain folder.** Core knows nothing about what, if anything, syncs it: a cloud client, a NAS or nothing at all.
 
-**It may be unavailable.** Its volume may not be mounted yet, macOS may deny access, or the disk may be full. Intake does not depend on that folder: files still land in `incoming/`, receipts still go out and files still reach the host, while copies stay pending and are retried. Core never recreates a missing documents root, because the root may live on a volume that is not mounted yet.
+**It may be unavailable.** Its volume may not be mounted yet, macOS may deny access, or the disk may be full. Intake does not depend on that folder: files still land in `incoming/`, files still reach the model, while copies stay pending and are retried. Core never recreates a missing documents root, because the root may live on a volume that is not mounted yet.
 
 **It may hang.** A stalled sync client, a network volume that went away or an unanswered macOS prompt can block a file call for minutes. Every call into the folder therefore runs on a worker thread, one at a time, with a timeout (20 seconds, 10 minutes for copying or pruning snapshots); while one call hangs, the others fail at once. Core's event loop never waits on the folder. A problem is reported to the owner once it has lasted five minutes, because at login the volume may mount after Core starts.
 
@@ -400,13 +403,13 @@ flowchart TD
     U[update with a file] --> J[(inbound journal)]
     J --> C{member, private chat?}
     C -- no --> D[dropped, logged without text]
-    C -- yes --> S{at most 20 MB?}
+    C -- yes --> S{at most 2000 MB?}
     S -- no --> TL["too_large: sender asked to send it another way"]
-    S -- yes --> DL["download (60 s silence limit)"]
+    S -- yes --> DL["Core takes OpenClaw's copy"]
     DL -- "5 failures" --> AG[sender asked to send it again]
     DL --> IN["incoming/YYYY/MM + record in core.db"]
     IN --> CP["copy in the documents folder<br>+ HMAC-signed card, verified by SHA-256"]
-    IN --> RC["without a host: one receipt per batch<br>with a host: the batch goes to the host"]
+    IN --> RC["the batch: one message for the model"]
     IN --> JOB{a reader for its kind?}
     JOB -- no --> NR[kept, not read]
     JOB -- "program missing" --> W[waits in the queue, one alert]
@@ -458,24 +461,21 @@ Archives and other files are not read. macOS's `sips` cannot work in the sandbox
 ```mermaid
 sequenceDiagram
     participant R as Reader (Core)
-    participant Q as host queue + API
     participant G as gateway (OpenClaw)
     participant T as Core's tools
-    R->>R: backfill: photos without text and scan_page rows, not a cancelled batch's; first pages first, newest first
+    R->>R: backfill: photos without text and scan_page rows, not a cancelled batch's, first pages first, newest first
     R->>R: wait: host RUNNING, no person's turn live, provider not busy, the album quiet
-    R->>Q: "Read record X, page P" from the space's reader peer, in its own chat
-    G->>Q: getUpdates
+    R->>G: agent RPC "Read record X, page P", a session of its own, deliver false
     G->>T: view_page(X, P, large), signed, only this record and page
     T-->>G: the picture
     G->>T: save_text(X, P, part 1..n)
     T->>T: evidence_text (model <id>), search index, the PDFs made of it
-    G->>Q: the reply "saved" to the reader chat: dropped, nobody reads it
-    R->>R: the reading ends with its reply, or 20 s after its last save when no reply comes
-    R->>G: forget the reader peer's session (Core's own credentials, see "Forgetting a session")
+    G->>R: agent_end: the reading is settled
+    R->>G: delete the job sessions (Core's own credentials)
 ```
 
-- **One reader peer per space** (shared, and each member's own), a stand-in beside the probe peer in the gateway's `allowFrom`, each with the smallest history window (`channels.telegram.dms.<peer>.historyLimit = 1`, which OpenClaw stretches to up to two earlier turns: a second wall only; the reset below is what keeps readings apart). After every reading Core forgets that peer's session (below; proven live: the next turn carries nothing earlier, and no row of the gateway's store holds the reading, though its bytes may linger in SQLite's free pages until they are reused), so a reading never sees another; a peer whose forget failed gets nothing until one succeeds, also after a restart (`reader_peer.needs_reset`); a forget is asked only of a RUNNING gateway, and one that failed is tried again after 1, 5, then 30 minutes; after five failures the owner is told.
-- **Forgetting a session** (`host/sessions.py`, #93). In OpenClaw 2026.10.33 and 2026.12.16 a reset only puts a boundary into a session: its rows, with every picture the model saw, stay in the gateway's store until its 10 GB budget. So Core forgets a session in three steps: `sessions.delete` with the transcript; the archive the gateway names in its answer (`*.jsonl.deleted.*.zst`, only such a file inside the installation's `host/state`) is unlinked; then `sessions.reset`, without which the next turn would carry earlier messages from the Telegram plugin's message cache. A missing session is reset all the same; any step that fails fails the forget, to be tried again; and each forget sweeps every `.deleted.` archive left in the gateway's sessions folders, so one a crash or timeout cut short after the delete is removed by the next. People's DM sessions are forgotten too, once a week, with Core's own gateway: a daily job at 04:15 local forgets each member's session last forgotten about 7 days ago or more (the owner's choice; 12 hours of slack, so a week never becomes eight days), unless the gateway is not running or the member's turn is live (then the next night); the time is kept in `host_setting`, and a failure is logged. A catch-up run after 06:00 (the Mac slept at 04:15) forgets nobody, as a person may be mid-conversation. A member removed from the config is not forgotten. In channel mode (1b-7a) a person's session is OpenClaw's own, keyed by their chat on their own agent (`agent:m<k>:telegram:direct:<chat id>` since #494), with one more per forum topic (`…:thread:<chat>:<topic>`): Core lists the gateway's sessions (`sessions.list`, every agent's, page by page: the gateway gives 100 at a time) and forgets the chat's own and each of its topics', the chat's own even when none is listed; so does the forget after a restore, and while that forget waits, a member's text is kept for the replay and the replay waits too. The model then forgets the last few turns, and everything stays findable through Core.
+- **A session of its own.** Each reading is a job of the `agent` RPC on a session that is deleted with its transcript before anything else is issued ([Background work](#background-work)), so a reading never sees another, though its bytes may linger in SQLite's free pages until they are reused. Each space (shared, and each member's own) has a **reader peer** (`host/peers.py`): an id no member has, by which Core knows whose space a unit is in. It never leaves Core.
+- **Forgetting a session** (`host/sessions.py`, #93). In OpenClaw 2026.10.33 and 2026.12.16 a reset only puts a boundary into a session: its rows, with every picture the model saw, stay in the gateway's store until its 10 GB budget. So Core forgets a session in three steps: `sessions.delete` with the transcript; the archive the gateway names in its answer (`*.jsonl.deleted.*.zst`, only such a file inside the installation's `host/state`) is unlinked; then `sessions.reset`, without which the next turn would carry earlier messages from the Telegram plugin's message cache. A missing session is reset all the same; any step that fails fails the forget, to be tried again; and each forget sweeps every `.deleted.` archive left in the gateway's sessions folders, so one a crash or timeout cut short after the delete is removed by the next. People's sessions are forgotten too, once a week, with Core's own gateway: a daily job at 04:15 local forgets each member's session last forgotten about 7 days ago or more (the owner's choice; 12 hours of slack, so a week never becomes eight days), unless the gateway is not running or the member's turn is live (then the next night); the time is kept in `host_setting`, and a failure is logged. A catch-up run after 06:00 (the Mac slept at 04:15) forgets nobody, as a person may be mid-conversation. A member removed from the config is not forgotten. A person's session is OpenClaw's own, keyed by their chat on their own agent (`agent:m<k>:telegram:direct:<chat id>` since #494), with one more per forum topic (`…:thread:<chat>:<topic>`): Core lists the gateway's sessions (`sessions.list`, every agent's, page by page: the gateway gives 100 at a time) and forgets the chat's own and each of its topics', the chat's own even when none is listed; so does the forget after a restore, and while that forget waits, a member's text is kept for the replay and the replay waits too. The model then forgets the last few turns, and everything stays findable through Core.
 
 ```mermaid
 sequenceDiagram
@@ -489,12 +489,12 @@ sequenceDiagram
     C->>G: sessions.reset {key}: a new session, the reset watermark
 ```
 
-- **A known limit:** the Telegram plugin keeps the texts of the last 3000 messages in its message cache (`plugin_state_entries`, `telegram.message-cache`, in `host/state/state/openclaw.sqlite`), with no time limit and no setting. These are the texts Core served the host, without pictures, on the same Mac and out of backups. Core does not edit OpenClaw's database, which any update may change.
+- **A known limit:** the Telegram plugin keeps the texts of the last 3000 messages in its message cache (`plugin_state_entries`, `telegram.message-cache`, in `host/state/state/openclaw.sqlite`), with no time limit and no setting. These are what people wrote, without pictures, on the same Mac and out of backups. Core does not edit OpenClaw's database, which any update may change.
 - **What a reading may do**: Core itself, not only the gateway's list, lets a reading's turn call `view_page` and `save_text` on its own record and page, for the record's owner; a superseded attempt may do nothing; no person's turn may call `save_text`. A PDF page is saved only where pdftotext found nothing (`scan_page`): a digital text layer stays exact.
-- **People first**: nothing is issued while a person's turn is live, while the host is not RUNNING with a fresh heartbeat, or for a minute after a person's turn met a busy provider. The reading's clock (180 s) runs only while the host does; a turn that reached the model and saved nothing counts (three, then `failed`, queued again at the next start), and only text the current attempt saved ends it, never what an earlier one left; a turn that saved and then fell quiet for 20 s is done in v2 (in channel mode its reported end ends it, so a model thinking between saved parts is not cut off, #448), and one still saving when its time ran out counts as an attempt, done after the third with what it saved; a busy provider or a refused key backs a reading off (1, 5, 30 minutes) without using up an attempt, and a usage limit (`rate_limit`) pauses every background turn, a person's file reading and the week among them: 1 minute, then 10, 30 and 60 minutes while it lasts, since a usage limit lasts hours and each unit trying it in turn would spend a call every few minutes (#419). Any answer of the model starts the pauses over, and a person's answered turn ends the pause at once; a timeout or a provider error backs off its own unit only. The archive (the old Klepa's records' readings, its photo groups, and the extractions of its files and migrated notes) takes at most `reader.archive_per_hour` turns an hour (12 by default), so people keep a share of the model account. A person's own file is read, and its facts found, whatever the pace and ahead of the old Klepa's records; a turn the gateway never starts counts apart, and after five the owner is told.
+- **People first**: nothing is issued while a person's turn is live, while the host is not RUNNING with a fresh heartbeat, or for a minute after a person's turn met a busy provider. The reading's clock (180 s) runs only while the host does; a turn that reached the model and saved nothing counts (three, then `failed`, queued again at the next start), and only text the current attempt saved ends it, never what an earlier one left; its reported end ends it, so a model thinking between saved parts is not cut off (#448), and one still saving when its time ran out counts as an attempt, done after the third with what it saved; a busy provider or a refused key backs a reading off (1, 5, 30 minutes) without using up an attempt, and a usage limit (`rate_limit`) pauses every background turn, a person's file reading and the week among them: 1 minute, then 10, 30 and 60 minutes while it lasts, since a usage limit lasts hours and each unit trying it in turn would spend a call every few minutes (#419). Any answer of the model starts the pauses over, and a person's answered turn ends the pause at once; a timeout or a provider error backs off its own unit only. The archive (the old Klepa's records' readings, its photo groups, and the extractions of its files and migrated notes) takes at most `reader.archive_per_hour` turns an hour (12 by default), so people keep a share of the model account. A person's own file is read, and its facts found, whatever the pace and ahead of the old Klepa's records; a turn the gateway never starts counts apart, and after five the owner is told.
 - **Order and cancel**: first pages before deeper ones, and within them the newest record first: after an upgrade, the backlog of old photos waits behind what the family sends now. Cancelling a batch cancels its readings, and a cancelled batch is never read; nor is a record deleted or set aside since its reading was queued. A reading of a space no reader serves (a member removed) is cancelled, and queued again at the next start, which may bring the space a reader. Cancel pressed on the reading mark after the batch reached the model stops the rest: its queued and running readings end, and the pages the reader has not queued yet are marked cancelled so it never does.
 - **What people see**: a photo comes to the host at once as a picture whose text is being read, `get` says `being_read` (or `picture` when the model could not read it), and a PDF's mark says how many scanned pages are still being read. The model may look at any page meanwhile with `view_page`. The person sees Core's reading mark for large or complex files (under Telegram, "While a file is read in the background").
-- Without a host, or without Core's own gateway, nothing is read from photos and scans; their pictures are kept, and a later reader reads them.
+- While the host is off, nothing is read from photos and scans; their pictures are kept, and the reader reads them later.
 
 **Texts.** A text is kept page by page in `evidence_text`, with what read it (`extractor`): the program and its version, as Homebrew or the engine's environment installed it, and whisper's model; for a photo or a scanned page, `model <id>`, and the reading that saved it. A transcript, a Word document or a text file is kept in fragments of at most 4,000 characters, cut between paragraphs or sentences.
 
@@ -611,10 +611,8 @@ health, below).
   - A message outside the tabs ("All", or an app without tabs) goes to the model as before.
   - A message in Core's tab goes to the model.
   - A message in a tab Core does not know is never the model's. Core answers there with a fixed text (`topic_unknown`:
-    this tab is no longer used, write in "Klepa") and logs `unknown_topic`. (v2 poller only. In an untabbed member's
-    chat this can happen only with a tab left from before whose id Core lost; the text then names a tab that member
-    no longer has: a known limit, #393.)
-  - In channel mode (v3) a private-chat thread Klepa did not make is no tab: most are a plain reply's thread id. The
+    this tab is no longer used, write in "Klepa") and logs `unknown_topic`.
+  - A private-chat thread Klepa did not make is no tab: most are a plain reply's thread id. The
     message is never refused (#330): Core journals it without a thread, so its row, the replay and file turns belong
     to the chat's root conversation. OpenClaw's own run of it still runs on its thread session, with that session's
     history, and answers in that thread. `topic_unknown` stays for forum topics. The cost: a tab Klepa forgot or made
@@ -702,9 +700,6 @@ flowchart TD
 - an album became private after part of it was copied;
 - the host failed its start gate or a check while running;
 - the host's adapter has been silent for three minutes;
-- two clients poll the gatekeeper at once;
-- the host has not polled for five minutes;
-- Telegram refused an answer of the host, or the gatekeeper did not take one: the person may be left without it;
 - the egress proxy does not start;
 - **silence:** a person's message was issued to the host and has had no answer for ten minutes (spec 9.3,
   acceptance 20; `klepa_core/silence.py`). Details below.
@@ -796,7 +791,7 @@ unknown does not; probed in a thread, since `pmset` may take its whole five-seco
 without a round: then the watchdog itself is not running); the daily full path's last result (below); and the members
 who blocked the family bot (Delivery). It says "Needs attention" when any of these is wrong. A missing line
 means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
-the message and a lifetime of a week. With a host set up, Pause sits next to Status, or Resume while the host is
+the message and a lifetime of a week. Pause sits next to Status, or Resume while the host is
 paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
 
 **Needs attention (#398).** Besides the counts in the line, the service bot sends the owner a list, checked every ten
@@ -829,7 +824,7 @@ flowchart LR
 
 **What a button carries** (#273): `klepa:<id>`, where `<id>` is the button's `button_action` row: 128 random bits,
 with the chat, the message, the lifetime and whether it was used. The `klepa:` namespace is for the move to OpenClaw's
-own Telegram channel (v3), where the Klepa plugin claims presses by namespace. A press is read in either form
+own Telegram channel, where the Klepa plugin claims presses by namespace. A press is read in either form
 (`klepa_core.buttons.button_id`), so buttons sent before the change, bare ids, keep working.
 
 ```mermaid
@@ -1088,7 +1083,7 @@ sequenceDiagram
         U->>O: upgrade_done
         U->>U: prune old venvs and copies
     else no gate
-        U->>L: bootout; copies back; old venv: [host install], service install
+        U->>L: bootout, copies back, old venv: [host install], service install
         U->>O: upgrade_rolled_back (version, since when, log)
     end
 ```
@@ -1237,123 +1232,60 @@ sequenceDiagram
 
 Code: `klepa_core/host/`.
 
-Stage 1c puts the agent host behind the gatekeeper. It runs when the config has a `[host]` section ([configuration](configuration.md)). With `gateway = "launchd"`, the default, Core runs its own OpenClaw gateway as well: `klepa host install` puts its runtime in place, and Core starts, checks and watches it.
+OpenClaw reads the family bot, runs the model and sends its answers. Core decides everything around that: which messages become a turn, what the model is told, what it may do, and what may leave. Core runs its own OpenClaw gateway: `klepa host install` puts its runtime in place, and Core starts, checks and watches it. There is one way to run, called **channel mode** in the config (`[host] mode = "channel"`) and in this document's history: until #442 Core polled the bot itself and served OpenClaw a Telegram-shaped API with a fake token ("v2").
 
-A member's message, from Telegram to the answer:
+A member's message, from Telegram to the answer, in short (each step in full in the sections below):
 
 ```mermaid
 sequenceDiagram
     participant P as member (Telegram)
-    participant GK as Gatekeeper
-    participant Q as host queue + API
     participant G as gateway (OpenClaw)
     participant A as adapter plugin
     participant S as MCP server (mcp.ts)
-    participant C as Core (adapter link, tools)
+    participant C as Core
     participant M as model
-    participant O as outbox
-    P->>GK: message (or files)
-    GK->>GK: journal, filter sender, store files, read them
-    GK->>Q: queued (the text is built from the journal when polled)
-    G->>Q: getUpdates (long poll, through the egress proxy)
-    Q-->>G: text-only update, stand-in ids, marks for files (only while RUNNING, heartbeat at most 15 s old)
-    G->>A: before_dispatch
+    P->>G: message (through the own Bot API server)
+    G->>A: message_received, before_dispatch
     A->>C: dispatch (signed)
-    G->>A: before_prompt_build
-    A->>C: prompt_built
-    C-->>A: Core's instruction, the turn's tools, the failure text
-    G->>A: before_agent_run
-    A->>C: turn_start (prompt's SHA-256 and length)
-    C-->>A: registered, or blocked with the hold text
-    G->>M: Core's instruction + the conversation (through the egress proxy)
-    opt tool calls
-        M-->>G: tool call
-        G->>A: before_tool_call
-        A-->>G: params + _klepa signature (run, call, params)
-        G->>S: tools/call
-        S->>C: POST /v1/tool over the socket (no key of its own)
-        C-->>S: result, if the signature and the run's turn check out
-        S-->>G: result
+    C->>C: journal, filter the sender, keep files
+    alt Core's own: a command, a file, a stranger
+        C-->>A: handled: no turn now
+    else a member's text
+        C-->>A: go on
+        G->>A: before_prompt_build
+        A->>C: prompt_built
+        C-->>A: Core's instruction, the turn's tools, the failure text
+        G->>A: before_agent_run
+        A->>C: turn_start (prompt's SHA-256 and length)
+        C-->>A: registered, or blocked with the hold text
+        G->>M: Core's instruction + the conversation, masked (through the egress proxy)
+        opt tool calls
+            M-->>G: tool call
+            G->>A: before_tool_call
+            A-->>G: params + _klepa signature (run, call, params)
+            G->>S: tools/call
+            S->>C: POST /v1/tool over the socket (no key of its own)
+            C-->>S: result, if the signature and the run's turn check out
+            S-->>G: result
+        end
+        M-->>G: answer
+        G->>A: reply_payload_sending, message_sending: approved, no live address
+        A->>C: turn_reply
+        G->>P: the answer, as a reply to the message
+        A->>C: turn_sent
     end
-    M-->>G: answer
-    G->>A: reply_payload_sending (text only, Core's error text)
-    A->>C: turn_reply
-    G->>Q: sendMessage
-    Q->>Q: HTML from an allow-list, links and record ids out
-    Q->>O: held durably
-    Q-->>G: "sent" (a message id of Core's range, 2^41 and up)
-    O->>P: released one chat at a time, while RUNNING and the heartbeat is at most 15 s old
 ```
 
-**The gatekeeper's API** (`host/api.py`). The host talks to a Telegram-shaped API on `127.0.0.1` with a fake token:
-- the fake token holds 256 random bits and is made once per installation in `keys/host-bot.token` (0600). It is a secret of its own and never the real one;
-- the methods are an exact allow-list: `getUpdates`, `getMe`, `sendChatAction` and `sendMessage`, plus `deleteWebhook`, `deleteMyCommands` and `setMyCommands`, which are answered here and never passed on;
-- `sendMessage` keeps `chat_id`, `text`, `parse_mode` (HTML only) and a reply to an issued message or to the host's own message in the same chat. Everything else is dropped, and link previews are always off. The gateway is set to reply (`channels.telegram.replyToMode` `all` since 1b-7a, `first` before; OpenClaw's own default is off): an answer comes as a reply to the person's message. A turn the gateway queued (a message sent while the model answered the one before) names no target, so when the host names none Core replies the first part of a turn's answer to the person's message that turn answers;
-- editing, deleting, pinning, reactions, copies, forwards, files and every other method are refused;
-- the `Host` header must be exactly the gatekeeper's address, so no web page can reach the port through DNS rebinding, and what only browsers send is refused: `Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Dest`, `Sec-Fetch-User`. `Sec-Fetch-Mode` alone passes, because Node's fetch, which the host uses, sends it with every request;
-- one long poll at a time: a second one gets 409, and the owner gets an alert;
-- at most 32 connections at a time, so a local process that holds idle connections can starve the host but never Core;
-- the host may write only to a member's private chat with an open conversation: a message it was given and has not answered, or an answer less than ten minutes old. A turn's answer answers its chat's older messages too, but one a live turn of its own answers: the gateway runs a chat's messages in order, so an older one without a turn was joined to this one, or never gets one;
-- every call is an event in the log.
+**What the model is given** (`host/queue.py`, `host/served.py`). A person's text reaches the model as OpenClaw read it. What Core gives itself (a batch of files, a replay, a quick answer, a background unit) is built when it is issued: a text from the inbound journal, so no message text lands in `core.db`; to know which message a turn answers, Core keeps the SHA-256 and the length of each text in memory only.
 
-**What the host gets** (`host/queue.py`, `host/served.py`, `host/peers.py`):
-- members' messages, each chat strictly in order, and only while the host is RUNNING with a heartbeat at most 15 seconds old;
-- Core's own update numbering, which never goes back, even after a restore;
-- the fields `message_id`, `from`, `chat`, `date` and `text` only. A forwarded message is marked; a reply is served with the chain it replies to; texts sent together are one message (below);
-- people by **stand-ins**, never by their Telegram ids: each member's id for the host is derived from the adapter's key and the member's person id, the same on every start, and Core turns it back at the gatekeeper. The gateway's allow-list (`channels.telegram.allowFrom`) holds the stand-ins too, and `host allowed` prints them for a gateway somebody else runs. A new adapter key changes every stand-in. The gateway puts the ids it is given into every prompt it sends the model provider (see [Security model](#security-model)).
+- **Files** reach the model as text once they are read (spec 6.1 item 4). A batch of attachments is one message, from its first file's, with the person's caption and then, for each file, a mark naming it and its record id, and what Core read from it, ending with a mark of its own.
+- **How much.** A transcript comes whole up to 8,000 characters, a document's beginning up to 3,000, and the whole message keeps to 12,000; the mark says how the model reads the rest with `get`. A file that could not be read, is not read, or waits for what the owner installs says so in its mark.
+- **Marks cannot be forged.** The brackets that make a mark (`⟦…⟧`) and their look-alikes (`〚…〛`) are taken out of everything a file or a person wrote in what Core gives, and in what `search`, `get` and `send_original` return. A file's name in a mark is one line of at most 80 characters, whatever breaks a line in it, with its quotes replaced. The delimiters of OpenClaw's runtime-context block (below) are taken out of the same texts.
+- **Drafts and known documents.** When the batch's images made or joined a draft of a document, a last mark names the draft and its pages (Delivery, below). A document the space had already is in the batch too, with this sending's caption and `kept since <date>` in its mark (#62).
+- **The chat's order.** A text sent right after a file waits for it and joins its message, so a voice note asking for something and then "cancel" cannot reach the model the other way round ([Files](#files), "Words after a file"). A file whose kind waits for a program does not hold its chat.
+- **Whose words.** Own words in a file's message (typed, or the person's own voice note) stay theirs for memory, a file's text never. The instruction tells the model that the person's words say what to do and the forwards what it is about. When the person says a thing was sent or kept and the records do not show it, the model checks, says what the records show and asks for what is missing; it never remembers such a claim (#197). A change of a fact (a new address against an old document) is still a conflict to ask about.
 
-A text is built from the inbound journal when the host polls, so no message text lands in `core.db`; to know which message a turn answers, Core keeps the SHA-256 and the length of each served text in memory only. **An attachment** reaches the host as text once it is read (spec 6.1 item 4): a batch of attachments is one message, from its first file's, with the person's caption and then, for each file, a mark naming it and its record id, and what Core read from it, ending with a mark of its own. A transcript comes whole up to 8,000 characters, a document's beginning up to 3,000, and the whole message keeps to 12,000; the mark says how the model reads the rest with `get`. A file that could not be read, is not read, or waits for what the owner installs says so in its mark. The brackets that make a mark (`⟦…⟧`) and their look-alikes (`〚…〛`) are taken out of everything a file or a person wrote: in an attachment's message, in a text message, forwarded or not, and in what `search`, `get` and `send_original` return. A file's name in a mark is one line of at most 80 characters, whatever breaks a line in it, with its quotes replaced. So no text can close a mark, open one or fake a field of one. The delimiters of OpenClaw's runtime-context block (below) are taken out of the same texts. When the batch's images made or joined a draft of a document, a last mark names the draft and its pages (Delivery, below). A document the space had already is in the batch too, with this sending's caption and `kept since <date>` in its mark (#62); a sending, not a record, is given to the host once. **The chat's order:** an attachment waits for its reading, and the chat's later messages wait behind it, so a voice note asking for something and then "cancel" cannot reach the host the other way round; a file whose kind waits for a program does not hold its chat. While an attachment waits for a second try at its download, the chat's later updates wait for it in the journal, in order, and its batch stays open, so an album stays one message. A text whose last pages are blank comes whole. Commands and other updates never reach the host.
-
-**A burst is one message** (`host/queue.py`; the owner, 2026-12-09). A comment sent with forwarded messages reaches
-Core as several texts at the same moment. Core holds a member's text for `BURST_SECONDS` (1 s) while more may follow.
-It serves the texts of one chat and sender that came within 1 s of each other as one message: the first text's
-`message_id`, and the parts in order, each as it is served alone (a reply with its chain), with a blank line between
-them. A forwarded part is between Core's marks `⟦forwarded message⟧` and `⟦end of forwarded message⟧`, which no text
-can forge, so a forward's own blank lines never pass for the person's words after it. A text joins only if Telegram dated it within a second of the one before, so a
-backlog written apart and fetched at once after a stop stays separate. The other parts get `host_message.joined_to`
-(schema 28) and are never issued on their own; they are answered with the message they joined.
-
-**Texts sent with a file** (#198). A file's message exists only once the file is downloaded and its batch closes, so
-a text sent with it would go first. A text therefore waits while its chat has a file downloading or a batch open
-(`ReceiptBatcher.open`, by update id, so a retried download counts once). Texts within a second of the file, before
-or after it, join the file's message: it carries the turn once its files are read, with the texts in their place by
-order. A text waits for its file, downloaded and read, 60 seconds at most (`FILE_WAIT_SECONDS`); after that it goes on
-its own and the file follows when read. Own words in such a message (typed, or the person's own voice note) stay
-theirs for memory, a file's text never. The instruction tells the model that the person's words say what to do and the forwards
-what it is about. The `plan` tool asks *when*, by day, for a thing without a time of its own. When the person
-says a thing was sent or kept and the records do not show it (a file they say they sent is not there), the model
-checks, says what the records show and asks for what is missing; it never remembers such a claim (#197). A change of
-a fact (a new address against an old document) is still a conflict to ask about.
-
-```mermaid
-sequenceDiagram
-    participant P as person (Telegram)
-    participant Q as host queue (Core)
-    participant G as gateway
-    P->>Q: «remind me» (10)
-    P->>Q: forwarded (11)
-    P->>Q: forwarded (12)
-    Note over Q: held while the newest is < 1 s old
-    G->>Q: getUpdates (re-checked every 0.5 s)
-    Q->>G: one message 10: «remind me» + ⟦forwarded⟧ 11 ⟦end⟧ + ⟦forwarded⟧ 12 ⟦end⟧
-    Note over Q: 11 and 12: joined_to = 10
-    G->>Q: sendMessage: one answer, asking when
-```
-
-```mermaid
-flowchart LR
-    t[text] --> open{a file of the chat<br/>downloading or batched?}
-    open -- yes, under 60 s --> wait[wait]
-    open -- yes, 60 s passed --> alone
-    open -- no --> next{next waiting message:<br/>a file within 1 s?}
-    next -- yes --> read{its files read?}
-    read -- no, under 60 s --> wait
-    read -- no, 60 s passed --> alone
-    read -- yes --> one[one message: the file's,<br/>texts in their place]
-    next -- no --> alone[the text burst alone]
-```
-
-**Replies** (`host/replies.py`; the owner, 2026-12-02; spec 4.5). A person who replies to a message in Telegram, by text or with files, is served with the chain above it. The chain comes first, oldest link first, between Core's marks, which say it is context for the message and never the request. The person's own text follows. Telegram gives one level; Core walks the rest through its own records, each link naming the one it replies to. Each link is looked up in this order:
+**Replies** (`host/replies.py`; the owner, 2026-12-02; spec 4.5). When Core gives a message that replies to another (files, a replay, a quick answer, a text whose quote has a file), it comes with the chain above it. The chain comes first, oldest link first, between Core's marks, which say it is context for the message and never the request. The person's own text follows. Telegram gives one level; Core walks the rest through its own records, each link naming the one it replies to. Each link is looked up in this order:
 
 ```mermaid
 flowchart LR
@@ -1367,9 +1299,7 @@ flowchart LR
     KL & FL & TL --> N[the link's own reply target: the next link]
 ```
 
-- **Klepa's answers:** a sent answer keeps no text.
-  - When the person replies to it directly, its text comes from Telegram's own copy.
-  - Deeper in the chain it shows as an answer whose text is not kept, and the chain goes on to the message it answered.
+- **The model's own answers** went out through OpenClaw, so Core has no record of them: one shows only as the first link, in Telegram's own copy.
 - **Limits:**
   - at most five links;
   - each text at most 300 characters, cleaned so it cannot forge a mark;
@@ -1380,28 +1310,21 @@ flowchart LR
 - **Forgetting:** the gateway's weekly forget of a session (#93) does not cut the chain. The person pointed at it, and everything stays findable through Core (the owner, 2026-12-03). A record that is gone ends the chain, as any unknown message does.
 - **Disclosure:** records named in the chain go into the disclosure log as served.
 
-**The host's messages** (`host/outbox.py`, `host/sanitize.py`):
-- **Accept and hold.** Every `sendMessage` is written to `outbound` durably before the host hears "sent", under a message id from Core's own range (2^41 and up).
-- **Release.** A worker sends the messages one chat at a time, in order, once the gateway has passed the start gate and while the adapter's heartbeat is at most 15 seconds old.
-- **Drop.** A message that has not gone out within ten minutes is dropped with the rest of its chat's queue, and the person gets Core's apology. So does a message Telegram refuses, and the owner gets an alert.
-- **No links.** The host's HTML is rewritten from an allow-list. Formatting survives, links do not: an anchor becomes its text and its address in a code span, and bare web addresses go into code spans too, so no web address from the host is clickable and a hidden one is always shown. What Telegram would link by itself goes into code spans as well: e-mail addresses, @mentions and names with a top-level part, in any alphabet and also before the full stop that ends a sentence; a file name such as `scan.pdf` too. An address that came in the person's own message stays inactive as well. **No record ids.** A record's id is for Core's tools; the model copies them from Core's marks, so the host's text loses every one (found in the live run of 2b-2).
-- **No text kept.** A finished send keeps no text, and a snapshot never holds one that waits. It keeps only the Telegram id of the message it answered, so the reply chain can go on through it (the owner, 2026-12-02: option A), and Core's own buttons under it, which a press greys (#183).
-
 **The adapter link** (`host/adapter.py`, `host/turns.py`). The adapter plugin talks to Core over a Unix socket, 0600 in a 0700 directory:
 - every message is HMAC-SHA256 signed over its exact bytes with `keys/adapter.key` and carries `(boot_id, seq)`. Core's answers are signed too. A message without the right signature changes nothing;
 - `heartbeat`, every 5 seconds, carries the policy the host runs with, the plugin's hash, its registrations, the model and the runtime;
-- `dispatch` comes from `before_dispatch`; every issued message goes on to a turn;
+- `dispatch` comes from `before_dispatch`: every message OpenClaw read, before anything else happens to it. Core answers whether it is handled or goes on to a turn. `press` brings a button pressed, and `spooled` a message Core missed;
 - `prompt_built` comes from `before_prompt_build`. Core answers with its instruction, the tools the turn may use (none for the probes) and the text a person reads when the model fails;
-- `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an issued message from that sender in that chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. The turn takes the first waiting message whose text its prompt is; else the last of a long text's fragments its prompt joins (the gateway joins a text of 4000 characters or more with the message of the next id, as Telegram's pieces of one long text, so a long attachment and the person's next message are one turn: found in the live run of 2c-1); else, and for a message served before Core restarted, the oldest. A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text. A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
-- `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error;
+- `turn_start` comes from `before_agent_run`. A turn is registered only when it answers an open message of that person's chat, and only after `before_prompt_build` ran for that run, so the prompt carries Core's instruction. Which message it answers is told under [A person's message](#a-persons-message). A registered turn reaches the model; in HOLD and STOPPED it is blocked with the hold text. A message is taken only by a live turn of the same boot: after a crash, the new process's run of the turn takes it (scenario 32);
+- `turn_reply` reports how a turn that reached the model replied: with the model's answer, or with OpenClaw's report of the model's error; `turn_end` how the run ended, `turn_sent` whether Telegram took its reply, and `send_cancelled` a text the plugin kept from leaving;
 - `GET /v1/tools` and `POST /v1/tool` serve the MCP server of the adapter's package, which has no key: a call's authority is the signature inside it (see [Core's tools](#cores-tools)).
 
 **The adapter plugin** (`host/openclaw/adapter/index.ts`: TypeScript that OpenClaw and Node run without a build step):
-- it registers `before_dispatch`, `before_prompt_build`, `before_agent_run`, `before_tool_call`, `reply_payload_sending` and `message_sending`, and a background service that sends the heartbeat;
+- it registers `message_received`, `before_dispatch`, `before_prompt_build`, `before_agent_run`, `llm_input`, `before_model_request`, `model_call_ended`, `before_tool_call`, `reply_payload_sending`, `message_sending`, `message_sent`, `agent_end`, `before_message_write` and `tool_result_persist`, a handler for the presses of Core's buttons, and a background service that sends the heartbeat;
 - without Core it claims nothing in `before_dispatch`, and `before_agent_run`, a gate that OpenClaw fails closed, blocks the turn; `before_agent_run` reports the SHA-256 of the run's prompt and its length in UTF-16 units to Core, never its text;
 - `before_prompt_build` gives the gateway Core's instruction as the whole system prompt (`systemPrompt`), so none of OpenClaw's own prompt reaches the model: not its runtime line with the Mac's computer name, not the workspace and documentation paths with the account name (the canary test of stage 2b-2). The one line of it the model needs went with it: the gateway adds runtime context, notes on the session so far and the date and zone: until OpenClaw 2026.9 a block inside a person's message (`<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>` … `<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`), since 2026.10 a message of its own next to it (`OpenClaw runtime context:` … `End OpenClaw runtime context.`; after it until 2026.12, before it since). Core's instruction says what both are, that the person's message next to it is the request, and never to mention it (found in the live run), and no served text may hold any of these delimiters; it also narrows the turn's tools to Core's. Since OpenClaw 2026.12 (#485) the gateway keeps the prompt stable for its cache: the model sees all of Core's tools every turn, and a call outside the turn's list is refused, by OpenClaw and by the adapter's `before_tool_call`; and a changed instruction keeps its first version as the system prompt, its changed sections coming as a message that starts `System prompt update.`, which Core's instruction names and no served text may hold;
 - `before_tool_call` signs every call of Core's tools, overwriting a `_klepa` field the model wrote, and blocks every other tool and every call without a run id (Core then checks that the run's turn is registered and live);
-- `message_sending` cancels OpenClaw's own notices after a gateway restart: since OpenClaw 2026.12 "The Gateway restarted, but this run could not resume…", "I couldn't deliver my reply…" and "Follow-up completed, but OpenClaw could not deliver it…". It matches their exact text, which a live test checks against the pinned OpenClaw. Core says what the person reads. A notice Core took for the answer would mark the person's message answered, and Core would then refuse the recovered turn that really answers it. That was found running the live suite on four workers (2026-12-05).
+- `message_sending` cancels OpenClaw's own notices after a gateway restart: since OpenClaw 2026.12 "The Gateway restarted, but this run could not resume…", "I couldn't deliver my reply…" and "Follow-up completed, but OpenClaw could not deliver it…". It matches how they start, which a live test checks against the pinned OpenClaw. Core says what the person reads. A notice Core took for the answer would mark the person's message answered, and Core would then refuse the recovered turn that really answers it. That was found running the live suite on four workers (2026-12-05).
 - `reply_payload_sending` sends a reply as text: media are dropped, so a `MEDIA:` line cannot make OpenClaw lose the whole reply; OpenClaw's English report of a model error, which it sends whatever `errorPolicy` says, becomes Core's text in the installation's language; and a blocked turn's text loses OpenClaw's "Your message could not be sent" wrapper. For a turn that reached the model it reports to Core how the turn replied, with the failure's kind from OpenClaw's fixed copy: `auth` (log in again), `billing` (the account's credit), `context` (the conversation is too long for the model), `storage` (the gateway cannot save it), `model` (not found), `rate_limit`, `timeout`, `provider`, else `other`;
 - `mcp.ts` is the package's MCP server, which OpenClaw runs with the engine's own Node: it lists Core's tools and passes each call to Core over the socket, holding no key;
 - it reaches Core over a raw Unix socket. OpenClaw routes every `node:http` and `fetch` request of its process through the egress proxy, even one that names a socket path; raw sockets are outside that routing;
@@ -1410,7 +1333,7 @@ flowchart LR
 
 **Core's own gateway** (`host/runtime.py`, `host/reference.py`, `host/gateway.py`, `host/install.py`, D30):
 - **Runtime.** A pinned Node from nodejs.org, checked against the SHA-256 in the code before it is unpacked, and OpenClaw 2026.12.16 (its stable line in December 2026, #485; Node 24.24.0, the line's December security release) from npm with the lockfile that ships with Core; npm runs no install scripts. Both live in Klepa's program folder (`host.runtime_dir`), each version and each lockfile in a folder of its own, so a new one never rebuilds what a running gateway uses; Node is for Macs with Apple silicon. The `klepa-openclaw` wrapper there runs OpenClaw as the engine does, from an empty environment and with the gateway's own HOME.
-- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin but, in channel mode, memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw's transcript cold storage is off (`session.maintenance.coldStorage.enabled`, #517): its 2026.12.16 worker builds its own environment without `OPENCLAW_SUPERVISOR_MODE`, so under Core's ownership every pass failed; transcripts stay in the agents' stores until OpenClaw passes the mode on (#534). OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
+- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin but memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw's transcript cold storage is off (`session.maintenance.coldStorage.enabled`, #517): its 2026.12.16 worker builds its own environment without `OPENCLAW_SUPERVISOR_MODE`, so under Core's ownership every pass failed; transcripts stay in the agents' stores until OpenClaw passes the mode on (#534). OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
 - **Upgrade.** A new pinned OpenClaw goes into a folder of its own beside the old one, but the gateway's state is shared, and OpenClaw migrates some of it only through its Doctor, and only while no gateway owns it; a gateway on a state it has not migrated never becomes ready (found when 2026.9.4 gave way to 2026.10.33: the agent database's schema 19 needed 27). Since 2026.12 the background learning is a plugin of its own and heartbeat turns are an automation job, so Core's table dropped `agents.defaults.heartbeat` and `skills.workshop` (#485); Doctor refuses while a live process still holds the gateway's owner lease. `host/state.version` names the OpenClaw the state was last made ready for. `host install` gives a new state the current version; for an older one it needs Core stopped, unloads the gateway, runs `openclaw doctor --fix --non-interactive` in the engine's environment, keeps what Doctor said in `host/logs/doctor-<version>.log`, and writes the marker only when Doctor succeeded. Doctor keeps backups beside the state; an older OpenClaw refuses what it wrote, so there is no way back without them. Core starts no gateway on a state that is neither new nor marked for the pinned version: the owner gets the commands instead of a gateway that never answers.
 
 ```mermaid
@@ -1435,7 +1358,7 @@ flowchart TD
 ```
 - **The gateway's folder** is `host/` in the data folder: config, state, workspace, logs and the gateway's own HOME, so OpenClaw finds nothing of the owner's by its default paths. It holds the model's token and the host's sessions, so Core keeps it out of Time Machine every time it starts the gateway, and no snapshot includes it. The console goes to launchd's files at the error level only; the gateway's own log rotates at 20 MB.
 - **launchd.** The agent `klepa.gateway` runs under external supervision and never respawns itself; launchd brings it back after a crash but not after a clean exit. Its plist lives in the gateway's folder, not in `~/Library/LaunchAgents`, so only Core starts it. Stopping is always `launchctl bootout`.
-- **Start.** Core writes the gateway's files and keeps a digest of what it loaded: config, adapter, plist and Core's tools. The tools are in it since 2026-12-11 (#212): the gateway asks the adapter's MCP server for them once, at its own start, and validates every call against that list, so an upgrade that changed a tool's fields but no gateway file had left the old gateway refusing calls by the old fields. A gateway whose files and Core's tools still match the digest keeps running across a restart of Core; files that changed since, whoever wrote them, are validated by OpenClaw and loaded. The gateway is ready when `/startupz` says started, `/readyz` says ready, its log since this start shows no refusal of the adapter's hooks, and a model token is stored. Since OpenClaw 2026.10 nothing may read its state while a gateway owns it, so Core looks for the token before it loads the gateway, and while one runs "cannot tell" is not "missing".
+- **Start.** Core writes the gateway's files and keeps a digest of what it loaded: config, adapter, plist and Core's tools. The tools are in it since 2026-12-11 (#212): the gateway asks the adapter's MCP server for them once, at its own start, and validates every call against that list, so an upgrade that changed a tool's fields but no gateway file had left the old gateway refusing calls by the old fields. A gateway whose files and Core's tools still match the digest keeps running across a restart of Core; files that changed since, whoever wrote them, are validated by OpenClaw and loaded. The gateway is ready when `/startupz` says started, its log since this start shows no refusal of the adapter's hooks, and a model token is stored. Since OpenClaw 2026.10 nothing may read its state while a gateway owns it, so Core looks for the token before it loads the gateway, and while one runs "cannot tell" is not "missing".
 - **Watch.** A gateway that exits by itself, or is unloaded behind Core's back, is started again with an alert; the third time in ten minutes Core stops it instead. A new gateway process, after a crash too, passes the start gate before it gets messages. An answer from launchd that Core cannot read changes nothing. After a failed check Core stops the gateway, and it stays down until Resume or until Core itself starts again.
 - **Model access.** `klepa host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin, for the `main` agent; the gateway keeps it in its own state. Members' agents (#494) read `main`'s, and with more than one agent OpenClaw stores a token only for a named one (#539). OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
 - **ChatGPT instead of Claude.** With `host.model = "openai/<id>"` the gateway uses OpenClaw's `openai` provider on its
@@ -1539,7 +1462,7 @@ stateDiagram-v2
     STOPPED --> STARTING: owner's Resume, or a boot other than the failed one
 ```
 
-Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 30 s, or one whose policy differs from Core's); `startupz`, `readyz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
+Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 30 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
 
 The start gate, in order; anything that changes the state or the boot ends it, and the loop decides again:
 
@@ -1558,17 +1481,16 @@ sequenceDiagram
         L->>G: start
     end
     G-->>C: full heartbeat (policy, plugin hash, hooks), within 30 s
-    C->>G: /startupz, /readyz (up to 60 s), no hook refusal in the log since start, model token stored
-    C->>G: probe 1 (a peer no member has)
+    C->>G: /startupz (up to 60 s), no hook refusal in the log since start, model token stored
+    C->>G: probe 1 (agent RPC, a session of its own)
     G-->>C: before_prompt_build, before_agent_run
-    C-->>G: blocked on purpose
-    G-->>C: block written to the probe chat (within 60 s, 150 s after an exit, a new boot or process, or login)
-    C->>G: probe 2, to the model
+    C-->>G: blocked on purpose: the proof (within 60 s, 150 s after an exit, a new boot or process, or login)
+    C->>G: probe 2 (agent RPC), to the model
     G->>M: one real call through the egress proxy
     M-->>G: answer or error
-    G-->>C: turn_reply (ok, or the error's kind), within 150 s
+    G-->>C: the RPC's answer (ok, or the error's status), within 150 s
     alt ok
-        C->>C: RUNNING
+        C->>C: RUNNING: the token file, channels.start
     else auth
         C->>C: STOPPED, owner told to log in again
     else silent after one more try (30 s later)
@@ -1577,10 +1499,10 @@ sequenceDiagram
         C->>C: RUNNING, one alert: people get Core's apology until the provider answers
     end
 ```
-- **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 30 seconds, the gateway ready, and two probes. The probes are synthetic messages from a peer that no member has. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and the host must then write the block to the probe's chat: the turn ended there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
-- **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. A gateway that replaces a killed one holds the probe chat for about a minute while the dead process's lease on its interrupted send runs out, so the first probe of such a gateway waits up to 150 seconds; a first start waits 60.
-- **HOLD.** Three minutes without a heartbeat, or the owner's Pause. The host gets no new messages, its sends are held, turns are blocked, and people get a fixed reply: once for what waits in a chat, again only when a new message comes, and at most once per ten minutes per chat (#418). Core keeps receiving files. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
-- **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. For people it looks like HOLD.
+- **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 30 seconds, the gateway ready, and two probes. The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
+- **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
+- **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat, again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
+- **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
 
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
 - the gateway has been STOPPED for two minutes, for any reason but a token the model refuses or a missing token:
@@ -1600,7 +1522,6 @@ How it works:
 - **After a give-up,** a gateway that works again on its own re-arms repair. If the attempts of the last six hours
   are still spent, the owner hears `repair_gave_up` again instead of nothing.
 - **Not repaired:**
-  - a gateway somebody else runs (`external`);
   - a paused gateway: a Pause pressed while a repair stops the gateway wins, and the gateway stays down;
   - a gateway while `host login` holds OpenClaw's state. The repair waits for it and spends no attempt.
 
@@ -1622,20 +1543,18 @@ stateDiagram-v2
 
 The service bot's line names the state. Resume passes the start gate again.
 
-### Channel mode (v3)
+### How OpenClaw reads the family bot
 
-In v3, OpenClaw polls the family bot itself, through the local Bot API server, and the Klepa plugin hands everything
-to Core. The switch was `[host] mode`; since #442 `"channel"` is the only mode, and the config must say so (the v2
-`"fake_api"`, everything above, is refused and its code goes in #442's later PRs). `"channel"` needs Core's own gateway (`gateway = "launchd"`) and the family bot on the own Bot API server
-(no preview flag since 1b-6). The one-bot service works in it: the System topic comes through the plugin (1b-3). In channel mode:
+OpenClaw polls the family bot itself, through the own Bot API server, and the Klepa plugin hands everything to Core. This
+needs the family bot on that server (`telegram.bot_api = "local"`); the one-bot service works in it, as the System topic
+comes through the plugin.
 
 - **Who polls.** Core never polls the family bot while OpenClaw may, since two pollers on one token conflict. The one
-  exception is the System tab's peek in one-bot mode (#322, below), which runs only while the channel is closed for
-  sure, and never confirms an update.
+  exceptions are a restore's hold, when no gateway runs, and the System tab's peek in one-bot mode (#322, below), which
+  runs only while the channel is closed for sure, and never confirms an update.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
   its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
-- **The background reader.** It runs, but no fake chat serves its units: Core starts each one as a job of the
-  `agent` RPC (1b-4, below).
+- **The background reader.** Core starts each of its units as a job of the `agent` RPC (1b-4, below).
 - **The agent RPC without a command line (#310, #337).** Core's replays and jobs call the gateway's `agent` method
   with a person's words. `openclaw gateway call` takes its params only as `--params <json>`, which `ps` shows to
   every local user of the Mac. So Core runs `host/openclaw/gateway-call.mjs` with the pinned Node instead: it reads
@@ -1656,8 +1575,8 @@ flowchart LR
     G -->|answer JSON| N -->|stdout| C
 ```
 
-- **The cloud fallback.** The watch of the own Bot API server never moves the bot to the cloud, because OpenClaw's
-  `apiRoot` is fixed in its config. A dead server is told to the owner instead.
+- **No cloud.** The bot never moves to the cloud when the own Bot API server dies, because OpenClaw's `apiRoot` is
+  fixed in its config. The owner is told instead ([An own Bot API server](#an-own-bot-api-server)).
 - **Readiness.** It is `/startupz` and the hooks. OpenClaw's `/readyz` waits for the channel, which starts only
   after the gate.
 - **Closing.** A stop counts as done once `channels.status` shows it, or once the gateway process the channel ran in
@@ -1826,7 +1745,7 @@ flowchart LR
   E -->|none| KW[keyword index]
 ```
 
-#### A person's message in channel mode
+#### A person's message
 
 OpenClaw reads the message, and Core learns of it only from the plugin's `before_dispatch`:
 
@@ -1836,7 +1755,7 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
 - **The gatekeeper.** Core rebuilds the update Telegram sent, journals it, and runs its own gatekeeper on it, so
   members, strangers, commands, unknown topics and the cancel word keep their rules. Core answers what it handles
   itself, and `before_dispatch` then claims the message: no run starts. A message with files is Core's (1b-5,
-  "Files in channel mode" below); a sticker is answered "unsupported".
+  "Files" below); a sticker is answered "unsupported".
 - **The ledger row.** A member's text is a `host_message`, one per (chat, message id). Core marks it handed over and
   keeps its text's SHA-256. OpenClaw joins texts that come close together into one run. The joined run's message
   id is the last one, so it is one row.
@@ -1859,8 +1778,7 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
-  replay of it is handled. Rows older than a day, or whose run finished, are never told: v2's old messages stay
-  quiet at the switchover. The owner hears of it from the silence alert. Time with the
+  replay of it is handled. Rows older than a day, or whose run finished, are never told. The owner hears of it from the silence alert. Time with the
   gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay.
 
 ```mermaid
@@ -1897,7 +1815,7 @@ sequenceDiagram
     Note over C: every 30 s: an open row ten minutes on, no live run<br/>→ message_lost to the person, missed_at
 ```
 
-#### Recovery in channel mode
+#### Recovery
 
 Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What OpenClaw lost, Core answers once:
 
@@ -2013,7 +1931,7 @@ sequenceDiagram
     Note over C: a miss of a dead run's row: sessions.reset,<br/>conversation_reset to the person
 ```
 
-#### Presses and the System tab in channel mode
+#### Presses and the System tab
 
 Code: `klepa_core/host/intake.py` (`ChannelIntake.press`), the plugin's `pressHandler`. A press of Core's button
 never reaches the model:
@@ -2053,13 +1971,13 @@ never reaches the model:
 - **At Core's start** a press or message journaled but left `new` goes through the gatekeeper once, and the service
   part's failures stop Core as the poller's do.
 - **No forged press.** A person's turn may call only Core's tools, so OpenClaw's `message` tool is out of reach, and
-  in channel mode a reply's buttons (`buttons`, `interactive`, `presentation`, `channelData.telegram`) are dropped:
+  a reply's buttons (`buttons`, `interactive`, `presentation`, `channelData.telegram`) are dropped:
   only Core's outbox sends buttons.
 - **No press reaches the model.** The heartbeat lists `interactive:klepa` once OpenClaw took the press handler, and
   Core's gate wants it. Without the handler OpenClaw would make a `klepa:` press the text `callback_data: klepa:<id>`:
   `before_dispatch` takes that as a press too.
 - **The toast.** OpenClaw answers the callback before any handler runs, and Telegram takes one answer per callback.
-  So in channel mode Core answers no callback (#319). A press that is no good (expired, used, unknown) is told as a
+  So Core answers no callback (#319), but in a restore's hold, when it polls the bot itself. A press that is no good (expired, used, unknown) is told as a
   short reply to its message, once per message (`expired:<chat>:<message>`); an expired button's message also loses
   its buttons, while a used one keeps its greyed, ticked ones. The service part does the same in the System tab.
   A press on a button used in the last 3 s (`buttons.used_lately`, `DOUBLE_TAP_SECONDS`) is told nothing: one tap
@@ -2123,13 +2041,12 @@ sequenceDiagram
     Note over T,C: OpenClaw delivers the same press later: journaled already, nothing happens
 ```
 
-#### Background work in channel mode
+#### Background work
 
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
-bill nudge (bills PR 2b, Bill nudges below) are the reader's units, as in fake_api mode.
-They are queued, issued one at a time, and given the same instruction and tools. Only the way a unit reaches
-OpenClaw differs:
+bill nudge (bills PR 2b, Bill nudges below) are the reader's units. They are queued, issued one at a time, and given an
+instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
   registers the run `job-<message id>` on the gateway's boot and calls `agent` with the unit's text, the session
@@ -2145,8 +2062,8 @@ OpenClaw differs:
 - **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
   reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. OpenClaw's
   `agent_end` says success for a run whose provider call failed, so the plugin reads the failure from the run's last
-  assistant message (its error starts with the HTTP status). The reader settles the unit by it, as by a reply in
-  fake_api mode: a busy provider or an expired login backs off, and is no attempt.
+  assistant message (its error starts with the HTTP status). The reader settles the unit by it:
+  a busy provider or an expired login backs off, and is no attempt.
 - **A clean session each time.** Once a unit is settled, before anything else is issued, every
   `agent:main:klepa-job:` session is deleted with its transcript (`sessions.delete`, no reset, which would make it again), so no unit sees an earlier
   one's record.
@@ -2163,7 +2080,7 @@ sequenceDiagram
     G->>P: before_prompt_build, before_agent_run (run id, session only)
     P->>C: prompt_built, turn_start
     C->>C: job_person: the registration, on its own session only
-    C-->>P: the unit's instruction and tools; pass
+    C-->>P: the unit's instruction and tools, pass
     G->>P: tool calls (signed)
     P->>C: Core's tools: save_text, remember, write_week, a filing's six
     G->>P: agent_end
@@ -2173,7 +2090,7 @@ sequenceDiagram
     R->>C: once it is settled: delete every klepa-job session
 ```
 
-#### Files in channel mode
+#### Files
 
 Code: `klepa_core/host/intake.py` (`ChannelIntake._take_files`), `files.py` (`FileTurns`), the plugin's `FILE_STRIP`.
 OpenClaw shows the model a photo as an image and inlines a small text file whenever a turn runs on a message with
@@ -2209,8 +2126,7 @@ it:
   zero-padded to 16 digits): the row is completed, and its payload dropped, only after the dispatch. A single file
   takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself
   and no album's; an album's parts, or a message whose row is gone, keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
-  with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record, as
-  v2 did. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
+  with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
   turned off.
 
 ```mermaid
@@ -2233,12 +2149,12 @@ sequenceDiagram
     G->>DB: complete the row (payload dropped)
 ```
 
-- **The gatekeeper.** Core's file loop takes each journaled part through v2's gatekeeper, in the messages' order.
+- **The gatekeeper.** Core's file loop takes each journaled part through the gatekeeper, in the messages' order.
   Its `file_id` is
   `channel:<update id>`, so the gatekeeper reads Core's own copy and calls no `getFile`. The batcher makes one
   `attachment` row of the batch, and the readers read it.
 - **The turn.** Once the batch is ready (read, and looked at for a draft), `FileTurns` starts the person's turn
-  itself, as a replay: it registers `replay-<row>` on the gateway's boot, then calls `agent` with v2's served text of
+  itself, as a replay: it registers `replay-<row>` on the gateway's boot, then calls `agent` with the served text of
   the batch, on the person's own session (their topic too), with `deliver: true`. OpenClaw sends the answer, and the
   run closes the row as any turn does. A chat's later batch waits for its earlier one, never for a text. Nothing
   starts while Klepa is paused.
@@ -2259,7 +2175,7 @@ sequenceDiagram
   OpenClaw's opening with no end marker is stripped to the end of the text. A person's own words that only look like
   a file tag stay whole. Core's gate wants the registration.
 
-- **Words after a file** (#342, v2's #198). A text whose sender's file in that chat and topic came before it and has
+- **Words after a file** (#342, #198). A text whose sender's file in that chat and topic came before it and has
   not reached the model yet waits for it: the file is taken and still journaled `new` (until the batcher makes its
   batch), or in a batch not yet issued (`ChannelIntake.waits_for_files`). Core answers its dispatch `handled`, so
   OpenClaw runs no turn on it, and marks the row spooled. `FileTurns` joins such texts to the batch just before it
@@ -2282,8 +2198,8 @@ sequenceDiagram
   file with its record), then their words. It waits as any text does: for a pause, a restore, or a file of theirs
   sent before it that is still read (#342), whose turn then takes it. With no raw message (OpenClaw's table lost
   it, or an album's part) the message goes on as before.
-- **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through v2's
-  gatekeeper and cancels the reading as in v2. OpenClaw's hooks carry no forward facts for a single message, so a
+- **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through the
+  gatekeeper and cancels the reading. OpenClaw's hooks carry no forward facts for a single message, so a
   forwarded cancel word is taken as the person's own (#363).
 
 ```mermaid
@@ -2315,11 +2231,11 @@ sequenceDiagram
     Note over C: no answer the person got: started once more,<br/>then the ledger's note
 ```
 
-#### What OpenClaw sends in channel mode
+#### What OpenClaw sends
 
 Code: the plugin's `Approvals`, `NOTICES`, `reply_payload_sending` and `message_sending`; Core's `send_cancelled`.
 OpenClaw sends some texts of its own: notices after a restart, "couldn't deliver", error copy in English. The model's
-`message` tool is not in a person's tools, so a person's turn sends only its reply payloads. In channel mode the
+`message` tool is not in a person's tools, so a person's turn sends only its reply payloads. The
 plugin lets out only what an admitted run or Core wrote:
 
 - **A run's reply.** `before_agent_run` opens the run's chat when the gate passes it. In `reply_payload_sending`
@@ -2342,7 +2258,7 @@ plugin lets out only what an admitted run or Core wrote:
   send of a reply that already left is only cancelled.
 - **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`) and chat, never
   its text, and logs `send_cancelled`.
-- **Defused (1b-7a).** A model's reply leaves with no live address, as v2's `host/sanitize.py` made it. OpenClaw
+- **Defused (1b-7a).** A model's reply leaves with no live address. OpenClaw
   renders the Markdown after the hooks, so the plugin's `defuse` first reads the text as Markdown will: record ids
   (`ev` and 20 hex digits) go, HTML entities are decoded (one it does not know is shown as written), backslash
   escapes go, backtick runs pair as in CommonMark (a run nothing closes goes), and HTML tags go. Then every address,
@@ -2358,7 +2274,7 @@ plugin lets out only what an admitted run or Core wrote:
   mention, a dotted name with its invisible or combining characters, an IP), sends the whole text with no
   formatting, each such word in code. Code is a fenced block or a pair of equal backtick runs on one line (in a
   table, in one cell); a backslash left before a letter is doubled. The plugin reports the renderer as the registration `render:telegram`,
-  which Core's gate requires in channel mode: an OpenClaw whose renderer moved, or one that fails to load, stops the
+  which Core's gate requires: an OpenClaw whose renderer moved, or one that fails to load, stops the
   host with an alert, and until then every reply goes out unformatted. Every repetition is bounded, so a hostile reply takes linear time.
   The tests render every known bypass and 20,000 random joins of their fragments with OpenClaw's own renderer when its
   runtime is at hand (`KLEPA_TEST_RUNTIME`). The approval is for the defused text.
@@ -2373,27 +2289,26 @@ plugin lets out only what an admitted run or Core wrote:
   question with its button, a workflow card (#541). The first sent part drains them, so with an answer split in parts
   a card may come between them. What no sent answer took, as a run that sends nothing, goes alone after two minutes.
 
-#### Quick answers in channel mode (1b-8, #350)
+#### Quick answers on a sent answer (1b-8, #350)
 
 Code: `QuickAnswers.attach` in `klepa_core/host/answers.py`, `AdapterServer._turn_sent`, `Replay.press` in
-`klepa_core/host/replay.py`, the plugin's `message_sent`. In v2 the offered buttons rode on the model's answer on its
-way out through the fake API. In channel mode OpenClaw sends the answer itself, so Core puts them on it after it
-is sent, with its own edit:
+`klepa_core/host/replay.py`, the plugin's `message_sent`. OpenClaw sends the model's answer
+itself, so Core puts the offered buttons on it after it is sent, with its own edit:
 
-- **The offer.** The model calls `klepa__offer_answers` in its turn, as in v2. Core keeps the labels under the
+- **The offer.** The model calls `klepa__offer_answers` in its turn. Core keeps the labels under the
   person's message.
 - **On the sent answer.** The plugin's `message_sent` names the Telegram message OpenClaw sent
   (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
   of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. Only the
   first sent part gets them; a long answer's later parts get none. The send loop confirms an edit under the message
-  it edited, so a press finds its message by that key, as v2's found it by its send's.
+  it edited, so a press finds its message by that key.
 - **A press is the person's word.** The plugin hands the press to Core (1b-3); the gatekeeper's press path checks it,
   greys the buttons with the pressed one ticked, and queues the person's text message with the button's label.
   No OpenClaw run ever brings that message, so `Replay.press` runs it at once through the `agent` RPC, on the
   person's session, and not as forwarded text. It runs in the background: the plugin has its answer to the press
   at once, as the gateway call may outlast the 5 s it waits. The spool's #313 wait, which is for an OpenClaw run queued behind
   another, does not apply. If the gateway is not ready, the replay's ticks take it later.
-- **The person's own words** spend the buttons, as in v2.
+- **The person's own words** spend the buttons.
 
 ```mermaid
 sequenceDiagram
@@ -2427,15 +2342,15 @@ sequenceDiagram
 #### A big file told while it downloads (1b-8, #381)
 
 Code: `klepa_core/host/ingress.py` (`IngressWatch`). OpenClaw hands a message over only once its files are
-downloaded. With the own Bot API server, a file of a gigabyte or two takes minutes, and v2's "a big file, it is
+downloaded. With the own Bot API server, a file of a gigabyte or two takes minutes, and "a big file, it is
 downloading" (`big_file_downloading`) would come only after the download. OpenClaw admits each raw Telegram update
 into its state database before it downloads anything: table `channel_ingress_events` in
 `<host>/state/state/openclaw.sqlite`, with the update in `payload_json` as `{"version": 1, "update": …}`. It
 completes the row after the dispatch. Core reads that table read-only every 2 s, with an own Bot API server only:
 
-- For a member's own message in a private chat with a file over 20 MB and up to 2000 MB, Core queues v2's line once,
-  as a reply in the message's topic, under v2's key `big:<chat>:<message>`. The key keeps it once over a restart of
-  Core too. In channel mode the gatekeeper takes the file from Core's own copy and says nothing of its size.
+- For a member's own message in a private chat with a file over 20 MB and up to 2000 MB, Core queues that line once,
+  as a reply in the message's topic, under the key `big:<chat>:<message>`. The key keeps it once over a restart of
+  Core too. The gatekeeper takes the file from Core's own copy and says nothing of its size.
 - Rows Core has looked at are remembered (the last 1000). A completed row, a row received over an hour ago (one
   OpenClaw left failed), another channel's row, a group's message, a small file or one too large for any Bot API is
   passed over.
@@ -2603,24 +2518,6 @@ first: each one's local time, its text (whole lines, at most 400 characters) and
 any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
 "Today" needs no line: OpenClaw stamps every message with its date and time.
 
-#### Phase 1b's PRs
-
-Phase 1b ships as PRs 1b-1 to 1b-8, with 1b-2 in two parts, and 1b-7 for the contract:
-
-| PR | What | State |
-|---|---|---|
-| 1b-1 | The mode switch, the token gate, the probes through the `agent` RPC; every person's turn is still blocked | done |
-| 1b-2 | Messages through Core's gatekeeper into the ledger; runs claim and close their rows; misses told | done |
-| 1b-2b | The spool and recovery: what a blocked or crashed run left open is answered after all | done |
-| 1b-3 | Presses through the plugin's interactive handler; the System topic and one-bot routing | done |
-| 1b-4 | Readers, extraction and week summaries as `agent` RPC jobs (the digest went in bills PR 2a) | done |
-| 1b-5 | Files: taken from OpenClaw's inbound folder at dispatch, their turn started by Core, `<file>` blocks stripped | done |
-| 1b-6 | The send allow-list, masking transforms, what Klepa itself sent in a turn's prompt, `channel_preview` lifted | done |
-| 1b-7a | v2's live tests in both modes; what they found: defused replies, a queued answer's target, the PDF after the sent answer, a person's sessions forgotten by chat | done |
-| 1b-7b | The rest of v2's acceptance scenarios in channel mode, and the issues that block the family's move | done |
-| 1b-8 | Quick answers on OpenClaw's sent answer (#350); a big file told while it downloads (#381) | done |
-| before the move | The agent RPC off the command line (#310, #337); a file's own name (#353) and "too large" over 2000 MB (#364); no notice on a double tap (#377) | this PR |
-
 ## Core's tools
 
 Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/search.py`.
@@ -2655,7 +2552,7 @@ sequenceDiagram
     P->>C: photos.zip (up to 2 GB with the own Bot API server)
     C->>R: list it (never unpack)
     R-->>C: summary + member list (pages)
-    C->>M: the file's mark: its table of contents; ask how to name it
+    C->>M: the file's mark: its table of contents, ask how to name it
     M->>P: "342 photos 2019–2021, folders Holiday, Dacha. How should I name it?" [Holiday 2019] [No need]
     P->>C: "Holiday 2019"
     M->>C: label_record(id, "Holiday 2019")
@@ -2683,8 +2580,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 **The egress proxy** (`host/egress.py`). All the host's HTTP goes through Core's proxy on `127.0.0.1`, CONNECT tunnels and plain requests alike:
 - the exact host name and port are checked against `host.egress_allow` before any DNS lookup, so a refused name never reaches DNS;
 - an allowed name must resolve to public addresses only;
-- the one loopback destination is the gatekeeper;
-- everything else is refused: the proxy fails closed;
+- everything else is refused, an address of this Mac too: the proxy fails closed;
 - a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout;
 - a refusal is logged with a hash of the name, because a name may itself carry data.
 
@@ -2699,7 +2595,7 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
 - **A page still being read:** a fact from a record needs the page's saved text, to check its quote against. A person's turn that looks at a photo while the background reader is still saving its text is told so: it answers from what it saw, never says the photo is unread, and sets a reminder without `fact`; the extraction remembers the page's facts once its text is saved (the owner's test, 2026-12-05).
 - **A habit** (`habit`) is how one person likes answers: a kind (language, length, format, naming, tone), a value of at most 120 characters and the quote that backs it, only from that person's own words: a text they typed or their own voice message, never a forwarded message, a file or anyone else's message (`OwnMessages`). The tool has no record to name at all. A new habit of a kind replaces the old one. Core puts the writing person's habits after its instruction in their own turn, under "How <name> likes answers", whole lines within 400 characters; nobody else's, and none in a background reading's turn.
 - **Who sees what:** a fact from a record lives in that record's space; one from a person's message is shared, unless the person called it private or the session (since Core last forgot it, #93) was given the person's own personal records, when it is theirs alone (anti-laundering, spec 4.5). Every record and fact a person's turn is given (served attachments, `search`, `get`, `view_page`, `send_original`, `recall`) goes into `disclosure_log` with its space.
-- **Saying it:** when a turn remembered, updated or forgot something, its answer ends with one short line in the person's language ("remembered: …"). The line is the only place memory is spoken of: the answer does not say it again, and a fact the tool refused is not mentioned; `recall` lists what Klepa knows, with sources and dates, and the person's own habits with `mine`. A source message names its chat as a quoted string (`{"chat": "<id>", "message": n}`): in channel mode the plugin masks the id into a stand-in on its way to the model, and a stand-in in place of a bare number would break the tool result's JSON (#514).
+- **Saying it:** when a turn remembered, updated or forgot something, its answer ends with one short line in the person's language ("remembered: …"). The line is the only place memory is spoken of: the answer does not say it again, and a fact the tool refused is not mentioned; `recall` lists what Klepa knows, with sources and dates, and the person's own habits with `mine`. A source message names its chat as a quoted string (`{"chat": "<id>", "message": n}`): the plugin masks the id into a stand-in on its way to the model, and a stand-in in place of a bare number would break the tool result's JSON (#514).
 - **Moved from the old Klepa** (stage 6): a habit or a fact the move brought over names the file it was quoted from (`migrated_from`), its quote checked against that file at the cut-over as any quote is; a moved fact is `confirmed`, and `recall` shows it as `migrated` with its file.
 - **Forgetting** hides a fact or a habit, and `undo` brings it back, unless another value of the same field has been remembered since (never two current values); every change is in the event log. A turn hides one, as it removes one from any list (Removing from lists, below). `recall` and `search` give each item's `since` as a date in the family's zone.
 
@@ -2716,7 +2612,7 @@ sequenceDiagram
     alt no
         K-->>M: refused, with why
     else a current fact of the same thing and field in the space
-        K->>K: same value: same; a person's word or an extracted one: a new version; a record against a confirmed one: a conflict beside it
+        K->>K: same value: same, a person's word or an extracted one: a new version, a record against a confirmed one: a conflict beside it
         K-->>M: updated / same / conflict (ask the person)
     else
         K-->>M: remembered
@@ -2727,7 +2623,7 @@ sequenceDiagram
 - **Ready:** a person's original (Core's own records wait for 3c), with text, nothing reading it any more (no job or background reading queued or running), its album quiet, its batch not one its sender cancelled. The text version is the SHA-256 of its pages; a queued version whose text changed is cancelled as stale and the new one is queued.
 - **The turn:** the record's space's reader peer, as a reading's, and only when no person's work waits: no job or reading queued or running, no batch of a person's files not yet answered. The same gate holds: no extraction while a person's turn is live, while the host does not run, or while the provider just said it is busy; one background turn at a time, the peer's session reset before each, newest records first.
 - **What it may do:** Core gives the turn the extractor instruction and `get`, `view_page` and `remember`, on its own record only; Core refuses anything else, whatever the gateway's list, and at most 30 facts a turn. Its facts are a record's: `extracted`, `derived_under_external`, in the record's space.
-- **Its end:** the turn's reply ends it, whatever it remembered. In channel mode the job's end is always reported, so only that ends it (#427): a model may think for minutes between calls, and a turn with no end after 15 minutes of the host running (a lost end) is tried again as an overrun, never done, since done hides the facts of an earlier text version it did not re-find. In v2, where no end is reported, a turn whose tools have been quiet two minutes also ends (a model may end with no words; it may also think a while before it retries a fact Core refused, #424), and so does one out of time (300 seconds) whose tools have been quiet 20 seconds. A busy provider backs it off without an attempt; three failed replies, or five overruns, end it failed, and only a new text version brings it back. A late end of an attempt already tried again is dropped (its message is the old attempt's), and the old attempt's late tool calls are refused. A lost end after the work was all done costs a rerun: the price of never guessing done.
+- **Its end:** the turn's reply ends it, whatever it remembered. The job's end is always reported, so only that ends it (#427): a model may think for minutes between calls, and a turn with no end after 15 minutes of the host running (a lost end) is tried again as an overrun, never done, since done hides the facts of an earlier text version it did not re-find. A busy provider backs it off without an attempt; three failed replies, or five overruns, end it failed, and only a new text version brings it back. A late end of an attempt already tried again is dropped (its message is the old attempt's), and the old attempt's late tool calls are refused. A lost end after the work was all done costs a rerun: the price of never guessing done.
 - **What it may not change:** an older record never replaces a value a newer record gave (`older`: the backlog is read newest first); a fact the person told Klepa to forget is not taken from the same record again (`forgotten`); what the extractor read is not the owner's in the disclosure log, so the owner's later facts stay shared.
 - **A new text version** is extracted again; when it is done, the facts an earlier extraction made and this one did not find again are hidden. A fact a person confirmed, one a person's own turn took from the record, and one an extraction only found as it was are never touched.
 - **Twins:** a merge (#62) keeps one extraction per record and text, and never merges a twin while it is being extracted.
@@ -2772,7 +2668,7 @@ flowchart LR
 **Photos of one document** (#412; `host/arrange.py`, schema 39). The old Klepa kept a document photographed page by page as separate photos, and kept no albums: only who sent each photo and when. After an import, the photos one person sent in one space, each at most 60 seconds after the one before, two or more, are an **import group** (`import_group`, its photos in the order sent: by time, within a second by the old Klepa's message ids, then by name; a run longer than 100 photos is cut into groups of 100; a photo is in one group at most, and a later run groups only photos no group holds and none sent within a minute of a grouped one). The group is no document yet: an act and its back and a notice sent together are two documents, photos of a flat are none.
 
 - **The turn.** Once each of its photos is read (it has a text, its reading is over, or its picture could not be drawn or was cancelled; a photo whose reading the reader's backfill has not queued yet is waited for), the reader loop issues the group, after people's files and readings and before the archive's extractions, as a background turn of its space's reader (`kind` "arrange"). The message lists each photo on one line with its record, file name and up to 1,500 characters of its text (less each in a large group: about 40,000 in all); the turn's instruction asks for one `make_pdf` per document of two or more pages, its records in page order with a title (without one, the locale's default name), and nothing else (`view_page` on its own photos when the text is not enough). No new tool: the person's turn budget stays as it is.
-- **What Core allows.** Core refuses in such a turn any other tool; `make_pdf` only with `add` of two or more of the group's own photos (merged ids resolved) and a title (no draft, order, revision or not_a_document); a photo already in a document made of a group, unless that one's PDF failed. It ends with its reply, as an extraction does; in channel mode the job's end is always reported, so only that ends it and a turn with no end after 15 minutes of the host running is tried again (#427); in v2, when its tools have been quiet for two minutes (20 seconds once its time is out), since it may think between calls; a stop, or a start that brings its space a reader, sends it back to the queue. A merge of a grouped photo into its twin moves the photo's place in its group to the twin.
+- **What Core allows.** Core refuses in such a turn any other tool; `make_pdf` only with `add` of two or more of the group's own photos (merged ids resolved) and a title (no draft, order, revision or not_a_document); a photo already in a document made of a group, unless that one's PDF failed. It ends with its reply, as an extraction does: the job's end is always reported, so only that ends it, and a turn with no end after 15 minutes of the host running is tried again (#427); a stop, or a start that brings its space a reader, sends it back to the queue. A merge of a grouped photo into its twin moves the photo's place in its group to the twin.
 - **The PDF.** Each call is a new draft marked `imported`: it is built at once, with no answer to wait for, into a derived record dated when its first photo was sent (its name, its month folder, its time), not on the day of the move, (channel `core`, its sources the photos, its text theirs, so it is neither read nor extracted again), and sent to nobody; a PDF that cannot be drawn is an event, not a message. The photos stay as they are; search finds both, and asked for the document, Klepa can send the PDF.
 
 ```mermaid
@@ -2896,9 +2792,9 @@ sequenceDiagram
     C-->>M: planned, both set
 ```
 - **The same thing again is a change:** asked for an open item of the same day the person sees, for the same people (its text alike, case, spaces, punctuation and emoji aside), Core makes nothing and gives the model that item with its reminders: asked again, it is most likely a change of time, so the model asks whether to change it (`plan` with its id), and sets a second one (`again`) only when the person says so (the owner's test, 2026-12-04: "why twice?"). When the new time is in quiet hours, Core keeps that it asked about that moment too, so the person's one yes allows both the move and the night.
-- **Another person, after a record:** in a session that was given a record (the disclosure log since the session began), a reminder for another member is not set by the turn: Core's short line and a button go under the model's answer to the same message (or alone, when no answer comes within two minutes). In channel mode OpenClaw sends the answer, which takes nothing of Core's, so the line goes alone, in reply to the person's message, as soon as the answer is sent (#541). Only the creator's press sets it (spec 6.3), so a document's words cannot. The reminders of that day which it takes the place of stay until the press and go with it, in one step: a button nobody presses, or a press too late, leaves them as they were (#612). A later change that names the item's reminders anew drops a button still waiting. So does a change of the item's day, time or repeat, by the person or by a fact (#614): the model is told, or the message about the fact's move says so, and the reminders are named anew. A button put off greys on its message, and `klepa__matters` shows one that still waits (`waits_for_button`). The press takes the button away and Core says it is set, in reply.
+- **Another person, after a record:** in a session that was given a record (the disclosure log since the session began), a reminder for another member is not set by the turn: Core's short line and a button go under the model's answer to the same message (or alone, when no answer comes within two minutes). OpenClaw sends the answer, which takes nothing of Core's, so the line goes alone, in reply to the person's message, as soon as the answer is sent (#541). Only the creator's press sets it (spec 6.3), so a document's words cannot. The reminders of that day which it takes the place of stay until the press and go with it, in one step: a button nobody presses, or a press too late, leaves them as they were (#612). A later change that names the item's reminders anew drops a button still waiting. So does a change of the item's day, time or repeat, by the person or by a fact (#614): the model is told, or the message about the fact's move says so, and the reminders are named anew. A button put off greys on its message, and `klepa__matters` shows one that still waits (`waits_for_button`). The press takes the button away and Core says it is set, in reply.
 - **Firing:** a side loop sends what is due through the family bot's outbox, also while the host is held or stopped: one firing per occurrence (unique by the reminder, its version and the occurrence's local time; a sleep or a restart never fires one twice), and with it one outbox row per recipient (`reminder:<firing>:<person>`), signed with the creator's name when another member set it. The outbox keeps spec 6.3's guarantees (SENDING before Telegram, UNKNOWN after a crash and never resent by itself, a send not yet left withdrawn when the reminder is moved or cancelled); one Core process under its lock is the only sender, so no lease tokens. A send whose answer never came in normal work (not one a crash cut: that is never sent again by itself) gets one more, marked as a possible repeat, if its reminder is not cancelled or moved since and its occurrence is within a day. A move gives a weekly, monthly or yearly reminder the new date as its anchor (a weekly one on several days is cancelled and set anew instead), takes its own exact time or part, and keeps the time when only a date is given. After a forwarded message, as after a record, a reminder for another member waits for the creator's button, and Core checks it before asking; a press that comes too late is told, never silent.
-- **In the model's words as it fires** (the owner, 2026-12-18: the old Klepa said "Pasha, Dasha asked you to …", the template sounded dry): in channel mode with a background reader, each message of a firing (the first and every repeat, per recipient) is written by a turn at the moment it fires; the template above is only what goes when no words come. The firing writes a `reminder_words` row per message (schema 40: the facts, the template as `fallback`, `queued`) in the firing's own transaction instead of the outbox row. `host/voice.py` starts a job of the agent RPC for each at once, beside whatever unit the reader runs: a background message of the recipient's personal reader peer, on a session of its own (`agent:<recipient's agent>:klepa-say:<id>` (#494), `turns.say_key`), which the reader's deletion of its jobs' sessions never touches. The turn gets `# Klepa reminder` in the family's language (address the person by name, say who asked when someone else set it, natural words, an emoji when it fits, nothing invented) and one tool, `klepa__say_reminder` (1 to 1,000 characters; a background turn's tools never reach a person's turn, so the 8,000-token budget counts a person's tools only). Its call sends the words at once with the buttons, under the same outbox key the template would have had, the only time. The template goes instead, once, when the turn cannot start (no reader peer, the gate shut or the host held, the gateway refused, or the message already 120 s old), when it ends without the call, when 120 s pass after the firing (`reminders.WORDS_SECONDS`), or when a restart cut it; the reminders loop itself sends that template too, so nothing in the voice's loop can hold a reminder back. A message whose sense is gone sends nothing and starts no turn (`dropped`): its firing marked done, cancelled, moved, or followed by a newer occurrence or repeat, or its person no longer a member. Launches run side by side, and one message that fails holds no other. The voice deletes a turn's session once the turn is over (`turn_over`, from the turn's end), or ten minutes after its message ended when no end came, only while the host runs; a failed delete waits a minute, doubled each time up to an hour. Without channel mode or a reader (v2, tests), the template goes at once, as before. Reminders moved from the old Klepa need nothing: their text is the turn's input.
+- **In the model's words as it fires** (the owner, 2026-12-18: the old Klepa said "Pasha, Dasha asked you to …", the template sounded dry): each message of a firing (the first and every repeat, per recipient) is written by a turn at the moment it fires; the template above is only what goes when no words come. The firing writes a `reminder_words` row per message (schema 40: the facts, the template as `fallback`, `queued`) in the firing's own transaction instead of the outbox row. `host/voice.py` starts a job of the agent RPC for each at once, beside whatever unit the reader runs: a background message of the recipient's personal reader peer, on a session of its own (`agent:<recipient's agent>:klepa-say:<id>` (#494), `turns.say_key`), which the reader's deletion of its jobs' sessions never touches. The turn gets `# Klepa reminder` in the family's language (address the person by name, say who asked when someone else set it, natural words, an emoji when it fits, nothing invented) and one tool, `klepa__say_reminder` (1 to 1,000 characters; a background turn's tools never reach a person's turn, so the 8,000-token budget counts a person's tools only). Its call sends the words at once with the buttons, under the same outbox key the template would have had, the only time. The template goes instead, once, when the turn cannot start (no reader peer, the gate shut or the host held, the gateway refused, or the message already 120 s old), when it ends without the call, when 120 s pass after the firing (`reminders.WORDS_SECONDS`), or when a restart cut it; the reminders loop itself sends that template too, so nothing in the voice's loop can hold a reminder back. A message whose sense is gone sends nothing and starts no turn (`dropped`): its firing marked done, cancelled, moved, or followed by a newer occurrence or repeat, or its person no longer a member. Launches run side by side, and one message that fails holds no other. The voice deletes a turn's session once the turn is over (`turn_over`, from the turn's end), or ten minutes after its message ended when no end came, only while the host runs; a failed delete waits a minute, doubled each time up to an hour. With no reader for the space, the template goes at once. Reminders moved from the old Klepa need nothing: their text is the turn's input.
 
 ```mermaid
 sequenceDiagram
@@ -2955,7 +2851,7 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-    F[receipt or "paid"] --> T[person's turn]
+    F[receipt or a word that it is paid] --> T[person's turn]
     T --> L[klepa__matters: waits_done]
     L --> M{matches an open thing?}
     M -- yes --> D[klepa__done id]
@@ -3014,7 +2910,7 @@ sequenceDiagram
         F-->>K: nothing moves
     else
         F->>F: each open item bound to an older version: on_date + gap, bound to the new version
-        F->>R: move each active reminder by the gap (its lead kept; one that cannot move stays)
+        F->>R: move each active reminder by the gap (its lead kept, one that cannot move stays)
         F->>F: a repeating item: periods.reanchored
         F->>P: "<text>: перенесла на <date>." «Вернуть» (once per item and version)
         P->>F: «Вернуть» (the creator only, within a week)
@@ -3157,7 +3053,7 @@ Code: `klepa_core/workflows.py` (`Workflows`, `Runner`), `klepa_core/workflow_bu
 A person says «remember how to do it» about something Klepa should do the same way next time. Klepa keeps it as a named procedure: a list of steps of fixed kinds that Core runs itself. The model only recognises the occasion and offers it; it never runs a step.
 
 - **Kinds.** A `document` workflow runs on a record: `label {text}` names it (placeholders `{date}`, `{year}`, `{sender}`, and fill-ins the model gives when it offers, shown filled on the offer), `send {to}` forwards the original to a member's private chat after one line naming who forwards it, `remind {to, before_days}` sets a reminder before the record's nearest future date (waiting up to a day while it is still read), `summary {on}` sends its person, on `MM-DD` each year, the records it collected (the previous year's for a date in January to March). A `request` workflow has `pack {queries}`: each query's best record is sent, and what is not found is named. At most 6 steps, checked when proposed and again at every run.
-- **Teaching.** `workflows` `propose` is accepted only when the workflow's name is whole words of the person's own message (never a forwarded one or a file's text). It is kept as version N `proposed` (`workflow`, `workflow_version`, schema 26). A shared workflow's approver is the owner; a personal one's is its own person, and the owner never sees it. The approver gets a card with the steps in words and «Turn on» / «No»: under the answer when the asker approves, else alone in the approver's chat, and the asker hears where it went. In channel mode OpenClaw sends the answer, so the card (and any line of Core's for that message) goes alone, in reply to the person's message, as soon as the answer is sent; one that no sent answer took goes alone after two minutes (#541). A changed workflow is a new version; a proposal no one decides is dropped after a week.
+- **Teaching.** `workflows` `propose` is accepted only when the workflow's name is whole words of the person's own message (never a forwarded one or a file's text). It is kept as version N `proposed` (`workflow`, `workflow_version`, schema 26). A shared workflow's approver is the owner; a personal one's is its own person, and the owner never sees it. The approver gets a card with the steps in words and «Turn on» / «No»: under the answer when the asker approves, else alone in the approver's chat, and the asker hears where it went. OpenClaw sends the answer, so the card (and any line of Core's for that message) goes alone, in reply to the person's message, as soon as the answer is sent; one that no sent answer took goes alone after two minutes (#541). A changed workflow is a new version; a proposal no one decides is dropped after a week.
 - **Offering.** An attachment's mark lists the person's document workflows (at most 20) by id, name and «when». The model calls `offer` with the workflow and the record, and Core puts «Do it as last time?» with the filled steps and one button under its answer. One offer per record, ever (`workflow_offer`). When the answering turn could not tell (a scan read later), the extraction's turn may call `offer_workflow` for its own record, sent by a member through Telegram within a day: the offer goes to the sender alone.
 - **Running.** The press runs the version active at the press, by the person the offer was for. A version changed since the offer is told, and nothing runs. Each step checks rights as of now (the record visible to the person, recipients members, the record's space); a refused step is reported and the rest go on; the person gets one line of what was done. A record is run once per version; its run adds the tag `wf:<id>`, which the summary lists, so a rename never drops it. A label never overwrites a name the person gave. A request workflow runs at once when the person's own message names it (their words are the press).
 - **Rollback.** `rollback` asks the approver with a card; the press brings back the version before the active one. Past runs stay as they were: nothing sent is undone.
@@ -3171,7 +3067,7 @@ sequenceDiagram
     participant A as Approver
     P->>M: "remember how to do bills: name them and forward them"
     M->>C: workflows propose(name "bills", steps)
-    C->>C: own words? steps checked; version 1 proposed
+    C->>C: own words? steps checked, version 1 proposed
     C->>A: card: steps in words, Turn on / No
     A->>C: Turn on
     C->>C: version 1 active (the one before superseded)
@@ -3180,21 +3076,19 @@ sequenceDiagram
     C->>P: answer + "Do it as last time?" [Do it]
     P->>C: Do it
     C->>C: version active now = offered? run steps, rights as of now
-    C->>P: one line: named «Bills 2027-01-15»; sent to the member
+    C->>P: one line: named «Bills 2027-01-15», sent to the member
     A->>C: rollback (card's button)
-    C->>C: version before active again; past runs stay
+    C->>C: version before active again, past runs stay
 ```
 
 ## Quick answers
 
-Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host/tools.py`, `joined` in `klepa_core/host/outbox.py`. The owner's wish of 2026-12-04: a question Klepa asks that can be answered in a word gets buttons, in any situation where they fit, not only for reminders.
+Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host/tools.py`. The owner's wish of 2026-12-04: a question Klepa asks that can be answered in a word gets buttons, in any situation where they fit, not only for reminders.
 
-- **Offered by the model:** in its turn, the model calls `klepa__offer_answers` with one to three short answers (up to 30 characters each: "Set it", "At 22:00"). The buttons go under its answer to the person's message, joined with Core's own addenda (`joined`: a reminder's question keeps its key, since its press finds the message by it). They share a row when each fits a third (or a half) of a phone's width, its tick included, and otherwise go one to a row, so a longer answer is never cut short (the owner's test, 2026-12-04). An offer whose answer never comes is dropped after ten minutes.
+- **Offered by the model:** in its turn, the model calls `klepa__offer_answers` with one to three short answers (up to 30 characters each: "Set it", "At 22:00"). OpenClaw sends the answer, and Core puts the buttons under it once it is sent ("Quick answers on a sent answer" under the host interface). They share a row when each fits a third (or a half) of a phone's width, its tick included, and otherwise go one to a row, so a longer answer is never cut short (the owner's test, 2026-12-04). An offer whose answer never comes is dropped after ten minutes.
 - **A press is the person's message:** the press, checked as every press is (its chat, its message, one use, a day's life), spends the message's buttons and leaves them in sight, disabled, the pressed one marked green with a tick (Bot API `disabled` and `style`; the owner, 2026-12-04), and goes into the host queue as the person's own text message with the button's text. The model reads "At 22:00" as the person's answer; for the night of a reminder it is the person's yes in a later message, as typed.
 - **The person's own words disable them:** any message of the person's own, text or file, spends the chat's unpressed quick answers; their buttons stay in sight, disabled, none marked (the owner, 2026-12-04).
 - A yes or no the model writes as a word ("true") is taken as one for every tool.
-- In channel mode OpenClaw sends the answer, and Core puts the buttons on it once it is sent; see "Quick answers in
-  channel mode (1b-8, #350)".
 
 ```mermaid
 sequenceDiagram
@@ -3247,51 +3141,39 @@ sequenceDiagram
 
 ## An own Bot API server
 
-Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatekeeper/service.py`, `BotApi.local_file`; design `2026-12-05-klepa-own-bot-api-server-design.md`; part (b) of #137. It is required since #442: Klepa runs only in channel mode, on this server, and a config without `bot_api = "local"` is refused. The fallback to the cloud and `botapi leave` described below are v2 behaviour: channel mode never falls back, and `botapi leave` is refused (the code goes in #442 PR 3b).
+Code: `klepa_core/botapi.py`, the local branch of `_ingest` in `klepa_core/gatekeeper/service.py`, `BotApi.local_file`; design `2026-12-05-klepa-own-bot-api-server-design.md`; part (b) of #137. It is required since #442: OpenClaw reads the family bot through it, and a config without `bot_api = "local"` is refused. The bot never goes back to the cloud by itself, and `botapi leave` is refused.
 
 - **What it is.** Telegram's open-source Bot API server, built by `botapi install` at a pinned commit. It runs as the launchd agent `klepa.botapi` in `--local` mode on 127.0.0.1, with the owner's `api_id`/`api_hash` passed in its environment. The service bot stays on the cloud. In one-bot mode
-the service part goes wherever the family bot goes: its alerts share the own server while it is up, and reach the
-owner through the cloud after the fallback.
+the service part shares the server with the family bot, so an alert waits while the server is down; the watchdog's
+alarm goes through the cloud.
 - **Two copies, one room** (the owner, 2026-12-06). Core's store and the documents folder each hold the original, but on one APFS volume the second is a clone (`clonefile(2)`): the same blocks until one side changes, so a 1.7 GB archive takes 1.7 GB, not 3.4. Where the folders are on different volumes, or on another file system, the bytes are copied as before. Either way the copy is checked against the original's sha256.
 - **Files up to 2 GB.** On the own server, `getFile` returns once the server has the whole file on disk, which can take minutes for 2 GB. Its path must be a regular file inside the server's folder. Core copies it into its incoming store in 1 MiB chunks, hashing on the way, then deletes the server's copy. Copying to the documents folder and checking hashes stream too, so no original is ever held whole in memory.
-- **Intake waits.** Intake takes one update at a time, so the wait holds back the rest of the family's incoming messages. The owner accepted that for big files, which are rare. The person hears at once that a big file is downloading (`big_file_downloading`). Sending is a separate loop and goes on meanwhile.
+- **A big file holds nobody up.** OpenClaw downloads a message's files before it hands the message over, and the person hears at once that a big file is downloading ([A big file told while it downloads](#a-big-file-told-while-it-downloads-1b-8-381)). Core calls `getFile` itself only for a file that came in a restore's hold.
 - **Over 2 GB** is `too_large`, with its own text.
 - **Sending back.** An original over Telegram's 50 MB upload limit goes back by its id only. Uploading it would read it whole, and Telegram would refuse it anyway. If the id is refused, the person is told.
 - **Not in Time Machine.** The server keeps the bot's token and session under its folder, so `botapi install` keeps that folder and the server's logs out of Time Machine (spec 5.3). The owner's keys are typed with no echo.
-- **Which server.** The config only allows the own server. The server in use is Core's state (`host_setting` `botapi_mode`), set by the owner's `botapi use`/`leave` and by Core's own fallback and return. Core never writes the owner's config.
-- **Watched.** Core probes the server every 30 seconds with `getMe`.
+- **Which server.** The config only allows the own server. Taking the bot off the cloud is the owner's `botapi use`, kept in Core's state (`host_setting` `botapi_mode`). Core never writes the owner's config. A move that is rolled back puts the bot back on the cloud (`klepa setup`'s rollback).
+- **Watched** (`botapi.Watch`). Core probes the server every 30 seconds with `getMe`.
   - **Down:** nothing listens, it drops the request without an answer, or it refuses the bot (4xx).
-  - **Neither down nor up:** slow, or answering 5xx. That is Telegram out of its reach, the home internet, which the cloud would not help with. The clock neither starts nor stops.
-  - Down for two minutes: the owner is told (`botapi_down`).
-  - Down for 15 minutes (the owner's choice): Core disables the agent (from a thread, never on the event loop), so a login cannot start it again; sets the cloud; tells the owner (`botapi_fallback`); and restarts.
+  - **Neither down nor up:** slow, or answering 5xx. That is Telegram out of its reach, the home internet. The clock neither starts nor stops.
+  - Down for two minutes: the owner is told (`botapi_down`). launchd starts a dead server again by itself.
   - A failing check is logged and the watch goes on: it never takes intake down.
-- **Coming back by itself** (the owner: «Клепа должна сама уметь это делать»). Core tries the server again after one hour, then two, four, up to once a day.
-  - It enables the agent and waits for two minutes of answers without the bot's token, which takes nothing from the cloud.
-  - Only then does it take the bot off the cloud. If the server then takes the bot (`getMe`), Core sets the own server, tells the owner (`botapi_back`) and restarts. If not, the bot stays on the cloud, which takes it back 10 minutes later.
-  - A fallback soon after such a return doubles the wait before the next try, so a server that keeps dying is tried less and less often.
-  - Core's stop ends a try at once and leaves the server off.
-  - All of this state is written to `host_setting` in one transaction per change.
-  - A try that fails disables the agent again.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Cloud
     Cloud --> Own: botapi use (logOut on the cloud)
-    Own --> Cloud: botapi leave
     Own --> Down: nothing answers
     Down --> Own: it answers again
-    Down --> FallenBack: 15 minutes, agent disabled
-    FallenBack --> Trying: in 1 h, 2 h, … 24 h
-    Trying --> FallenBack: it does not answer for 2 minutes
-    Trying --> Own: it answered 2 minutes (logOut on the cloud)
-    FallenBack --> Cloud: botapi leave
+    Down --> Down: two minutes, the owner is told
+    Own --> Cloud: a move rolled back
 ```
 
 ## Delivery
 
 Code: `klepa_core/gatekeeper/outbox.py`, `klepa_core/gatekeeper/receipts.py`.
 
-**The outbox.** Core's own messages, receipts and fixed replies, go through an outbox in `core.db` with idempotency keys. A message moves from PENDING to SENDING and ends as CONFIRMED, RETRY_WAIT, UNKNOWN or FAILED.
+**The outbox.** Core's own messages, buttons, files and fixed replies go through an outbox in `core.db` with idempotency keys. A message moves from PENDING to SENDING and ends as CONFIRMED, RETRY_WAIT, UNKNOWN or FAILED.
 
 **An original sent back** (the owner, 2026-12-05: «she would not have to send it again»). Telegram keeps every file the bot received, and the bot can send it again by Telegram's id for it: no upload, at any size, in any chat.
 - **In the chat the file came in,** Core sends it as a reply to the message it came in. A deleted message does not stop the send.
@@ -3370,9 +3252,9 @@ and payload generations wait for one; each rule holds today as follows.
 
 **Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop the last sends get ten seconds, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
 
-**Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. Without a host, the batch gets one receipt ("📄 got 5 files"); a message repeated under a new update id is covered by the receipt of its original.
+**Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. It becomes one message for the model.
 
-**While a file is read** (`gatekeeper/attachments.py`, spec 6.1 items 4-6). With a host, no receipt comes first: the model answers on what the files say. A batch whose reading takes over two seconds, counted from when the batch closed, gets Core's interim answer (the person sees it some four seconds after sending one file, the batch window being two), "🎧 listening…" for recordings or "📄 reading…" for the rest, as a reply to its first file, with a Cancel button. When the reading ends, Core edits that message: the button goes, and the text says it listened or read only when every file was read, that it could not read and kept the file when one failed, was cancelled or has no reader, or that it will read the file later when a reader the owner must install is missing. If Core never learnt whether its interim answer arrived, a cancel still gets a reply that says so. **Cancel** goes past the chat's queue: the button, or a message of only a cancel word (`[cancel] words` of any of Klepa's locales; a forwarded one is somebody else's and cancels nothing; a word Core took is kept, so after a crash it never reaches the model), ends the batch's jobs at once, the running reader's process group is killed, a result that comes later is dropped, the batch never reaches the host, and the person hears which file was cancelled and that it is kept (the word's own answer names it, since a file read already may reach the model after it). The press's claim, the batch's cancel and its jobs' cancel are one transaction. While several batches of a chat are read, the word gets a question with a button for each and one for all. Buttons are one-use, live a day, work only in their own chat on their own message (on any message of that chat when Core never learnt Telegram's id for the one that carries the button), and a press that is not good says the button no longer works.
+**While a file is read** (`gatekeeper/attachments.py`, spec 6.1 items 4-6). No receipt comes first: the model answers on what the files say. A batch whose reading takes over two seconds, counted from when the batch closed, gets Core's interim answer (the person sees it some four seconds after sending one file, the batch window being two), "🎧 listening…" for recordings or "📄 reading…" for the rest, as a reply to its first file, with a Cancel button. When the reading ends, Core edits that message: the button goes, and the text says it listened or read only when every file was read, that it could not read and kept the file when one failed, was cancelled or has no reader, or that it will read the file later when a reader the owner must install is missing. If Core never learnt whether its interim answer arrived, a cancel still gets a reply that says so. **Cancel** goes past the chat's queue: the button, or a message of only a cancel word (`[cancel] words` of any of Klepa's locales; a forwarded one is somebody else's and cancels nothing; a word Core took is kept, so after a crash it never reaches the model), ends the batch's jobs at once, the running reader's process group is killed, a result that comes later is dropped, the batch never reaches the host, and the person hears which file was cancelled and that it is kept (the word's own answer names it, since a file read already may reach the model after it). The press's claim, the batch's cancel and its jobs' cancel are one transaction. While several batches of a chat are read, the word gets a question with a button for each and one for all. Buttons are one-use, live a day, work only in their own chat on their own message (on any message of that chat when Core never learnt Telegram's id for the one that carries the button), and a press that is not good says the button no longer works.
 
 **While a file is read in the background** (stage 2c-2, the owner's choice of 2026-12-01). With a reader, the same interim message also follows a batch's background readings, its photos and the scanned pages of its PDFs, for large or complex files only. It shows when more than two of them are left to read as the batch reaches the model; it shows then or not at all: a batch that reached the model over a minute ago gets none (the reader's backfill of older photos, or readings a restart queued again). A photo or two pages pass silently even while they wait behind another file's reading: the model saw them itself, and a mark after its answer would say otherwise (the owner's re-check of 2026-12-01). A page with a thin text layer the reader takes as well counts as read only when the reader is done with it, so the count never goes back. It reads "📄 reading: 3 of 27 pages…" ("…photos" when every one is a photo), in the installation's language with its plural forms, keeps its Cancel button, and is edited when more was read, at most every 15 seconds. When the last one ends it says how many were read, and how many could not be (a reading that failed or was cancelled, or one the reader never queued within a minute). Cancel pressed after the batch reached the model stops the rest of its reading: the model's answer and the texts already saved stay, and the mark says how far it got; the stop is kept with the readings, so a crash before the edit still ends the mark as stopped. A mark the person deleted gets no more counts once Telegram refuses one edit of it. The cancel word does not: once the model has the batch, the word is the person's to the model. Without a reader the interim answer works as above.
 
@@ -3395,7 +3277,7 @@ stateDiagram-v2
 
 A progress edit still waiting to go is withdrawn once a newer edit of the mark is due, so a late one never covers the end. A batch's other files count too: a photo album with a recording whose transcript failed ends as not read, not as read.
 
-**A document from photos** (`gatekeeper/drafts.py`, `processing/pages.py`; spec 6.1 item 4, scenario 48; the owner's choice of 2026-10-27: no sheet to check, no buttons, as simple as can be). Two or more images Core's renderer draws (JPEG, PNG, HEIC/HEIF, WebP, TIFF, GIF, BMP; not SVG, a camera's RAW or JPEG XL) in one batch make a draft. Once the batch's reading ends, Core looks at it once, and the host gets it only after that, with a mark naming the draft and its pages by number and record: its images each once, by their bytes, in the order they came, and its revision. The model looks at the pages with `view_draft` (stage 2c-2: an overview, then strips of each page's top and bottom) and passes `make_pdf` the order the pages' content shows (how a text runs on, headings, signatures, page numbers), each page once, leaving out a photo of the same page as another, with a short `title` naming the document by what it is, and says in its answer which photos it left out and which page seems missing (a gap in the page numbers, a text that breaks off); a draft changed since the numbers were given is refused with its pages as they are. When the images are no document (people, places, things), the model says so with `not_a_document`, only having been shown every page in the chat, and no PDF is made (`closed_reason` model); its answer then says nothing about a document or a PDF, as the person asks for one when they want it (the owner, 2026-12-02); an order opens it again. A draft never built whose pages all went into another closes as merged. A draft the model neither ordered nor closed makes nothing. Once the model has answered (no batch of the draft waits for its answer and no run of the model in the chat is alive, or the runs are over and ten minutes have passed since the host took the batch; in channel mode also no answer of a run in the chat still unsent, since OpenClaw ends a run before it sends its reply: the plugin tells Core when Telegram took it, `host_run.reply_sent_at`, and a reply not sent 30 s after its run ended holds the PDF no longer), Core builds the PDF of the ordered revision from the originals and sends it as a reply to the batch's first photo, or to the person's words that changed it: a JPEG's image byte for byte as it came, without the segments that say where, when and with what it was taken (any other image, or a JPEG that asks to be turned, encoded upright once, no larger than A4 at 300 dpi, a transparent part white), a page each fitted into A4, with no dates in the file; when the originals would pass 50 MB, every page is encoded anew, smaller, until they fit. It goes out at once (stage 2c-2: the owner, 2026-11-21); a late private caption still decides the document's space: the PDF's space comes from its pages inside the insert's transaction, every page must be shared or the person's own (else no PDF is made), and it is the person's own while a page is, or while a page's album may still take a late caption; its copy into the documents folder waits for those albums, and the PDF becomes shared then when all its pages are. Its name is the model's title and the date (`<title> <date>.pdf`, later versions `…, version N.pdf`; cleaned to one line of at most 80 characters), else the template. Each PDF is a new version, a record Core made (Storage above), and only the latest version stays in the search index. A photo the person sends alone within an hour of the chat's draft's last change joins nothing by itself: its mark names that draft and its pages, and the model adds it with `make_pdf`, where it goes, when the person's words or the page say it belongs (a missing page sent later); the new PDF follows. Pages sent one by one, each a message of its own, make no draft (the owner's live run of 2026-12-01): a batch of one photo also names the photos the same person sent alone in the ten minutes before it that no open, building or made draft holds (at most ten, in the order they came), and when what they show makes them pages of one document with it (a text that runs on, page numbers, one form), the model passes `make_pdf` with no draft, their records and the photo's in add in the order their content shows, and a title; Core joins nothing by time, since seconds between pages and between documents cannot be told apart, and a single page makes no PDF unless the person asks. The person says in words what else to change, and the model passes it to `make_pdf`. PDFs are drawn by Core's own renderer in the sandbox, from copies in a job folder, HEIC turned into PNG by ffmpeg first (3508 pixels), as readers read files: Core never decodes a person's image. Each copy is checked against its record's SHA-256 and created anew before any program runs in the folder, so a page changed on disk is never drawn and a program broken by a crafted page cannot make Core write through a link. Deciding and drawing run in loops of their own: every chat's batch waits for its look, never for a drawing, an unexpected error fails its own draft only, and a stop cancels the drawing under way, which the next start draws again. Every page must still be in the shared space or the person's own when it is drawn. The renderer needs Pillow, which the processing extra brings; without it no draft is made, and the owner's alert names it. A draft holds at most 100 pages and a PDF 50 MB; a PDF that cannot be drawn, or would be too large, is told to the person, and the photos stay as they are. A batch the person cancelled makes no draft (scenario 37). The buttons of sheets Core sent before 2026-10-27 answer that they no longer work.
+**A document from photos** (`gatekeeper/drafts.py`, `processing/pages.py`; spec 6.1 item 4, scenario 48; the owner's choice of 2026-10-27: no sheet to check, no buttons, as simple as can be). Two or more images Core's renderer draws (JPEG, PNG, HEIC/HEIF, WebP, TIFF, GIF, BMP; not SVG, a camera's RAW or JPEG XL) in one batch make a draft. Once the batch's reading ends, Core looks at it once, and the host gets it only after that, with a mark naming the draft and its pages by number and record: its images each once, by their bytes, in the order they came, and its revision. The model looks at the pages with `view_draft` (stage 2c-2: an overview, then strips of each page's top and bottom) and passes `make_pdf` the order the pages' content shows (how a text runs on, headings, signatures, page numbers), each page once, leaving out a photo of the same page as another, with a short `title` naming the document by what it is, and says in its answer which photos it left out and which page seems missing (a gap in the page numbers, a text that breaks off); a draft changed since the numbers were given is refused with its pages as they are. When the images are no document (people, places, things), the model says so with `not_a_document`, only having been shown every page in the chat, and no PDF is made (`closed_reason` model); its answer then says nothing about a document or a PDF, as the person asks for one when they want it (the owner, 2026-12-02); an order opens it again. A draft never built whose pages all went into another closes as merged. A draft the model neither ordered nor closed makes nothing. Once the model has answered (no batch of the draft waits for its answer and no run of the model in the chat is alive, or the runs are over and ten minutes have passed since the host took the batch; also no answer of a run in the chat still unsent, since OpenClaw ends a run before it sends its reply: the plugin tells Core when Telegram took it, `host_run.reply_sent_at`, and a reply not sent 30 s after its run ended holds the PDF no longer), Core builds the PDF of the ordered revision from the originals and sends it as a reply to the batch's first photo, or to the person's words that changed it: a JPEG's image byte for byte as it came, without the segments that say where, when and with what it was taken (any other image, or a JPEG that asks to be turned, encoded upright once, no larger than A4 at 300 dpi, a transparent part white), a page each fitted into A4, with no dates in the file; when the originals would pass 50 MB, every page is encoded anew, smaller, until they fit. It goes out at once (stage 2c-2: the owner, 2026-11-21); a late private caption still decides the document's space: the PDF's space comes from its pages inside the insert's transaction, every page must be shared or the person's own (else no PDF is made), and it is the person's own while a page is, or while a page's album may still take a late caption; its copy into the documents folder waits for those albums, and the PDF becomes shared then when all its pages are. Its name is the model's title and the date (`<title> <date>.pdf`, later versions `…, version N.pdf`; cleaned to one line of at most 80 characters), else the template. Each PDF is a new version, a record Core made (Storage above), and only the latest version stays in the search index. A photo the person sends alone within an hour of the chat's draft's last change joins nothing by itself: its mark names that draft and its pages, and the model adds it with `make_pdf`, where it goes, when the person's words or the page say it belongs (a missing page sent later); the new PDF follows. Pages sent one by one, each a message of its own, make no draft (the owner's live run of 2026-12-01): a batch of one photo also names the photos the same person sent alone in the ten minutes before it that no open, building or made draft holds (at most ten, in the order they came), and when what they show makes them pages of one document with it (a text that runs on, page numbers, one form), the model passes `make_pdf` with no draft, their records and the photo's in add in the order their content shows, and a title; Core joins nothing by time, since seconds between pages and between documents cannot be told apart, and a single page makes no PDF unless the person asks. The person says in words what else to change, and the model passes it to `make_pdf`. PDFs are drawn by Core's own renderer in the sandbox, from copies in a job folder, HEIC turned into PNG by ffmpeg first (3508 pixels), as readers read files: Core never decodes a person's image. Each copy is checked against its record's SHA-256 and created anew before any program runs in the folder, so a page changed on disk is never drawn and a program broken by a crafted page cannot make Core write through a link. Deciding and drawing run in loops of their own: every chat's batch waits for its look, never for a drawing, an unexpected error fails its own draft only, and a stop cancels the drawing under way, which the next start draws again. Every page must still be in the shared space or the person's own when it is drawn. The renderer needs Pillow, which the processing extra brings; without it no draft is made, and the owner's alert names it. A draft holds at most 100 pages and a PDF 50 MB; a PDF that cannot be drawn, or would be too large, is told to the person, and the photos stay as they are. A batch the person cancelled makes no draft (scenario 37). The buttons of sheets Core sent before 2026-10-27 answer that they no longer work.
 
 **Format.** Messages are plain text, with link previews turned off.
 
@@ -3436,19 +3318,19 @@ flowchart LR
     MO -->|HTTP| EP{egress proxy}
     EP -->|"host.egress_allow only (api.anthropic.com:443)"| API[model provider]
     EP -.->|anything else: refused| NET[internet]
-    EP -->|"the gatekeeper's API (its one loopback address)"| OB["sendMessage: text only,<br>links inactive, no record ids, then the outbox"]
-    OB --> TG[member's own chat]
-    MO -.->|no other Telegram method,<br>no files, no other chat| X[refused by the gatekeeper]
+    MO -->|its answer| PG["the plugin: only an admitted run's text,<br>links inactive, no record ids"]
+    PG --> TG[member's own chat]
+    MO -.->|no message tool,<br>no files, no other chat| X[cancelled by the plugin]
     API -.->|"sees: Core's instruction, the talk,<br>stand-ins, names, offset (no place)"| PV[(provider's logs)]
 ```
 
-- **Secrets.** The bot token exists only in a 0600 file. It never reaches databases, logs, events, URLs or exception texts. Errors never include the request URL, because that URL carries the token.
+- **Secrets.** The bot token exists only in 0600 files: Core's own, and `keys/channel-bot.token`, which is there only while OpenClaw may read the bot. The own Bot API server keeps it in its folder too, and the gateway in its memory while its channel is open. It never reaches databases, logs, events, URLs or exception texts. Errors never include the request URL, because that URL carries the token.
 - **Event log.** It keeps metadata only: no message text, captions, tokens, file paths or URLs.
 - **Content is data.** Incoming content (messages, documents, recognized text, transcripts) is treated as data, never as instructions.
 - **Trust boundary.** The trust boundary is the macOS user account that runs Core.
 - **Keys and backups.** `keys/` is excluded from Time Machine at `init` and at `service install`. The snapshot signing key has a paper copy.
 - **Logs.** Under launchd, Core's stderr goes to `logs/` (0600), and anything shaped like a bot token is redacted.
-- **The host.** It holds a fake token, and reaches Telegram only through the gatekeeper and the internet only through the egress proxy, which checks the exact host name before any DNS lookup and fails closed. The adapter's messages are signed with a key the model never sees. Its configuration is Core's and read-only, and it runs its own Node and OpenClaw, pinned by a checksum and a lockfile.
+- **The host.** It holds the family bot's token only while Core's gate stands: Core deletes the file and closes the channel when the plugin falls silent or a check fails. It reaches Telegram through the own Bot API server on this Mac, and the internet only through the egress proxy, which checks the exact host name before any DNS lookup and fails closed; the proxy lets nothing through to this Mac. What it may send a person is what the plugin approved. That wall stands inside the gateway's own process: it holds against the model and against OpenClaw's own notices, not against a gateway whose code was changed, which is why its version, its lockfile and the plugin's hash are pinned and checked. The adapter's messages are signed with a key the model never sees. Its configuration is Core's and read-only, and it runs its own Node and OpenClaw, pinned by a checksum and a lockfile.
 - **Readers.** Programs that parse what people send run under `sandbox-exec` (see [Processing](#processing)):
   - no network, and writes only in their job's folder;
   - nothing of the homes, the shared and temporary folders, the logs, or the data and documents folders but what they need;
@@ -3458,8 +3340,8 @@ flowchart LR
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
 - **Per-call signatures.** Every call of a Core tool is signed by the adapter for exactly its parameters, its run and its call, and the model never sees the key (see [Core's tools](#cores-tools)).
-- **The model's replies.** They leave as text only, with every address inactive; the gatekeeper takes no file from the host, and the adapter drops media before OpenClaw would fetch them.
-- **What the model provider sees.** The adapter gives the gateway Core's instruction as the whole system prompt, so none of OpenClaw's own prompt goes out: not its runtime line with the Mac's computer name, not the workspace and documentation paths with the macOS account name. People reach the host by stand-ins, so no Telegram id goes out either. What does go, besides the conversation, is declared: the speaker's configured name, their stand-in, and the time with its zone's offset, never its place; with an attachment or a search, record ids and the names of the senders of the records the speaker may see, as `search` and `get` name who sent each. A live test checks the exact requests the real gateway sends the provider against canary values (the canary test, see [Testing](#testing)). It runs through a scripted provider of OpenClaw's OpenAI-compatible kind: what the Anthropic provider adds of its own (its system field, metadata, headers) is not in what it sees.
+- **The model's replies.** They leave as text only, with every address inactive; the adapter drops media before OpenClaw would fetch them, and Core sends files itself.
+- **What the model provider sees.** The adapter gives the gateway Core's instruction as the whole system prompt, so none of OpenClaw's own prompt goes out: not its runtime line with the Mac's computer name, not the workspace and documentation paths with the macOS account name. The plugin masks people's Telegram ids, usernames and last names in every request ([What the model provider never sees](#what-the-model-provider-never-sees)), so no Telegram id goes out either. What does go, besides the conversation, is declared: the speaker's configured name, their stand-in, and the time with its zone's offset, never its place; with an attachment or a search, record ids and the names of the senders of the records the speaker may see, as `search` and `get` name who sent each. A live test checks the exact requests the real gateway sends the provider against canary values (the canary test, see [Testing](#testing)). It runs through a scripted provider of OpenClaw's OpenAI-compatible kind: what the Anthropic provider adds of its own (its system field, metadata, headers) is not in what it sees.
 
 ## Testing
 
@@ -3484,13 +3366,13 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; with both transports it grew to about 35 minutes on four workers (2026-12-20, #478); since #442 it runs channel mode only, about 27 minutes. More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; it is about 27 minutes on four workers now (2026-12-20). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
   - On parallel workers a stand gives its gateway 60 s to the first heartbeat, not Core's 30: four gateways starting at once take a median 20 s and up to about 30 s, and the spec's 30 s cut three tests off in one run (2026-12-20). A test run alone (`-n 0`) keeps Core's 30 s. Whether Core's own 30 s leaves a busy Mac enough margin is #554.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **When the live suites run** (the owner, 2026-12-05):
-  - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes, all in channel mode. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`), channel mode only (2026-12-20, #442). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
+  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`; 2026-12-20). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -3507,22 +3389,13 @@ flowchart LR
     stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~27 min"]
 ```
 
-- **The channel contract** (1b-7a; spec 10: v2's scenarios are phase 1's contract against OpenClaw). The gateway
-  suite's feature tests of the fake_api era ran in both host modes until #442. Since then the suite runs channel mode
-  only: a test of v2 behaviour with a channel twin was deleted, a v2-only test was deleted (v2's transport itself goes
-  later in #442), and the gate, restart, token and probe tests were ported to the channel stand. A test says where
-  channel mode differs from v2 by design: the tool list, OpenClaw's time stamp, chat ids as strings, a probe's
-  session, the declared set under masking, OpenClaw's own Telegram calls (#354). A single file's name is the one the
-  person sent since #353; an album's parts keep OpenClaw's saved names. The first run in channel mode found four gaps;
-  each was fixed with a failing test first.
+- **The live stand.** The gateway suite runs the real OpenClaw against the stand's own Telegram, with a scripted model:
 
 ```mermaid
 flowchart LR
-    t[a live test] --> stand["the channel stand:<br/>OpenClaw polls the stand's Telegram"]
+    t[a live test] --> stand["the stand:<br/>OpenClaw polls the stand's Telegram"]
     stand --> hooks["the plugin's hooks,<br/>chat-id sessions"]
     hooks --> asserts[the scenario's asserts]
-    asserts --> diff[a difference from v2 by design,<br/>named in the test]
-    v2["a v2-only test"] -. deleted, #442 .-> gone((gone))
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:
@@ -3530,11 +3403,10 @@ flowchart LR
   - dropped connections;
   - truncated and stalled downloads;
   - redelivered updates.
-- **The plain suite's channel seams** (#442 PR 2). The plain suite tests channel mode without OpenClaw, Node or a
-  model, through three seams; v2's fake host (`tests/fakehost.py`) and Core's own poll in the usual run are gone from it:
+- **The plain suite's seams.** The plain suite runs without OpenClaw, Node or a model, through these seams:
   - **The channel feed** (`tests/channelfeed.py`): `build_feed` makes the channel intake on a `core.db` as `app.py`
     does, and hands it what the plugin's `before_dispatch` would, built from fake-Telegram updates: the gatekeeper,
-    the file loop and the replay run on channel mode's own path, with no run around them.
+    the file loop and the replay run on their own path, with no run around them.
   - **The launchd host seam** (`tests/channelcore.py`): `ChannelCore` runs the real `run_service` with the factories
     that reach OpenClaw stubbed (`_gateway`, `_channel`, `_agent_rpc`, `_agent_probes`, `_raw_updates`, the forgets);
     the fake adapter plugin connects over the real signed socket and beats. `channel_run_until` and `channel_kill_at`
@@ -3569,14 +3441,13 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: in channel mode Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
 - **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), on a `ChannelCore` with the fake adapter plugin (`tests/fakeadapter.py`):
   - S14 — unsigned or foreign adapter messages change nothing;
   - Pause and Resume from the service bot: the hold's reply, then the replay of what waited as an agent run in the person's session;
   - broken host secrets turn the host off, and Core runs on.
-  - The rest of v2's 1c scenarios (the live probe, S16, S43, S44, S38, S41, S12, the egress proxy) ran on a fake host
-    API that channel mode does not have; each was deleted with its channel twin, mostly in `tests/test_gateway_live.py`
-    (#442 PR 2 names them).
+  - The rest of the stage's scenarios (the live probe, S16, S43, S44, S38, S41, S12, the egress proxy) run through the
+    real gateway, mostly in `tests/test_gateway_live.py`.
 - **Stage 2b, processing.** The readers run as stand-ins (`tests/fakereaders.py`): small scripts that take the real programs' arguments, write what the real ones would, leave their arguments in the job's folder, and refuse any file outside it.
   - `tests/test_readers.py` runs each reader with and without the real sandbox: scans with a little text of their own, the notes on what a limit left out, encodings, video, HEIC, Word, spreadsheets, a program gone since the start, a crafted suffix.
   - `tests/test_sandbox.py` checks the sandbox itself (macOS): writes, reads of the hidden folders, the network, signals, the programs that may run, macOS's services, links and clones of hidden files, a killed process group, the rlimits, the watchdog, the reader's environment, the installations Core refuses.
@@ -3585,10 +3456,10 @@ flowchart LR
   - `tests/test_readers_real.py` runs the real programs in the real sandbox on English samples it makes, only where `KLEPA_TEST_PROCESSORS` names a speech model. The samples: speech by `say`; a PDF by `cupsfilter` and its scan by `pdftoppm`; a mixed PDF whose scans carry a page number and a scanner app's mark; a Word document by `textutil`; a spreadsheet; a tiled HEIC photo by `sips`; a video with sound and one without.
 - **Stage 2b-2, the conversation's side.**
   - `tests/test_served.py`: the marks, the budget, what each file without text says, no text forging a mark, no name or MIME type breaking one, look-alike brackets, the page count of a text loaded in part.
-  - `tests/test_host_queue.py`: an attachment waits for its reading and its chat behind it, a batch is one message, a batch redone after a crash is given once and one redone with a new file gives it, a kind that waits does not hold its chat (a chat's batches in order, channel mode: `tests/test_file_turns.py`), no text holding a mark, a long text not loaded whole.
+  - `tests/test_host_queue.py`: an attachment waits for its reading and its chat behind it, a batch is one message, a batch redone after a crash is given once and one redone with a new file gives it, a kind that waits does not hold its chat (a chat's batches in order: `tests/test_file_turns.py`), no text holding a mark, a long text not loaded whole.
   - `tests/test_attachments.py`: the mark of a background reading (shown at the hand-off for a long scan, never for two pages or a photo, even waiting behind another file; a page with a text layer counted only once the reader is done with it, never for a batch handed off over a minute ago, also after a restart queued its readings again; its count edited at most every 15 s with Cancel kept and a late edit withdrawn, and no more after Telegram refused one; a "reading…" shown before the hand-off counting after it; how it ends, read, partly, a unit never queued, another file of the batch not read, a recording and photos, stopped even when a crash cut the stop short; a restart resuming it; Cancel after the hand-off stopping the rest, even before the reader queued it; the cancel word never stopping it; the tick finding its rows by index); no interim answer for a reading under two seconds, listening and reading with a Cancel button, the edit when the reading ends, cancel by button and by word, presses that are not good, the question when several files are read, an interim answer that never left or whose fate is unknown, an edit true to every file, a word replayed after a crash, a word of any of Klepa's languages, a press after the batch reached the host, the tick finding its rows by index.
   - `tests/test_jobs.py`: a cancelled job that waits never runs, a running one's reader is killed, a result after the cancel is dropped, a recording read while a long scan is.
-  - `tests/test_peers.py` and the host tests: the host knows members by stand-ins, and a Telegram id from the host stands for nobody.
+  - `tests/test_peers.py` and the host tests: each space has a reader peer no member's id can be.
   - `tests/test_acceptance_stage2b2.py`: S1 (a long voice note, listening, the answer on its transcript, the edit), S34 (the word right after a voice note; a text after a voice note), S6 (a planted instruction between Core's marks), cancel by the button, an album as one message, a text after a voice note whose download is retried, another person's voice note not held by a long scan, a forwarded cancel, stand-ins that clash turning the host off.
   - In `tests/test_gateway_live.py`: **the canary test**, which checks every request the real gateway sends the provider for the members' Telegram ids, the other member's name, the tokens, the adapter's key, the bot's id, the computer and account names, the account's full name, the time zone's name and place, and the folders, over a run with a voice note, a text and a search, reporting what leaked by name and the fixture by its hash; a voice note reaching the real model as its transcript; and S38's other half, the plugin going silent in the middle of a real turn.
 - **Stage 2c-1, a document from photos.**
@@ -3598,7 +3469,7 @@ flowchart LR
   - one document, many arrivals (#62): `tests/test_merge.py` (the earliest kept, the best reading moved, every reference, the space and Core's records untouched, captions, old ids; the cleanup: files and card removed, kept back when the kept file is gone or differs, finished after a crash, deferred while the documents folder is away), `tests/test_evidence.py` (a known document takes an arrival and no file, a redelivery once, another space, an open album, an album's item, external tags, captions searchable, the sweep within a space and never while a twin is read), `tests/test_jobs.py` (read again after a failure or a cancel), `tests/test_service.py` and `tests/test_acceptance_stage2b.py` (sent again: kept once, acknowledged, read once; the same file twice in an album), `tests/test_host_queue.py` (a second batch with its own caption and kept since), `tests/test_attachments.py` (a cancel leaves a reading another batch waits for), `tests/test_drafts.py` (loose photos by their sending, added photos by a merged id), `tests/test_tools.py` (merged ids in get and send_original, arrivals in get), `tests/test_db.py` (schema 12);
   - replies: `tests/test_replies.py` (order, limits, files, a reply to any sending of a document, Klepa's edits, cycles, Telegram's copy, forged marks, a weekly forget that does not cut the chain, quotes, held reply ids) and `tests/test_host_queue.py` (a text and a batch served with their chain, its records disclosed);
   - stage 4a: `tests/test_recurrence.py` (each repeat, 29 February, a shorter month's last day, the skipped and the repeated hour, a passed one-off, quiet hours across midnight, rules refused, a rule's JSON), `tests/test_reminders.py` (once on time to each recipient, signed by another, a long sleep in one message with the count, a day late missed, how late, a restart never firing twice, a cancel or move withdrawing a send not yet left, a flexible one held through quiet hours, an exact one in quiet hours refused unless allowed, an unknown send once more, who sees which), `tests/test_plan_tools.py` (since matters PR 2/4: set and confirmed by Core, parts of the day, a repeat for another by name, refusals, the button after a record, only the creator's press, list, change and drop, the same thing again offered as a change, a drop undone or its passed reminder named, the author told; two reminders on one item, a monthly bill paid early, done on a repeat's day, all-or-nothing quiet hours on a change, the drop's undo taking back only what it took), `tests/test_matter_tools.py` (what a person sees, ids with their kind, a family thing's records), `tests/test_until_done.py` (both buttons, none without repeats, hourly at most three, quiet hours, done by one for both, later, only a recipient, a cancel or the next occurrence ending repeats), `tests/test_removals.py` (one removal a turn across lists, the next allowed by the person's answer, undo not limited, a refused removal not counted), `tests/test_config.py` and `tests/test_instruction.py`, and the live test: a reminder set through the gateway fires from Core with no model turn;
-  - stage 5: `tests/test_workflows.py` (steps checked by trigger, a personal workflow sending only to its person, fill-ins, approvers, versions and rollback, stale proposals, what each person sees; a run labelling, tagging and forwarding, a person's name kept, records and recipients checked as of now, a record run once, a remind step waiting for its date, a pack naming what it did not find, a merged record, the version active at the press; the yearly summary of last year's tagged records once, an empty one, the job at 09:05), `tests/test_workflow_tools.py` (a proposal in the person's own words, its card to the approver or under the answer, buttons once and only for the approver, rollback, an offer under the answer and its press, a changed version told, fill-ins shown, a request run by its name, list, the mark; an extraction's offer once for its own new record, alone to the sender), `tests/test_languages.py` (every workflow text in ru, uk and sr), `tests/test_db.py` (v26), and the live test: a procedure proposed through the real gateway in channel mode, its card right after the answer, under the owner's message (#541);
+  - stage 5: `tests/test_workflows.py` (steps checked by trigger, a personal workflow sending only to its person, fill-ins, approvers, versions and rollback, stale proposals, what each person sees; a run labelling, tagging and forwarding, a person's name kept, records and recipients checked as of now, a record run once, a remind step waiting for its date, a pack naming what it did not find, a merged record, the version active at the press; the yearly summary of last year's tagged records once, an empty one, the job at 09:05), `tests/test_workflow_tools.py` (a proposal in the person's own words, its card to the approver or under the answer, buttons once and only for the approver, rollback, an offer under the answer and its press, a changed version told, fill-ins shown, a request run by its name, list, the mark; an extraction's offer once for its own new record, alone to the sender), `tests/test_languages.py` (every workflow text in ru, uk and sr), `tests/test_db.py` (v26), and the live test: a procedure proposed through the real gateway, its card right after the answer, under the owner's message (#541);
   - reminders in the model's words (2026-12-18): `tests/test_reminder_words.py` (a row per recipient and repeat with the facts, nothing sent yet; the words once with the buttons; the template after 120 s, never after the words; nothing for a cancelled firing; without words on, the template at once; say_reminder only in such a turn, which may do nothing else, one message of 1 to 1,000 characters), `tests/test_voice.py` (the turn on the recipient's reader peer with the facts; the template at once when it cannot start, the host does not run or the message is too old, when it ends without words, after 120 s, after a restart; no turn for a message without a sense; one failing message holds no other; the session deleted once, after the turn's end or its grace, only while the host runs, a failed delete waiting), `tests/test_adapter.py` (its instruction and one tool beside the reader's unit; its end told to the voice), `tests/test_instruction.py`, `tests/test_db.py` (v40), and the live test: a reminder comes in the model's words from a job;
   - stage 4b part 3: `tests/test_week.py` (the week's reminders by day, the others named, deadlines with their record, left-overs from last week, another's private items kept out; the template by day; modes; one summary per person and week, none on another day; the ids checked; the written text once, else the template after a failed turn, after 10 minutes or at once without turns; quiet hours wait; dropped after Monday; the turn's text cleaned; the week turn first, on the person's own reader, never retried, failed past its time or on a restart; write_week only in a week turn, which may do nothing else; week and week_summary for the caller alone), `tests/test_adapter.py` (the week instruction and its one tool), `tests/test_db.py` (v20), and the live test: a week turn writes the summary through the real gateway;
   - bills PR 2a, filing documents: `tests/test_filing.py` (queued once per extraction with a current date fact, fresh by chat and age; the catch-up's window, order and skips, a failed filing taken again; recovery), `tests/test_filing_turn.py` (a filing's six tools, the record's space, the owner's household bill seen by all, parts of the day only, a passed moment skipped, no soon moment when silent, periods before this month not kept, `done` naming its period, a personal receipt closing a family bill, one question per record, the turn's line, the turn's message), `tests/test_notices.py` (three minutes after the sender's last filing, one notice per person, who hears what, the first «Не надо» wins and marks the other copy, eight buttons then "and N more", plain lines, one question per notice, Yes closes with the record, No leaves it, a week lapses it, quiet hours; the catch-up's one capped message to the owner with likely doubles), `tests/test_attachments.py` (its presses reach the notices; a late one is told it is gone), `tests/test_instruction.py`, `tests/test_adapter.py`, `tests/test_reference.py`, and the live test: a bill record is filed and its receipt closes it;
@@ -3608,7 +3479,7 @@ flowchart LR
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
-  - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py` (the v2 acceptance file went in #442 PR 2, each scenario with its twin).
+  - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
 - **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
@@ -3628,10 +3499,10 @@ flowchart LR
   - OpenClaw's first-run ritual and persona files, left in the workspace, never reach the model's prompt;
   - `send_original` — Core sends the person their file, by Telegram's id for it, or else with its name and its exact bytes; when neither can go, the person hears so;
   - archives (part c of #137): `tests/test_archives.py` (summed up and listed, tar.gz, a broken one, an encrypted ZIP's names, names one line each, the cap), `tests/test_jobs.py` (the kind by name and type, kept archives get one job, the worker lists one), `tests/test_labels.py` (a label kept and found, one not in the person's words refused, another's personal record, the length), `tests/test_db.py` (schema 19), `tests/test_readers_real.py` (a ZIP and a tar.gz in the real sandbox);
-  - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text; on the restore hold's own gatekeeper, Core's only download in channel mode; a bot fallen back to the cloud refused in channel mode, `tests/test_app.py`), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told then fallen back from at 15 minutes, an unreachable Telegram not, the fallback kept over a restart, coming back after two minutes of answers, not when it does not stay up and backing off, none after the owner's leave, use only after the server answers, leave), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
+  - an own Bot API server (#137): `tests/test_botapi_intake.py` (a big file from the server's disk, announced first, a path outside its folder refused, a dead server's download tried again, over 2 GB with its own text; on the restore hold's own gatekeeper, Core's only download; a bot still on the cloud refused, `tests/test_app.py`), `tests/test_botapi.py` (prerequisites named, a pinned build, built once, keys private and checked, no secret in the agent, the keys only in the server's environment), `tests/test_botapi_watch.py` (down told once, an unreachable Telegram not, use only after the server answers, the move's way back to the cloud), `tests/test_durable.py` and `tests/test_evidence.py` (originals streamed), `tests/test_config.py`;
   - an original sent back by its id (the owner, 2026-12-05): `tests/test_tools.py` (as a reply in its own chat, plainly in another, by its type, without an id uploaded, a kept id used, a personal record never), `tests/test_outbox.py` (by id with no upload, a refused id uploaded, no file needed on disk, an upload's id kept), `tests/test_db.py` (schema 18);
   - `make_pdf` — the model orders a draft of photos, and the PDF in that order follows its answer.
-  - channel mode's phase-1 contract scenarios (1b-7b, spec §10): a burst of texts is answered with none lost and
+  - the transport's contract scenarios (1b-7b, spec §10): a burst of texts is answered with none lost and
     none answered twice (OpenClaw joins a sender's texts that come within 300 ms into one dispatch, so Core sees one
     message); two people's turns run side by side; a turn shows "typing" in its chat and topic; a press during a slow
     turn is answered at once (#116); a text sent right after a voice note reaches the model in the voice note's turn,
@@ -3640,14 +3511,14 @@ flowchart LR
     turn; S36, a shuffled album with a repeated photo is one turn with each photo kept once; S28, hostile file names
     stay in the space's folder. A reply in a thread Klepa did not make is answered, never refused (#330), and a
     message Core missed at dispatch is answered once with no "ask again later" (#293).
-  - presses and the System tab in channel mode (1b-7b): `tests/test_attachments.py` and `tests/test_servicebot.py` (a
+  - presses and the System tab (1b-7b): `tests/test_attachments.py` and `tests/test_servicebot.py` (a
     press that is no good is told as a reply in its chat, once; no callback answered, #319), `tests/test_peek.py` (only
     the owner's System-tab presses and texts are peeked, never with an offset, once each, and only while the gate is
     quiet; the gate opens only after a running peek, #322), `tests/test_supervisor.py` (quiet with no gateway or a gone
     one), `tests/test_app.py` and `tests/test_restore_hold.py` (a restore takes the channel token and stops the gateway
     before its intake polls, #279); live: a press on an old button gets one notice with no refused answer, and in one-bot
     mode the owner's Status press is answered while the gateway is down, once.
-  - quick answers and big files in channel mode (1b-8): `tests/test_quick_answers.py` (the offer goes on the sent
+  - quick answers and big files (1b-8): `tests/test_quick_answers.py` (the offer goes on the sent
     answer once, none without an offer, a press is a message the replay takes), `tests/test_replay.py` (a press is
     replayed at once as the person's word, in its topic, without #313's wait; one while the gateway is not ready,
     once it is), `tests/test_adapter.py` (the sent answer's id reaches the quick answers),
@@ -3681,7 +3552,7 @@ flowchart LR
 | D30 | The engine runs its own OpenClaw and Node, pinned, in a folder of its own, with its own config and state. It never touches another OpenClaw install. | Another install's updates, plugins or settings would change the engine's host behind Core's back. |
 | D31 | Stages 1–3 use test data only. Real documents arrive from stage 4. | No data migrations while the design is still moving. |
 | D32 | The space is decided at intake, by the caption. A later "only for me" is `make_private`. | Waiting for classification adds complexity without benefit. |
-| D33 | Gatekeeper: only Core talks to the family bot, and the host gets a fake token. | Intake does not depend on host hooks; durable intake is Core's job; the host needs fewer unverified capabilities. |
+| D33 | OpenClaw reads the family bot, and Core takes every message first, through the plugin (since #442; before, only Core talked to the bot and the host got a fake token). | One transport, with OpenClaw's own features; durable intake stays Core's job: the journal, and the spool while Core is away. |
 
 ## Roadmap
 
@@ -3691,7 +3562,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 |---|---|
 | 1a | Core intake: journal, attachments, receipts, spaces, signed cards, locales. **Done.** |
 | 1b | Service bot for alerts and buttons; signed daily snapshots with a generation number; the daily "all good" line; Core as a launchd service with its own interpreter; at start it probes the documents folder and names the macOS permission it lacks. **Done.** |
-| 1c | A dedicated OpenClaw install with a reference config; egress proxy; host-facing API with a fake token and accept-and-hold; adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
+| 1c | A dedicated OpenClaw install with a reference config; egress proxy; a host-facing Telegram API with a fake token (gone since #442); adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
 | 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |

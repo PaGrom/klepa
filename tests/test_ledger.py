@@ -17,7 +17,7 @@ QUOTE = "please renew the insurance before the end of the month, thanks"
 def ledger(core_db):
     cfg, conn, journal = core_db
     clock, mono = Clock(), Clock(5_000.0)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     events = EventLog(conn)
     running = {"on": True}
     book = Ledger(conn, journal, Outbox(conn, None, events), cfg.locale, events, lambda: running["on"],

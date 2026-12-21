@@ -39,7 +39,7 @@ from klepa_core.host import install as host
 from klepa_core.host import memoryassets, reference
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
-from klepa_core.host.instruction import CHANNEL_TOOLS
+from klepa_core.host.instruction import TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 from klepa_core.host.supervisor import HostTiming
 
@@ -123,7 +123,7 @@ async def live_stand(
     section = (
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{runtime.root}"\n'
-        "api_port = {}\nproxy_port = {}\ngateway_port = {}\n".format(*free_ports(3))
+        "proxy_port = {}\ngateway_port = {}\n".format(*free_ports(2))
     )
     if one_bot:  # the service part in the family bot's System tab (#370)
         text = in_family(base or BASE_CONFIG) + section + extra
@@ -133,12 +133,16 @@ async def live_stand(
     if True:  # the scripted model, reached through the egress proxy like the real one
         cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
         table_change = (table_change or {}) | fakemodel.provider_table(model.url)
-        proxy, loopback = core_app.EgressProxy, ("127.0.0.1", model.port)
-        monkeypatch.setattr(
-            core_app,
-            "EgressProxy",
-            lambda port, allow, gatekeeper, *a, **k: proxy(port, allow, [*gatekeeper, loopback], *a, **k),
-        )
+
+        class ModelProxy(core_app.EgressProxy):
+            """The real proxy lets nothing through to this Mac; the scripted model is its one exception here."""
+
+            async def _open(self, target):
+                if (target.host, target.port) == ("127.0.0.1", model.port):
+                    return await self.connect(target.host, target.port)
+                return await super()._open(target)
+
+        monkeypatch.setattr(core_app, "EgressProxy", ModelProxy)
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
@@ -375,7 +379,7 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         # list is refused, by OpenClaw and by the plugin. In channel mode the person's turn runs on their own agent
         # (#494), which also has its memory tools and the flush's read and write; the plugin refuses the two in a turn
         offered = set(fake_model.requests[-1].tools)
-        assert set(CHANNEL_TOOLS) <= offered
+        assert set(TOOLS) <= offered
         # OpenClaw adds apply_patch with write, though no list names it: the plugin refuses it in every run
         own = {*reference.MEMBER_TOOLS, "apply_patch"}
         assert not [name for name in offered if not name.startswith("klepa__") and name not in own]
@@ -412,7 +416,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         await wait_until(lambda: any("STUB: the first" in text for text in live.sent()), timeout=60)
         cfg = live.cfg
         # Core's own forget of a person's chat, as its nightly prune and a restore run it (1b-7a, F5)
-        assert await core_app._forget_people(cfg)(member_session(cfg, MEMBER))
+        assert await core_app._forget_chat(cfg)(member_session(cfg, MEMBER))
         live.telegram.add_text(MEMBER, "the second message, after the reset")
         await wait_until(lambda: any("STUB: the second" in text for text in live.sent()), timeout=60)
         carried = json.dumps(fake_model.requests[-1].messages)
@@ -813,7 +817,6 @@ async def test_only_the_declared_set_reaches_the_model_provider(stand_args, fake
             "the bot's id": str(CANARY_BOT),
             "the bot's token": cfg.token_file.read_text().strip(),
             "the bot's username": live.telegram.username,
-            "the host's token": cfg.host_token_path.read_text().strip(),
             "the gateway's token": reference.layout_of(cfg).gateway_token.read_text().strip(),
             "the adapter's key": cfg.adapter_key_path.read_bytes().hex(),
             "the computer name": _scutil("ComputerName"),
@@ -1322,15 +1325,16 @@ async def test_live_a_procedure_is_proposed_for_the_owner(stand_args, fake_model
 
 
 def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
-    """The adapter cancels OpenClaw's own notices after a gateway restart by their exact text: the pinned OpenClaw
-    must still say them so, or a notice would reach the person and be taken for an answer (found running the live
-    suite on four workers, 2026-12-05)."""
+    """The adapter cancels OpenClaw's own notices about a restart or a lost delivery by how they start: the pinned
+    OpenClaw must still say them so, or a notice would reach the person and be taken for an answer (found running
+    the live suite on four workers, 2026-12-05)."""
     import re as _re
 
     adapter = (Path(host.__file__).parent / "openclaw" / "adapter" / "index.ts").read_text(encoding="utf-8")
-    block = adapter[adapter.index("RECOVERY_NOTICES") : adapter.index("];", adapter.index("RECOVERY_NOTICES"))]
-    notices = [json.loads(f'"{text}"') for text in _re.findall(r'^  "(.*)",$', block, _re.M)]
-    assert len(notices) == 2
+    block = adapter[adapter.index("export const NOTICES") : adapter.index("];", adapter.index("export const NOTICES"))]
+    # the typographic twin of a notice is a guard of ours: OpenClaw writes the plain apostrophe
+    notices = [text for text in _re.findall(r"^  /\^(.*)/,$", block, _re.M) if "\\u2019" not in text]
+    assert len(notices) == 3
     dist = Path(os.environ["KLEPA_TEST_RUNTIME"]).glob(
         f"openclaw-{rt.OPENCLAW_VERSION}-*/node_modules/openclaw/dist/*.mjs"
     )
@@ -1431,7 +1435,8 @@ def chat_topic(live):
 
 
 def seed_chat_topic(live, thread=777):
-    """Klepa's tab in the member's chat, as the fake_api era made it: OpenClaw's answers make none. Returns its id."""
+    """Klepa's tab in the member's chat, as an install from before channel mode has it:
+    OpenClaw's answers make none. Returns its id."""
     live.telegram.topics[thread] = MEMBER
     with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
         conn.execute(
@@ -2738,7 +2743,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         # (ruled on #518; #524 for the runtime-context custom messages, which no plugin hook reaches)
         whole = [json.dumps(unrouted(row["message"])) for row in rows if row.get("type") == "message"]
         assert not [text for text in whole if str(MEMBER) in text or str(OWNER) in text]
-        assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
+        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
         found = next(text for text in live.sent() if "FOUND:" in text)
@@ -2869,7 +2874,7 @@ async def test_g5_local_search_finds_a_note_by_its_sense_on_this_mac_in_the_memb
             live.telegram.add_text(MEMBER, f"turn {n}: the spare key is under the blue flowerpot")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         await wait_until(lambda: flushes, timeout=120)
-        assert await core_app._forget_people(live.cfg)(member_session(live.cfg, MEMBER))
+        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))
         live.telegram.add_text(MEMBER, "LOCKED-OUT, what now?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=180)
         found = next(text for text in live.sent() if "FOUND:" in text)

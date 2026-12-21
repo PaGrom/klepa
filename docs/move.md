@@ -113,7 +113,7 @@ sequenceDiagram
     participant N as new Klepa
     O->>M: move
     M->>N: sign in, pick the model (the old Klepa still answers, #406)
-    M->>N: preflight: the account answers now (models list --refresh, outcome ready,<br/>or for ChatGPT, unasked: unavailable, sign-in stored, #482),<br/>else sign in again; its model still offered, else chosen again (#436)
+    M->>N: preflight: the account answers now (models list --refresh, outcome ready,<br/>or for ChatGPT, unasked: unavailable, sign-in stored, #482),<br/>else sign in again, its model still offered, else chosen again (#436)
     M->>M: preflight: move file checked, this install stopped,<br/>Bot API built, members = allow list, same bot
     M->>OK: wait until nothing is being sent (2 min at most)
     M->>OK: launchctl bootout + disable

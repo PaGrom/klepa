@@ -23,9 +23,9 @@ from typing import Any
 
 from .. import macos
 from ..app import AlreadyRunning, acquire_lock
-from ..config import MODEL_ID, Config, bot_id, read_token
+from ..config import MODEL_ID, Config
 from ..events import EventLog
-from ..keys import ensure_host_token, ensure_private_dir, load_or_create_key
+from ..keys import ensure_private_dir, load_or_create_key
 from . import gateway, memoryassets, reference, standins
 from . import runtime as rt
 from .agents import MAIN
@@ -41,8 +41,8 @@ SIGN_IN_SECONDS = 1200.0  # longer than a device code lives (about 15 minutes): 
 
 
 def _parts(cfg: Config) -> tuple[rt.Runtime, reference.HostLayout]:
-    if cfg.host is None or cfg.host.gateway != "launchd":
-        raise rt.HostRuntimeError('the config needs a [host] section with gateway = "launchd"')
+    if cfg.host is None:
+        raise rt.HostRuntimeError("the config needs a [host] section")
     return rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
 
@@ -53,26 +53,22 @@ def install(
     run: rt.Runner = rt._run,
     fetch: rt.Fetch = rt._fetch,
     exclude: Callable[[Path], str | None] = macos.exclude_from_time_machine,
-    bot: str | None = None,
 ) -> rt.Runtime:
-    """Everything the gateway needs before Core can start it; safe to run again, it redoes only what is missing.
-    `bot`: the family bot's id, when its token file is not written yet (a move from the old Klepa)."""
+    """Everything the gateway needs before Core can start it; safe to run again, it redoes only what is missing."""
     runtime, layout = _parts(cfg)
     assert cfg.host is not None
     ensure_private_dir(cfg.data_dir)
-    ensure_host_token(cfg.host_token_path, bot if bot is not None else bot_id(read_token(cfg)))
-    key = load_or_create_key(cfg.adapter_key_path)
+    load_or_create_key(cfg.adapter_key_path)  # the plugin signs with it from its first start
     runtime.root.mkdir(mode=0o700, parents=True, exist_ok=True)
     new = rt.state_is_new(layout)  # before the claim below, which writes OpenClaw's first state
     rt.ensure_node(runtime, fetch=fetch, run=run, say=say)
     rt.ensure_openclaw(runtime, run=run, say=say)
-    if cfg.host.mode == "channel":  # #494 part C: a member's memory search, local; else keyword-only, Core says why
-        try:
-            memoryassets.ensure(runtime.root, fetch=fetch, say=say)
-        except (memoryassets.AssetError, rt.HostRuntimeError, OSError) as exc:
-            say(f"warning: {exc}; the members' memory search stays keyword-only until host install runs again")
+    try:  # #494 part C: a member's memory search, local; else keyword-only, Core says why
+        memoryassets.ensure(runtime.root, fetch=fetch, say=say)
+    except (memoryassets.AssetError, rt.HostRuntimeError, OSError) as exc:
+        say(f"warning: {exc}; the members' memory search stays keyword-only until host install runs again")
     # #494: the agents of the members Core numbered already; Core binds any new one at its start, before the gateway
-    table = reference.table(reference.settings_of(cfg, key, indexes=standins.stored(cfg.core_db_path)), layout)
+    table = reference.table(reference.settings_of(cfg, indexes=standins.stored(cfg.core_db_path)), layout)
     gateway.prepare_host(runtime, layout, table, exclude=exclude, warn=lambda line: say(f"warning: {line}"))
     rt.validate_config(runtime, layout, run=run)
     rt.write_wrapper(runtime, layout)
@@ -104,19 +100,6 @@ def _migrate(
         rt.migrate_state(runtime, layout, run=run, say=say)
     finally:
         os.close(lock)
-
-
-def allowed(cfg: Config) -> list[tuple[int, str]]:
-    """The ids the gateway admits (`channels.telegram.allowFrom`), with whose each is: the members' stand-ins in their
-    config order, then the live probe's peer (spec 4.6). Core writes them into its own gateway's config at each start;
-    a gateway somebody else runs (gateway = "external") needs them by hand, and again after the adapter key changes,
-    which changes every stand-in."""
-    if cfg.host is None:
-        raise rt.HostRuntimeError("the config needs a [host] section")
-    ensure_private_dir(cfg.data_dir)
-    key = load_or_create_key(cfg.adapter_key_path)
-    whose = [*(member.person_id for member in cfg.members), "the live probe"]
-    return list(zip(reference.settings_of(cfg, key).allowed, whose, strict=True))
 
 
 _FRAME = re.compile(r"[\s\u2500-\u257f]")  # whitespace, and the box a terminal display may draw around the token
@@ -216,7 +199,7 @@ def login_egress(cfg: Config) -> Iterator[None]:
     if _listening(cfg.host.proxy_port):
         yield
         return
-    proxy = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, (), _LoggedOnly())
+    proxy = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, _LoggedOnly())
     loop = asyncio.new_event_loop()
     stop = asyncio.Event()
     ready = threading.Event()

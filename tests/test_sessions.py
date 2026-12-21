@@ -276,26 +276,27 @@ def test_an_ended_turn_does_not_hold_a_member_back(core_db):
     assert "session-owner" in forgets.keys
 
 
-def test_the_nightly_forget_runs_only_with_cores_own_gateway(core_db, monkeypatch):
-    """With a reader (Core's own gateway) the daily jobs forget each member's DM session; without one, none."""
-    import dataclasses
+def test_the_nightly_forget_covers_each_members_chat(core_db, monkeypatch):
+    """The daily jobs forget each member's chat on the member's own agent, with or without a reader; with no host,
+    none."""
     from types import SimpleNamespace
 
-    from helpers import host_peers
     from klepa_core import app
     from klepa_core.app import _daily_jobs
+    from klepa_core.host.agents import Agents
     from klepa_core.host.sessions import PRUNE_AT
 
-    monkeypatch.setattr(app, "_forget", lambda cfg: Forgets())
+    monkeypatch.setattr(app, "_forget_chat", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     backups = SimpleNamespace(daily=None)
-    peers = host_peers(cfg, 2**51 + 7)
-    own = SimpleNamespace(reader=None, queue=SimpleNamespace(peers=peers), supervisor=SimpleNamespace(may_release=bool))
-    cfg = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd"))  # with or without a reader (review M2)
-    jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, own, conn)}
+    agents = Agents({cfg.members[0].telegram_id: "m1"})
+    host = SimpleNamespace(reader=None, adapter=SimpleNamespace(turns=SimpleNamespace(agents=agents)),
+                           supervisor=SimpleNamespace(may_release=bool))  # fmt: skip
+    jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, host, conn)}
     assert jobs["forget_sessions"].at == PRUNE_AT
     keys = [key for _, key in jobs["forget_sessions"].run.__self__.members.values()]
-    assert keys == [f"agent:main:telegram:direct:{peers.host_id(m.telegram_id)}" for m in cfg.members]
+    first, second = (m.telegram_id for m in cfg.members)
+    assert keys == [f"agent:m1:telegram:direct:{first}", f"agent:main:telegram:direct:{second}"]
     assert "forget_sessions" not in {job.name for job in _daily_jobs(cfg, backups, None, None, conn)}
 
 
@@ -376,31 +377,24 @@ def test_without_a_restore_nothing_is_forgotten(core_db):
     assert forgets.keys == []
 
 
-def test_the_restore_forget_runs_only_with_cores_own_gateway(core_db, monkeypatch):
-    """With Core's own gateway, Core forgets the members' sessions after a restore and holds the queue meanwhile;
-    with a gateway somebody else runs, Core cannot forget them and holds nothing."""
-    import dataclasses
+def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monkeypatch):
+    """Core forgets the members' sessions after a restore and holds the queue meanwhile."""
     from types import SimpleNamespace
 
-    from helpers import host_peers
     from klepa_core import app
     from klepa_core.events import EventLog
+    from klepa_core.host.agents import Agents
 
-    monkeypatch.setattr(app, "_forget", lambda cfg: Forgets())
+    monkeypatch.setattr(app, "_forget_chat", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     mark(conn)
-    peers = host_peers(cfg, 2**51 + 7)
-    queue = SimpleNamespace(peers=peers, held=lambda: False)
-    host = SimpleNamespace(queue=queue, supervisor=SimpleNamespace(may_release=bool))
-    own = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd"))
-    forget = app._restore_forget(own, host, conn, EventLog(conn))
+    queue = SimpleNamespace(held=lambda: False)
+    host = SimpleNamespace(queue=queue, adapter=SimpleNamespace(turns=SimpleNamespace(agents=Agents())),
+                           supervisor=SimpleNamespace(may_release=bool))  # fmt: skip
+    forget = app._restore_forget(cfg, host, conn, EventLog(conn))
     keys = [key for _, key in forget.members.values()]
-    assert keys == [f"agent:main:telegram:direct:{peers.host_id(m.telegram_id)}" for m in cfg.members]
+    assert keys == [f"agent:main:telegram:direct:{m.telegram_id}" for m in cfg.members]
     assert queue.held() is True
-    other = dataclasses.replace(cfg, host=SimpleNamespace(gateway="external"))
-    queue.held = lambda: False
-    assert app._restore_forget(other, host, conn, EventLog(conn)) is None
-    assert queue.held() is False
 
 
 PAGE = {"limit": 100, "offset": 0}  # sessions.list is bounded (100 newest by default): Core pages through it
@@ -483,7 +477,7 @@ def test_forget_chat_fails_when_one_forget_fails(tmp_path):
     assert forget_chat(runtime, layout, "agent:main:telegram:direct:22", run=gateway) is False
 
 
-def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, monkeypatch):
+def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, monkeypatch):
     """Channel mode (1b-7a, F5): OpenClaw keys a person's session by their chat id, not v2's stand-in; Core forgets
     that chat's sessions, its topics' too, and holds people's turns while a restore's forget waits."""
     import dataclasses
@@ -503,7 +497,7 @@ def test_in_channel_mode_the_nightly_and_restore_forgets_take_each_members_own_c
     monkeypatch.setattr(app, "_forget_chat", lambda cfg: forgets)
     cfg, conn, _ = core_db
     mark(conn)
-    peers = host_peers(cfg, 2**51 + 7)
+    peers = host_peers()
     queue = SimpleNamespace(peers=peers, held=lambda: False)
     first, *rest = cfg.members
     agents = Agents({first.telegram_id: "m1"})  # #494: a member with an agent of their own, the rest still on main
@@ -574,7 +568,7 @@ def test_core_prunes_mains_person_sessions_only_once_members_have_agents(core_db
     from klepa_core.host.agents import Agents
 
     cfg, conn, _ = core_db
-    channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel", runtime_dir="/r"))
+    channel = dataclasses.replace(cfg, host=SimpleNamespace(runtime_dir="/r"))
 
     def host(agents):
         turns = SimpleNamespace(agents=agents)
@@ -584,8 +578,6 @@ def test_core_prunes_mains_person_sessions_only_once_members_have_agents(core_db
     job = app._main_prune(channel, host(Agents({cfg.members[0].telegram_id: "m1"})), conn, EventLog(conn))
     assert job is not None
     assert not job.done()
-    fake = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="fake_api", runtime_dir="/r"))
-    assert app._main_prune(fake, host(Agents({1: "m1"})), conn, EventLog(conn)) is None
 
 
 def test_a_list_past_one_page_is_read_to_its_end(tmp_path):

@@ -6,7 +6,6 @@ COMPLETE = """
 plural = "one-other"
 
 [texts]
-stage1 = "a"
 start = "b"
 no_commands = "c"
 unsupported = "d"
@@ -15,7 +14,6 @@ too_large_local = "too_large_local text"
 big_file_downloading = "big_file_downloading text"
 failed = "f"
 hold = "g"
-held_dropped = "h"
 turn_failed = "t"
 turn_failed_owner = "t"
 spooled = "t"
@@ -39,7 +37,6 @@ reminder_duplicate = "reminder_duplicate {text} {name} {late} {count} {when} {wh
 reminder_set = "reminder_set {text} {name} {late} {count} {when} {who}"
 reminder_ask = "reminder_ask {text} {name} {late} {count} {when} {who}"
 reminder_not_set = "reminder_not_set"
-reminder_ask_line = "reminder_ask_line {text} {who} {when}"
 reminder_button = "reminder_button {text} {name} {late} {count} {when} {who}"
 reminder_for_you = "reminder_for_you {text} {name} {late} {count} {when} {who}"
 reminder_for_both = "reminder_for_both {text} {name} {late} {count} {when} {who}"
@@ -142,12 +139,6 @@ workflow_kind_send = "workflow_kind_send"
 workflow_kind_remind = "workflow_kind_remind"
 workflow_kind_pack = "workflow_kind_pack"
 workflow_kind_summary = "workflow_kind_summary"
-
-[receipts]
-one_file = "got it"
-one_voice = "got the voice message"
-voices = "got {n} voice messages"
-files = { one = "got {n} file", other = "got {n} files" }
 
 [cancel]
 words = ["Cancel", "stop"]
@@ -261,10 +252,6 @@ alert_album_private_after_copy = "album {count}"
 alert_host_failed = "host {reason}"
 alert_host_silent = "silent"
 alert_host_exited = "exited"
-alert_host_conflict = "conflict"
-alert_host_not_polling = "not polling"
-alert_host_send_failed = "refused {error}"
-alert_host_send_refused = "not taken {reason}"
 alert_host_turn_failed = "turn {reason} {klepa} {config}"
 alert_host_turn_refused = "refused {reason}"
 alert_spool_held = "held in {folder}"
@@ -278,8 +265,6 @@ alert_reading_stuck = "stuck"
 alert_reader_reset_failed = "no reset {klepa} {config}"
 alert_jobs_not_starting = "no jobs {klepa} {config}"
 alert_botapi_down = "d"
-alert_botapi_fallback = "f"
-alert_botapi_back = "b"
 alert_topics_unavailable = "topics off"
 service_mark = "mark "
 """
@@ -314,14 +299,9 @@ def test_plural_categories(rule, n, category):
     assert plural_category(rule, n) == category
 
 
-def test_english_receipts_and_texts():
+def test_english_texts():
     en = load_locale("en")
-    assert en.receipt(["file"]) == "📄 got it"
-    assert en.receipt(["photo"]) == "📄 got it"
-    assert en.receipt(["voice"]) == "🎧 got the voice message"
-    assert en.receipt(["voice", "voice"]) == "🎧 got 2 voice messages"
-    assert en.receipt(["file", "photo", "voice"]) == "📄 got 3 files"
-    assert en.text("stage1").startswith("For now I only accept files")
+    assert "again" in en.text("message_lost")
     assert en.shared_folder == "Shared"
     assert "just for me" in en.private_keywords
 
@@ -339,7 +319,7 @@ def test_unknown_locale_is_refused():
 
 def test_complete_locale_from_a_directory_loads(tmp_path):
     (tmp_path / "xx.toml").write_text(COMPLETE, encoding="utf-8")
-    assert load_locale("xx", directory=tmp_path).receipt(["file"] * 2) == "got 2 files"
+    assert load_locale("xx", directory=tmp_path).shared_folder
     assert load_locale("xx", directory=tmp_path).cancel_words == ("cancel", "stop")  # compared case-blind
 
 
@@ -354,9 +334,7 @@ def test_a_locale_without_cancel_words_is_refused(tmp_path):
     [
         (lambda t: t.replace('failed = "f"\n', ""), "failed"),
         (lambda t: t.replace('hold = "g"\n', ""), "hold"),
-        (lambda t: t.replace('held_dropped = "h"\n', ""), "held_dropped"),
         (lambda t: t.replace('plural = "one-other"', 'plural = "one-few-many"'), "few"),
-        (lambda t: t.replace('voices = "got {n} voice messages"', 'voices = "got voice messages"'), "voices"),
         (lambda t: t.replace('private_keywords = ["just for me"]', "private_keywords = []"), "private_keywords"),
         (lambda t: t.replace('plural = "one-other"', 'plural = "dual"'), "plural"),
         (lambda t: t.replace('original_failed = "not sent: {name}"', 'original_failed = "not sent"'), "needs {name}"),

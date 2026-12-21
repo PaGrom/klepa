@@ -27,23 +27,15 @@ def in_family(text: str, *, snapshot_at="off", daily_line_at="off") -> str:
 
 
 def with_host(
-    text: str,
-    socket_path,
-    api_port: int,
-    proxy_port: int,
-    allow: tuple[str, ...] = (),
-    gateway: str = "launchd",
-    model: str = "anthropic/claude-test",
+    text: str, socket_path, proxy_port: int, allow: tuple[str, ...] = (), model: str = "anthropic/claude-test"
 ) -> str:
-    """Config text with a host behind the gatekeeper: Core's own gateway in channel mode (#442), whose family bot is on
-    the own Bot API server. `gateway="external"` is v2's gateway the test runs itself (goes in #442 PR 3b)."""
+    """Config text with a host: Core's own gateway, whose family bot is on the own Bot API server."""
     entries = ", ".join(f'"{entry}"' for entry in allow)
-    mode = 'mode = "channel"\n' if gateway == "launchd" else ""
-    if mode and 'bot_api = "local"' not in text:
+    if 'bot_api = "local"' not in text:
         text = text.replace("[telegram]\n", '[telegram]\nbot_api = "local"\n', 1)
     return text + (
-        f'\n[host]\napi_port = {api_port}\nproxy_port = {proxy_port}\nsocket = "{socket_path}"\n'
-        f'egress_allow = [{entries}]\ngateway = "{gateway}"\nmodel = "{model}"\n{mode}'
+        f'\n[host]\nmode = "channel"\nproxy_port = {proxy_port}\nsocket = "{socket_path}"\n'
+        f'egress_allow = [{entries}]\nmodel = "{model}"\n'
     )
 
 
@@ -177,17 +169,6 @@ async def wait_until(condition, *, timeout=5.0):
 HOST_KEY = b"h" * 32  # the adapter key of tests that build the host's parts by hand
 
 
-def stand_in_of(person_id, key=HOST_KEY):
-    """The id the host knows a member by."""
-    from klepa_core.host.peers import stand_in
-
-    return stand_in(key, person_id)
-
-
-HOST_OWNER = stand_in_of("owner")  # the stand-ins of OWNER and MEMBER under HOST_KEY
-HOST_MEMBER = stand_in_of("member")
-
-
 SPACES = ("shared", "personal:owner", "personal:member")  # the spaces of the test config's members
 
 
@@ -198,11 +179,11 @@ def reader_of(space, key=HOST_KEY):
     return reader_peer(key, space)
 
 
-def host_peers(cfg, probe, key=HOST_KEY):
-    """Who the host knows by which stand-in, as Core builds it: members, the probe, a reader per space."""
+def host_peers(key=HOST_KEY):
+    """Each space's reader peer, as Core builds them."""
     from klepa_core.host.peers import Peers
 
-    return Peers(key, cfg.members_by_telegram_id(), probe, SPACES)
+    return Peers(key, SPACES)
 
 
 def record(conn, record_id, *, chat_id, message_id, kind="file", name=None, mime=None, caption=None, tags=()):
@@ -367,12 +348,26 @@ def topic_table(conn, *rows):
 
 
 def issue_waiting(queue):
-    """Every waiting message that is ready, issued one by one as channel mode issues Core's own turns
-    (HostQueue.issue): no burst joining, no offsets — v2's fake Bot API serve goes in #442 PR 3. Returns the
-    messages issued."""
+    """Every waiting message that is ready, issued one by one as Core issues its own turns (HostQueue.issue). Returns
+    the messages issued."""
     rows = queue.conn.execute(
         "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
         "WHERE u.update_id IS NULL AND m.answered_at IS NULL AND m.joined_to IS NULL ORDER BY m.id"
     ).fetchall()
     issued = [queue.issue(row) for row in rows if queue.ready(row)]
     return [message for message in issued if message is not None]
+
+
+def mark_answered(queue, chat_id, message=None):
+    """The person's message is answered (one, or every issued one of the chat), as a closed turn leaves it."""
+    now = queue.clock()
+    rows = [message] if message is not None else [int(row["id"]) for row in queue.unanswered(chat_id)]
+    queue.conn.executemany("UPDATE host_message SET answered_at = ? WHERE id = ?", [(now, row) for row in rows])
+
+
+def told(conn):
+    """What Core said in the chat about presses that were no good: OpenClaw answered their callbacks (#319)."""
+    import json
+
+    rows = conn.execute("SELECT payload FROM outbound WHERE idempotency_key LIKE 'expired:%' ORDER BY id")
+    return [json.loads(row[0])["text"] for row in rows]

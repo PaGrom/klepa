@@ -22,17 +22,18 @@ from typing import Any
 from channelfeed import album_facts, facts_of, press_of
 from fakeadapter import FakeAdapter
 from faketg import FakeTelegram
+from gatefakes import FakeControl
 from helpers import query, wait_until
 from klepa_core import app, botapi, db
 from klepa_core.host import runtime as rt
 from klepa_core.host import standins
 from klepa_core.host.agents import Agents
 from klepa_core.host.channel import ChannelGate
-from klepa_core.host.supervisor import GatewayUnknown, HostTiming
+from klepa_core.host.supervisor import HostTiming
 
 CHANNEL_SECTION = (
-    '\n[host]\nmode = "channel"\ngateway = "launchd"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
-    'runtime_dir = "{runtime}"\napi_port = {api_port}\nproxy_port = {proxy_port}\ngateway_port = {gateway_port}\n'
+    '\n[host]\nmode = "channel"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
+    'runtime_dir = "{runtime}"\nproxy_port = {proxy_port}\ngateway_port = {gateway_port}\n'
 )
 
 
@@ -40,47 +41,6 @@ def channel_telegram(text: str, fake_tg: FakeTelegram) -> str:
     """Config text whose family bot is on the own Bot API server, which is the fake Telegram (config.py:528)."""
     port = fake_tg.url.rsplit(":", 1)[1]
     return text.replace("[telegram]\n", f'[telegram]\nbot_api = "local"\nbot_api_port = {port}\n', 1)
-
-
-class FakeControl:
-    """Core's control of the gateway. Managed: Core starts it and watches its process, as with launchd."""
-
-    def __init__(self, ready: Any = None, *, managed: bool = False, start: Any = None) -> None:
-        self.answer = ready
-        self.managed = managed
-        self.start_answer = start
-        self.stops = 0
-        self.starts = 0
-        self.running: str | None = None
-        self.login: str | None = None  # host login: "busy" while it runs, "stopped" once it stopped the gateway
-
-    def login_state(self) -> str | None:
-        state = self.login
-        if state == "stopped":
-            self.login = None  # read once, as the mark is removed
-        return state
-
-    async def start(self) -> Any:
-        self.starts += 1
-        if isinstance(self.start_answer, Exception):
-            raise self.start_answer
-        if self.start_answer is None and self.running is None:
-            self.running = f"process-{self.starts}"
-        return self.start_answer
-
-    async def ready(self) -> Any:
-        if isinstance(self.answer, Exception):
-            raise self.answer
-        return self.answer
-
-    async def stop(self) -> None:
-        self.stops += 1
-        self.running = None
-
-    async def process(self) -> Any:
-        if self.running == "unknown":
-            raise GatewayUnknown("launchctl print failed")
-        return self.running
 
 
 class ChannelCore:
@@ -99,9 +59,8 @@ class ChannelCore:
         relay: bool = True,
     ) -> None:
         self.cfg, self.monkeypatch, self.tg = cfg, monkeypatch, fake_tg
-        # a channel host, always: a host-less Core is v2's own poll, which this seam must not hide (review I3)
-        if cfg.host is None or cfg.host.mode != "channel":
-            raise ValueError("ChannelCore needs a channel [host]")
+        if cfg.host is None:
+            raise ValueError("ChannelCore needs a [host]")
         self.timing = timing or HostTiming(tick=0.05, channel_status=0.2, process_check=0.1)
         self.start_running = start_running
         self.agent = agent  # answers the agent RPC's params (a replay or a job); default: accepted, no text
@@ -109,7 +68,7 @@ class ChannelCore:
         self.unexpected: list[tuple[str, ...]] = []
         self.raw: dict[int, dict[str, Any]] = {}
         self.channel_running = False
-        self.control = FakeControl(managed=True)
+        self.control = FakeControl()
         self.stop = asyncio.Event()
         self.core: asyncio.Task[bool] | None = None
         self.plugin: FakeAdapter | None = None
@@ -124,8 +83,8 @@ class ChannelCore:
     # ---- the stubs ----------------------------------------------------------------------------------------------
     def _patch(self) -> None:
         mp = self.monkeypatch
-        # no expectations: the gate holds v2's hooks only, not channel mode's reference table (#564)
-        mp.setattr(app, "_gateway", lambda cfg, key, indexes=None: (None, self.control))
+        # no expectations: the gate holds the plugin's basic hooks only, not the reference table (#564)
+        mp.setattr(app, "_gateway", lambda cfg, indexes=None: (None, self.control))
         mp.setattr(app, "_channel", self._channel)
         mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
@@ -134,7 +93,6 @@ class ChannelCore:
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
         mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
-        mp.setattr(app, "_forget", lambda cfg: self._yes)
         mp.setattr(rt, "openclaw_json", self._refused)
         mp.setattr(rt, "gateway_call", self._refused)
 

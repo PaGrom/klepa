@@ -1,440 +1,497 @@
 {
- "acp": {
-  "enabled": false
- },
- "agents": {
-  "defaults": {
-   "contextInjection": "never",
-   "imageMaxDimensionPx": 1568,
-   "model": {
-    "primary": "anthropic/claude-sonnet-5"
-   },
-   "modelPolicy": {
-    "allow": [
-     "anthropic/claude-sonnet-5"
-    ]
-   },
-   "models": {
-    "anthropic/claude-sonnet-5": {
-     "agentRuntime": {
-      "id": "openclaw"
-     }
-    }
-   },
-   "sandbox": {
-    "mode": "off"
-   },
-   "skills": [],
-   "skipBootstrap": true,
-   "userTimezone": "UTC",
-   "utilityModel": "",
-   "workspace": "/data/host/workspace"
-  }
- },
- "attachments": {
-  "ttlHours": 24
- },
- "channels": {
-  "telegram": {
-   "ackReaction": "",
-   "actions": {
-    "createForumTopic": false,
-    "deleteMessage": false,
-    "editForumTopic": false,
-    "editMessage": false,
-    "poll": false,
-    "reactions": false,
-    "sticker": false
-   },
-   "allowFrom": [
-    "111111",
-    "222222",
-    "2251799813685253"
-   ],
-   "apiRoot": "http://127.0.0.1:19201",
-   "autoTopicLabel": false,
-   "capabilities": {
-    "inlineButtons": "off"
-   },
-   "configWrites": false,
-   "dmHistoryLimit": 3,
-   "dmPolicy": "allowlist",
-   "dms": {},
-   "enabled": true,
-   "errorPolicy": "silent",
-   "groupPolicy": "disabled",
-   "linkPreview": false,
-   "reactionNotifications": "off",
-   "replyToMode": "all",
-   "streaming": {
-    "mode": "off"
-   },
-   "textChunkLimit": 3000,
-   "tokenFile": "/data/keys/host-bot.token"
-  }
- },
- "commands": {
-  "allowFrom": {
-   "*": []
+  "acp": {
+    "enabled": false
   },
-  "bash": false,
-  "config": false,
-  "native": false,
-  "nativeSkills": false,
-  "ownerAllowFrom": [],
-  "restart": false
- },
- "cron": {
-  "enabled": false
- },
- "discovery": {
-  "mdns": {
-   "mode": "off"
-  }
- },
- "gateway": {
-  "auth": {
-   "mode": "token",
-   "token": {
-    "source": "file",
-    "provider": "klepa-gateway-token",
-    "id": "value"
-   }
-  },
-  "bind": "loopback",
-  "controlUi": {
-   "enabled": false
-  },
-  "http": {
-   "endpoints": {
-    "chatCompletions": {
-     "enabled": false
+  "agents": {
+    "defaults": {
+      "authInheritance": {
+        "agentId": "main"
+      },
+      "compaction": {
+        "memoryFlush": {
+          "enabled": true
+        }
+      },
+      "contextInjection": "never",
+      "imageMaxDimensionPx": 1568,
+      "model": {
+        "primary": "anthropic/claude-sonnet-5"
+      },
+      "modelPolicy": {
+        "allow": [
+          "anthropic/claude-sonnet-5"
+        ]
+      },
+      "models": {
+        "anthropic/claude-sonnet-5": {
+          "agentRuntime": {
+            "id": "openclaw"
+          }
+        }
+      },
+      "sandbox": {
+        "mode": "off"
+      },
+      "skills": [],
+      "skipBootstrap": true,
+      "systemAgent": {
+        "agentId": "main"
+      },
+      "userTimezone": "UTC",
+      "utilityModel": "",
+      "workspace": "/data/host/workspace"
     },
-    "responses": {
-     "enabled": false
+    "entries": {
+      "main": {
+        "memory": {
+          "search": {
+            "enabled": false
+          }
+        },
+        "workspace": "/data/host/workspace"
+      }
+    },
+    "ownership": "explicit"
+  },
+  "attachments": {
+    "ttlHours": 24
+  },
+  "bindings": [
+    {
+      "agentId": "main",
+      "match": {
+        "accountId": "*",
+        "channel": "telegram"
+      }
     }
-   }
+  ],
+  "channels": {
+    "telegram": {
+      "ackReaction": "",
+      "actions": {
+        "createForumTopic": false,
+        "deleteMessage": false,
+        "editForumTopic": false,
+        "editMessage": false,
+        "poll": false,
+        "reactions": false,
+        "sticker": false
+      },
+      "allowFrom": [
+        "111111",
+        "222222"
+      ],
+      "apiRoot": "http://127.0.0.1:8081",
+      "autoTopicLabel": false,
+      "capabilities": {
+        "inlineButtons": "dm"
+      },
+      "configWrites": false,
+      "dmHistoryLimit": 3,
+      "dmPolicy": "allowlist",
+      "dms": {},
+      "enabled": true,
+      "errorPolicy": "silent",
+      "groupPolicy": "disabled",
+      "linkPreview": false,
+      "mediaMaxMb": 2000,
+      "reactionNotifications": "off",
+      "replyToMode": "all",
+      "streaming": {
+        "mode": "off"
+      },
+      "textChunkLimit": 3000,
+      "tokenFile": "/data/keys/channel-bot.token",
+      "trustedLocalFileRoots": [
+        "/data/botapi"
+      ]
+    }
   },
-  "mode": "local",
-  "nodes": {
-   "pairing": {
-    "autoApproveLocal": false
-   }
+  "commands": {
+    "allowFrom": {
+      "*": []
+    },
+    "bash": false,
+    "config": false,
+    "native": false,
+    "nativeSkills": false,
+    "ownerAllowFrom": [],
+    "restart": false
   },
-  "port": 19300,
-  "reload": {
-   "mode": "off"
+  "cron": {
+    "enabled": false
   },
-  "tailscale": {
-   "mode": "off"
+  "discovery": {
+    "mdns": {
+      "mode": "off"
+    }
   },
-  "terminal": {
-   "enabled": false
+  "gateway": {
+    "auth": {
+      "mode": "token",
+      "token": {
+        "id": "value",
+        "provider": "klepa-gateway-token",
+        "source": "file"
+      }
+    },
+    "bind": "loopback",
+    "controlUi": {
+      "enabled": false
+    },
+    "http": {
+      "endpoints": {
+        "chatCompletions": {
+          "enabled": false
+        },
+        "responses": {
+          "enabled": false
+        }
+      }
+    },
+    "mode": "local",
+    "nodes": {
+      "pairing": {
+        "autoApproveLocal": false
+      }
+    },
+    "port": 19300,
+    "reload": {
+      "mode": "off"
+    },
+    "tailscale": {
+      "mode": "off"
+    },
+    "terminal": {
+      "enabled": false
+    },
+    "tools": {
+      "deny": [
+        "klepa__ask_payment",
+        "klepa__cut_pdf",
+        "klepa__done",
+        "klepa__drop",
+        "klepa__forget",
+        "klepa__get",
+        "klepa__label_record",
+        "klepa__learn_habit",
+        "klepa__make_pdf",
+        "klepa__matter",
+        "klepa__matters",
+        "klepa__offer_answers",
+        "klepa__offer_workflow",
+        "klepa__plan",
+        "klepa__recall",
+        "klepa__remember",
+        "klepa__save_text",
+        "klepa__say_filed",
+        "klepa__say_reminder",
+        "klepa__search",
+        "klepa__send_original",
+        "klepa__view_draft",
+        "klepa__view_page",
+        "klepa__week",
+        "klepa__week_summary",
+        "klepa__workflows",
+        "klepa__write_nudge",
+        "klepa__write_week"
+      ]
+    }
+  },
+  "hooks": {
+    "internal": {
+      "enabled": false
+    }
+  },
+  "logging": {
+    "consoleLevel": "error",
+    "file": "/data/host/logs/gateway.log",
+    "level": "info",
+    "maxFileBytes": 20000000
+  },
+  "mcp": {
+    "servers": {
+      "klepa": {
+        "args": [
+          "/runtime/adapter/mcp.ts"
+        ],
+        "command": "/runtime/node-v24.24.0/bin/node",
+        "env": {
+          "KLEPA_SOCKET": "/data/run/adapter.sock"
+        }
+      }
+    }
+  },
+  "memory": {
+    "search": {
+      "provider": "none"
+    }
+  },
+  "messages": {
+    "ackReactionScope": "off",
+    "queue": {
+      "mode": "followup"
+    },
+    "statusReactions": {
+      "enabled": false
+    },
+    "visibleReplies": "automatic"
+  },
+  "models": {
+    "catalogRefresh": {
+      "enabled": false
+    }
+  },
+  "plugins": {
+    "allow": [
+      "telegram",
+      "anthropic",
+      "klepa-adapter",
+      "memory-core"
+    ],
+    "entries": {
+      "klepa-adapter": {
+        "config": {
+          "keyFile": "/data/keys/adapter.key",
+          "policy": [
+            "acp.enabled",
+            "agents.defaults.authInheritance",
+            "agents.defaults.compaction.memoryFlush.enabled",
+            "agents.defaults.contextInjection",
+            "agents.defaults.imageMaxDimensionPx",
+            "agents.defaults.model.primary",
+            "agents.defaults.modelPolicy.allow",
+            "agents.defaults.models",
+            "agents.defaults.sandbox.mode",
+            "agents.defaults.skills",
+            "agents.defaults.skipBootstrap",
+            "agents.defaults.systemAgent",
+            "agents.defaults.userTimezone",
+            "agents.defaults.utilityModel",
+            "agents.defaults.workspace",
+            "agents.entries",
+            "agents.ownership",
+            "attachments.ttlHours",
+            "bindings",
+            "channels.telegram.ackReaction",
+            "channels.telegram.actions.createForumTopic",
+            "channels.telegram.actions.deleteMessage",
+            "channels.telegram.actions.editForumTopic",
+            "channels.telegram.actions.editMessage",
+            "channels.telegram.actions.poll",
+            "channels.telegram.actions.reactions",
+            "channels.telegram.actions.sticker",
+            "channels.telegram.allowFrom",
+            "channels.telegram.apiRoot",
+            "channels.telegram.autoTopicLabel",
+            "channels.telegram.capabilities.inlineButtons",
+            "channels.telegram.configWrites",
+            "channels.telegram.dmHistoryLimit",
+            "channels.telegram.dmPolicy",
+            "channels.telegram.dms",
+            "channels.telegram.enabled",
+            "channels.telegram.errorPolicy",
+            "channels.telegram.groupPolicy",
+            "channels.telegram.linkPreview",
+            "channels.telegram.mediaMaxMb",
+            "channels.telegram.reactionNotifications",
+            "channels.telegram.replyToMode",
+            "channels.telegram.streaming.mode",
+            "channels.telegram.textChunkLimit",
+            "channels.telegram.tokenFile",
+            "channels.telegram.trustedLocalFileRoots",
+            "commands.allowFrom",
+            "commands.bash",
+            "commands.config",
+            "commands.native",
+            "commands.nativeSkills",
+            "commands.ownerAllowFrom",
+            "commands.restart",
+            "cron.enabled",
+            "discovery.mdns.mode",
+            "gateway.auth.mode",
+            "gateway.bind",
+            "gateway.controlUi.enabled",
+            "gateway.http.endpoints.chatCompletions.enabled",
+            "gateway.http.endpoints.responses.enabled",
+            "gateway.mode",
+            "gateway.nodes.pairing.autoApproveLocal",
+            "gateway.port",
+            "gateway.reload.mode",
+            "gateway.tailscale.mode",
+            "gateway.terminal.enabled",
+            "gateway.tools.deny",
+            "hooks.internal.enabled",
+            "logging.consoleLevel",
+            "logging.file",
+            "logging.level",
+            "logging.maxFileBytes",
+            "mcp.servers.klepa",
+            "memory.search.provider",
+            "messages.ackReactionScope",
+            "messages.queue.mode",
+            "messages.statusReactions.enabled",
+            "messages.visibleReplies",
+            "models.catalogRefresh.enabled",
+            "plugins.allow",
+            "plugins.entries.klepa-adapter.enabled",
+            "plugins.entries.klepa-adapter.hooks.allowConversationAccess",
+            "plugins.entries.klepa-adapter.hooks.allowModelRequest",
+            "plugins.entries.klepa-adapter.hooks.allowPromptModification",
+            "plugins.entries.memory-core.config.dreaming.enabled",
+            "plugins.load.paths",
+            "plugins.slots.memory",
+            "proxy.enabled",
+            "proxy.loopbackMode",
+            "proxy.proxyUrl",
+            "session.dmScope",
+            "session.maintenance.coldStorage.enabled",
+            "session.reset.atHour",
+            "session.reset.mode",
+            "telemetry.enabled",
+            "tools.agentToAgent.enabled",
+            "tools.alsoAllow",
+            "tools.codeMode",
+            "tools.deny",
+            "tools.fs.workspaceOnly",
+            "tools.media.audio.enabled",
+            "tools.media.image.enabled",
+            "tools.media.video.enabled",
+            "tools.message.crossContext.allowAcrossProviders",
+            "tools.message.crossContext.allowWithinProvider",
+            "tools.profile",
+            "tools.sessions.visibility",
+            "tools.toolSearch",
+            "update.auto.enabled",
+            "update.checkOnStart"
+          ],
+          "socket": "/data/run/adapter.sock",
+          "spoolDir": "/data/spool"
+        },
+        "enabled": true,
+        "hooks": {
+          "allowConversationAccess": true,
+          "allowModelRequest": true,
+          "allowPromptModification": true
+        }
+      },
+      "memory-core": {
+        "config": {
+          "dreaming": {
+            "enabled": false
+          }
+        }
+      }
+    },
+    "load": {
+      "paths": [
+        "/runtime/adapter"
+      ]
+    },
+    "slots": {
+      "memory": "memory-core"
+    }
+  },
+  "proxy": {
+    "enabled": true,
+    "loopbackMode": "gateway-only",
+    "proxyUrl": "http://127.0.0.1:19202"
+  },
+  "secrets": {
+    "providers": {
+      "klepa-gateway-token": {
+        "mode": "singleValue",
+        "path": "/data/host/gateway.token",
+        "source": "file"
+      }
+    }
+  },
+  "session": {
+    "dmScope": "per-channel-peer",
+    "maintenance": {
+      "coldStorage": {
+        "enabled": false
+      }
+    },
+    "reset": {
+      "atHour": 4,
+      "mode": "daily"
+    }
+  },
+  "telemetry": {
+    "enabled": false
   },
   "tools": {
-   "deny": [
-    "klepa__ask_payment",
-    "klepa__cut_pdf",
-    "klepa__done",
-    "klepa__drop",
-    "klepa__forget",
-    "klepa__get",
-    "klepa__label_record",
-    "klepa__learn_habit",
-    "klepa__make_pdf",
-    "klepa__matter",
-    "klepa__matters",
-    "klepa__offer_answers",
-    "klepa__offer_workflow",
-    "klepa__plan",
-    "klepa__recall",
-    "klepa__remember",
-    "klepa__save_text",
-    "klepa__say_filed",
-    "klepa__say_reminder",
-    "klepa__search",
-    "klepa__send_original",
-    "klepa__view_draft",
-    "klepa__view_page",
-    "klepa__week",
-    "klepa__week_summary",
-    "klepa__workflows",
-    "klepa__write_nudge",
-    "klepa__write_week"
-   ]
-  }
- },
- "hooks": {
-  "internal": {
-   "enabled": false
-  }
- },
- "logging": {
-  "consoleLevel": "error",
-  "file": "/data/host/logs/gateway.log",
-  "level": "info",
-  "maxFileBytes": 20000000
- },
- "mcp": {
-  "servers": {
-   "klepa": {
-    "command": "/runtime/node-v24.24.0/bin/node",
-    "args": [
-     "/runtime/adapter/mcp.ts"
-    ],
-    "env": {
-     "KLEPA_SOCKET": "/data/run/adapter.sock"
-    }
-   }
-  }
- },
- "messages": {
-  "ackReactionScope": "off",
-  "queue": {
-   "mode": "followup"
-  },
-  "statusReactions": {
-   "enabled": false
-  },
-  "visibleReplies": "automatic"
- },
- "models": {
-  "catalogRefresh": {
-   "enabled": false
-  }
- },
- "plugins": {
-  "allow": [
-   "telegram",
-   "anthropic",
-   "klepa-adapter",
-   "memory-core"
-  ],
-  "entries": {
-   "klepa-adapter": {
-    "config": {
-     "socket": "/data/run/adapter.sock",
-     "keyFile": "/data/keys/adapter.key",
-     "policy": [
-      "acp.enabled",
-      "agents.defaults.contextInjection",
-      "agents.defaults.imageMaxDimensionPx",
-      "agents.defaults.model.primary",
-      "agents.defaults.modelPolicy.allow",
-      "agents.defaults.models.anthropic/claude-sonnet-5.agentRuntime.id",
-      "agents.defaults.sandbox.mode",
-      "agents.defaults.skills",
-      "agents.defaults.skipBootstrap",
-      "agents.defaults.userTimezone",
-      "agents.defaults.workspace",
-      "attachments.ttlHours",
-      "channels.telegram.ackReaction",
-      "channels.telegram.actions.createForumTopic",
-      "channels.telegram.actions.deleteMessage",
-      "channels.telegram.actions.editForumTopic",
-      "channels.telegram.actions.editMessage",
-      "channels.telegram.actions.poll",
-      "channels.telegram.actions.reactions",
-      "channels.telegram.actions.sticker",
-      "channels.telegram.allowFrom",
-      "channels.telegram.apiRoot",
-      "channels.telegram.capabilities.inlineButtons",
-      "channels.telegram.configWrites",
-      "channels.telegram.dmHistoryLimit",
-      "channels.telegram.dmPolicy",
-      "channels.telegram.dms",
-      "channels.telegram.enabled",
-      "channels.telegram.errorPolicy",
-      "channels.telegram.groupPolicy",
-      "channels.telegram.linkPreview",
-      "channels.telegram.reactionNotifications",
-      "channels.telegram.replyToMode",
-      "channels.telegram.streaming.mode",
-      "channels.telegram.textChunkLimit",
-      "channels.telegram.tokenFile",
-      "commands.allowFrom",
-      "commands.bash",
-      "commands.config",
-      "commands.native",
-      "commands.nativeSkills",
-      "commands.ownerAllowFrom",
-      "commands.restart",
-      "cron.enabled",
-      "discovery.mdns.mode",
-      "gateway.auth.mode",
-      "gateway.bind",
-      "gateway.controlUi.enabled",
-      "gateway.http.endpoints.chatCompletions.enabled",
-      "gateway.http.endpoints.responses.enabled",
-      "gateway.mode",
-      "gateway.nodes.pairing.autoApproveLocal",
-      "gateway.port",
-      "gateway.reload.mode",
-      "gateway.tailscale.mode",
-      "gateway.terminal.enabled",
-      "gateway.tools.deny",
-      "hooks.internal.enabled",
-      "logging.consoleLevel",
-      "logging.file",
-      "logging.level",
-      "logging.maxFileBytes",
-      "mcp.servers.klepa",
-      "messages.ackReactionScope",
-      "messages.queue.mode",
-      "messages.statusReactions.enabled",
-      "messages.visibleReplies",
-      "models.catalogRefresh.enabled",
-      "plugins.allow",
-      "plugins.entries.klepa-adapter.enabled",
-      "plugins.entries.klepa-adapter.hooks.allowConversationAccess",
-      "plugins.entries.klepa-adapter.hooks.allowModelRequest",
-      "plugins.entries.klepa-adapter.hooks.allowPromptModification",
-      "plugins.entries.memory-core.config.dreaming.enabled",
-      "plugins.load.paths",
-      "plugins.slots.memory",
-      "proxy.enabled",
-      "proxy.loopbackMode",
-      "proxy.proxyUrl",
-      "session.dmScope",
-      "session.reset.atHour",
-      "session.reset.mode",
-      "telemetry.enabled",
-      "tools.agentToAgent.enabled",
-      "tools.alsoAllow",
-      "tools.codeMode",
-      "tools.deny",
-      "tools.fs.workspaceOnly",
-      "tools.media.audio.enabled",
-      "tools.media.image.enabled",
-      "tools.media.video.enabled",
-      "tools.profile",
-      "tools.sessions.visibility",
-      "tools.toolSearch",
-      "update.auto.enabled",
-      "update.checkOnStart",
-      "channels.telegram.autoTopicLabel",
-      "agents.defaults.utilityModel",
-      "session.maintenance.coldStorage.enabled"
-     ]
-    },
-    "enabled": true,
-    "hooks": {
-     "allowConversationAccess": true,
-     "allowModelRequest": true,
-     "allowPromptModification": true
-    }
-   },
-   "memory-core": {
-    "config": {
-     "dreaming": {
+    "agentToAgent": {
       "enabled": false
-     }
-    }
-   }
+    },
+    "alsoAllow": [
+      "klepa__ask_payment",
+      "klepa__cut_pdf",
+      "klepa__done",
+      "klepa__drop",
+      "klepa__forget",
+      "klepa__get",
+      "klepa__label_record",
+      "klepa__learn_habit",
+      "klepa__make_pdf",
+      "klepa__matter",
+      "klepa__matters",
+      "klepa__offer_answers",
+      "klepa__offer_workflow",
+      "klepa__plan",
+      "klepa__recall",
+      "klepa__remember",
+      "klepa__save_text",
+      "klepa__say_filed",
+      "klepa__say_reminder",
+      "klepa__search",
+      "klepa__send_original",
+      "klepa__view_draft",
+      "klepa__view_page",
+      "klepa__week",
+      "klepa__week_summary",
+      "klepa__workflows",
+      "klepa__write_nudge",
+      "klepa__write_week"
+    ],
+    "codeMode": false,
+    "deny": [
+      "session_status",
+      "gateway",
+      "message",
+      "presence"
+    ],
+    "fs": {
+      "workspaceOnly": true
+    },
+    "media": {
+      "audio": {
+        "enabled": false
+      },
+      "image": {
+        "enabled": false
+      },
+      "video": {
+        "enabled": false
+      }
+    },
+    "message": {
+      "crossContext": {
+        "allowAcrossProviders": false,
+        "allowWithinProvider": false
+      }
+    },
+    "profile": "minimal",
+    "sessions": {
+      "visibility": "self"
+    },
+    "toolSearch": false
   },
-  "load": {
-   "paths": [
-    "/runtime/adapter"
-   ]
-  },
-  "slots": {
-   "memory": "none"
+  "update": {
+    "auto": {
+      "enabled": false
+    },
+    "checkOnStart": false
   }
- },
- "proxy": {
-  "enabled": true,
-  "loopbackMode": "gateway-only",
-  "proxyUrl": "http://127.0.0.1:19202"
- },
- "secrets": {
-  "providers": {
-   "klepa-gateway-token": {
-    "source": "file",
-    "path": "/data/host/gateway.token",
-    "mode": "singleValue"
-   }
-  }
- },
- "session": {
-  "dmScope": "per-channel-peer",
-  "reset": {
-   "atHour": 4,
-   "mode": "daily"
-  },
-  "maintenance": {
-   "coldStorage": {
-    "enabled": false
-   }
-  }
- },
- "telemetry": {
-  "enabled": false
- },
- "tools": {
-  "agentToAgent": {
-   "enabled": false
-  },
-  "alsoAllow": [
-   "klepa__ask_payment",
-   "klepa__cut_pdf",
-   "klepa__done",
-   "klepa__drop",
-   "klepa__forget",
-   "klepa__get",
-   "klepa__label_record",
-   "klepa__learn_habit",
-   "klepa__make_pdf",
-   "klepa__matter",
-   "klepa__matters",
-   "klepa__offer_answers",
-   "klepa__offer_workflow",
-   "klepa__plan",
-   "klepa__recall",
-   "klepa__remember",
-   "klepa__save_text",
-   "klepa__say_filed",
-   "klepa__say_reminder",
-   "klepa__search",
-   "klepa__send_original",
-   "klepa__view_draft",
-   "klepa__view_page",
-   "klepa__week",
-   "klepa__week_summary",
-   "klepa__workflows",
-   "klepa__write_nudge",
-   "klepa__write_week"
-  ],
-  "codeMode": false,
-  "deny": [
-   "session_status",
-   "gateway",
-   "message",
-   "presence"
-  ],
-  "fs": {
-   "workspaceOnly": true
-  },
-  "media": {
-   "audio": {
-    "enabled": false
-   },
-   "image": {
-    "enabled": false
-   },
-   "video": {
-    "enabled": false
-   }
-  },
-  "profile": "minimal",
-  "sessions": {
-   "visibility": "self"
-  },
-  "toolSearch": false
- },
- "update": {
-  "auto": {
-   "enabled": false
-  },
-  "checkOnStart": false
- }
 }

@@ -5,9 +5,9 @@ A message is one JSON object, POSTed to /v1/message. It is signed with HMAC-SHA2
 echoes the pair. Order guards against confusion, not attacks: the signature and the duplicate check are the
 security (spec 4.5).
 
-Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch; `prompt_built` from before_prompt_build;
-`turn_start` from before_agent_run. In stage 1 before_dispatch answers people itself and every turn is blocked;
-the live probe is the one message before_dispatch lets through (spec 6.1).
+Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch, `press` from a button, `spooled` for what Core
+missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run; `turn_reply`, `turn_end` and
+`turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving.
 """
 
 from __future__ import annotations
@@ -39,7 +39,6 @@ from ..locale import Locale
 from .agents import MAIN
 from .instruction import (
     ARRANGE_TOOLS,
-    CHANNEL_TOOLS,
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
     FLUSH_TOOLS,
@@ -179,18 +178,17 @@ class AdapterServer:
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
-        self._model_probe_runs: dict[str, int] = {}  # channel mode: the gate's model probe, by its run id
+        self._model_probe_runs: dict[str, int] = {}  # the gate's model probe, by its run id
         self._internal_runs: dict[str, tuple[str, str]] = {}  # #494 part C: a flush's or review's kind and agent
-        self.channel = False  # v3 channel mode: OpenClaw reads the family bot, and hook ids are real Telegram ids
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
         self.answer_sent: Callable[[int, int, int], object] | None = None
-        self.intake: Any = None  # channel mode: the message OpenClaw read enters Core here (host/intake.py)
-        self.replay: Any = None  # channel mode: a message Core did not take comes back here (host/replay.py)
-        self.recent: Any = None  # channel mode (1b-6): what Klepa itself sent the person lately (host/recent.py)
+        self.intake: Any = None  # the message OpenClaw read enters Core here (host/intake.py)
+        self.replay: Any = None  # a message Core did not take comes back here (host/replay.py)
+        self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
-        self.masks: Any = None  # channel mode (1b-6): members' ids, usernames and last names to mask (host/masks.py)
-        self.files: Any = None  # channel mode: the turns of a member's files, which Core starts itself (host/files.py)
+        self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
+        self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
         self.path = path
         self.key = key
@@ -331,27 +329,24 @@ class AdapterServer:
         return block if block.count("\n- ") else ""
 
     def _member(self, value: object) -> int | None:
-        """The Telegram id behind a stand-in the host's hook context gives; None for any other id (spec 4.5). In
-        channel mode OpenClaw's hooks give real ids: a member's own, else None."""
-        if self.channel:
-            member = as_id(value)
-            return member if member in self.queue.members else None
-        return self.queue.peers.telegram_id(as_id(value))
+        """The member's Telegram id in a hook's context, None for any other id (spec 4.5)."""
+        member = as_id(value)
+        return member if member in self.queue.members else None
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         answer: dict[str, Any] = {"ok": not problems, "problems": problems}
-        table = self.masks.table() if self.channel and self.masks is not None else None
+        table = self.masks.table() if self.masks is not None else None
         if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
             answer["mask"] = table
-        if self.channel:  # #297: what the plugin says itself, with Core down, of a message it spooled
-            answer["spooled_text"] = self.locale.text("spooled")
+        # #297: what the plugin says itself, with Core down, of a message it spooled
+        answer["spooled_text"] = self.locale.text("spooled")
         return answer
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
-        """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. In channel
-        mode the message is one OpenClaw read: Core's gatekeeper takes it first (host/intake.py)."""
-        if self.channel and self.intake is not None:
+        """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. OpenClaw
+        read the message: Core's gatekeeper takes it first (host/intake.py)."""
+        if self.intake is not None:
             return self._channel_dispatch(message)
         return {"handled": False}
 
@@ -359,8 +354,8 @@ class AdapterServer:
         return {"handled": await self.intake.dispatch(message)}
 
     def _press(self, boot_id: str, message: dict[str, Any]) -> Any:
-        """Channel mode: a press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""
-        if not self.channel or self.intake is None:
+        """A press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""
+        if self.intake is None:
             return {"ok": False}
         return self._take_press(message)
 
@@ -368,10 +363,10 @@ class AdapterServer:
         return {"ok": await self.intake.press(message)}
 
     def _spooled(self, boot_id: str, message: dict[str, Any]) -> Any:
-        """Channel mode: a message Core did not take while it was down, which the adapter kept (1b-2b). ok: Core has
+        """A message Core did not take while it was down, which the adapter kept (1b-2b). ok: Core has
         it, and the adapter deletes it."""
         facts = message.get("facts")
-        if not self.channel or self.replay is None or not isinstance(facts, dict):
+        if self.replay is None or not isinstance(facts, dict):
             return {"ok": False}
         return self._take_spooled(facts)
 
@@ -389,7 +384,7 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
-        if self._gate_probe(message) is not None:  # channel mode: the gate's probes need no tool and no chat
+        if self._gate_probe(message) is not None:  # the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         run = self._kind(run_id, message)
         if run in INTERNAL_KINDS:  # #494 part C: OpenClaw's flush or review, no person's turn whatever it inherits
@@ -400,7 +395,7 @@ class AdapterServer:
             return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
                     "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
-        resumed = self.channel and message.get("resumed") is True
+        resumed = message.get("resumed") is True
         if sender_id is None or chat_id is None:  # Core's own replay: the agent RPC's hooks name no sender (nor chat)
             person = self.turns.replay_person(run_id, chat_id, sender_id)
             if person is None and sender_id is None and chat_id is None:  # or Core's background job (1b-4)
@@ -438,13 +433,12 @@ class AdapterServer:
                 "tools_allow": list(READER_TOOLS),
                 "failure": "",
             }
-        recent = self.recent.block(sender_id) if self.channel and self.recent is not None else ""  # 1b-6
+        recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
-        person_tools = [*(CHANNEL_TOOLS if self.channel else TOOLS), *extra]
         return {
             "ok": True,
             "instruction": self.instruction + self._habits(sender_id) + recent + replayed + memory,
-            "tools_allow": [] if sender_id == self.queue.probe_peer else person_tools,
+            "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
 
@@ -453,19 +447,17 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         reason = _reason(message)
-        if self.channel and message.get("forwarded") is True:  # signed by the plugin, as every message here
+        if message.get("forwarded") is True:  # signed by the plugin, as every message here
             self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
-        if probe is not None:  # channel mode: the gate's model probe, which no chat of a person carries
+        if probe is not None:  # the gate's model probe, which no chat of a person carries
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
             return {"ok": True}
         replied = self.turns.replied(run_id, ok)
         kind = None if replied is None else replied[0]
-        if self.channel and kind not in (None, "model_probe", "reading"):  # OpenClaw sent it: the row is answered
+        if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
             self._closed(run_id, "replied" if ok else "error")
-        if replied is not None and kind == "model_probe":
-            self.supervisor.on_model_probe_reply(replied[1], ok, None if ok else reason)
-        elif replied is not None and kind == "reading":  # its reader decides; nobody waits for it
+        if replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
         elif kind is not None and ok and self.reader is not None:
@@ -483,10 +475,10 @@ class AdapterServer:
         return {"ok": True}
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Channel mode: a run is over. One that reached the model and sent nothing (its answer was no reply) closes
+        """A run is over. One that reached the model and sent nothing (its answer was no reply) closes
         its row; a run that failed or was blocked does not end with success, and its row waits for recovery."""
         run_id = message.get("run_id")
-        if not self.channel or not isinstance(run_id, str) or not _RUN_ID.match(run_id):
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
         internal = self._internal_runs.pop(run_id, None)
         if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
@@ -511,10 +503,10 @@ class AdapterServer:
         return {"ok": True}
 
     def _turn_sent(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Channel mode: OpenClaw failed to send a run's reply, after its end closed the person's message (a gateway
+        """OpenClaw failed to send a run's reply, after its end closed the person's message (a gateway
         restart: the 1b-2b live capture). The message is open again, and the replay answers it."""
         run_id = message.get("run_id")
-        if not self.channel or not isinstance(message.get("success"), bool):
+        if not isinstance(message.get("success"), bool):
             return {"ok": True}
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
@@ -530,7 +522,7 @@ class AdapterServer:
         return {"ok": True}
 
     def _send_cancelled(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Channel mode (1b-6): the plugin stopped a send OpenClaw made, as no admitted run or Core wrote it. Only
+        """1b-6: the plugin stopped a send OpenClaw made, as no admitted run or Core wrote it. Only
         its kind is kept: a notice, a payload of no run, an error, or a text nobody approved."""
         reason = message.get("reason")
         self.events.log("send_cancelled", {"kind": reason if reason in SEND_CANCELLED else "other"})
@@ -553,9 +545,7 @@ class AdapterServer:
         return "\n\n" + part if part else ""
 
     def _kind(self, run_id: str, message: dict[str, Any]) -> RunKind:
-        """#494 part C: the kind of run, in channel mode; everything in fake-API mode is Core's own agent's."""
-        if not self.channel:
-            return RunKind.CORE
+        """#494 part C: the kind of run."""
         key, trigger = message.get("session_key"), message.get("trigger")
         probes = frozenset(
             k for k in (getattr(self.supervisor, "probe_key", None), getattr(self.supervisor, "model_probe_key", None))
@@ -566,7 +556,7 @@ class AdapterServer:
         )
 
     def _gate_probe(self, message: dict[str, Any]) -> str | None:
-        """Which of the gate's probes in channel mode a run is, by its session: "probe", "model_probe" or None. The
+        """Which of the gate's probes a run is, by its session: "probe", "model_probe" or None. The
         keys are the supervisor's, new for every probe, so no earlier probe's or person's session matches."""
         key = message.get("session_key")
         if not isinstance(key, str):
@@ -598,30 +588,27 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             turn = Turn(False, "no_run_id")
         else:
-            resumed = self.channel and message.get("resumed") is True  # OpenClaw's resume after a restart (1b-2b)
+            resumed = message.get("resumed") is True  # OpenClaw's resume after a restart (1b-2b)
             turn = self.turns.start(
                 run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), resumed=resumed
             )
         self.events.log(
             "turn_registered" if turn.registered else "turn_refused",
-            {"reason": turn.reason, "chat_id": chat_id, "probe": turn.probe, "model_probe": turn.model_probe},
+            {"reason": turn.reason, "chat_id": chat_id},
         )
-        if turn.registered and turn.probe:
-            self.supervisor.on_probe_turn(turn.host_message_id)
-            text = PROBE_BLOCK
-        elif self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
+        if self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
             text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
-            target = self.turns.telegram_message(turn.host_message_id) if self.channel else None
+            target = self.turns.telegram_message(turn.host_message_id)
             # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
             # session's first
             return {"outcome": "pass"} if target is None else {"outcome": "pass", "reply_to": target}
-        elif self.channel and message.get("spooled") is True and turn.reason in SPOOL_MENDS:
+        elif message.get("spooled") is True and turn.reason in SPOOL_MENDS:
             # #293: Core missed the dispatch and the plugin spooled the message: Core's replay answers it
             text = self.locale.text("spooled")
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
             text = self._failure_text(sender_id)
-            if self.channel and chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
+            if chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
                 self.alerts.raise_("host_turn_refused", reason=turn.reason)
         return {"outcome": "block", "message": text}
 

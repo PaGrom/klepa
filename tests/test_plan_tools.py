@@ -9,7 +9,6 @@ import pytest
 
 from helpers import MEMBER, OWNER, item_for
 from klepa_core import matters
-from klepa_core.buttons import callback_data
 from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.recurrence import Rule
@@ -801,7 +800,6 @@ def test_remind_sets_a_reminder_and_the_model_says_so_in_its_own_words(box):
     assert "own words" in answer["say"]
     reminders = box[0].reminders
     reminders.say_unsaid(older_than=0)
-    assert reminders.addendum(OWNER, 10) is None
     conn = box[0].conn
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
     row = conn.execute("SELECT recipients, exact, created_by FROM reminder").fetchone()
@@ -883,7 +881,6 @@ def test_a_time_in_quiet_hours_is_asked_in_words_and_not_set(box):
     assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 0
     box[0].reminders.say_unsaid(older_than=0)
-    assert box[0].reminders.addendum(OWNER, 10) is None
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM button_action").fetchone()[0] == 0
 
@@ -1151,46 +1148,20 @@ def test_moving_into_the_night_is_asked_too(box):
     assert tuple(box[0].conn.execute("SELECT at_time, night_ok FROM reminder").fetchone()) == ("23:30", 1)
 
 
-def test_cores_question_and_its_button_join_the_models_answer(box):
-    """The owner's test (2026-12-04): the button a reminder for another person waits for goes under the model's
-    answer, and the model hears it is not set."""
+def test_a_press_greys_the_questions_button_and_says_it_is_set(box):
+    """The press greys and ticks the button, as every button of Core's does (#183), and the question says it is set."""
     after_a_letter(box)
     answer = remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
     assert "never say it is set" in answer["say"]
     conn = box[0].conn
-    assert texts(conn, "reminder_ask:") == []
-    extra = box[0].reminders.addendum(OWNER, 10)
-    assert extra is not None
-    assert extra.text == "⏰ pay · Member · 15.01 18:00"
-    assert extra.key.startswith("reminder_ask:")
-    assert extra.markup == {
-        "inline_keyboard": [
-            [{"text": "Set it", "callback_data": callback_data(extra.key.removeprefix("reminder_ask:"))}]
-        ]
-    }
-    assert box[0].reminders.addendum(OWNER, 10) is None
-
-
-def test_a_press_under_the_models_answer_greys_the_button_and_says_it_is_set(box):
-    """The press greys and ticks the button, as every button of Core's does (#183), and Core says it is set."""
-    after_a_letter(box)
-    remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
-    conn = box[0].conn
-    extra = box[0].reminders.addendum(OWNER, 10)
-    conn.execute(
-        "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, telegram_message_id, "
-        "created_at, updated_at) VALUES (?, 'host', 'family', 'sendMessage', ?, ?, 'CONFIRMED', 555, 'x', 'x')",
-        (extra.key, OWNER, json.dumps({"text": "answer", "reply_markup": extra.markup})),
-    )
-    extra.placed(extra.key)  # the host's message is queued: its button is live
+    box[0].reminders.say_now(OWNER, 10, 501)
+    conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 555")
     assert box[0].reminders.pressed(conn.execute("SELECT * FROM button_action").fetchone(), "owner")
-    found = conn.execute("SELECT method, payload FROM outbound WHERE origin = 'core' ORDER BY id").fetchall()
-    sent = [(row["method"], json.loads(row["payload"])) for row in found]
-    ticked = {"text": "✓ Set it", "disabled": {}, "style": "success"}
-    assert sent == [
-        ("editMessageReplyMarkup", {"message_id": 555, "reply_markup": {"inline_keyboard": [[ticked]]}}),
-        ("sendMessage", {"text": "Done, it is set: 15.01 18:00, Member.", "reply_to": 555}),
-    ]
+    row = conn.execute("SELECT method, payload FROM outbound ORDER BY id DESC").fetchone()
+    payload = json.loads(row["payload"])
+    assert (row["method"], payload["message_id"]) == ("editMessageText", 555)
+    assert payload["text"] == "Done, it is set: 15.01 18:00, Member."
+    assert payload["reply_markup"] == {"inline_keyboard": [[{"text": "✓ Set it", "disabled": {}, "style": "success"}]]}
 
 
 def test_a_dropped_item_can_be_brought_back(box):

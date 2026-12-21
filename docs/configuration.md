@@ -22,15 +22,15 @@ flowchart LR
     end
     TOP --> L["texts, month folders, the gateway's place-free zone,<br>defaults: private keywords, shared folder, OCR languages"]
     PA --> DATA[data and documents folders]
-    TE --> GK[gatekeeper: the family bot]
+    TE --> GK[the family bot and its Bot API server]
     ME --> GK
-    ME --> STAND[stand-ins for the host]
+    ME --> HOSTIDS["who OpenClaw admits,<br>and each member's agent"]
     SP --> SPACES["default space, shared folder's name"]
     IN --> GK
     IN --> INT["size limit, batch and album windows,<br>poll timeout, private keywords"]
     SC --> SNAP[daily snapshot and line]
     SBK --> SB["service part: a second bot,<br>or the family bot's System tab"]
-    HO --> GW[gatekeeper API, egress proxy,<br>Core's own OpenClaw gateway]
+    HO --> GW[egress proxy,<br>Core's own OpenClaw gateway]
     PR --> RD[readers and their sandbox]
 ```
 
@@ -79,7 +79,7 @@ While the bot is on the own server, Core checks the server every 30 seconds and 
 | Key | Default | Meaning |
 |---|---|---|
 | `max_file_bytes` | `20971520` | Files above this size are recorded as `too_large`, and the sender is asked to send them another way. The Bot API does not hand bots files over 20 MB. |
-| `batch_window_seconds` | `2.0` | Attachments of one chat that arrive less than this apart get one receipt. |
+| `batch_window_seconds` | `2.0` | Attachments of one chat that arrive less than this apart become one message for the model. |
 | `album_quiet_seconds` | `60` | Album items are copied only after no new item of that album has arrived for this long, so a late private caption still keeps the whole album out of the shared folder. |
 | `poll_timeout_seconds` | `30` | Long-polling timeout for `getUpdates`. |
 | `private_keywords` | every locale's | Caption words that make a file, or a whole album, personal. They match whole words, ignoring case and spacing. By default the words of every language Core knows, the install's own first, so "just for me" works in a Russian Klepa and «только мне» in an English one; a list here replaces them. |
@@ -126,9 +126,9 @@ Required. Members' text goes to Core's own OpenClaw gateway in channel mode ([ar
 
 | Key | Default | Meaning |
 |---|---|---|
-| `api_port` | `19201` | No longer used (#442); an older config may still have it. Keep it apart from `proxy_port` and `gateway_port` until the next release removes the check. |
+| `api_port` | — | No longer used (#442): an older config may still have it, and nothing reads it. |
 | `proxy_port` | `19202` | The egress proxy on `127.0.0.1`, the host's proxy for all its HTTP. |
-| `egress_allow` | `[]` | Exact `"name:port"` destinations the host may reach through the proxy, for example `"api.anthropic.com:443"`. No masks and no addresses. The gatekeeper is always allowed. |
+| `egress_allow` | `[]` | Exact `"name:port"` destinations the host may reach through the proxy, for example `"api.anthropic.com:443"`. No masks and no addresses: the proxy lets nothing through to this Mac. |
 | `socket` | `<data_dir>/run/adapter.sock` | The adapter plugin's Unix socket, in a directory of its own (0700). The path must fit in 103 bytes. |
 | `gateway` | `"launchd"` | Core runs its own OpenClaw gateway under launchd (install it with `host install`). `"external"` is refused (#442): Core gives the bot's token only to the gateway it runs itself. |
 | `gateway_port` | `19300` | The gateway's own port on `127.0.0.1`. OpenClaw also takes some ports above it, so keep it well away from another OpenClaw's (18789 by default). |
@@ -138,7 +138,7 @@ Required. Members' text goes to Core's own OpenClaw gateway in channel mode ([ar
 | `mode` | required | `"channel"`, the only mode: OpenClaw polls the family bot itself through the own Bot API server, and Core gives it the bot's token only while the plugin and the start gate stand (architecture: Channel mode). It needs `telegram.bot_api = "local"`. A missing `mode` or `"fake_api"` (v2) is refused with what to set, never read as channel mode (#442). The one-bot service works in it: the System tab comes through OpenClaw's channel, which stays open while Klepa is paused. |
 | `channel_preview` | `false` | No longer needed (since 1b-6): an older config may still have it, and it changes nothing. |
 
-At its first `run` or `host install` with this section Core makes two secrets, each 0600 in `keys/`: `host-bot.token`, the host's fake family bot token, and `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at both files; neither goes into chats, logs or the repository.
+At its first `run` or `host install` with this section Core makes a secret, 0600 in `keys/`: `adapter.key`, which signs the messages between the adapter plugin and Core. The host's configuration points at the file; it never goes into chats, logs or the repository. An install from before #442 may still have `host-bot.token` beside it: nothing reads it any more.
 
 The gateway reaches the model only through the egress proxy, so `egress_allow` needs `"api.anthropic.com:443"` for Claude; `host install` warns without it. A ChatGPT model needs exactly `"chatgpt.com:443"` (the model) and `"auth.openai.com:443"` (where OpenClaw refreshes the sign-in), and the config is refused without them. Its own files live in `<data_dir>/host/`, which Core writes and the gateway may not change.
 
@@ -198,7 +198,6 @@ klepa host install --config PATH                 # put the gateway's Node, OpenC
 klepa host login --config PATH                   # give the gateway the model's setup-token: pasted without echo, or piped in
 klepa host models --config PATH                  # the models the signed-in account offers: one of them goes in host.model
 klepa host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
-klepa host allowed --config PATH                 # the ids the gateway admits: the members' stand-ins and the live probe's
 klepa host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again
 klepa botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)
 klepa botapi install --config PATH               # build Telegram's Bot API server and load its agent

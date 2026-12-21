@@ -159,9 +159,9 @@ def build_feed(
     family bot's faketg, served, and `api` Core's client of it: Core answers presses and sends through it."""
     cfg.incoming_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # as init_layout makes it
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7))
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     outbox = Outbox(conn, api, events)
-    batcher = ReceiptBatcher(outbox, journal, 0.0, cfg.locale, host=queue)
+    batcher = ReceiptBatcher(journal, 0.0, host=queue)
     store = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, b"k" * 32, cfg.timezone, events)
     gatekeeper = Gatekeeper(cfg, api, journal, store, outbox, batcher, events, host=queue)
     inbound = root / "host" / "state" / "media" / "inbound"

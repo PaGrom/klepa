@@ -21,7 +21,6 @@ from .buttons import callback_data
 from .config import Member
 from .db import transaction
 from .gatekeeper.outbox import Outbox
-from .host.outbox import Addendum
 from .locale import Locale
 from .workflows import Runner, WorkflowError, Workflows, approver, fill_ins
 
@@ -119,27 +118,15 @@ class WorkflowButtons:
             self._register(key, chat_id, buttons)
 
     def _tell(self, chat_id: int, reply_to: int | None, text: str, buttons: list[Button] | None = None) -> None:
-        """Under the model's answer to this message, or alone when there is none to join."""
+        """Under the person's message once the model's answer to it is sent (`say_now`), or at once without one."""
         if reply_to is None:
             self._alone(chat_id, text, buttons or [])
             return
         self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), text, buttons or []))
 
-    def addendum(self, chat_id: int, reply_to: int | None) -> Addendum | None:
-        """Core's lines and buttons for the model's answer to this message, once; the buttons are registered with the
-        key the answer is queued under."""
-        items = self._unsaid.pop((chat_id, reply_to), []) if reply_to is not None else []
-        if not items:
-            return None
-        buttons = [button for _, _, each in items for button in each]
-        text = "\n".join(line for _, line, _ in items)
-        if not buttons:
-            return Addendum(text)
-        return Addendum(text, markup=self._markup(buttons), placed=lambda key: self._register(key, chat_id, buttons))
-
     def say_now(self, chat_id: int, reply_to: int, sent_message_id: int) -> None:
-        """Channel mode (#541): OpenClaw sent the model's answer to this message, which takes no addendum; Core's lines
-        and cards for it go alone at once, under the person's message."""
+        """OpenClaw sent the model's answer to this message (#541): Core's lines and cards for it go at once, under the
+        person's message."""
         items = self._unsaid.get((chat_id, reply_to), [])
         while items:  # each leaves the list once it is queued: a failed send leaves the rest to say_unsaid
             _, text, buttons = items[0]

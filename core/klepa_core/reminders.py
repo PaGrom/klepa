@@ -35,7 +35,6 @@ from .config import Member
 from .db import transaction
 from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
-from .host.outbox import Addendum
 from .locale import Locale
 from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrence_for, occurrences, place, quiet_end
@@ -125,7 +124,7 @@ class Reminders:
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
         # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
-        self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None, str]]] = {}
+        self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None]]] = {}
 
     # ---- setting --------------------------------------------------------------------------------------------------
     def create(
@@ -769,14 +768,13 @@ class Reminders:
         text: str,
         reply_to: int | None,
         markup: dict[str, Any] | None = None,
-        alone: str | None = None,
     ) -> None:
-        """Core's line, or its question with a button, joins the model's answer to the same message (`addendum`), or
-        goes alone if none comes."""
+        """Core's line, or its question with a button, goes under the person's message once the model's answer to it is
+        sent (`say_now`), or after a while if none comes."""
         if reply_to is None:
-            self._alone(key, chat_id, alone or text, None, markup)
+            self._alone(key, chat_id, text, None, markup)
             return
-        self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), key, text, markup, alone or text))
+        self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), key, text, markup))
 
     def _alone(self, key: str, chat_id: int, text: str, reply_to: int | None, markup: dict[str, Any] | None) -> None:
         with transaction(self.conn):
@@ -792,29 +790,13 @@ class Reminders:
             (action_id, ACTION + action_id, chat_id, key, self.clock() + BUTTON_TTL_SECONDS),
         )
 
-    def addendum(self, chat_id: int, reply_to: int | None) -> Addendum | None:
-        """What Core has to say under the model's answer to this message, once. One question with its button joins it;
-        a second one, rare, goes alone at once, since a message carries one key for a press to find it by."""
-        items = self._unsaid.pop((chat_id, reply_to), []) if reply_to is not None else []
-        asked = next((item for item in items if item[3] is not None), None)
-        for item in items:
-            if item[3] is not None and item is not asked:
-                self._alone(item[1], chat_id, item[4], reply_to, item[3])
-        lines = [item[2] for item in items if item[3] is None or item is asked]
-        if not lines:
-            return None
-        if asked is None:
-            return Addendum("\n".join(lines))
-        key = asked[1]
-        return Addendum("\n".join(lines), key=key, markup=asked[3], placed=lambda _: self._button(key, chat_id))
-
     def say_now(self, chat_id: int, reply_to: int, sent_message_id: int) -> None:
-        """Channel mode (#541): OpenClaw sent the model's answer to this message, which takes no addendum; Core's lines
-        and question for it go alone at once, under the person's message."""
+        """OpenClaw sent the model's answer to this message (#541): Core's lines and question for it go at once, under
+        the person's message."""
         items = self._unsaid.get((chat_id, reply_to), [])
         while items:  # each leaves the list once it is queued: a failed send leaves the rest to say_unsaid
             item = items[0]
-            self._alone(item[1], chat_id, item[4], reply_to, item[3])
+            self._alone(item[1], chat_id, item[2], reply_to, item[3])
             items.pop(0)
         self._unsaid.pop((chat_id, reply_to), None)
 
@@ -824,7 +806,7 @@ class Reminders:
         for (chat_id, reply_to), items in list(self._unsaid.items()):
             due = [item for item in items if self.clock() - item[0] >= older_than]
             for item in due:
-                self._alone(item[1], chat_id, item[4], reply_to, item[3])
+                self._alone(item[1], chat_id, item[2], reply_to, item[3])
                 items.remove(item)
                 said += 1
             if not items:
@@ -842,8 +824,7 @@ class Reminders:
             "who": self.who(person, [str(item) for item in payload["recipients"]]),  # type: ignore[attr-defined]
             "when": self.when(first),
         }
-        alone = self.locale.text("reminder_ask").format(**values)
-        line = self.locale.text("reminder_ask_line").format(**values)
+        text = self.locale.text("reminder_ask").format(**values)
         button = self.locale.text("reminder_button")
         markup = {"inline_keyboard": [[{"text": button, "callback_data": callback_data(action_id)}]]}
         with transaction(self.conn):
@@ -852,9 +833,7 @@ class Reminders:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (action_id, payload.get("run_id"), person, chat_id, json.dumps(payload), self.clock()),
             )
-        self.tell(
-            key, chat_id, line, reply_to, markup, alone
-        )  # under the model's answer: one message (the owner, 2026-12-04)
+        self.tell(key, chat_id, text, reply_to, markup)
 
     def waiting(self, item: int) -> list[dict[str, Any]]:
         """The item's reminders that wait for a person's button, as asked, while a press can still set them."""
@@ -959,16 +938,7 @@ class Reminders:
         text = self.locale.text("reminder_set").format(
             when=self.when(created.first), who=self.who(person, payload["recipients"])
         )
-        origin = self.conn.execute(
-            "SELECT origin FROM outbound WHERE idempotency_key = ?", (button["outbound_key"],)
-        ).fetchone()
-        if message_id is not None and origin is not None and origin[0] == "host":
-            # the model's words are not Core's to rewrite, and Core keeps no host text: the button goes, the footer
-            # answers the press
-            chat = int(pending["chat_id"])
-            self.outbox.retire_buttons(str(button["outbound_key"]), chat, str(button["id"]))
-            self.outbox.enqueue_text(f"reminder_set:{created.id}", chat, text, reply_to=message_id)
-        elif message_id is not None:
+        if message_id is not None:
             markup = self.outbox.retired_markup(str(button["outbound_key"]), str(button["id"]))
             self.outbox.enqueue_edit(
                 f"edit:{button['outbound_key']}", int(pending["chat_id"]), message_id, text, reply_markup=markup

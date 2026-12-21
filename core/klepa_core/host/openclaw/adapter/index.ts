@@ -5,17 +5,19 @@
  * over its exact bytes. Core's answer is signed the same way and echoes (boot_id, seq). A boot is one gateway
  * process, however many times OpenClaw registers the plugin in it.
  *
- * Stage 1:
- * - before_dispatch asks Core first. Core answers people itself and lets only its live probe through to a turn;
- * - before_prompt_build tells Core that a run built its prompt;
- * - before_agent_run asks Core whether the turn may reach the model; in stage 1 Core blocks every turn;
+ * OpenClaw reads the family bot itself (channel mode, the only one since #442), and this plugin stands on its way:
+ * - message_received and before_dispatch hand Core every message first; Core answers itself or lets a turn run;
+ * - before_prompt_build brings Core's instruction and the turn's tools;
+ * - before_agent_run asks Core whether the turn may reach the model;
+ * - before_model_request masks what the provider sees; before_tool_call signs the calls of Core's tools;
+ * - reply_payload_sending and message_sending let out only what an admitted run or Core wrote;
  * - a background service sends the heartbeat every 5 s: the hooks this plugin registered, the SHA-256 of this
  *   file, the configuration values Core checks, the model and the runtime.
  *
  * Without Core nothing goes through: before_dispatch then claims nothing, and before_agent_run, which OpenClaw
  * treats as a gate that fails closed, blocks the turn. The plugin never logs what people wrote.
  *
- * Channel mode keeps what Core must hear (phase 1b-2b): a message Core did not take is spooled to a file in Core's
+ * The plugin keeps what Core must hear (phase 1b-2b): a message Core did not take is spooled to a file in Core's
  * folder and pushed again, and a run's reply, end and failed send are resent until Core has them.
  */
 
@@ -44,7 +46,7 @@ export const HOOKS = [
   "reply_payload_sending",
   "message_sending",
 ] as const;
-// Channel mode (v3): OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
+// OpenClaw reads the family bot itself, and these tell Core what it read and how each run ended.
 export const CHANNEL_HOOKS = [
   "message_received",
   "llm_input",
@@ -53,17 +55,8 @@ export const CHANNEL_HOOKS = [
   "before_message_write", // #494 part C: what OpenClaw stores holds stand-ins (spec 6.4)
   "tool_result_persist",
 ] as const;
-export const MODES = ["fake_api", "channel"] as const;
 const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
-export type Mode = (typeof MODES)[number];
-// OpenClaw's own words when a reply could not be delivered (OpenClaw 2026.12.16: bot-message-*.mjs). Core says what
-// the person reads, and a notice Core took for an answer would make it refuse the turn that really answers. 2026.10's
-// restart-recovery notices ("I'm continuing your interrupted request now", ...) are gone since 2026.12 (#485).
-export const RECOVERY_NOTICES: readonly string[] = [
-  "I couldn't deliver my reply. Please ask again.",
-  "I couldn't deliver my reply because of a network problem. Please ask again.",
-];
-// Channel mode (1b-6): every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
+// 1b-6: every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
 // cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
 // (OpenClaw 2026.12.16: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
 export const NOTICES: readonly RegExp[] = [
@@ -101,8 +94,7 @@ export interface AdapterConfig {
   socket: string; // Core's Unix socket
   keyFile: string; // the 0600 key both sides sign with
   policy: string[]; // dotted configuration keys whose values every heartbeat reports
-  mode: Mode; // fake_api: Core serves the family's messages; channel: OpenClaw reads the family bot itself
-  spoolDir?: string; // channel mode: Core's folder for the messages Core did not take
+  spoolDir?: string; // Core's folder for the messages Core did not take
 }
 
 export interface Reply {
@@ -130,7 +122,7 @@ export interface PluginApi {
   runtime?: { version?: string };
   on(hook: string, handler: (event: never, ctx: never) => unknown): void;
   registerService(service: Service): void;
-  // channel mode: presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
+  // presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
   registerInteractiveHandler?(registration: {
     channel: string;
     namespace: string;
@@ -144,7 +136,7 @@ export interface TextReplacement {
 }
 
 // What the heartbeat lists while the model-request guard is live (the file strip and the masks): Core's gate wants it
-// in channel mode (1b-5). The name is the one OpenClaw 2026.10's text transforms had; since 2026.12 (#485) it is a
+// (1b-5). The name is the one OpenClaw 2026.10's text transforms had; since 2026.12 (#485) it is a
 // before_model_request hook, proven live by model_call_ended.
 export const STRIP_REGISTRATION = "transforms:files";
 // 1b-7a: OpenClaw's own Telegram renderer checks every reply's defused text; without it no reply goes out formatted
@@ -153,7 +145,7 @@ const RENDERER_PATH = "dist/extensions/telegram/api.js"; // in OpenClaw's packag
 const RENDER_WARM_MS = 60_000;
 const STRIPPED = "[a file's content: not shown here]";
 
-/** Channel mode (1b-5): no raw file content reaches the model. Core takes a message's files at dispatch, before
+/** 1b-5: no raw file content reaches the model. Core takes a message's files at dispatch, before
  * OpenClaw reads them, so this is a second guard: OpenClaw inlines a small text file into the turn, and repeats it on
  * one line, quotes escaped, in later turns' context (the live capture). Each rule strips from OpenClaw's `<file name=`
  * opening: to the end marker that carries the opening marker's own id, which a document cannot know; or OpenClaw's
@@ -175,10 +167,10 @@ export function stripFiles(text: string): string {
 // The press of an old button whose data was bare (before #273): OpenClaw makes it this text for the model (1b-3).
 // A klepa: one comes so too when OpenClaw did not take the press handler: never the model's either.
 const BARE_PRESS = /^callback_data: ((?:klepa:)?[0-9a-f]{32})$/;
-// What the heartbeat lists once OpenClaw has the press handler: Core's gate wants it in channel mode.
+// What the heartbeat lists once OpenClaw has the press handler: Core's gate wants it.
 export const PRESS_REGISTRATION = "interactive:klepa";
 
-/** Channel mode: a press of Core's button (`klepa:<id>`) goes to Core, and never on to the model, whatever Core says:
+/** A press of Core's button (`klepa:<id>`) goes to Core, and never on to the model, whatever Core says:
  *  a press is a moment, not a message, so a press Core missed is not kept; the person presses again (1b-3). */
 export function pressHandler(link: CoreLink, warn: (reason: string) => void) {
   return async (ctx: HookFacts | undefined): Promise<{ handled: true }> => {
@@ -260,17 +252,18 @@ function text(value: unknown): string | undefined {
 
 export function readConfig(raw: unknown): AdapterConfig {
   if (!isRecord(raw)) throw new Error("klepa-adapter: the plugin config is missing");
-  const { socket, keyFile, policy, mode = "fake_api", spoolDir } = raw;
+  const { socket, keyFile, policy, mode, spoolDir } = raw;
   if (typeof socket !== "string" || socket === "") throw new Error("klepa-adapter: config.socket is missing");
   if (typeof keyFile !== "string" || keyFile === "") throw new Error("klepa-adapter: config.keyFile is missing");
   if (!Array.isArray(policy) || !policy.every((key) => typeof key === "string" && key !== "")) {
     throw new Error("klepa-adapter: config.policy must list configuration keys");
   }
-  if (!MODES.includes(mode as Mode)) throw new Error("klepa-adapter: config.mode must be fake_api or channel");
+  // the only mode since #442; a config written before it still says so
+  if (mode !== undefined && mode !== "channel") throw new Error("klepa-adapter: config.mode can only be channel");
   if (spoolDir !== undefined && (typeof spoolDir !== "string" || spoolDir === "")) {
     throw new Error("klepa-adapter: config.spoolDir must be a folder");
   }
-  const config: AdapterConfig = { socket, keyFile, policy: [...policy], mode: mode as Mode };
+  const config: AdapterConfig = { socket, keyFile, policy: [...policy] };
   if (spoolDir !== undefined) config.spoolDir = spoolDir;
   return config;
 }
@@ -547,7 +540,7 @@ export function processRetries(warn: (reason: string) => void): Retries {
 const SPOOL_NAME = /^[0-9-]{1,40}$/;
 
 /**
- * Channel mode: the messages Core did not take at before_dispatch, one file each in Core's folder (spec 7, "service
+ * The messages Core did not take at before_dispatch, one file each in Core's folder (spec 7, "service
  * down"), named by chat and message id so one message is one file however often it comes. Written whole (a temporary
  * name, then a rename) and readable by Core alone. Pushed again after a call that went through; Core also reads the
  * folder itself, and deletes what it took.
@@ -666,7 +659,7 @@ const RUN_FAILURES = Symbol.for("klepa-adapter.run-failures");
 // a spooled message's turn may wait behind its session's running turn; past the replay's ten minutes it is no promise
 const SPOOLED_MS = 600_000;
 
-/** Channel mode (#293): per session, the messages of it this plugin spooled (by message id: when), until their turns. */
+/** #293: per session, the messages of it this plugin spooled (by message id: when), until their turns. */
 function spooledSessions(): Map<string, Map<string, number>> {
   const store = globalThis as unknown as Record<symbol, Map<string, Map<string, number>> | undefined>;
   store[SPOOLED] ??= new Map();
@@ -741,7 +734,7 @@ function runSet(name: symbol): Set<string> {
 
 const REPLY_TO = Symbol.for("klepa-adapter.reply-to");
 
-/** Channel mode (1b-7a, F2): the Telegram message each passed run answers, as Core said at turn_start. */
+/** 1b-7a, F2: the Telegram message each passed run answers, as Core said at turn_start. */
 function replyTargets(): Map<string, string> {
   const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
   store[REPLY_TO] ??= new Map();
@@ -758,7 +751,7 @@ function instructedRuns(): Set<string> {
   return runSet(INSTRUCTED);
 }
 
-/** Channel mode: the runs whose message the model is told was forwarded, someone else's words. */
+/** The runs whose message the model is told was forwarded, someone else's words. */
 function forwardedRuns(): Set<string> {
   return runSet(FORWARDED);
 }
@@ -788,7 +781,7 @@ interface Seen {
   files?: FileFact[];
 }
 
-/** Channel mode: the message came with a file, a photo, a voice note or a sticker. OpenClaw 2026.12 also gives a
+/** The message came with a file, a photo, a voice note or a sticker. OpenClaw 2026.12 also gives a
  * reply its quote's media, with no mark a hook sees: Core tells them apart by the raw message (#550). */
 function withMedia(event: HookFacts | undefined): boolean {
   const some = (value: unknown) => Array.isArray(value) && value.length > 0;
@@ -810,7 +803,7 @@ function savedFiles(event: HookFacts | undefined): FileFact[] | undefined {
   return files.length > 0 ? files : undefined;
 }
 
-/** Channel mode: what message_received saw of a message, by its id, for before_dispatch, which sees less (the
+/** What message_received saw of a message, by its id, for before_dispatch, which sees less (the
  * topic, the Telegram update id). Both registrations of a process share it. */
 /** A message's key among what message_received saw: Telegram numbers messages per chat. message_received's context
  * names the chat `telegram:<id>`, before_dispatch's `<id>`. */
@@ -1506,7 +1499,7 @@ export function lazyRenderer(entry: string | undefined, failed: (reason: string)
 }
 
 /** OpenClaw's own Telegram renderer, from the installation the gateway runs (`<openclaw>/openclaw.mjs`). OpenClaw's
- * version is pinned, and Core's gate wants this registration in channel mode, so a path that moved stops the host
+ * version is pinned, and Core's gate wants this registration, so a path that moved stops the host
  * with an alert, never a reply sent unchecked. */
 export function loadRenderer(
   entry: string | undefined = process.argv[1],
@@ -1716,7 +1709,7 @@ export function sendHash(text: string): string {
   return createHash("sha256").update(plain, "utf8").digest("hex");
 }
 
-/** Which sends OpenClaw may make in channel mode: the texts of admitted runs, by chat, each once; a chat whose run is
+/** Which sends OpenClaw may make: the texts of admitted runs, by chat, each once; a chat whose run is
  * on, or ended under 5 s ago; and Core's block texts this plugin gave. Memory only, shared by both registrations. */
 export class Approvals {
   private readonly texts = new Map<string, { hash: string; until: number }[]>();
@@ -1810,29 +1803,27 @@ function sharedApprovals(): Approvals {
 export interface Keeping {
   retries?: Retries; // the run's messages Core must hear
   spool?: Spool; // the messages Core did not take
-  approvals?: Approvals; // what OpenClaw may send a person (channel mode)
-  masker?: Masker; // what the model provider never sees (channel mode)
-  render?: Render | null; // OpenClaw's renderer, the last check of a reply's defused text (channel mode)
-  witness?: Witness; // the model-request guard's proof of life (channel mode)
+  approvals?: Approvals; // what OpenClaw may send a person
+  masker?: Masker; // what the model provider never sees
+  render?: Render | null; // OpenClaw's renderer, the last check of a reply's defused text
+  witness?: Witness; // the model-request guard's proof of life
 }
 
 export function hookHandlers(
   link: CoreLink,
   warn: (reason: string) => void,
-  mode: Mode = "fake_api",
   keeping: Keeping = {},
 ) {
-  const channel = mode === "channel";
   const retries = keeping.retries ?? new Retries(warn);
   const spool = keeping.spool ?? new Spool(undefined);
   const approvals = keeping.approvals ?? sharedApprovals();
   const masker = keeping.masker ?? processMasker();
   const witness = keeping.witness ?? processWitness();
-  const render = keeping.render; // register() gives it in channel mode; the unit tests' own reading without it
+  const render = keeping.render; // register() gives it; the unit tests' own reading without it
   // a send this plugin stopped: Core hears its kind and chat, never its text
   // OpenClaw sends a blocked turn's message back wrapped, with no run: only the ones given here may leave
   const blockWith = (reason: string, message: string, chat?: string) => {
-    if (channel) approvals.issued(message, chat);
+    approvals.issued(message, chat);
     return { outcome: "block" as const, reason, message };
   };
   const cancelled = (kind: string, chat: string | undefined): { cancel: true } => {
@@ -1844,7 +1835,7 @@ export function hookHandlers(
   };
   return {
     async before_dispatch(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const pressed = channel && typeof event?.content === "string" ? BARE_PRESS.exec(event.content) : null;
+      const pressed = typeof event?.content === "string" ? BARE_PRESS.exec(event.content) : null;
       if (pressed !== null) {
         // the message id OpenClaw gives a press is the callback's id: the button's message is unknown here
         return await pressHandler(link, warn)({
@@ -1857,31 +1848,27 @@ export function hookHandlers(
       }
       try {
         const messageId = text(event?.messageId ?? ctx?.messageId);
+        // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
+        const seen = messageId === undefined ? undefined : seenMessages().get(seenKey(ctx?.conversationId, messageId));
         const facts: Record<string, Json | undefined> = {
           sender_id: text(event?.senderId ?? ctx?.senderId),
           message_id: messageId,
           session_key: text(event?.sessionKey ?? ctx?.sessionKey),
+          chat_id: bare(ctx?.conversationId),
+          text: typeof event?.content === "string" ? event.content : undefined,
+          date: typeof event?.timestamp === "number" ? event.timestamp : undefined,
+          thread_id: seen?.thread_id ?? topicOf(ctx?.conversationId),
+          update_id: seen?.update_id,
+          media: seen?.media === true ? true : undefined,
+          files: seen?.files as Json | undefined,
         };
-        if (channel) {
-          // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
-          const seen = messageId === undefined ? undefined : seenMessages().get(seenKey(ctx?.conversationId, messageId));
-          Object.assign(facts, {
-            chat_id: bare(ctx?.conversationId),
-            text: typeof event?.content === "string" ? event.content : undefined,
-            date: typeof event?.timestamp === "number" ? event.timestamp : undefined,
-            thread_id: seen?.thread_id ?? topicOf(ctx?.conversationId),
-            update_id: seen?.update_id,
-            media: seen?.media === true ? true : undefined,
-            files: seen?.files as Json | undefined,
-          });
-        }
-        const files = channel && Array.isArray(facts.files) && facts.files.length > 0;
+        const files = Array.isArray(facts.files) && facts.files.length > 0;
         let answer: Answer;
         try {
           answer = await link.send("dispatch", facts);
         } catch (error) {
           // Core replays it once back, and its turn says so (#293): only when the spool kept it
-          const kept = channel && (typeof facts.text === "string" || files) && spool.write(facts);
+          const kept = (typeof facts.text === "string" || files) && spool.write(facts);
           if (kept && !files) noteSpooled(facts.session_key, facts.message_id);
           if (!files) throw error;
           // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
@@ -1889,7 +1876,7 @@ export function hookHandlers(
           warn(`dispatch: ${why(error)}`);
           return { handled: true };
         }
-        if (channel) pushSpool();
+        pushSpool();
         if (answer.handled !== true) return undefined;
         return typeof answer.text === "string" ? { handled: true, text: answer.text } : { handled: true };
       } catch (error) {
@@ -1916,15 +1903,14 @@ export function hookHandlers(
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
-        const systemPrompt = channel ? masker.mask(answer.instruction) : answer.instruction;
-        return { systemPrompt, toolsAllow: toolNames(tools) };
+        return { systemPrompt: masker.mask(answer.instruction), toolsAllow: toolNames(tools) };
       } catch (error) {
         warn(`prompt_built: ${why(error)}`);
         return undefined; // without Core's instruction before_agent_run blocks the turn
       }
     },
     async before_agent_run(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const spooled = channel && takeSpooled(text(ctx?.sessionKey ?? event?.sessionKey));
+      const spooled = takeSpooled(text(ctx?.sessionKey ?? event?.sessionKey));
       // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
       const unreachable = (spooled && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       try {
@@ -1935,7 +1921,7 @@ export function hookHandlers(
           warn("turn_start: no instruction from Core");
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
-        if (channel && !masker.hasTable()) {
+        if (!masker.hasTable()) {
           // the masks come with Core's heartbeat answer: without them the provider would see who writes (1b-6)
           warn("turn_start: no mask table from Core yet");
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
@@ -1953,11 +1939,11 @@ export function hookHandlers(
         }
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
-          if (channel) approvals.begin(facts.run_id, chatOf(ctx));
+          approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;
           const targets = replyTargets();
           targets.delete(facts.run_id); // a run id named again (a resumed run) keeps no earlier target
-          if (channel && (typeof target === "number" || typeof target === "string") && /^\d{1,12}$/.test(String(target))) {
+          if ((typeof target === "number" || typeof target === "string") && /^\d{1,12}$/.test(String(target))) {
             targets.set(facts.run_id, String(target));
             if (targets.size > KEEP_RUNS) targets.delete(targets.keys().next().value as string);
           }
@@ -1987,12 +1973,12 @@ export function hookHandlers(
       }
       const allowed = runTools().get(runId);
       if (allowed !== undefined && !allowed.has(name)) return { block: true, blockReason: TOOLS_ONLY };
-      // channel mode: the model wrote stand-ins (#485); Core stores, sends and signs the real values
-      const raw = channel && isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
+      // the model wrote stand-ins (#485); Core stores, sends and signs the real values
+      const raw = isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
       const params: Record<string, unknown> = isRecord(raw) ? { ...raw } : {};
       delete params._klepa;
       try {
-        const forwarded = channel && forwardedRuns().has(runId);
+        const forwarded = forwardedRuns().has(runId);
         const sig = link.signTool(runId, toolCallId, name.slice(TOOL_PREFIX.length), params, forwarded);
         const stamp = { run_id: runId, tool_call_id: toolCallId, sig, ...(forwarded ? { forwarded: true } : {}) };
         return { params: { ...params, _klepa: stamp } };
@@ -2001,12 +1987,9 @@ export function hookHandlers(
         return { block: true, blockReason: UNSIGNED };
       }
     },
-    // A second layer behind the gatekeeper, which takes no files: a MEDIA line would make OpenClaw drop the whole
-    // reply when the download fails (spike report, points 11 and 18), so the reply goes as text.
     // #494 part C (spec 6.4): synchronous, as OpenClaw runs them; one that threw would let the raw message be stored,
     // so neither throws. Without a mask table nothing is stored raw: a write is blocked, a tool result held.
     before_message_write(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
-      if (!channel) return undefined;
       try {
         const message = event?.message;
         if (message === undefined || message === null) return undefined;
@@ -2020,7 +2003,6 @@ export function hookHandlers(
       }
     },
     tool_result_persist(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
-      if (!channel) return undefined;
       const message = event?.message;
       if (message === undefined || message === null) return undefined;
       const held = { message: { ...(isRecord(message) ? message : {}), content: [{ type: "text", text: HELD }] } };
@@ -2036,16 +2018,12 @@ export function hookHandlers(
     },
     message_sending(event: { content?: unknown; to?: unknown } | undefined, ctx: HookFacts | undefined) {
       const written = typeof event?.content === "string" ? event.content : undefined;
-      if (!channel) {
-        const content = written?.trim();
-        return content !== undefined && RECOVERY_NOTICES.includes(content) ? { cancel: true } : undefined;
-      }
       // a backstop behind reply_payload_sending (#485): the model's stand-ins never reach a person; unmasked text is
       // unchanged by it, so an approval's text still matches
       const real = written === undefined ? undefined : masker.unmaskReply(written);
       const content = real?.trim();
       const passing = real !== written ? { content: real } : undefined;
-      // channel mode (1b-6): OpenClaw's notices first, then only what an admitted run or Core wrote
+      // 1b-6: OpenClaw's notices first, then only what an admitted run or Core wrote
       const chat = bare(event?.to) ?? chatOf(ctx);
       if (content !== undefined && NOTICES.some((shape) => shape.test(content))) return cancelled("notice", chat);
       if (chat !== undefined && content !== undefined && approvals.take(chat, content)) return passing;
@@ -2057,12 +2035,14 @@ export function hookHandlers(
       }
       return cancelled("unapproved", chat);
     },
+    // The reply goes as text: a MEDIA line would make OpenClaw drop the whole reply when the download fails (spike
+    // report, points 11 and 18).
     reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const incoming = event?.payload;
       if (!isRecord(incoming)) return undefined;
-      // channel mode (#485): the model's stand-ins back to real values first, before the reply is defused, kept for
+      // #485: the model's stand-ins back to real values first, before the reply is defused, kept for
       // a lost send and approved, so all of them see what the person reads
-      const unmasked = channel && typeof incoming.text === "string" ? masker.unmaskReply(incoming.text) : incoming.text;
+      const unmasked = typeof incoming.text === "string" ? masker.unmaskReply(incoming.text) : incoming.text;
       const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
       let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);
@@ -2076,29 +2056,28 @@ export function hookHandlers(
         // How the model answered, for Core: the gate's model probe passes on an answer, a person's failed turn alerts
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
-        const forwarded = channel && forwardedRuns().has(runId) ? true : undefined; // later runs see it too
+        const forwarded = forwardedRuns().has(runId) ? true : undefined; // later runs see it too
         const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text, payload.failure) : undefined, forwarded };
         void retries.send(link, "turn_reply", fields);
       }
       const failed = payload.isError === true && failure !== undefined && passed;
       const blocked = typeof payload.text === "string" ? BLOCK_WRAPPER.exec(payload.text) : null;
       const media = "mediaUrl" in payload || "mediaUrls" in payload;
-      // channel mode (1b-7a, F1): a model's reply leaves with no live address and no record id
+      // 1b-7a, F1: a model's reply leaves with no live address and no record id
       const written = typeof payload.text === "string" ? payload.text : undefined;
-      const defused = channel && passed && !failed && blocked === null && written !== undefined ? defuse(written, render) : written;
+      const defused = passed && !failed && blocked === null && written !== undefined ? defuse(written, render) : written;
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
       const sent = failed ? failure : blocked !== null ? blocked[1] : defused;
       const chat = chatOf(ctx);
-      if (channel && runId !== undefined && chat !== undefined && typeof sent === "string" && sent.length > 0) {
+      if (runId !== undefined && chat !== undefined && typeof sent === "string" && sent.length > 0) {
         const replies = recentReplies();
         replies.push({ at: Date.now(), runId, chat, text: sent });
         if (replies.length > REPLIES_KEEP) replies.shift();
       }
       // Core sends its own buttons itself: a reply's buttons could only be the model's, and a klepa: one would forge
-      // a press (1b-3), so channel mode sends none
+      // a press (1b-3), so none leaves
       const telegram = isRecord(payload.channelData) && isRecord(payload.channelData.telegram);
-      const drawn = "buttons" in payload || "interactive" in payload || "presentation" in payload || telegram;
-      const controls = channel && drawn;
+      const controls = "buttons" in payload || "interactive" in payload || "presentation" in payload || telegram;
       if (failed || blocked !== null || media || controls) {
         const { mediaUrl: _url, mediaUrls: _urls, ...kept } = payload;
         const rest = controls ? withoutControls(kept) : kept;
@@ -2106,14 +2085,13 @@ export function hookHandlers(
         else result = { payload: blocked === null ? rest : { ...rest, text: blocked[1] } };
       }
       if (defused !== written) result = { payload: { ...(result?.payload ?? payload), text: defused } };
-      // channel mode (1b-7a, F2): each answer replies to the message its run answers, as Core said, a queued one's
+      // 1b-7a, F2: each answer replies to the message its run answers, as Core said, a queued one's
       // too: OpenClaw's own target for a run of its followup queue is the turn's first message
-      const target = channel && passed && runId !== undefined ? replyTargets().get(runId) : undefined;
+      const target = passed && runId !== undefined ? replyTargets().get(runId) : undefined;
       if (target !== undefined && (result?.payload ?? payload).replyToId !== target) {
         result = { payload: { ...(result?.payload ?? payload), replyToId: target } };
       }
-      if (!channel) return result;
-      // channel mode (1b-6): an admitted run's payload, or Core's block text this plugin gave; nothing else
+      // 1b-6: an admitted run's payload, or Core's block text this plugin gave; nothing else
       const final = (result?.payload ?? payload).text;
       if (passed) {
         if (typeof final === "string") approvals.approve(chat, final); // no chat named: any chat's send may take it
@@ -2126,7 +2104,7 @@ export function hookHandlers(
       }
       return cancelled(payload.isError === true ? "error" : "no_run", chat);
     },
-    // Channel mode only (register() arms these hooks only then, under the guard's registration).
+    // register() arms these hooks under the guard's own registration.
     // #485: every provider request's text masked and stripped of files; no table yet, no request at all
     async before_model_request(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       // first: a request refused below still passed the guard. A compaction's gate names no run, only its session
@@ -2182,7 +2160,7 @@ export function hookHandlers(
     async agent_end(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const runId = text(ctx?.runId ?? event?.runId);
-        if (channel) approvals.end(runId); // agent_end comes before the run's reply payload (1b-6 live capture)
+        approvals.end(runId); // agent_end comes before the run's reply payload (1b-6 live capture)
         // OpenClaw says success for a run whose provider call failed: that error is the last assistant message's
         // (1b-4 review C1). A job sends nothing (deliver: false), so no reply hook tells Core; its end does, by the
         // error's kind only, as the error's text may carry what the model read.
@@ -2205,8 +2183,8 @@ export function hookHandlers(
     // OpenClaw may fail to send a run's reply after the run ended (a gateway restart: the phase-1b-2b live capture).
     // Core reopens the person's message, and its replay answers it.
     async message_sent(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      if (event?.success === true && channel) {
-        // channel mode (1b-7a, F3): Telegram took a run's reply: what waits for the answer (a draft's PDF) may go
+      if (event?.success === true) {
+        // 1b-7a, F3: Telegram took a run's reply: what waits for the answer (a draft's PDF) may go
         const content = typeof event.content === "string" && event.content.length > 0 ? event.content : undefined;
         const runId = text(event.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event.to), content);
         if (runId !== undefined) {
@@ -2286,8 +2264,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const config = readConfig(api.pluginConfig);
   const link = new CoreLink(config, post);
   const warn = quietLogger(api.logger);
-  const spool = new Spool(config.mode === "channel" ? config.spoolDir : undefined);
-  // channel mode: OpenClaw's own renderer, the last check of every reply (null: nothing goes out formatted)
+  const spool = new Spool(config.spoolDir);
+  // OpenClaw's own renderer, the last check of every reply (null: nothing goes out formatted)
   const registrations: string[] = [];
   // a renderer that fails to load leaves the heartbeat: Core's gate stops the host and the owner hears of it
   const unrendered = (reason: string) => {
@@ -2295,9 +2273,9 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     const at = registrations.indexOf(RENDER_REGISTRATION);
     if (at >= 0) registrations.splice(at, 1);
   };
-  const render = config.mode === "channel" ? lazyRenderer(process.argv[1], unrendered) : undefined;
-  const handlers = hookHandlers(link, warn, config.mode, { retries: processRetries(warn), spool, render });
-  for (const name of config.mode === "channel" ? [...HOOKS, ...CHANNEL_HOOKS] : HOOKS) {
+  const render = lazyRenderer(process.argv[1], unrendered);
+  const handlers = hookHandlers(link, warn, { retries: processRetries(warn), spool, render });
+  for (const name of [...HOOKS, ...CHANNEL_HOOKS]) {
     try {
       api.on(name, handlers[name as HookName] as (event: never, ctx: never) => unknown);
       registrations.push(name);
@@ -2305,51 +2283,49 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       warn(`${name} was not registered: ${why(error)}`);
     }
   }
-  if (config.mode === "channel") {
-    try {
-      if (typeof api.registerInteractiveHandler !== "function") throw new Error("no interactive handlers");
-      api.registerInteractiveHandler({
-        channel: "telegram",
-        namespace: "klepa",
-        handler: pressHandler(link, warn) as (ctx: never) => unknown,
-      });
-      registrations.push(PRESS_REGISTRATION);
-    } catch (error) {
-      warn(`the press handler was not registered: ${why(error)}`);
-    }
-    if (render !== null && render !== undefined) {
-      registrations.push(RENDER_REGISTRATION);
-      // loaded a minute after the start, off its timed path, so a failed load is heard before a reply needs it
-      setTimeout(() => {
-        try {
-          render("");
-        } catch {
-          // unrendered() took the registration away
-        }
-      }, RENDER_WARM_MS).unref();
-    } else warn("OpenClaw's Telegram renderer could not be found: replies go out unformatted");
-    // #485: the model-request guard; listed while proven live (a miss takes it off, until the gateway restarts)
-    try {
-      const witness = processWitness();
-      api.on("before_model_request", handlers.before_model_request as (event: never, ctx: never) => unknown);
-      api.on("model_call_ended", handlers.model_call_ended as (event: never, ctx: never) => unknown);
-      if (!witness.missed) registrations.push(STRIP_REGISTRATION);
-      witness.onMiss = () => {
-        const at = registrations.indexOf(STRIP_REGISTRATION);
-        if (at >= 0) registrations.splice(at, 1);
-      };
-    } catch (error) {
-      warn(`the model-request guard was not registered: ${why(error)}`);
-    }
+  try {
+    if (typeof api.registerInteractiveHandler !== "function") throw new Error("no interactive handlers");
+    api.registerInteractiveHandler({
+      channel: "telegram",
+      namespace: "klepa",
+      handler: pressHandler(link, warn) as (ctx: never) => unknown,
+    });
+    registrations.push(PRESS_REGISTRATION);
+  } catch (error) {
+    warn(`the press handler was not registered: ${why(error)}`);
+  }
+  if (render !== null && render !== undefined) {
+    registrations.push(RENDER_REGISTRATION);
+    // loaded a minute after the start, off its timed path, so a failed load is heard before a reply needs it
+    setTimeout(() => {
+      try {
+        render("");
+      } catch {
+        // unrendered() took the registration away
+      }
+    }, RENDER_WARM_MS).unref();
+  } else warn("OpenClaw's Telegram renderer could not be found: replies go out unformatted");
+  // #485: the model-request guard; listed while proven live (a miss takes it off, until the gateway restarts)
+  try {
+    const witness = processWitness();
+    api.on("before_model_request", handlers.before_model_request as (event: never, ctx: never) => unknown);
+    api.on("model_call_ended", handlers.model_call_ended as (event: never, ctx: never) => unknown);
+    if (!witness.missed) registrations.push(STRIP_REGISTRATION);
+    witness.onMiss = () => {
+      const at = registrations.indexOf(STRIP_REGISTRATION);
+      if (at >= 0) registrations.splice(at, 1);
+    };
+  } catch (error) {
+    warn(`the model-request guard was not registered: ${why(error)}`);
   }
   const sha256 = fileSha256(source);
   let timer: ReturnType<typeof setInterval> | undefined;
   const beat = () => {
     link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
       (answer) => {
-        if (config.mode === "channel") processMasker().setTable(answer.mask);
-        if (config.mode === "channel") setSpooledText(answer.spooled_text);
-        if (config.mode === "channel") spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
+        processMasker().setTable(answer.mask);
+        setSpooledText(answer.spooled_text);
+        spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);
       },
@@ -2374,7 +2350,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
 export default {
   id: PLUGIN_ID,
   name: "Klepa adapter",
-  description: "Links the gateway to Klepa Core: the turn gate, the heartbeat and the stage-1 replies.",
+  description: "Links the gateway to Klepa Core: the turn gate, the heartbeat and what may be sent.",
   register(api: PluginApi) {
     register(api);
   },

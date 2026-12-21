@@ -1,7 +1,7 @@
 """Gatekeeper: Core owns the family bot (docs/architecture.md: Intake, D33).
 
-Members' text goes to the host when one is set up (docs/architecture.md: Host interface); without a host Core
-answers it itself. Commands, attachments and everything else stay with Core.
+Members' text goes to the model (docs/architecture.md: Host interface). Commands, attachments and everything else stay
+with Core.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import blocked
-from ..aio import sleep_or_stop, until_stopped, wake_or_stop
+from ..aio import sleep_or_stop, until_stopped
 from ..alerts import Alerts
 from ..botapi import CLOUD_MAX_BYTES, LOCAL_MAX_BYTES
 from ..buttons import button_id
@@ -33,7 +33,6 @@ from ..telegram.client import (
     Conflict,
     DownloadFailed,
     NotSent,
-    TelegramError,
     TooManyRequests,
     Unauthorized,
 )
@@ -43,7 +42,6 @@ from .intake import Classified, classify
 from .outbox import Outbox
 from .receipts import ReceiptBatcher
 
-WORK_TICK_SECONDS = 1.0  # the update loop's nap with nothing new: a file waiting to be fetched again is due
 SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may finish
 # Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
 CHANNEL_FILE = "channel:"
@@ -95,9 +93,10 @@ class Gatekeeper:
         self.members: dict[int, Member] = cfg.members_by_telegram_id()
         self._retry_at: dict[int, float] = {}
         self._retry_chat: dict[int, int] = {}  # update id -> its chat, while its file waits to be fetched again
+        self._behind: dict[int, int | None] = {}  # updates that wait behind a retry of their chat: update id -> chat
         self._attempts: dict[int, int] = {}
         self.topics: Topics | None = None  # the family bot's tabs, when Telegram has them on
-        self.channel_files: Path | None = None  # channel mode: the files Core took from OpenClaw, until it keeps them
+        self.channel_files: Path | None = None  # the files Core took from OpenClaw, until it keeps them
         # one-bot mode (2026-12-13): the service part takes the owner's System tab, replies to its messages and
         # presses of its buttons; none of it reaches the model
         self.service: Callable[[dict[str, Any]], Awaitable[None]] | None = None
@@ -106,28 +105,19 @@ class Gatekeeper:
         self._last_served: asyncio.Task[None] | None = None  # each waits for the one before: answers keep their order
         self._service_failure: BaseException | None = None  # raised by poll_forever: Core stops, launchd starts it
         self._service_failed = asyncio.Event()
-        self._deferred: set[int] = set()  # quick answers acknowledged by the poller that wait for the chat's queue
 
-    async def process_pending(self, *, presses: bool | None = None) -> None:
-        """Finish journaled updates left 'new' by a crash or a failed attempt: all, or only the presses (True), or all
-        but them (False)."""
+    async def process_pending(self) -> None:
+        """Finish journaled updates left 'new' by a crash or a failed attempt."""
         now = time.monotonic()
         for update_id, update in self.journal.pending():
             if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
                 continue
-            if presses is not None:
-                press = classify(update, self.members).action == "press"
-                if presses and press:
-                    await self._take_press(update_id, update)
-                    continue
-                if presses or (press and update_id not in self._deferred):
-                    continue
             if self.journal.state(update_id) != "new":  # the other loop took it meanwhile
                 continue
             await self.process(update_id, update)
 
     async def process_taken(self) -> None:
-        """Channel mode (1b-5): the files Core took at dispatch, kept off the dispatch, which OpenClaw waits for only
+        """The files Core took (1b-5) at dispatch, kept off the dispatch, which OpenClaw waits for only
         5 s. In the messages' order, an album's parts after its first; one waiting for its retry is passed over."""
         now = time.monotonic()
         taken = [(update_id, update) for update_id, update in self.journal.pending() if taken_at_dispatch(update)]
@@ -142,34 +132,28 @@ class Gatekeeper:
             if self.journal.state(update_id) == "new":
                 await self.process(update_id, update)
 
-    async def _take_press(self, update_id: int, update: dict[str, Any]) -> None:
-        """The poller's press: handled at once, but a quick answer, being the person's message, only has its callback
-        answered at once and goes to the update loop after what the chat sent before it (#116)."""
-        if update_id in self._deferred or self.journal.state(update_id) != "new":
-            return
-        c = classify(update, self.members)
-        if self._is_answer(c) and self._chat_busy(update_id, c.chat_id):
-            self._deferred.add(update_id)
-            assert c.callback_id is not None
-            with contextlib.suppress(TelegramError, NotSent, Ambiguous):
-                await self.api.answer_callback_query(c.callback_id)
-            return
-        await self.process(update_id, update)
+    def waiting(self) -> list[int]:
+        """The updates no dispatch brings again and whose time has come: a file Core fetches itself whose retry is due,
+        and what waited behind a chat's retry that is over. A file taken at dispatch is process_taken's."""
+        now = time.monotonic()
+        due = {u for u, at in self._retry_at.items() if at <= now and not taken_at_dispatch(self.journal.get(u) or {})}
+        free = {u for u, chat in self._behind.items() if not self._behind_a_retry(u, chat)}
+        return sorted(due | free)
+
+    async def process_waiting(self) -> None:
+        """Take them in order; what one lets go on is taken in the same pass."""
+        taken: set[int] = set()
+        while due := [update_id for update_id in self.waiting() if update_id not in taken]:
+            update_id = due[0]
+            taken.add(update_id)
+            self._behind.pop(update_id, None)
+            if self.journal.state(update_id) != "new":
+                self._settled(update_id)  # settled another way: nothing of it waits
+            elif not self.batcher.has_update(update_id):
+                await self.process(update_id, self.journal.get(update_id) or {})
 
     def _is_answer(self, c: Classified) -> bool:
         return self.attachments is not None and self.attachments.is_answer(c)
-
-    def _chat_busy(self, update_id: int, chat_id: int | None) -> bool:
-        """Something the chat sent before this update is not yet with the host."""
-        if chat_id is not None and self.batcher.open(chat_id):
-            return True
-        for earlier, update in self.journal.pending():
-            if earlier >= update_id:
-                break
-            c = classify(update, self.members)
-            if c.chat_id == chat_id and (c.action != "press" or earlier in self._deferred):
-                return True
-        return False
 
     def _for_service(self, update: dict[str, Any]) -> bool:
         """The owner's update in the owner's chat that belongs to the service part (one-bot mode)."""
@@ -252,11 +236,9 @@ class Gatekeeper:
             self.events.log("member_unblocked_bot", {"person": c.person_id, "by": "message"})
         if self._unknown_topic(update_id, c):
             return
-        in_line = (
-            c.action not in ("ignore", "reject", "press") or update_id in self._deferred
-        )  # a deferred quick answer
-        if in_line and self._behind_a_retry(update_id, c.chat_id):
-            return  # stays 'new': process_pending takes it after the chat's earlier file (spec 6.1 item 5)
+        if c.action not in ("ignore", "reject", "press") and self._behind_a_retry(update_id, c.chat_id):
+            self._behind[update_id] = c.chat_id  # stays 'new' until the chat's earlier file is settled
+            return  # (spec 6.1 item 5): process_waiting takes it
         if c.action == "ignore":
             self.events.log("update_ignored", {"update_id": update_id, "reason": c.reason})
             self.journal.mark(update_id, "done", c.reason)
@@ -267,10 +249,8 @@ class Gatekeeper:
             self._reply(update_id, c, "start" if c.command == "start" else "no_commands")
         elif c.action == "press":
             await self._press(update_id, c)
-        elif c.action == "text" and self.host is not None:
-            self._text_for_host(update_id, c)
         elif c.action == "text":
-            self._reply(update_id, c, "stage1")
+            self._text_for_host(update_id, c)
         elif c.action == "unsupported":
             self._reply(update_id, c, "unsupported")
         else:
@@ -297,8 +277,10 @@ class Gatekeeper:
         return True
 
     def _behind_a_retry(self, update_id: int, chat_id: int | None) -> bool:
-        """An earlier update of this chat waits to fetch its file again: nothing of the chat may overtake it."""
-        return any(chat == chat_id and earlier < update_id for earlier, chat in self._retry_chat.items())
+        """An earlier update of this chat waits to keep its file again, or waits behind one: nothing of the chat may
+        overtake it."""
+        earlier = (*self._retry_chat.items(), *self._behind.items())
+        return any(chat == chat_id and waits < update_id for waits, chat in earlier)
 
     def _settled(self, update_id: int) -> None:
         """The update's file was stored, refused or given up: the chat's later updates go on."""
@@ -317,17 +299,11 @@ class Gatekeeper:
     async def _press(self, update_id: int, c: Classified) -> None:
         """A press of Core's button: handled at once, past the chat's queue (spec 6.1 item 6)."""
         if self.attachments is not None:
-            answered = update_id in self._deferred
-            self._deferred.discard(update_id)
             if c.chat_id is not None and self._is_answer(c):
                 self.batcher.flush(
                     c.chat_id
                 )  # the person's message: the chat's open batch came first (spec 6.1 item 5)
-            await self.attachments.press(c, update_id, answered=answered)
-        else:  # without a host Core shows no buttons in this bot
-            assert c.callback_id is not None
-            with contextlib.suppress(TelegramError, NotSent, Ambiguous):
-                await self.api.answer_callback_query(c.callback_id, self.cfg.locale.text("button_expired"))
+            await self.attachments.press(c, update_id)
         self.journal.mark(update_id, "done")
 
     def _text_for_host(self, update_id: int, c: Classified) -> None:
@@ -446,7 +422,7 @@ class Gatekeeper:
         if att.file_size is not None and att.file_size > limit:
             self._too_large(update_id, c, space_id)
             return
-        self.batcher.hold(c.chat_id, update_id)  # a slow download must not split an album into two receipts
+        self.batcher.hold(c.chat_id)  # a slow download must not split an album in two
         source: Path | None = None
         data = b""
         try:
@@ -464,7 +440,7 @@ class Gatekeeper:
             else:
                 data = await self.api.download(info["file_path"], self.cfg.max_file_bytes)
         except BadRequest as exc:
-            self.batcher.release(c.chat_id, update_id)
+            self.batcher.release(c.chat_id)
             if "too big" in exc.description.lower():
                 self._too_large(update_id, c, space_id)
                 return
@@ -489,7 +465,7 @@ class Gatekeeper:
             source.unlink()
             self._too_large(update_id, c, space_id)
             return
-        self.batcher.hold(c.chat_id, update_id)
+        self.batcher.hold(c.chat_id)
         await self._keep(update_id, c, space_id, b"", source)
 
     async def _keep(self, update_id: int, c: Classified, space_id: str, data: bytes, source: Path | None) -> None:
@@ -521,7 +497,7 @@ class Gatekeeper:
         first = arrival["update_id"] if arrival is not None else row["update_id"]
         if first != update_id and self.journal.state(first) == "done":
             # The same message came again under a new update_id after its receipt was queued.
-            self.batcher.release(c.chat_id, update_id)
+            self.batcher.release(c.chat_id)
             self.journal.mark(update_id, "done", "repeat")
             return
         self.batcher.add(c.chat_id, update_id, c.message_id, att.kind, row["id"])
@@ -546,7 +522,7 @@ class Gatekeeper:
         assert c.chat_id is not None
         assert c.message_id is not None
         self._settled(update_id)
-        self.batcher.release(c.chat_id, update_id)  # the file will not come: the batch closes on what it has
+        self.batcher.release(c.chat_id)  # the file will not come: the batch closes on what it has
         self.events.log("attachment_failed", {"update_id": update_id, "reason": reason})
         self.outbox.enqueue_text(
             f"failed:{c.chat_id}:{c.message_id}", c.chat_id, self.cfg.locale.text("failed"), reply_to=c.message_id
@@ -568,7 +544,7 @@ class Gatekeeper:
         self.journal.mark(update_id, "done", "too_large")
 
     def _own_server(self) -> bool:
-        """Files come from an own Bot API server, up to 2 GB: in channel mode always (OpenClaw's local root)."""
+        """Files come from the own Bot API server, up to 2 GB: always, but in a test."""
         return self.channel_files is not None or self.api.local_dir is not None
 
     async def _fail_with_the_service_part(self, stop: asyncio.Event) -> None:
@@ -582,20 +558,18 @@ class Gatekeeper:
         return await until_stopped(stop, self.api.get_updates(offset, self.cfg.poll_timeout_seconds))
 
     async def poll_forever(self, stop: asyncio.Event) -> None:
-        """Polls, journals and answers presses at once; everything else goes in order through `_work_forever`, so a
-        press never waits behind a download (#116; presses go past the chat's queue: spec 6.1 item 6)."""
-        work = asyncio.Event()
+        """The restore hold's own intake (#279): OpenClaw does not run, so Core polls the family bot, journals what
+        comes and answers it with `holding`; the journal's rest is taken after the hold (`ChannelIntake.settle`)."""
         try:
             # one fails, both stop and the failure goes up, as the single loop's did
             async with asyncio.TaskGroup() as loops:
-                loops.create_task(self._work_forever(stop, work))
-                loops.create_task(self._poll(stop, work))
+                loops.create_task(self._poll(stop))
                 loops.create_task(self._fail_with_the_service_part(stop))
         finally:  # a press that just left the HOLD still answers its button; the rest stays 'new' for the next start
             await self._drain_serving()
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
-        """Channel mode: OpenClaw polls, so no poller runs here; the service part's failures still stop Core, and its
+        """OpenClaw polls, so no poller runs here; the service part's failures still stop Core, and its
         updates still finish at a stop, as poll_forever's do (review of 1b-3, I4)."""
         try:
             await self._fail_with_the_service_part(stop)
@@ -610,21 +584,11 @@ class Gatekeeper:
             task.cancel()
         await asyncio.gather(*serving, return_exceptions=True)
 
-    async def _work_forever(self, stop: asyncio.Event, work: asyncio.Event) -> None:
-        """Every update but presses, in the journal's order: a file's download holds up the updates behind it."""
-        while not stop.is_set():
-            work.clear()
-            if self.holding is None:  # in the HOLD of restore what came in waits in the journal
-                await self.process_pending(presses=False)
-            await wake_or_stop(work, stop, WORK_TICK_SECONDS)
-
-    async def _poll(self, stop: asyncio.Event, work: asyncio.Event) -> None:
+    async def _poll(self, stop: asyncio.Event) -> None:
         offset = self.journal.next_offset()
         backoff = 1.0
         conflicts = 0  # in a row
         while not stop.is_set():
-            if self.holding is None:
-                await self.process_pending(presses=True)
             try:
                 updates = await self._get_updates_or_stop(stop, offset)
                 backoff = 1.0
@@ -661,9 +625,6 @@ class Gatekeeper:
                     self._to_service(update_id, by_id[update_id])
                 elif self.holding is not None:
                     await self.holding(update_id, by_id[update_id])
-                elif classify(by_id[update_id], self.members).action == "press":
-                    await self._take_press(update_id, by_id[update_id])
-            work.set()
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

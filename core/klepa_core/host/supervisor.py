@@ -44,7 +44,7 @@ REQUIRED_HOOKS = frozenset(
         "message_sending",  # OpenClaw's own notices after a restart never reach the person
     }
 )
-# Channel mode (v3): what OpenClaw read and how each run ended reach Core through these as well; and since #494 part C
+# What OpenClaw read and how each run ended reach Core through these as well; and since #494 part C
 # what OpenClaw stores (a person's message, Core's tool results) is masked by the last two.
 CHANNEL_HOOKS = frozenset(
     {"message_received", "llm_input", "agent_end", "message_sent", "before_message_write", "tool_result_persist"}
@@ -95,12 +95,10 @@ class HostTiming:
     # error, so the probe waits longer, and asks once more after a pause when the model erred or was silent.
     model_probe: float = 150.0
     model_retries: tuple[float, ...] = (30.0,)
-    release_within: float = 15.0  # the host's sends leave only while the heartbeat is this fresh
+    release_within: float = 15.0  # the channel is open, and turns run, only while the heartbeat is this fresh
     hold_after: float = 180.0  # HOLD after three minutes without a heartbeat
-    drop_after: float = 600.0  # a held send is dropped with Core's apology after ten minutes
-    not_polling: float = 300.0  # RUNNING, but the host has not polled for this long: an alert
     process_check: float = 2.0  # how often Core asks launchd about its own gateway's process
-    channel_status: float = 30.0  # channel mode: how often Core asks OpenClaw whether its Telegram channel runs
+    channel_status: float = 30.0  # how often Core asks OpenClaw whether its Telegram channel runs
     tick: float = 1.0
     # Repair step 1 (spec 9.4): Core restarts its own gateway when it is STOPPED, or held because its adapter fell
     # silent, at most this many times within the window; then it is the owner's.
@@ -128,8 +126,6 @@ class GatewayUnknown(Exception):
 class GatewayControl(Protocol):
     """How Core starts, stops and watches the gateway. Core's own gateway runs under launchd (host/gateway.py)."""
 
-    managed: bool  # Core starts the gateway and watches its process
-
     async def start(self) -> str | None:
         """Run the gateway from Core's current files; None once it was started or already runs them, else why not."""
 
@@ -154,7 +150,7 @@ CHANNEL_LOSS_WINDOW_SECONDS = 600.0
 
 
 class ChannelControl(Protocol):
-    """Channel mode's gate on the family bot's token (host/channel.py)."""
+    """The gate on the family bot's token (host/channel.py)."""
 
     is_open: bool
     quiet: bool  # closed for sure: Core may peek at the owner's System tab (#322)
@@ -215,27 +211,6 @@ def _model_outcome(answer: Mapping[str, Any] | None) -> str:
     return "ok" if any(isinstance(t, str) and t.strip() for t in texts) else "silent"
 
 
-class NoGatewayControl:
-    """A gateway somebody else runs: Core neither starts nor stops it; the heartbeat and the live probe gate it."""
-
-    managed = False
-
-    async def start(self) -> str | None:
-        return None
-
-    async def stop(self) -> None:
-        return None
-
-    async def process(self) -> object | None:
-        return None
-
-    async def ready(self) -> str | None:
-        return None
-
-    def login_state(self) -> str | None:
-        return None
-
-
 def _same(a: object, b: object) -> bool:
     try:
         return canonical_json(a) == canonical_json(b)  # also tells true from 1
@@ -287,10 +262,10 @@ class Supervisor:
         *,
         alerts: Alerts | None = None,
         expect: Expectations | None = None,
-        control: GatewayControl | None = None,
+        control: GatewayControl,
+        channel: ChannelControl,
         timing: HostTiming | None = None,
         on_hold: Callable[[], object] | None = None,
-        channel: ChannelControl | None = None,
         mono: Callable[[], float] = time.monotonic,
     ) -> None:
         self.conn = conn
@@ -304,20 +279,20 @@ class Supervisor:
         # Called off the event loop; it asks OpenClaw.
         self.model_offered: Callable[[], bool | None] | None = None
         self.expect = expect or Expectations()
-        self.control: GatewayControl = control or NoGatewayControl()
+        self.control = control
         self.timing = timing or HostTiming()
         self.on_hold = on_hold
-        # Channel mode (v3 phase 1b): OpenClaw has the family bot's token only while the gate stands (host/channel.py)
+        # OpenClaw has the family bot's token only while the gate stands (host/channel.py)
         self.channel = channel
         self._channel_checked = float("-inf")
         self._quiet_checked = float("-inf")  # when Core last looked for a gateway behind a closed, unquiet gate
-        # Channel mode: the gate's probes are agent RPC runs (deliver: false) on sessions of their own, new for every
-        # probe; the adapter knows them by these keys. Set by the app with the channel.
+        # The gate's probes are agent RPC runs (deliver: false) on sessions of their own, new for every probe; the
+        # adapter knows them by these keys. Set by the app.
         self.agent_probe: Callable[[str, float], Awaitable[Mapping[str, Any] | None]] | None = None
         self.forget_session: Callable[[str], Awaitable[object]] | None = None
         self.probe_key: str | None = None
         self.model_probe_key: str | None = None
-        # #494: the agent the model probe runs on; in channel mode a member's, whose sign-in is inherited from main
+        # #494: the agent the model probe runs on: a member's, whose sign-in is inherited from main
         self.model_probe_agent = MAIN
         self._agent_probes = 0
         self._channel_process: object | None = None  # the gateway process the channel was opened in
@@ -334,8 +309,6 @@ class Supervisor:
         self.gated_boot: str | None = None  # the boot that passed the start gate
         self.failed_boot: str | None = None  # the boot that failed it
         self.last_heartbeat: float | None = None
-        self.last_poll: float | None = None
-        self.running_since: float | None = None
         self.probe_id: int | None = None
         self.model_probe_id: int | None = None  # the second probe: one real model call (stage 2)
         self._model_reply: tuple[bool, str] | None = None  # how the model probe's turn ended: answered, error's kind
@@ -412,9 +385,6 @@ class Supervisor:
         if host_message_id == self.model_probe_id and self._model_reply is None:
             self._model_reply = (ok, kind or "other")
 
-    def on_poll(self) -> None:
-        self.last_poll = self.mono()
-
     def pause(self) -> None:
         """The owner's Pause (spec 9.5): HOLD until Resume, across restarts too."""
         self._save("paused", "1")
@@ -432,13 +402,12 @@ class Supervisor:
         self._repairing = None
         if self._stopped:
             self._start_wanted = True  # a gateway Core stopped is started again
-        if self.channel is not None:  # what the pause held is replayed: its ten minutes start now (review of 1b-3)
-            self.conn.execute(
-                "UPDATE host_message SET spooled_at = ? WHERE spooled_at IS NOT NULL AND answered_at IS NULL "
-                "AND missed_at IS NULL AND replayed_at IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
-                (time.time(),),
-            )
+        self.conn.execute(  # what the pause held is replayed: its ten minutes start now (review of 1b-3)
+            "UPDATE host_message SET spooled_at = ? WHERE spooled_at IS NOT NULL AND answered_at IS NULL "
+            "AND missed_at IS NULL AND replayed_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
+            (time.time(),),
+        )
         self._set(GatewayState.STARTING, "resumed")
 
     # ---- decisions -----------------------------------------------------------------------------------------------
@@ -448,14 +417,6 @@ class Supervisor:
     def may_release(self) -> bool:
         """The host's sends leave only from a gateway that passed the start gate, while its heartbeat is fresh
         (spec 4.2). A restarted gateway's answers wait the few seconds of its gate: its hooks are not proven yet."""
-        return self.state is GatewayState.RUNNING and self.heartbeat_fresh()
-
-    def may_serve(self, host_message_id: int, kind: str) -> bool:
-        """Text only while RUNNING with a fresh heartbeat: a gateway that restarted is a new boot that has not
-        passed the gate, and until its first heartbeat Core cannot tell. The probe only while STARTING."""
-        if kind in ("probe", "model_probe"):
-            current = (self.probe_id, self.model_probe_id)
-            return self.state is GatewayState.STARTING and host_message_id is not None and host_message_id in current
         return self.state is GatewayState.RUNNING and self.heartbeat_fresh()
 
     def turns_blocked(self) -> bool:
@@ -470,14 +431,12 @@ class Supervisor:
     # ---- the loop ------------------------------------------------------------------------------------------------
     async def run(self, stop: asyncio.Event) -> None:
         # Core's own gateway: load it, or reload it when Core's files for it changed; a current one keeps running.
-        self._start_wanted = self.control.managed
+        self._start_wanted = True
         try:
-            if self.channel is not None:
-                await self._channel_at_start()
+            await self._channel_at_start()
             await self._loop(stop)
         finally:
-            if self.channel is not None:
-                self.channel.scrub()  # whatever ends Core, the token does not stay on disk
+            self.channel.scrub()  # whatever ends Core, the token does not stay on disk
 
     async def _loop(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -496,7 +455,7 @@ class Supervisor:
                 await self._watch()
             await sleep_or_stop(stop, self.timing.tick)
         # Core stops: nothing polls the family bot until it is back, and its messages wait at Telegram (review I4)
-        if self.channel is not None and self.channel.is_open and not await self._close_channel():
+        if self.channel.is_open and not await self._close_channel():
             await self.control.stop()
 
     async def _start_gateway(self) -> None:
@@ -512,7 +471,7 @@ class Supervisor:
     async def _watch_process(self) -> bool:
         """Core's own gateway: one that exited is started again, and a new process passes the gate again (spec
         4.6). True when the state changed."""
-        if not self.control.managed or self._stopped:
+        if self._stopped:
             return False
         now = self.mono()
         if now - self._process_checked < self.timing.process_check:
@@ -555,31 +514,23 @@ class Supervisor:
         if await self._watch_process():
             return
         now = self.mono()
-        if self.state is GatewayState.RUNNING:
-            if self.last_heartbeat is None or now - self.last_heartbeat > self.timing.hold_after:
-                self._set(GatewayState.HOLD, "silent")
-                if self.alerts is not None:
-                    self.alerts.raise_("host_silent")
-            elif (
-                self.channel is None  # in channel mode nothing polls Core: _sync_channel watches the channel
-                and now - max(self.last_poll or 0.0, self.running_since or now) > self.timing.not_polling
-                and self.alerts is not None
-            ):
-                self.alerts.raise_("host_not_polling")
+        silent = self.last_heartbeat is None or now - self.last_heartbeat > self.timing.hold_after
+        if self.state is GatewayState.RUNNING and silent:
+            self._set(GatewayState.HOLD, "silent")
+            if self.alerts is not None:
+                self.alerts.raise_("host_silent")
         if await self._repair_if_due(now):
             return
         if self.state in (GatewayState.HOLD, GatewayState.STOPPED) and self.on_hold is not None:
             self.on_hold()
 
-    # ---- channel mode (v3 phase 1b, design §6) -------------------------------------------------------------------
+    # ---- the channel (v3 phase 1b, design §6) ----------------------------------------------------------------------
     async def _sync_channel(self) -> None:
         """The channel is open exactly while the plugin's heartbeat is fresh and the gateway is RUNNING, or paused by
         the owner: paused, Core answers the family itself and turns stay blocked, and in one-bot mode Resume comes
         through the channel (1b-3). It closes within a tick of the heartbeat going stale, long before HOLD; a stop
         OpenClaw does not confirm stops the gateway itself."""
         channel = self.channel
-        if channel is None:
-            return
         wanted = self.heartbeat_fresh() and (self.state is GatewayState.RUNNING or self.paused)
         now = self.mono()
         if not channel.is_open and not channel.quiet:
@@ -626,8 +577,7 @@ class Supervisor:
     async def _settle_quiet(self, now: float) -> None:
         """A closed channel whose stop nobody confirmed is quiet once no gateway runs, e.g. after a forced stop: the
         owner's System tab is peeked again (#322; review of 1b-7b-3, I1). Looked at once per status interval."""
-        assert self.channel is not None
-        if not self.control.managed or now - self._quiet_checked < self.timing.channel_status:
+        if now - self._quiet_checked < self.timing.channel_status:
             return
         self._quiet_checked = now
         try:
@@ -641,16 +591,14 @@ class Supervisor:
     async def _channel_at_start(self) -> None:
         """Core starts: no gateway it runs keeps the token. With none running the file is only removed (its launcher
         removes it again); one that outlived Core is stopped quietly unless it confirms the stop (live run of 1b-1)."""
-        assert self.channel is not None
-        if self.control.managed:
-            try:
-                process = await self.control.process()
-            except GatewayUnknown:
-                process = "unknown"
-            if process is None:
-                self.channel.scrub()
-                self.channel.quiet = True  # no gateway runs: nothing polls the family bot
-                return
+        try:
+            process = await self.control.process()
+        except GatewayUnknown:
+            process = "unknown"
+        if process is None:
+            self.channel.scrub()
+            self.channel.quiet = True  # no gateway runs: nothing polls the family bot
+            return
         if not await self.channel.close():
             self.events.log("channel_stop_forced", {"at": "start"})
             await self.control.stop()
@@ -658,7 +606,6 @@ class Supervisor:
     async def _close_channel(self) -> bool:
         """Close the channel: True once it is stopped, or the gateway process it ran in is gone, with the token in
         its memory; the next process starts with the file deleted (review of 1b-1, I2)."""
-        assert self.channel is not None
         if await self._channel_gateway_gone():
             self.channel.scrub()
             self.channel.is_open = False
@@ -672,8 +619,6 @@ class Supervisor:
         return closed
 
     async def _channel_gateway_gone(self) -> bool:
-        if not self.control.managed:
-            return False
         try:
             process = await self.control.process()
         except GatewayUnknown:
@@ -683,8 +628,8 @@ class Supervisor:
     # ---- repair step 1 (spec 9.4) --------------------------------------------------------------------------------
     def _repairable(self) -> float | None:
         """When a broken gateway may be repaired, measured from the monotonic time it broke; None when repair is
-        not Core's to do: somebody else's gateway, the owner's Pause, an expired token, or the attempts spent."""
-        if not self.control.managed or self.paused or self._gave_up:
+        not Core's to do: the owner's Pause, an expired token, or the attempts spent."""
+        if self.paused or self._gave_up:
             return None
         if self.state is GatewayState.STOPPED and not _owner_cures(self.reason):
             return self.timing.repair_delay
@@ -826,7 +771,7 @@ class Supervisor:
                     return None
                 if self.mono() >= deadline:
                     return "silent"
-                if run is not None and run.done():  # the RPC answered before the plugin told how the turn ended
+                if run.done():  # the RPC answered before the plugin told how the turn ended
                     return _model_outcome(run.result())
                 await asyncio.sleep(_GATE_STEP_SECONDS)
             ok, kind = self._model_reply
@@ -834,18 +779,12 @@ class Supervisor:
         finally:
             self._end_probe("model_probe", run)
 
-    def _issue_probe(self, kind: str, budget: float) -> asyncio.Task[Mapping[str, Any] | None] | None:
-        """A probe of the gate: a message of the probe peer through the fake API, or in channel mode an agent RPC
-        run on a session of its own (the probe's run is blocked, the model probe's admitted with no tool)."""
-        if self.agent_probe is None:
-            probe_id = self.queue.add_probe("probe" if kind == "probe" else "model_probe")
-            if kind == "probe":
-                self.probe_id = probe_id
-            else:
-                self.model_probe_id = probe_id
-            return None
+    def _issue_probe(self, kind: str, budget: float) -> asyncio.Task[Mapping[str, Any] | None]:
+        """A probe of the gate: an agent RPC run on a session of its own (the probe's run is blocked, the model probe's
+        admitted with no tool)."""
+        assert self.agent_probe is not None
         self._agent_probes += 1
-        probe_id = -self._agent_probes  # never a message id of the fake API
+        probe_id = -self._agent_probes  # never a person's message
         name = "klepa-probe" if kind == "probe" else "klepa-modelprobe"
         agent = MAIN if kind == "probe" else self.model_probe_agent
         key = f"agent:{agent}:{name}:{secrets.token_hex(6)}"
@@ -856,17 +795,12 @@ class Supervisor:
         call = self.agent_probe(key, budget)
         return asyncio.create_task(_quietly(call) if kind == "probe" else _answered(call))
 
-    def _end_probe(self, kind: str, run: asyncio.Task[Mapping[str, Any] | None] | None) -> None:
+    def _end_probe(self, kind: str, run: asyncio.Task[Mapping[str, Any] | None]) -> None:
         key = self.probe_key if kind == "probe" else self.model_probe_key
-        probe_id = self.probe_id if kind == "probe" else self.model_probe_id
-        if run is None:
-            if probe_id is not None:
-                self.queue.retire(probe_id)
-        else:
-            run.cancel()
-            if key is not None and self.forget_session is not None:  # the probe's session is no history of anyone
-                forget = self.forget_session
-                asyncio.get_running_loop().create_task(_quietly(forget(key)))
+        run.cancel()
+        if key is not None and self.forget_session is not None:  # the probe's session is no history of anyone
+            forget = self.forget_session
+            asyncio.get_running_loop().create_task(_quietly(forget(key)))
         if kind == "probe":
             self.probe_id, self.probe_key = None, None
         else:
@@ -884,14 +818,14 @@ class Supervisor:
         return offered is False and self.state is GatewayState.STARTING and self.boot_id == boot
 
     async def _fail(self, reason: str, alert: str | None = "host_failed") -> None:
-        if self.control.managed and await self._stopped_by_login():
+        if await self._stopped_by_login():
             return  # host login stopped the gateway under the gate: it starts again, quietly
         self.failed_boot = self.boot_id
         self.gated_boot = None
         self._set(GatewayState.STOPPED, reason)
         if self.alerts is not None and alert is not None:
             self.alerts.raise_(alert, reason=reason)
-        self._stopped = self.control.managed
+        self._stopped = True
         await self.control.stop()
 
     async def _stopped_by_login(self) -> bool:
@@ -910,7 +844,6 @@ class Supervisor:
 
     def _set(self, state: GatewayState, reason: str | None) -> None:
         if state is GatewayState.RUNNING and self.state is not GatewayState.RUNNING:
-            self.running_since = self.mono()
             self._gave_up = False  # it works again: a later failure gets repair again, the 6 h window still counts
             if self._repairing is not None:
                 self.events.log("repair_done", {"reason": self._repairing})
@@ -923,7 +856,6 @@ class Supervisor:
             self.events.log("host_state", {"state": state.value, "reason": reason})
         self.state = state
         self.reason = reason
-        self.queue.wake()
 
     def _save(self, key: str, value: str) -> None:
         self.conn.execute(

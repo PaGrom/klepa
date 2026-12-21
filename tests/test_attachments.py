@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, record
+from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, record, told
 from klepa_core.buttons import DOUBLE_TAP_SECONDS, button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
@@ -18,30 +18,19 @@ from klepa_core.locale import load_locale
 from klepa_core.processing.jobs import Jobs
 
 
-class Api:
-    """Answers presses; Core's other sends go through the outbox, which these tests read."""
-
-    def __init__(self):
-        self.answered = []
-
-    async def answer_callback_query(self, callback_query_id, text=None, *, show_alert=False):
-        self.answered.append((callback_query_id, text) + (("alert",) if show_alert else ()))
-
-
 @pytest.fixture
 def setup(core_db):
     cfg, conn, journal = core_db
     clock = Clock()
     events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, 2**51 + 7), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     outbox = Outbox(conn, None, events, clock=clock)
     jobs = Jobs(conn, events, clock=clock)
     stopped = []
-    api = Api()
     attachments = Attachments(
-        conn, queue, outbox, api, cfg.locale, events, jobs=jobs, stop_reading=stopped.extend, clock=clock
+        conn, queue, outbox, cfg.locale, events, jobs=jobs, stop_reading=stopped.extend, clock=clock
     )
-    return attachments, queue, conn, clock, api, stopped
+    return attachments, queue, conn, clock, stopped
 
 
 def batch(queue, conn, record_id="ev1", *, chat_id=OWNER, message_id=10, kind="voice", reader="voice", state="running"):
@@ -127,14 +116,14 @@ def test_when_the_reading_ends_core_edits_its_answer_and_the_button_goes(setup, 
 
 
 async def test_cancel_by_the_button_stops_the_reading_and_the_file_never_reaches_the_host(setup):
-    attachments, queue, conn, clock, api, stopped = setup
+    attachments, queue, conn, clock, stopped = setup
     message = batch(queue, conn)
     running = conn.execute("SELECT id FROM job").fetchone()[0]
     clock.advance(2.5)
     attachments.tick()
     confirm(conn, f"interim:{message}", 777)
     await attachments.press(press_of(conn, f"interim:{message}", 777))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     assert stopped == [running]  # the worker kills its reader
     assert conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"
     assert issue_waiting(queue) == []
@@ -146,7 +135,7 @@ async def test_cancel_by_the_button_stops_the_reading_and_the_file_never_reaches
     "problem", ["other_chat", "used", "expired", "other_message", "unknown", "unknown_prefixed", "prefix_only"]
 )
 async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, problem):
-    attachments, queue, conn, clock, api, stopped = setup
+    attachments, queue, conn, clock, stopped = setup
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
@@ -166,13 +155,13 @@ async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, probl
         wire = "klepa:" + "0" * 32 if problem == "unknown_prefixed" else "klepa:"
         press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data=button_id(wire))
     await attachments.press(press)
-    assert api.answered == [("cb", "This button no longer works.")]
+    assert told(conn) == ["This button no longer works."]
     assert stopped == []
     assert conn.execute("SELECT state FROM job").fetchone()[0] == "running"
 
 
 def test_the_word_cancels_the_one_file_being_read_and_core_answers_it(setup):
-    attachments, queue, conn, _, _, stopped = setup
+    attachments, queue, conn, _, stopped = setup
     batch(queue, conn)
     assert attachments.cancel_word(OWNER, 11, "  Cancel! ") is True
     assert stopped == [conn.execute("SELECT id FROM job").fetchone()[0]]
@@ -195,8 +184,8 @@ def test_the_word_is_the_persons_when_nothing_is_read_or_it_says_more(setup):
 
 
 async def test_with_several_files_being_read_the_word_asks_which(setup):
-    attachments, queue, conn, _, api, _ = setup
-    assert api.answered == []
+    attachments, queue, conn, _, _ = setup
+    assert told(conn) == []
     first = batch(queue, conn)
     second = batch(queue, conn, "ev2", message_id=11, kind="file", reader="pdf")
     conn.execute("UPDATE evidence SET original_name='report.pdf' WHERE id='ev2'")
@@ -302,18 +291,18 @@ def test_a_cancel_after_an_interim_answer_whose_fate_is_unknown_is_still_told(se
 
 async def test_the_button_of_an_interim_answer_whose_fate_is_unknown_still_cancels(setup):
     """Review 1's M5: Telegram's id for the message was never learnt, yet the button on it is the person's."""
-    attachments, queue, conn, clock, api, _ = setup
+    attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
     conn.execute("UPDATE outbound SET state='UNKNOWN' WHERE idempotency_key=?", (f"interim:{message}",))
     await attachments.press(press_of(conn, f"interim:{message}", 777))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     assert conn.execute("SELECT state FROM job").fetchone()[0] == "cancelled"
 
 
 async def test_a_press_after_the_batch_reached_the_host_cancels_nothing_and_says_so(setup):
-    attachments, queue, conn, clock, api, stopped = setup
+    attachments, queue, conn, clock, stopped = setup
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
@@ -321,7 +310,7 @@ async def test_a_press_after_the_batch_reached_the_host_cancels_nothing_and_says
     conn.execute("UPDATE job SET state='done', pages=0")
     assert len(issue_waiting(queue)) == 1  # given to the host before the press came
     await attachments.press(press_of(conn, f"interim:{message}", 777))
-    assert api.answered == [("cb", "This button no longer works.")]
+    assert told(conn) == ["This button no longer works."]
     assert stopped == []
     assert conn.execute("SELECT cancelled_at FROM host_message WHERE id=?", (message,)).fetchone()[0] is None
 
@@ -360,7 +349,7 @@ def test_the_edit_never_says_read_when_a_file_of_the_batch_has_no_reader(setup):
 
 async def test_a_button_of_a_drafts_old_sheet_no_longer_works(setup):
     """The sheets of drafts Core sent before 2026-10-27 keep their buttons on the person's screen."""
-    attachments, _, conn, clock, api, _ = setup
+    attachments, _, conn, clock, _ = setup
     attachments.outbox.enqueue_text("draft_sheet:1:1", OWNER, "a sheet")
     confirm(conn, "draft_sheet:1:1", 500)
     conn.execute(
@@ -369,14 +358,14 @@ async def test_a_button_of_a_drafts_old_sheet_no_longer_works(setup):
     )
     press = Classified("press", chat_id=OWNER, from_id=OWNER, message_id=500, callback_id="cb", data="b" * 32)
     await attachments.press(press)
-    assert api.answered == [("cb", "This button no longer works.")]
+    assert told(conn) == ["This button no longer works."]
 
 
 async def test_cancelling_a_batch_cancels_its_readings_and_none_is_queued_after(setup):
     """Final review I5: a photo cancelled after its picture was drawn never goes to the provider."""
     from klepa_core.host.reader import Reader
 
-    attachments, queue, conn, clock, _api, _ = setup
+    attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn, "ph1", kind="photo", reader="image", state="done")
     batch(queue, conn, "ph2", message_id=11, kind="photo", reader="image", state="done")
     conn.execute(
@@ -384,7 +373,7 @@ async def test_cancelling_a_batch_cancels_its_readings_and_none_is_queued_after(
     )
     assert attachments.cancel(message) is True
     assert conn.execute("SELECT state FROM reading WHERE evidence_id = 'ph1'").fetchone()[0] == "cancelled"
-    reader = Reader(conn, queue, None, None, EventLog(conn), album_quiet=60.0, clock=clock)
+    reader = Reader(conn, queue, None, None, None, EventLog(conn), album_quiet=60.0, clock=clock)
     reader.backfill()
     queued = {row[0] for row in conn.execute("SELECT evidence_id FROM reading WHERE state = 'queued'")}
     assert queued == {"ph2"}  # the other batch, not cancelled, is read
@@ -395,13 +384,12 @@ async def test_cancelling_a_batch_cancels_its_readings_and_none_is_queued_after(
 def bg(setup, core_db):
     """Attachments where a reader reads photos and scanned pages in the background (stage 2c-2)."""
     cfg, conn, _ = core_db
-    _, queue, conn, clock, api, stopped = setup
+    _, queue, conn, clock, stopped = setup
     events = EventLog(conn)
     attachments = Attachments(
         conn,
         queue,
         Outbox(conn, None, events, clock=clock),
-        api,
         cfg.locale,
         events,
         jobs=Jobs(conn, events, clock=clock),
@@ -409,7 +397,7 @@ def bg(setup, core_db):
         background=True,
         clock=clock,
     )
-    return attachments, queue, conn, clock, api
+    return attachments, queue, conn, clock
 
 
 def scan(queue, conn, pages, record_id="ev1", *, message_id=10):
@@ -462,7 +450,7 @@ def edits(conn, message):
 
 
 def test_a_scan_with_many_pages_left_shows_progress_at_the_hand_off(bg):
-    attachments, queue, conn, _, _ = bg
+    attachments, queue, conn, _ = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -472,7 +460,7 @@ def test_a_scan_with_many_pages_left_shows_progress_at_the_hand_off(bg):
 
 
 def test_two_pages_or_a_single_photo_show_nothing_even_waiting_behind_another_file(bg):
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     long = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -488,7 +476,7 @@ def test_two_pages_or_a_single_photo_show_nothing_even_waiting_behind_another_fi
 
 
 def test_a_page_with_a_text_layer_counts_as_read_only_once_the_reader_left_it(bg):
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="scan.pdf")
     job_of(conn, "ev1", "pdf", "done")
     conn.executemany("INSERT INTO scan_page(evidence_id, page) VALUES (?, ?)", [("ev1", n) for n in range(1, 28)])
@@ -512,7 +500,7 @@ def test_a_page_with_a_text_layer_counts_as_read_only_once_the_reader_left_it(bg
 
 
 def test_progress_is_edited_at_most_every_fifteen_seconds_and_keeps_cancel(bg):
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -535,7 +523,7 @@ def test_progress_is_edited_at_most_every_fifteen_seconds_and_keeps_cancel(bg):
     [(0, "📄 read 27 pages"), (2, "📄 read 25 of 27 pages; 2 I couldn't read. The file is saved.")],
 )
 def test_the_end_says_how_many_were_read(bg, failed, said):
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -550,7 +538,7 @@ def test_the_end_says_how_many_were_read(bg, failed, said):
 
 
 def test_an_album_counts_photos(bg):
-    attachments, queue, conn, _, _ = bg
+    attachments, queue, conn, _ = bg
     message = photos(queue, conn, 6)
     hand_off(queue)
     attachments.tick()
@@ -565,7 +553,7 @@ def test_an_album_counts_photos(bg):
 def test_the_mark_shows_at_the_hand_off_or_not_at_all(bg):
     """A batch handed off a minute ago gets no mark: the reader's backfill of old ones, or readings queued again by a
     restart (#99: a batch whose readings failed fast got a late mark after a restart)."""
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     late = scan(queue, conn, 27)
     hand_off(queue)
     clock.advance(61)
@@ -585,7 +573,7 @@ def test_the_mark_shows_at_the_hand_off_or_not_at_all(bg):
 
 def test_a_stop_a_crash_cut_short_still_ends_as_stopped(bg):
     """#99: Cancel stopped the readings, and Core crashed before it edited the mark; the next tick says it stopped."""
-    attachments, queue, conn, _clock, _ = bg
+    attachments, queue, conn, _clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -605,7 +593,7 @@ def test_a_stop_a_crash_cut_short_still_ends_as_stopped(bg):
 
 def test_a_mark_the_person_deleted_gets_no_more_progress_edits(bg):
     """#99: Telegram refuses an edit of a deleted message (400); later counts are not sent."""
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -626,7 +614,7 @@ def test_a_mark_the_person_deleted_gets_no_more_progress_edits(bg):
 def test_a_reading_answer_shown_before_the_hand_off_counts_after_it(bg):
     """#99 test gap: the batch's jobs ran over two seconds, so "reading…" showed; after the hand-off the same message
     counts the scanned pages and ends with how many were read."""
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="scan.pdf")
     job_of(conn, "ev1", "pdf", "running")
     message = queue.enqueue_attachment(OWNER, [(10, 10, "ev1")])
@@ -650,7 +638,7 @@ def test_a_reading_answer_shown_before_the_hand_off_counts_after_it(bg):
 
 def test_a_batch_of_a_recording_and_photos_ends_when_both_are_done(bg):
     """#99 test gap: a voice message read by its job, three photos by the reader; the mark ends once both are."""
-    attachments, queue, conn, _clock, _ = bg
+    attachments, queue, conn, _clock = bg
     record(conn, "voice", chat_id=OWNER, message_id=9, kind="voice")
     job_of(conn, "voice", "voice", "running")
     items = [(9, 9, "voice")]
@@ -672,7 +660,7 @@ def test_a_batch_of_a_recording_and_photos_ends_when_both_are_done(bg):
 
 
 def test_a_restart_resumes_the_same_mark(bg, core_db):
-    attachments, queue, conn, clock, api = bg
+    attachments, queue, conn, clock = bg
     cfg = core_db[0]
     message = scan(queue, conn, 27)
     hand_off(queue)
@@ -681,7 +669,7 @@ def test_a_restart_resumes_the_same_mark(bg, core_db):
     read(conn, "ev1", [1, 2])
     events = EventLog(conn)
     again = Attachments(
-        conn, queue, Outbox(conn, None, events, clock=clock), api, cfg.locale, events, background=True, clock=clock
+        conn, queue, Outbox(conn, None, events, clock=clock), cfg.locale, events, background=True, clock=clock
     )
     again.tick()
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'interim:%'").fetchone()[0] == 1
@@ -689,7 +677,7 @@ def test_a_restart_resumes_the_same_mark(bg, core_db):
 
 
 def test_a_unit_never_queued_ends_as_not_read(bg):
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     message = photos(queue, conn, 3, readings=False)
     queue_readings(conn, [("ph10", 1), ("ph11", 1)])
     hand_off(queue)
@@ -717,7 +705,7 @@ def test_without_a_reader_the_interim_is_as_before(setup):
 
 
 async def test_cancel_after_the_hand_off_stops_the_rest_and_keeps_what_was_read(bg):
-    attachments, queue, conn, _clock, api = bg
+    attachments, queue, conn, _clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -725,7 +713,7 @@ async def test_cancel_after_the_hand_off_stops_the_rest_and_keeps_what_was_read(
     read(conn, "ev1", range(1, 11))
     conn.execute("UPDATE reading SET state='running' WHERE evidence_id='ev1' AND page=11")
     await attachments.press(press_of(conn, f"interim:{message}", 777))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     states = dict(conn.execute("SELECT state, COUNT(*) FROM reading GROUP BY state").fetchall())
     assert states == {"done": 10, "cancelled": 17}
     assert outbound(conn, f"interim_edit:{message}")[2] == {
@@ -739,7 +727,7 @@ async def test_cancel_after_the_hand_off_stops_the_rest_and_keeps_what_was_read(
 
 
 def test_the_cancel_word_never_stops_background_reading(bg):
-    attachments, queue, conn, _clock, _ = bg
+    attachments, queue, conn, _clock = bg
     scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -748,7 +736,7 @@ def test_the_cancel_word_never_stops_background_reading(bg):
 
 
 async def test_cancel_pressed_after_the_end_or_twice_does_nothing(bg):
-    attachments, queue, conn, _clock, api = bg
+    attachments, queue, conn, _clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -756,7 +744,7 @@ async def test_cancel_pressed_after_the_end_or_twice_does_nothing(bg):
     press = press_of(conn, f"interim:{message}", 777)
     await attachments.press(press)
     await attachments.press(press)
-    assert api.answered == [("cb", None), ("cb", "This button no longer works.")]
+    assert told(conn) == ["This button no longer works."]
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'interim_edit:%'").fetchone()[0] == 1
     other = scan(queue, conn, 3, "ev2", message_id=20)
     hand_off(queue)
@@ -765,14 +753,14 @@ async def test_cancel_pressed_after_the_end_or_twice_does_nothing(bg):
     read(conn, "ev2", [1, 2, 3])
     attachments.tick()
     await attachments.press(press_of(conn, f"interim:{other}", 778))
-    assert api.answered[-1] == ("cb", "This button no longer works.")
+    assert told(conn) == ["This button no longer works."] * 2
     assert conn.execute("SELECT COUNT(*) FROM reading WHERE evidence_id='ev2' AND state='done'").fetchone()[0] == 3
 
 
 # ---- the final review's fixes (2026-12-01) ---------------------------------------------------------------------------
 def test_a_mixed_batch_whose_other_file_failed_never_says_all_was_read(bg):
     """Review I1: three photos and a voice note whose transcription failed end as not read, not "read 3 photos"."""
-    attachments, queue, conn, _clock, _ = bg
+    attachments, queue, conn, _clock = bg
     items = []
     for n in range(3):
         record(conn, f"ph{n}", chat_id=OWNER, message_id=10 + n, kind="photo")
@@ -794,7 +782,7 @@ def test_a_mixed_batch_whose_other_file_failed_never_says_all_was_read(bg):
 
 def test_a_late_progress_edit_never_lands_after_the_end(bg):
     """Review I2: a progress edit waiting to retry is withdrawn once a newer edit of the mark is due."""
-    attachments, queue, conn, clock, _ = bg
+    attachments, queue, conn, clock = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -830,7 +818,7 @@ def test_the_tick_with_a_reader_never_scans_every_message(bg):
 async def test_cancel_before_the_reader_queued_anything_still_stops_it(bg):
     """Review I4: the mark shows at the hand-off, perhaps before the reader's backfill queued the pages; Cancel then
     marks them cancelled, so the backfill never reads them."""
-    attachments, queue, conn, _clock, api = bg
+    attachments, queue, conn, _clock = bg
     record(conn, "ev1", chat_id=OWNER, message_id=10, kind="file", name="scan.pdf")
     job_of(conn, "ev1", "pdf", "done")
     conn.executemany("INSERT INTO scan_page(evidence_id, page) VALUES ('ev1', ?)", [(n,) for n in range(1, 28)])
@@ -839,7 +827,7 @@ async def test_cancel_before_the_reader_queued_anything_still_stops_it(bg):
     attachments.tick()
     confirm(conn, f"interim:{message}", 777)
     await attachments.press(press_of(conn, f"interim:{message}", 777))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     assert conn.execute("SELECT COUNT(*) FROM reading WHERE state='cancelled'").fetchone()[0] == 27
     assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "Stopped: read 0 of 27 pages. The file is saved."
 
@@ -870,7 +858,7 @@ def test_cancel_leaves_a_reading_another_batch_waits_for(setup):
     """#62: two people sent one document; one cancels: their batch stops waiting, the reading goes on for the other."""
     from helpers import arrival
 
-    attachments, queue, conn, _, _, stopped = setup
+    attachments, queue, conn, _, stopped = setup
     batch(queue, conn)
     arrival(conn, "ev1", chat_id=MEMBER, message_id=30)
     other = queue.enqueue_attachment(MEMBER, [(30, 30, "ev1")])
@@ -885,7 +873,7 @@ def test_a_cancel_before_the_hand_off_leaves_a_reading_another_answered_batch_st
     the same scan and cancels before the hand-off: the owner's reading goes on."""
     from helpers import arrival
 
-    attachments, queue, conn, _, _ = bg
+    attachments, queue, conn, _ = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -902,7 +890,7 @@ def test_a_stop_after_the_hand_off_leaves_a_reading_another_batch_waits_for(bg):
     """The final review's I2b: Cancel pressed under the owner's mark stops nothing the member still waits for."""
     from helpers import arrival
 
-    attachments, queue, conn, _, _ = bg
+    attachments, queue, conn, _ = bg
     message = scan(queue, conn, 27)
     hand_off(queue)
     attachments.tick()
@@ -917,7 +905,7 @@ def test_a_stop_after_the_hand_off_leaves_a_reading_another_batch_waits_for(bg):
 async def test_old_deadline_and_fact_change_buttons_answer_gone(setup, action):
     """Bills PR 2a: the digest's offers and the fact-change question are gone; a press on an old one says the button
     no longer works, its buttons go, and nothing else changes."""
-    attachments, _queue, conn, clock, api, _ = setup
+    attachments, _queue, conn, clock, _ = setup
     attachments.outbox.enqueue_text("deadline_offer:1:owner", OWNER, "line", reply_markup={"inline_keyboard": [[
         {"text": "Remind me", "callback_data": "d" * 32}]]})  # fmt: skip
     conn.execute(
@@ -927,7 +915,7 @@ async def test_old_deadline_and_fact_change_buttons_answer_gone(setup, action):
     confirm(conn, "deadline_offer:1:owner", 777)
     items = conn.execute("SELECT COUNT(*) FROM item").fetchone()[0]
     await attachments.press(dataclasses.replace(press_of(conn, "deadline_offer:1:owner", 777), person_id="owner"))
-    assert api.answered == [("cb", attachments.locale.text("button_expired"))]
+    assert told(conn) == [attachments.locale.text("button_expired")]
     assert conn.execute("SELECT used_at IS NOT NULL FROM button_action").fetchone()[0] == 1
     assert (
         conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0] == 1
@@ -937,7 +925,7 @@ async def test_old_deadline_and_fact_change_buttons_answer_gone(setup, action):
 
 async def test_a_press_of_back_goes_to_the_fact_moves(setup):
     """Bills PR 2a: "Put back" under a moved deadline's message."""
-    attachments, _queue, conn, clock, api, _ = setup
+    attachments, _queue, conn, clock, _ = setup
     seen = []
 
     class Moves:
@@ -954,14 +942,14 @@ async def test_a_press_of_back_goes_to_the_fact_moves(setup):
     )
     confirm(conn, "fact_moved:1:k:2", 777)
     await attachments.press(dataclasses.replace(press_of(conn, "fact_moved:1:k:2", 777), person_id="owner"))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     assert seen == [("fact_back:1:2027-02-10", "owner")]
 
 
 @pytest.mark.parametrize("action", ["filing_no:1", "pay:yes:1"])
 async def test_a_press_under_a_filings_message_goes_to_the_notices(setup, action):
     """Bills PR 2a: "Not needed" under a filing's message, and Yes / No under its question."""
-    attachments, _queue, conn, clock, api, _ = setup
+    attachments, _queue, conn, clock, _ = setup
     seen = []
 
     class Told:
@@ -980,13 +968,13 @@ async def test_a_press_under_a_filings_message_goes_to_the_notices(setup, action
     )
     confirm(conn, "filed:k", 778)
     await attachments.press(dataclasses.replace(press_of(conn, "filed:k", 778), person_id="owner"))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     assert seen == [(action, "owner")]
 
 
 async def test_a_late_not_needed_says_it_is_gone_already(setup):
     """R5.5: the other person pressed first; this copy's button is spent."""
-    attachments, _queue, conn, clock, api, _ = setup
+    attachments, _queue, conn, clock, _ = setup
     attachments.outbox.enqueue_text("filed:k", OWNER, "line", reply_markup={"inline_keyboard": [[
         {"text": "No", "callback_data": "d" * 32}]]})  # fmt: skip
     conn.execute(
@@ -995,14 +983,13 @@ async def test_a_late_not_needed_says_it_is_gone_already(setup):
     )
     confirm(conn, "filed:k", 779)
     await attachments.press(dataclasses.replace(press_of(conn, "filed:k", 779), person_id="owner"))
-    assert api.answered == [("cb", attachments.locale.text("filed_already"))]
+    assert told(conn) == [attachments.locale.text("filed_already")]
 
 
 # ---- 1b-7b-3 (#319): in channel mode OpenClaw answered the callback already; Core's word goes in the chat ----
 @pytest.mark.parametrize("problem", ["expired", "used", "unknown"])
-async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):
-    attachments, queue, conn, clock, api, _ = setup
-    attachments.channel = True
+async def test_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):
+    attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
@@ -1015,7 +1002,6 @@ async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setu
     else:
         press = Classified("press", chat_id=OWNER, message_id=777, callback_id="cb", data="f" * 32)
     await attachments.press(press)
-    assert api.answered == []  # OpenClaw answered it; a second answer is refused
     notice = outbound(conn, f"expired:{OWNER}:777")
     assert notice is not None
     assert notice[2]["text"] == "This button no longer works."
@@ -1028,10 +1014,9 @@ async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setu
 
 
 @pytest.mark.parametrize(("ago", "told"), [(1, False), (DOUBLE_TAP_SECONDS + 5, True)])
-async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
+async def test_a_double_tap_on_a_used_button_is_told_nothing(setup, ago, told):
     """#377: one tap often lands twice; the second is no press worth a reply."""
-    attachments, queue, conn, clock, _api, _ = setup
-    attachments.channel = True
+    attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
@@ -1042,21 +1027,20 @@ async def test_in_channel_mode_a_double_tap_on_a_used_button_is_told_nothing(set
     assert (outbound(conn, f"expired:{OWNER}:777") is not None) is told
 
 
-async def test_in_channel_mode_a_good_press_answers_no_callback(setup):
-    attachments, queue, conn, clock, api, _ = setup
-    attachments.channel = True
+async def test_a_good_press_answers_no_callback(setup):
+    attachments, queue, conn, clock, _ = setup
     message = batch(queue, conn)
     clock.advance(2.5)
     attachments.tick()
     confirm(conn, f"interim:{message}", 777)
     await attachments.press(press_of(conn, f"interim:{message}", 777))
-    assert api.answered == []
+    assert told(conn) == []
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'expired:%'").fetchone()[0] == 0
 
 
 async def test_a_nudge_button_reaches_nudges(setup):
     """Bills PR 2b: a ✅ under the morning's bills."""
-    attachments, _queue, conn, clock, api, _ = setup
+    attachments, _queue, conn, clock, _ = setup
     seen = []
 
     class Bills:
@@ -1073,12 +1057,12 @@ async def test_a_nudge_button_reaches_nudges(setup):
     )
     confirm(conn, "nudge:owner:2027-01-15", 779)
     await attachments.press(dataclasses.replace(press_of(conn, "nudge:owner:2027-01-15", 779), person_id="owner"))
-    assert api.answered == [("cb", None)]
+    assert told(conn) == []
     assert seen == [("nudge_paid:1", "owner")]
 
 
 async def test_a_spent_nudge_button_says_it_is_paid_already(setup):
-    attachments, _queue, conn, clock, api, _ = setup
+    attachments, _queue, conn, clock, _ = setup
     attachments.outbox.enqueue_text("nudge:owner:2027-01-15", OWNER, "line", reply_markup={"inline_keyboard": [[
         {"text": "Paid", "callback_data": "e" * 32}]]})  # fmt: skip
     conn.execute(
@@ -1087,4 +1071,4 @@ async def test_a_spent_nudge_button_says_it_is_paid_already(setup):
     )
     confirm(conn, "nudge:owner:2027-01-15", 780)
     await attachments.press(dataclasses.replace(press_of(conn, "nudge:owner:2027-01-15", 780), person_id="owner"))
-    assert api.answered == [("cb", attachments.locale.text("nudge_already"))]
+    assert told(conn) == [attachments.locale.text("nudge_already")]

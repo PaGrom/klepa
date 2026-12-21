@@ -82,8 +82,8 @@ def test_a_stored_token_of_the_old_klepa_is_hashed(tmp_path):
 
 def test_ports_of_other_installs(tmp_path):
     config = tmp_path / "config.toml"
-    config.write_text("[telegram]\nbot_api_port = 8090\n[host]\napi_port = 19211\n")
-    assert discover.ports_in([config]) >= {8090, 19211, 19202, 19300}
+    config.write_text("[telegram]\nbot_api_port = 8090\n[host]\nproxy_port = 19211\n")
+    assert discover.ports_in([config]) >= {8090, 19211, 19300}
 
 
 def test_free_ports_skip_taken_and_bound():

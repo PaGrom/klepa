@@ -89,13 +89,13 @@ async def test_pause_and_resume_from_the_service_bot(host_cfg, fake_tg, service_
     assert replayed["deliver"] is True
 
 
-@pytest.mark.parametrize("content", [b"", b"\xff\xfe" * 30])  # left empty by a crash; not even text
+@pytest.mark.parametrize("content", [b"", b"short"])  # left empty by a crash; cut
 async def test_broken_host_secrets_turn_the_host_off_and_core_runs_on(
     host_cfg, fake_tg, service_tg, monkeypatch, content
 ):
-    host_cfg.host_token_path.parent.mkdir(mode=0o700, exist_ok=True)
-    host_cfg.host_token_path.write_bytes(content)
-    host_cfg.host_token_path.chmod(0o600)
+    host_cfg.adapter_key_path.parent.mkdir(mode=0o700, exist_ok=True)
+    host_cfg.adapter_key_path.write_bytes(content)
+    host_cfg.adapter_key_path.chmod(0o600)
     await channel_run_until(
         host_cfg,
         monkeypatch,

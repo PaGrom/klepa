@@ -53,7 +53,7 @@ class World:
             allow=[OWNER, MEMBER], token=TOKEN, busy=busy, primary="openai/gpt-test",
         )  # fmt: skip
         allow = ("chatgpt.com:443", "auth.openai.com:443")
-        text = with_host(BASE_CONFIG, short_dir / "s.sock", 1, 2, allow=allow, model="openai/gpt-old")
+        text = with_host(BASE_CONFIG, short_dir / "s.sock", 2, allow=allow, model="openai/gpt-old")
         self.cfg = make_config(text=text)
         self.config_path = tmp_path / "config.toml"
         with closing(db.connect(self.cfg.core_db_path)) as conn:

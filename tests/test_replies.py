@@ -16,7 +16,7 @@ PEER = 2**51 + 7
 def chain(core_db):
     cfg, conn, journal = core_db
     clock = Clock(1_800_000_000.0)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(cfg, PEER), clock=clock)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=clock)
     return ReplyChain(conn, journal, cfg.members_by_telegram_id()), conn, journal, queue, clock
 
 

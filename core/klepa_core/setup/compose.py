@@ -52,10 +52,8 @@ def render(answers: dict[str, Any]) -> str:
         lines += [
             "",
             "[host]",
-            f"api_port = {ports['api_port']}",
             f"proxy_port = {ports['proxy_port']}",
             f"gateway_port = {ports['gateway_port']}",
-            'gateway = "launchd"',
             'mode = "channel"',  # #442: the only mode
             f"provider = {_value(provider)}",
             *([f"model = {_value(model)}"] if model else []),

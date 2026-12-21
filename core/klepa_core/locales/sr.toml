@@ -2,7 +2,6 @@
 plural = "one-few-other"
 
 [texts]
-stage1 = "Za sada primam samo fajlove: dokumente, fotografije i glasovne poruke."
 start = "Zdravo! Za sada primam samo fajlove: dokumente, fotografije i glasovne poruke."
 no_commands = "Nemam komande — piši mi rečima."
 unsupported = "Ovo za sada ne čuvam. Pošalji, molim te, fajl, fotografiju ili glasovnu poruku."
@@ -11,7 +10,6 @@ big_file_downloading = "Dobila sam veliki fajl, preuzimam ga: to će potrajati n
 too_large_local = "Ovaj fajl je veći od 2 GB, a takve fajlove Telegram ne daje ni mom sopstvenom serveru. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
 failed = "Nisam uspela da preuzmem ovaj fajl iz Telegrama. Pošalji ga, molim te, ponovo."
 hold = "Trenutno sam na održavanju. Sačuvala sam tvoju poruku i odgovoriću kasnije."
-held_dropped = "Nisam stigla da odgovorim na vreme. Pošalji, molim te, poruku ponovo."
 turn_failed = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, i vlasnik to već zna. Pitaj ponovo malo kasnije, molim te."
 turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, detalje sam poslala kao sistemsku poruku. Pitaj ponovo malo kasnije, molim te."
 spooled = "Sačuvala sam tvoju poruku i odgovoriću čim budem mogla."
@@ -36,7 +34,6 @@ reminder_set = "Gotovo, postavila sam: {when}, {who}."
 reminder_ask = "Da postavim podsetnik? {text} · {who} · {when}"
 reminder_button = "Postavi"
 reminder_not_set = "Nisam uspela da postavim podsetnik: to vreme je već prošlo."
-reminder_ask_line = "⏰ {text} · {who} · {when}"
 reminder_for_you = "tebi"
 reminder_for_both = "vama oboma"
 reminder_cancelled_by = "{who} otkazuje tvoj podsetnik: {text}"
@@ -138,12 +135,6 @@ workflow_kind_send = "proslediti"
 workflow_kind_remind = "podsetnik"
 workflow_kind_pack = "dokumenti"
 workflow_kind_summary = "pregled"
-
-[receipts]
-one_file = "📄 primila sam"
-one_voice = "🎧 primila sam glasovnu poruku"
-voices = "🎧 primila sam glasovne poruke: {n}"
-files = { one = "📄 primila sam {n} fajl", few = "📄 primila sam {n} fajla", other = "📄 primila sam {n} fajlova" }
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
@@ -250,13 +241,9 @@ sleep_off = "zabranjeno"
 sleep_on = "dozvoljeno"
 sleep_unknown = "nepoznato"
 alert_album_private_after_copy = "⚠️ Album je postao privatan tek posle kopiranja u zajedničku fasciklu. Kopirano fajlova: {count}. Premesti ih ručno."
-alert_host_failed = "⚠️ Host nije prošao proveru ({reason}). Ne dobija poruke; ljudi dobijaju ustaljeni odgovor, a njihove poruke čekaju."
-alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta. Host je na čekanju: ljudi dobijaju ustaljeni odgovor, a njihove poruke čekaju."
-alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pokreće; dok ne prođe proveru, ljudi dobijaju ustaljeni odgovor, a njihove poruke čekaju."
-alert_host_conflict = "⚠️ Dva klijenta istovremeno traže poruke od čuvara. Sme da radi samo jedan gateway hosta: potraži drugi."
-alert_host_not_polling = "⚠️ Host već pet minuta ne traži poruke od čuvara, iako je adapter živ."
-alert_host_send_failed = "⚠️ Telegram nije prihvatio odgovor hosta ({error}). Osoba je zamoljena da ponovo pošalje poruku."
-alert_host_send_refused = "⚠️ Čuvar nije primio odgovor hosta ({reason}). Osoba je možda ostala bez odgovora."
+alert_host_failed = "⚠️ Host nije prošao proveru ({reason}). Dok je ne prođe, niko ne dobija odgovore: nove poruke čekaju, odgovor stiže kasnije."
+alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta, pa je host na čekanju. Dok se ne vrati, niko ne dobija odgovore: nove poruke čekaju, odgovor stiže kasnije."
+alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pokreće; dok ne prođe proveru, nove poruke čekaju, odgovor stiže kasnije."
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
@@ -269,11 +256,9 @@ alert_memory_search_degraded = "⚠️ Pretraga memorije radi samo po ključnim 
 alert_reading_stuck = "⚠️ Gateway pet puta nije preuzeo čitanje fotografije ili skenirane strane. Čitanje čeka ponovno pokretanje jezgra; do tada pretraga ne nalazi tu stranu."
 alert_reader_reset_failed = "⚠️ Jezgro ne može da poništi sesiju pozadinskog čitača u gateway-u, pa se fotografije i skenovi za sada ne čitaju. Proveri gateway\n{klepa} host status --config {config}"
 alert_jobs_not_starting = "⚠️ Gateway odbija da pokrene Klepin rad u pozadini: čitanje fotografija i skenova, traženje činjenica i rokova u dokumentima, pregled nedelje. Pokušaću ponovo kasnije; proveri gateway\n{klepa} host status --config {config}"
-alert_botapi_down = "⚠️ Klepin sopstveni Telegram server (za velike fajlove) ne odgovara. macOS ga ponovo pokreće; ako se ne podigne za 15 minuta, bot se sam vraća u Telegramov oblak."
-alert_botapi_fallback = "⚠️ Sopstveni Telegram server se nije podigao za 15 minuta: porodični bot je ponovo u Telegramovom oblaku. Fajlovi veći od 20 MB se zasad ne primaju; sama ću pokušati da vratim server za sat, pa ređe."
+alert_botapi_down = "⚠️ Klepin sopstveni Telegram server ne odgovara: poruke porodičnom botu čekaju u Telegramu, najviše jedan dan. macOS ponovo pokreće server. Ako se sam ne podigne, restartuj Mac."
 alert_topics_unavailable = "⚠️ Kartice u četovima sa Klepom nisu uključene: poruke idu bez kartica."
 service_mark = "🔧 Sistem · "
-alert_botapi_back = "✅ Sopstveni Telegram server ponovo radi i porodični bot se vratio na njega: veliki fajlovi se ponovo primaju."
 
 [cancel]
 words = ["otkaži", "otkazi", "откажи", "stop", "стоп", "cancel"]

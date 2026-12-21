@@ -7,7 +7,7 @@ import asyncio
 
 import aiohttp
 
-from helpers import BASE_CONFIG, OWNER, evidence_rows, sent_texts
+from helpers import BASE_CONFIG, OWNER, evidence_rows, host_peers, query, sent_texts
 from klepa_core import botapi, db
 from klepa_core.app import init_layout
 from klepa_core.config import read_token
@@ -16,6 +16,7 @@ from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.queue import HostQueue
 from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
 from klepa_core.telegram.client import BotApi
@@ -40,9 +41,14 @@ def local(make_config, fake_tg, tmp_path, *, mode="local"):
     return cfg
 
 
+def handed_on(cfg):
+    """The file's batch became one message for the model."""
+    return len(query(cfg, "SELECT id FROM host_message WHERE kind = 'attachment'")) == 1
+
+
 async def run_until(cfg, predicate, *, timeout=15.0):
-    """Core's own poller of the family bot and its gatekeeper, host-less, as app._restore_hold builds them, with no
-    hold reply: each update is processed, as the usual run's settle processes what the hold journalled."""
+    """Core's own poller of the family bot and its gatekeeper, host-less, as app._restore_hold builds them:
+    each update is journalled, then processed, as the usual run's settle does after the hold."""
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     journal = InboundJournal(cfg.journal_path)
@@ -54,10 +60,29 @@ async def run_until(cfg, predicate, *, timeout=15.0):
             root, local_dir = botapi.family_root(cfg, conn)
             api = BotApi(session, root, read_token(cfg), local_dir=local_dir)
             outbox = Outbox(conn, api, events)
-            batcher = ReceiptBatcher(outbox, journal, cfg.batch_window_seconds, cfg.locale, host=None)
+            queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
+            batcher = ReceiptBatcher(journal, cfg.batch_window_seconds, host=queue)
             gatekeeper = Gatekeeper(cfg, api, journal, store, outbox, batcher, events, copy_interval=0.05,
                                     retry_seconds=0.2)  # fmt: skip
-            loops = [asyncio.create_task(gatekeeper.poll_forever(stop)), asyncio.create_task(outbox.run(stop))]
+
+            async def journalled(update_id, update):
+                """The hold answers nothing here: the update waits in the journal."""
+                arrived.set()
+
+            async def usual_run():
+                """What the run after the hold does: settle takes the journalled updates once, and the file loop what
+                waits for a retry (ChannelIntake.settle and process_files)."""
+                while not stop.is_set():
+                    if arrived.is_set():
+                        arrived.clear()
+                        await gatekeeper.process_pending()
+                    await gatekeeper.process_waiting()
+                    await asyncio.sleep(0.05)
+
+            arrived = asyncio.Event()
+            gatekeeper.holding = journalled
+            loops = [asyncio.create_task(gatekeeper.poll_forever(stop)), asyncio.create_task(usual_run()),
+                     asyncio.create_task(outbox.run(stop))]  # fmt: skip
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             try:
@@ -81,7 +106,7 @@ async def test_local_mode_takes_a_big_file_from_the_servers_disk(fake_tg, make_c
     data = b"PK archive" * 100
     fake_tg.add_document(OWNER, "photos.zip", data, mime="application/zip", file_size=BIG)
     fake_tg.files["FILE1"]["size"] = len(data)  # what the server really holds
-    await run_until(cfg, lambda: len(evidence_rows(cfg)) == 1 and "📄 got it" in sent_texts(fake_tg))
+    await run_until(cfg, lambda: handed_on(cfg))
     row = evidence_rows(cfg)[0]
     assert row["state"] == "stored"
     assert (cfg.incoming_dir / row["incoming_path"]).read_bytes() == data
@@ -91,7 +116,7 @@ async def test_local_mode_takes_a_big_file_from_the_servers_disk(fake_tg, make_c
 async def test_a_big_file_is_announced_before_its_download(fake_tg, make_config, tmp_path):
     cfg = local(make_config, fake_tg, tmp_path)
     fake_tg.add_document(OWNER, "photos.zip", b"PK", mime="application/zip", file_size=BIG)
-    await run_until(cfg, lambda: "📄 got it" in sent_texts(fake_tg))
+    await run_until(cfg, lambda: handed_on(cfg) and sent_texts(fake_tg))
     assert sent_texts(fake_tg)[0] == EN.text("big_file_downloading")
 
 
