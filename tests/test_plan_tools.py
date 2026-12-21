@@ -1613,3 +1613,19 @@ def test_channel_the_question_goes_as_soon_as_openclaw_sent_the_answer(box):
     assert conn.execute("SELECT action FROM button_action").fetchone()[0].startswith("remind:")
     box[0].reminders.say_unsaid(older_than=0)
     assert len(texts(conn, "reminder_ask:")) == 1  # said once
+
+
+def test_a_daily_course_with_an_end_stops_reminding_after_its_last_day(box):
+    """The owner, 2026-12-21: "about three days", not for life. A repeat's until is the end of its days: its
+    reminders stop after the last one, and the item closes."""
+    owner(box)
+    call(box, "plan", {"text": "take the pills", "date": "2027-01-20", "until": "2027-01-22", "time": "10:00",
+                       "repeat": {"kind": "daily"}, "todo": False, "remind": [{}]})  # fmt: skip
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1  # the last day still reminds
+    at(box, 2027, 1, 23, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 0
+    conn = box[0].conn
+    assert rows(conn, "SELECT state, next_due FROM reminder") == [("done", None)]
+    at(box, 2027, 1, 28, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 0
