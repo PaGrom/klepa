@@ -492,7 +492,6 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "socket": str(settings.socket_path),
         "keyFile": str(settings.adapter_key_path),
         "policy": sorted(key for key in (FIXED | values) if key not in UNREPORTED),
-        "mode": "channel",  # the plugin still has its v2 switch until #442 PR 3c
         "spoolDir": str(settings.spool_dir),
     }
     result = FIXED | values

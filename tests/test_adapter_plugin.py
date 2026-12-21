@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,6 +59,7 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
     names = {member.person_id: member.name for member in cfg.members}
     tools = ToolBox(conn, KEY, persons, names)
     server = AdapterServer(socket_path, KEY, supervisor, turns, queue, events, cfg.locale, instruction("en"), tools)
+    server.masks = SimpleNamespace(table=lambda: [])  # no turn passes before the plugin has the table
     message = {"message_id": 10, "date": 1, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "text": "hi"}
     journal.append_batch([{"update_id": 1, "message": message}], "t")
     queue.enqueue(1, MEMBER, 10, MEMBER, 1)
@@ -94,13 +96,21 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
         "before_tool_call",
         "reply_payload_sending",
         "message_sending",
+        "message_received",
+        "llm_input",
+        "agent_end",
+        "message_sent",
+        "before_message_write",
+        "tool_result_persist",
+        "before_model_request",
+        "model_call_ended",
     ]
     assert steps["member_dispatch"] is None  # every issued message goes on to a turn
     assert steps["probe_dispatch"] is None
     # Core's instruction is the whole system prompt: none of OpenClaw's own, with its paths and runtime line.
     assert steps["probe_prompt_built"] == {"systemPrompt": instruction("en"), "toolsAllow": []}
     assert steps["probe_turn"] == {"outcome": "block", "reason": "klepa", "message": PROBE_BLOCK}
-    assert steps["probe_reply"] == {"payload": {"text": "the block", "isError": True}}  # without OpenClaw's wrapper
+    assert steps["probe_reply"] == {"payload": {"text": PROBE_BLOCK, "isError": True}}  # without OpenClaw's wrapper
     assert steps["member_prompt_built"] == {"systemPrompt": instruction("en"), "toolsAllow": list(TOOLS)}
     assert steps["member_turn"] == {"outcome": "pass"}
     signed = steps["member_tool"]["params"]
@@ -111,7 +121,7 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
     assert steps["foreign_tool"]["block"] is True
     assert steps["direct_tool"]["block"] is True
     assert steps["member_failed"]["payload"]["text"] == cfg.locale.text("turn_failed")
-    assert steps["member_media"] == {"payload": {"text": "here"}}
+    assert steps["member_media"] == {"payload": {"text": "here", "replyToId": "10"}}  # under the message it answers
     assert events.kinds().count("turn_failed") == 1  # the plugin reported the failed reply
     assert supervisor.last_heartbeat is not None  # the heartbeat passed Core's check: hash, policy, model, runtime
     assert supervisor._probe_turn == supervisor.probe_id

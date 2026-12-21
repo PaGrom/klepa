@@ -253,7 +253,6 @@
       "klepa-adapter": {
         "config": {
           "keyFile": "/data/keys/adapter.key",
-          "mode": "channel",
           "policy": [
             "acp.enabled",
             "agents.defaults.authInheritance",

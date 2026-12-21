@@ -22,7 +22,7 @@ flowchart LR
     end
     TOP --> L["texts, month folders, the gateway's place-free zone,<br>defaults: private keywords, shared folder, OCR languages"]
     PA --> DATA[data and documents folders]
-    TE --> GK[gatekeeper: the family bot]
+    TE --> GK[the family bot and its Bot API server]
     ME --> GK
     ME --> HOSTIDS["who OpenClaw admits,<br>and each member's agent"]
     SP --> SPACES["default space, shared folder's name"]
@@ -128,7 +128,7 @@ Required. Members' text goes to Core's own OpenClaw gateway in channel mode ([ar
 |---|---|---|
 | `api_port` | — | No longer used (#442): an older config may still have it, and nothing reads it. |
 | `proxy_port` | `19202` | The egress proxy on `127.0.0.1`, the host's proxy for all its HTTP. |
-| `egress_allow` | `[]` | Exact `"name:port"` destinations the host may reach through the proxy, for example `"api.anthropic.com:443"`. No masks and no addresses. The gatekeeper is always allowed. |
+| `egress_allow` | `[]` | Exact `"name:port"` destinations the host may reach through the proxy, for example `"api.anthropic.com:443"`. No masks and no addresses: the proxy lets nothing through to this Mac. |
 | `socket` | `<data_dir>/run/adapter.sock` | The adapter plugin's Unix socket, in a directory of its own (0700). The path must fit in 103 bytes. |
 | `gateway` | `"launchd"` | Core runs its own OpenClaw gateway under launchd (install it with `host install`). `"external"` is refused (#442): Core gives the bot's token only to the gateway it runs itself. |
 | `gateway_port` | `19300` | The gateway's own port on `127.0.0.1`. OpenClaw also takes some ports above it, so keep it well away from another OpenClaw's (18789 by default). |

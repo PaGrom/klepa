@@ -355,11 +355,11 @@ def test_channel_table_points_openclaw_at_the_local_bot_api():
     assert all(table[f"tools.media.{kind}.enabled"] is False for kind in ("audio", "image", "video"))
 
 
-def test_channel_mode_tells_the_adapter_its_mode_and_expects_its_channel_hooks():
+def test_the_adapter_gets_its_spool_folder_and_every_hook_is_expected():
     from klepa_core.host.supervisor import CHANNEL_HOOKS, REQUIRED_HOOKS
 
     table = ref.table(SETTINGS, LAYOUT)
-    assert table["plugins.entries.klepa-adapter.config"]["mode"] == "channel"
+    assert "mode" not in table["plugins.entries.klepa-adapter.config"]  # one transport since #442
     assert table["plugins.entries.klepa-adapter.config"]["spoolDir"] == "/data/spool"
     # and OpenClaw took the press handler: without it a klepa: press would be a message (review of 1b-3, I1)
     assert ref.expectations(table, "a" * 64, "1").hooks == REQUIRED_HOOKS | CHANNEL_HOOKS | {
