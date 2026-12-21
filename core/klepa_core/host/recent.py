@@ -25,7 +25,7 @@ TEXT_MAX = 400  # characters of each message's text, in whole lines
 # and since bills PR 2a (R2.9) a filing's notice, its payment question, the catch-up's message and a moved deadline
 # (the digest and its offers went). Replies, hold and loss notices and confirmations are answers, not messages she
 # starts.
-STARTED = frozenset({"reminder", "reminder_ask", "week_summary", "filed", "pay", "catchup", "fact_moved"})
+STARTED = frozenset({"reminder", "reminder_ask", "week_summary", "filed", "pay", "catchup", "fact_moved", "nudge"})
 
 
 def _text(payload: str) -> str:

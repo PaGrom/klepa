@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from klepa_core import matters, periods
+from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.nudges import Nudges
 from klepa_core.recurrence import Rule
@@ -124,3 +125,203 @@ def test_a_morning_is_queued_once(scene):
     assert scene.nudges.queue(TODAY.isoformat()) == 1
     assert scene.nudges.queue(TODAY.isoformat()) == 0
     assert scene.conn.execute("SELECT COUNT(*) FROM bill_nudge").fetchone()[0] == 1
+
+
+# ---- sending, and the press (Task 4) ---------------------------------------------------------------------------------
+def messages(scene):
+    """(chat, text, button labels) of each message sent."""
+    out = []
+    for r in scene.conn.execute("SELECT chat_id, payload FROM outbound WHERE method = 'sendMessage' ORDER BY id"):
+        payload = json.loads(r[1])
+        keyboard = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
+        out.append((r[0], payload["text"], [button["text"] for line in keyboard for button in line]))
+    return out
+
+
+def confirm(scene):
+    scene.conn.execute(
+        "UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = id WHERE telegram_message_id IS NULL"
+    )
+
+
+def written(scene, text="Pay electricity and water today"):
+    nudge = scene.conn.execute("SELECT id FROM bill_nudge").fetchone()[0]
+    scene.conn.execute("UPDATE bill_nudge SET state = 'written', text = ? WHERE id = ?", (text, nudge))
+    return nudge
+
+
+def two_bills(scene):
+    electricity = bill(scene, "pay electricity")
+    december = row(scene, electricity, "2026-12-28", label="December")
+    january = row(scene, electricity, "2027-01-15", label="January")
+    water = bill(scene, "pay water")
+    row(scene, water, "2027-01-17")
+    scene.nudges.turns = True
+    scene.nudges.queue(TODAY.isoformat())
+    return electricity, december, january, water
+
+
+def test_a_written_nudge_goes_with_a_button_per_bill(scene):
+    two_bills(scene)
+    written(scene)
+    assert scene.nudges.send_pending() == 1
+    [(chat, text, labels)] = messages(scene)
+    assert (chat, text) == (OWNER, "Pay electricity and water today")
+    paid = scene.locale.text("nudge_paid_button")
+    assert labels == [paid.format(text="pay electricity"), paid.format(text="pay water")]
+    expires = {
+        r[0] for r in scene.conn.execute("SELECT expires_at FROM button_action WHERE action LIKE 'nudge_paid:%'")
+    }
+    assert expires == {NOW + 24 * 3600}
+
+
+def test_a_nudge_not_written_in_ten_minutes_goes_as_its_template(scene):
+    two_bills(scene)
+    assert scene.nudges.send_pending() == 0  # the turn has its ten minutes
+    scene.clock.now = NOW + 601
+    assert scene.nudges.send_pending() == 1
+    [(_, text, _)] = messages(scene)
+    assert text.splitlines()[0] == scene.locale.text("nudge_header")
+
+
+def test_no_nudge_in_quiet_hours(scene):
+    two_bills(scene)
+    written(scene)
+    scene.clock.now = NOW + 14 * 3600  # 23:00
+    assert scene.nudges.send_pending() == 0
+    scene.clock.now = NOW + 23 * 3600  # 08:00 the next day: too late for yesterday's
+    assert scene.nudges.send_pending() == 0
+    assert messages(scene) == []
+
+
+def test_a_nudge_waits_for_the_persons_week_summary(scene):
+    two_bills(scene)
+    written(scene)
+    scene.conn.execute(
+        "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+        "VALUES ('owner', '2027-01-11', '[]', 't', 'written', ?)",
+        (NOW,),
+    )
+    assert scene.nudges.send_pending() == 0
+    scene.conn.execute("UPDATE week_summary SET state = 'sent', sent_at = ?", (NOW,))
+    assert scene.nudges.send_pending() == 1
+
+
+def test_a_line_paid_before_sending_is_left_out(scene):
+    _electricity, december, january, _water = two_bills(scene)
+    written(scene)
+    scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id IN (?, ?)", (december, january))
+    scene.nudges.send_pending()
+    [(_, text, labels)] = messages(scene)
+    assert labels == [scene.locale.text("nudge_paid_button").format(text="pay water")]
+    assert "electricity" not in text  # the written text named it: Core's template goes instead
+
+
+def test_a_nudge_whose_lines_are_all_paid_is_not_sent(scene):
+    _electricity, december, january, water = two_bills(scene)
+    written(scene)
+    scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id IN (?, ?)", (december, january))
+    matters.set_state(scene.conn, water, "cancelled", NOW)
+    assert scene.nudges.send_pending() == 0
+    assert messages(scene) == []
+    assert scene.conn.execute("SELECT state FROM bill_nudge").fetchone()[0] == "sent"
+
+
+def test_yesterdays_unsent_nudge_is_dropped(scene):
+    two_bills(scene)
+    scene.clock.now = NOW + 24 * 3600
+    scene.nudges.send_pending()
+    assert scene.conn.execute("SELECT state FROM bill_nudge").fetchone()[0] == "dropped"
+    assert messages(scene) == []
+
+
+def pressed(scene, label_text):
+    paid = scene.locale.text("nudge_paid_button").format(text=label_text)
+    payload = json.loads(scene.conn.execute("SELECT payload FROM outbound WHERE method = 'sendMessage'").fetchone()[0])
+    token = next(b["callback_data"] for line in payload["reply_markup"]["inline_keyboard"] for b in line
+                 if b["text"] == paid)  # fmt: skip
+    return scene.conn.execute("SELECT * FROM button_action WHERE id = ?", (button_id(token),)).fetchone()
+
+
+def test_a_press_closes_exactly_its_lines_rows(scene):
+    electricity, december, january, _water = two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    assert scene.nudges.pressed(pressed(scene, "pay electricity"), "owner") is True
+    states = dict(scene.conn.execute("SELECT id, state FROM due_period").fetchall())
+    assert (states[december], states[january]) == ("done", "done")
+    assert [r for r in states.values() if r == "open"] == ["open"]  # water's stays
+    done_by = {r[0] for r in scene.conn.execute("SELECT done_by FROM item_done WHERE item_id = ?", (electricity,))}
+    assert done_by == {"owner"}
+    assert scene.conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0]
+
+
+def test_a_second_press_closes_nothing(scene):
+    two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    button = pressed(scene, "pay electricity")
+    assert scene.nudges.pressed(button, "owner") is True
+    again = scene.conn.execute("SELECT * FROM button_action WHERE id = ?", (button["id"],)).fetchone()
+    assert scene.nudges.pressed(again, "owner") is False
+    assert scene.conn.execute("SELECT COUNT(*) FROM item_done").fetchone()[0] == 2
+
+
+def test_another_persons_press_closes_nothing(scene):
+    two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    assert scene.nudges.pressed(pressed(scene, "pay electricity"), "member") is False
+    assert scene.conn.execute("SELECT COUNT(*) FROM item_done").fetchone()[0] == 0
+
+
+def test_a_line_paid_another_way_is_marked(scene):
+    _electricity, december, january, _water = two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id IN (?, ?)", (december, january))
+    assert scene.nudges.settle_lines() == 1
+    button = pressed(scene, "pay electricity")
+    assert button["used_at"] is not None
+    assert scene.conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0]
+    assert scene.nudges.settle_lines() == 0
+
+
+def test_one_bad_row_holds_no_other_step(scene, monkeypatch):
+    two_bills(scene)
+    written(scene)
+
+    def broken():
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(scene.nudges, "send_pending", broken)
+    called = []
+    monkeypatch.setattr(scene.nudges, "settle_lines", lambda: called.append(1) or 0)
+    scene.nudges.tick()
+    assert called == [1]
+    assert "nudges_failed" in EventLog(scene.conn).kinds()
+
+
+def test_restore_settles_the_days_nudge(core_db):
+    from datetime import datetime
+
+    from klepa_core.restore import _settle_daily_jobs
+
+    cfg, conn, _ = core_db
+    _settle_daily_jobs(conn, cfg, ZONE, datetime(2027, 1, 15, 10, 0, tzinfo=ZONE).timestamp())
+    assert conn.execute("SELECT last_day FROM job_run WHERE name = 'bill_nudges'").fetchone()[0] == "2027-01-15"
+
+
+def test_a_stale_week_summary_holds_no_nudge(scene):
+    two_bills(scene)
+    written(scene)
+    scene.conn.execute(
+        "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+        "VALUES ('owner', '2026-12-28', '[]', 't', 'failed', ?)",
+        (NOW,),
+    )
+    assert scene.nudges.send_pending() == 1
