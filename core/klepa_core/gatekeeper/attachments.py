@@ -29,6 +29,8 @@ from typing import Any
 from ..buttons import callback_data, used_lately
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
+from ..fact_moves import ACTION as BACK_ACTION
+from ..fact_moves import FactMoves
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
@@ -115,6 +117,7 @@ class Attachments:
         # (#319): Core's word goes in the chat instead
         self.channel = False
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
+        self.fact_moves: FactMoves | None = None  # bills PR 2a: «Вернуть» under a moved deadline's message
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
@@ -355,6 +358,12 @@ class Attachments:
                 and self.reminders.marked(row, c.person_id)
             ):
                 answer = None  # stage 4b: a recipient marked the reminder done, or put it off an hour
+            elif (
+                action.startswith(BACK_ACTION)
+                and self.fact_moves is not None
+                and self.fact_moves.back_pressed(row, c.person_id)
+            ):
+                answer = None  # bills PR 2a: a moved deadline put back where it was
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (

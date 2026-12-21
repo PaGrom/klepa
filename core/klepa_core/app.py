@@ -29,6 +29,7 @@ from .config import NO_HOST, Config, ConfigError, bot_id, read_service_token, re
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
+from .fact_moves import FactMoves
 from .gatekeeper.attachments import Attachments
 from .gatekeeper.drafts import Drafts
 from .gatekeeper.outbox import Outbox, tell_failed_original
@@ -1369,6 +1370,9 @@ async def run_service(
                     cfg.reminders_for_others,
                     events,
                 )
+                fact_moves = FactMoves(  # bills PR 2a: a deadline's new date moves its item, with «Вернуть»
+                    conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
+                )
                 week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00
                     conn,
                     outbox,
@@ -1392,6 +1396,8 @@ async def run_service(
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
                 if host is not None:
                     host.tools.reminders = reminders
+                    if host.tools.knowledge is not None:  # bills PR 2a: a deadline's new date moves its item
+                        host.tools.knowledge.date_changed = fact_moves.changed
                     # quick answers: buttons under the model's question, a press its person's message (2026-12-04)
                     answers = QuickAnswers(conn, outbox, host.queue)
                     host.tools.answers, host.queue.answered = answers, answers.withdraw
@@ -1418,7 +1424,7 @@ async def run_service(
                         attachments.answers = answers
                         attachments.workflow_buttons = workflow_buttons
                 if attachments is not None:
-                    attachments.reminders = reminders
+                    attachments.reminders, attachments.fact_moves = reminders, fact_moves
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),

@@ -1,0 +1,153 @@
+"""Bills PR 2a: a deadline's fact gets another date, and Core moves its open item and the reminders with it, telling the
+item's creator with a «Вернуть» button (design 2026-12-21-klepa-bills-and-summaries-design.md)."""
+
+import json
+from datetime import time
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from helpers import item_for
+from klepa_core import periods
+from klepa_core.events import EventLog
+from klepa_core.fact_moves import FactMoves
+from klepa_core.recurrence import Rule
+from klepa_core.reminders import Reminders
+from test_tools import NOW
+
+ZONE = ZoneInfo("Europe/Berlin")  # NOW is 2027-01-15 09:00 there
+QUIET = (time(23), time(8))
+
+
+@pytest.fixture
+def scene(core_db):
+    cfg, conn, _ = core_db
+    members = {member.person_id: member for member in cfg.members}
+    from klepa_core.gatekeeper.outbox import Outbox
+
+    events = EventLog(conn)
+    outbox = Outbox(conn, None, events, bot="family")
+    reminders = Reminders(conn, outbox, cfg.locale, members, ZONE, QUIET, True, events, clock=lambda: NOW)
+    moves = FactMoves(conn, outbox, cfg.locale, members, reminders, events, clock=lambda: NOW)
+    first = reminder(conn, "2027-02-09")
+    item = item_for(conn, first)
+    second = reminder(conn, "2027-02-09")
+    conn.execute("UPDATE reminder SET item_id = ? WHERE id = ?", (item, second))
+    conn.execute(
+        "UPDATE item SET fact_key = 'fact:x', fact_version = 1, on_date = '2027-02-10', text = 'pay tax' WHERE id = ?",
+        (item,),
+    )
+    conn.execute("UPDATE reminder SET days_before = 1")
+    return SimpleNamespace(conn=conn, moves=moves, locale=cfg.locale, item=item, owner=members["owner"])
+
+
+def reminder(conn, start, rule=None, created_by="owner"):
+    return conn.execute(
+        "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+        "state, created_at, fired_until, next_due) VALUES ('shared', ?, ?, 'pay tax', ?, ?, '09:00', 0, 0, "
+        "'active', 1, 1, 1)",
+        (created_by, json.dumps([created_by]), (rule or Rule("once")).to_json(), start),
+    ).lastrowid
+
+
+def item(scene):
+    return scene.conn.execute("SELECT * FROM item WHERE id = ?", (scene.item,)).fetchone()
+
+
+def starts(scene):
+    rows = scene.conn.execute("SELECT start_date FROM reminder WHERE item_id = ? ORDER BY id", (scene.item,))
+    return [row[0] for row in rows]
+
+
+def sent(scene):
+    rows = scene.conn.execute("SELECT idempotency_key, payload FROM outbound ORDER BY id").fetchall()
+    return [(str(row[0]), json.loads(row[1])["text"]) for row in rows if json.loads(row[1]).get("text")]
+
+
+def actions(scene):
+    return [str(row[0]) for row in scene.conn.execute("SELECT action FROM button_action ORDER BY rowid")]
+
+
+def press(scene, person="owner"):
+    row = scene.conn.execute("SELECT * FROM button_action WHERE action LIKE 'fact_back:%'").fetchone()
+    return scene.moves.back_pressed(row, person)
+
+
+def test_a_changed_deadline_moves_its_item_and_reminders_and_tells_the_creator(scene):
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 1
+    assert (item(scene)["on_date"], item(scene)["fact_version"]) == ("2027-02-20", 2)
+    assert starts(scene) == ["2027-02-19", "2027-02-19"]
+    text = scene.locale.text("fact_moved").format(text="pay tax", date="20.02.2027")
+    assert [line for _, line in sent(scene)] == [text]
+    assert actions(scene) == [f"fact_back:{scene.item}:2027-02-10"]
+
+
+def test_the_move_is_told_once(scene):
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert len(sent(scene)) == 1
+    assert starts(scene) == ["2027-02-19", "2027-02-19"]
+
+
+def test_back_puts_it_where_it_was(scene):
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert press(scene)
+    assert item(scene)["on_date"] == "2027-02-10"
+    assert starts(scene) == ["2027-02-09", "2027-02-09"]
+    back = scene.locale.text("fact_moved_back").format(date="10.02.2027")
+    assert sent(scene)[-1][1] == back
+    assert not press(scene)  # spent
+
+
+def test_back_by_someone_else_does_nothing(scene):
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert not press(scene, "member")
+    assert item(scene)["on_date"] == "2027-02-20"
+
+
+@pytest.mark.parametrize("state", ["done", "cancelled"])
+def test_a_done_or_cancelled_item_is_not_moved(scene, state):
+    scene.conn.execute("UPDATE item SET state = ? WHERE id = ?", (state, scene.item))
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 0
+    assert item(scene)["on_date"] == "2027-02-10"
+    assert sent(scene) == []
+
+
+def test_a_date_in_conflict_with_a_persons_word_moves_nothing(scene):
+    """A record that disagrees with what a person said stands beside it in conflict: the person's word holds."""
+    conn = scene.conn
+    said = conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, quote, status, "
+        "created_by, created_at, derived_under_external) VALUES ('fact:x', 1, 'shared', 's', 'date:due', "
+        "'2027-02-10', 'message', 'q', 'confirmed', 'owner', 1, 0)"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, quote, status, "
+        "created_by, created_at, derived_under_external, conflict_with) VALUES ('fact:x', 2, 'shared', 's', "
+        "'date:due', '2027-02-20', 'record', 'q', 'extracted', 'owner', 1, 0, ?)",
+        (said,),
+    )
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 0
+    assert item(scene)["on_date"] == "2027-02-10"
+
+
+def test_a_repeating_items_rows_follow(scene):
+    conn = scene.conn
+    monthly = Rule("monthly", day=10)
+    conn.execute("UPDATE reminder SET rule = ?, start_date = '2027-01-09' WHERE item_id = ?",
+                 (monthly.to_json(), scene.item))  # fmt: skip
+    conn.execute(
+        "UPDATE item SET rule = ?, on_date = '2027-01-10', kind = 'due' WHERE id = ?", (monthly.to_json(), scene.item)
+    )
+    periods.ensure_rows(conn, periods_today(), ZONE, NOW)
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-15") == 1
+    days = [row[0] for row in conn.execute("SELECT due_on FROM due_period WHERE state = 'open' ORDER BY due_on")]
+    assert "2027-02-15" in days
+    assert "2027-02-10" not in days
+
+
+def periods_today():
+    from datetime import datetime
+
+    return datetime.fromtimestamp(NOW, ZONE).date()

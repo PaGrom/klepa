@@ -935,6 +935,29 @@ async def test_old_deadline_and_fact_change_buttons_answer_gone(setup, action):
     assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == items
 
 
+async def test_a_press_of_back_goes_to_the_fact_moves(setup):
+    """Bills PR 2a: «Вернуть» under a moved deadline's message."""
+    attachments, _queue, conn, clock, api, _ = setup
+    seen = []
+
+    class Moves:
+        def back_pressed(self, row, person):
+            seen.append((row["action"], person))
+            return True
+
+    attachments.fact_moves = Moves()
+    attachments.outbox.enqueue_text("fact_moved:1:k:2", OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "Back", "callback_data": "b" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("b" * 32, "fact_back:1:2027-02-10", OWNER, "fact_moved:1:k:2", clock() + 3600),
+    )
+    confirm(conn, "fact_moved:1:k:2", 777)
+    await attachments.press(dataclasses.replace(press_of(conn, "fact_moved:1:k:2", 777), person_id="owner"))
+    assert api.answered == [("cb", None)]
+    assert seen == [("fact_back:1:2027-02-10", "owner")]
+
+
 # ---- 1b-7b-3 (#319): in channel mode OpenClaw answered the callback already; Core's word goes in the chat ----
 @pytest.mark.parametrize("problem", ["expired", "used", "unknown"])
 async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):

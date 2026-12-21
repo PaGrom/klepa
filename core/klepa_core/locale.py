@@ -61,6 +61,9 @@ TEXT_KEYS = (
     "week_event",
     "week_with",
     "week_ahead",
+    "fact_moved",  # bills PR 2a: a deadline moved with its document
+    "fact_back_button",
+    "fact_moved_back",
     "interim_listening",
     "interim_reading",
     "interim_listened",
@@ -137,6 +140,8 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_version": ("date", "version"),
     "draft_name_titled": ("title", "date"),
     "draft_name_titled_version": ("title", "date", "version"),
+    "fact_moved": ("text", "date"),
+    "fact_moved_back": ("date",),
     "workflow_done": ("name", "steps"),
     "workflow_already_done": ("name",),
     "workflow_unavailable": ("name",),

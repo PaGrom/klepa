@@ -2977,7 +2977,29 @@ Code: `plan`'s `fact` in `klepa_core/host/matter_tools.py`, `Knowledge.date_chan
 
 - **A new document:** the `plan` tool tells the model that when a record the person sent has a deadline it remembers the deadline first, then offers a reminder with quick answers (Remind me / Both of us / No), proposing when by its sense (a permit a month before, a payment the day before), and sets it with `fact`, the deadline's fact id. Core checks the person may see that fact and keeps its key and version on the reminder's item (`item.fact_key`, `fact_version`), and when the fact's value is an ISO date on or after the reminder the item stands on that date with the reminder `days_before` it. After a record, a reminder for the other member still waits for Core's «Set it» button (the owner kept the two presses, 2026-12-05). A "No" is the model's to remember; Core records nothing.
 - **Dates that come back** (#429). A date fact may repeat `yearly` (a birthday, an anniversary, a yearly payment) or `monthly` (a bill's day). The value is a full date (`1990-03-15`), a day of the year without a year (`--03-15`) or a day of the month (`---05`); the last two imply their repeat. Month words in every locale (`[months]`, nominative, genitive and abbreviations) back a quote like "15 March"; a quote names its day's number. A yearless value and a full date of the same day are the same fact: a full date read after a yearless one becomes a new version (the year is never lost), unless a record meets a person's word; a yearless one after a full date is `same`, and the day did not move. A fact that is the same gains a repeat it lacked.
+- **A deadline that moves** (bills PR 2a, `klepa_core/fact_moves.py`): when `remember` gives a date fact a new version with another day, Core (after the change is committed) moves each open item bound to an older version by the same number of days, binds it to the new version, and moves its active reminders with it, each keeping its lead; a repeating item's next day is what moves, its rule follows, and its periods are anchored again (`periods.reanchored`). A reminder Core cannot move (its time passed, or quiet hours for an exact one) stays as it was. The item's creator is told once: "<text>: перенесла на <date>." with «Вернуть» for a week, which only the creator may press and which puts the item and its reminders back by the same gap. A newly read date standing in conflict with a person's word moves nothing: the person's word holds. A done or cancelled item stays.
 - **Gone in bills PR 2a (schema 47).** The monthly digest of the archive's deadlines, its offers (`deadline_digest`, `deadline_offer`, `deadline_considered`, the `offer_deadline` tool), the question asked when a bound deadline's date changed and #143's late binding of a reminder to the record shown before it are gone: the owner did not want deadlines offered in bulk (2026-12-21). Declined offers were kept as cancelled items in schema 46, so a deadline once declined is never offered again. A press on an old offer's or question's button (`deadline:`, `fact_change:`) is told the button no longer works, and its message's buttons go. A date someone asked to be reminded at (`date:reminder…`, `knowledge.ASKED_REMINDER_KINDS`) is still no deadline.
+
+```mermaid
+sequenceDiagram
+    participant K as Knowledge
+    participant F as FactMoves
+    participant R as Reminders
+    participant P as Item's creator
+    K->>K: remember: a date fact's new version with another day (committed)
+    K->>F: changed(old key, old version, new key, new version, new date)
+    alt the new date stands in conflict with a person's word
+        F-->>K: nothing moves
+    else
+        F->>F: each open item bound to an older version: on_date + gap, bound to the new version
+        F->>R: move each active reminder by the gap (its lead kept; one that cannot move stays)
+        F->>F: a repeating item: periods.reanchored
+        F->>P: "<text>: перенесла на <date>." «Вернуть» (once per item and version)
+        P->>F: «Вернуть» (the creator only, within a week)
+        F->>R: the item and its reminders back by the same gap
+        F->>P: "Вернула на <date>."
+    end
+```
 
 ## This week
 
