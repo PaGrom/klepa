@@ -1172,7 +1172,7 @@ PLAN_TOOL = Tool(
         "date": {
             "type": "string",
             "description": "YYYY-MM-DD. None given: ask when, once, with offer_answers by day (Tonight / Tomorrow / "
-            "At the weekend); never ask for an hour the thing does not have. With a new repeat: the day it starts",
+            "At the weekend); never ask for an hour the thing does not have. New repeat: its first day",
         },
         "time": {
             "type": "string",
@@ -1185,7 +1185,7 @@ PLAN_TOOL = Tool(
         "kind": {
             "type": "string",
             "description": "event for what happens (a visit, a flight, a course of pills), due for what must be done "
-            "by a day (a bill, a renewal, a call on Thursday), task for a to-do with no real day; left out, due for a "
+            "by a day (a bill, a renewal), task for a to-do with no real day; left out, due for a "
             "to-do, else event",
         },
         "fact": {"type": "string", "description": "The deadline's fact id"},
@@ -1193,7 +1193,7 @@ PLAN_TOOL = Tool(
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
-        "nudge": {"type": "boolean", "description": "A bill: Core reminds two days before and each morning till paid"},
+        "nudge": {"type": "boolean", "description": "A bill: reminded two days before and each morning till paid"},
         "in_summary": {"type": "boolean", "description": "false: not in summaries"},
         "period": {
             "type": "object",
