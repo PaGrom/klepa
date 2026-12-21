@@ -958,6 +958,46 @@ async def test_a_press_of_back_goes_to_the_fact_moves(setup):
     assert seen == [("fact_back:1:2027-02-10", "owner")]
 
 
+@pytest.mark.parametrize("action", ["filing_no:1", "pay:yes:1"])
+async def test_a_press_under_a_filings_message_goes_to_the_notices(setup, action):
+    """Bills PR 2a: "Not needed" under a filing's message, and Yes / No under its question."""
+    attachments, _queue, conn, clock, api, _ = setup
+    seen = []
+
+    class Told:
+        def no_pressed(self, row, person):
+            seen.append((row["action"], person))
+            return True
+
+        pay_pressed = no_pressed
+
+    attachments.notices = Told()
+    attachments.outbox.enqueue_text("filed:k", OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "No", "callback_data": "c" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("c" * 32, action, OWNER, "filed:k", clock() + 3600),
+    )
+    confirm(conn, "filed:k", 778)
+    await attachments.press(dataclasses.replace(press_of(conn, "filed:k", 778), person_id="owner"))
+    assert api.answered == [("cb", None)]
+    assert seen == [(action, "owner")]
+
+
+async def test_a_late_not_needed_says_it_is_gone_already(setup):
+    """R5.5: the other person pressed first; this copy's button is spent."""
+    attachments, _queue, conn, clock, api, _ = setup
+    attachments.outbox.enqueue_text("filed:k", OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "No", "callback_data": "d" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ("d" * 32, "filing_no:1", OWNER, "filed:k", clock() + 3600, str(clock() - 600)),
+    )
+    confirm(conn, "filed:k", 779)
+    await attachments.press(dataclasses.replace(press_of(conn, "filed:k", 779), person_id="owner"))
+    assert api.answered == [("cb", attachments.locale.text("filed_already"))]
+
+
 # ---- 1b-7b-3 (#319): in channel mode OpenClaw answered the callback already; Core's word goes in the chat ----
 @pytest.mark.parametrize("problem", ["expired", "used", "unknown"])
 async def test_in_channel_mode_a_press_that_is_not_good_is_told_in_the_chat(setup, problem):

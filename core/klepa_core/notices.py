@@ -1,0 +1,327 @@
+"""Bills PR 2a: what a fresh filing did, told once per sender (design 2026-12-21-klepa-bills-and-summaries-design.md,
+R5.5 and R5.6).
+
+Core waits three minutes after the sender's last fresh filing ends, then sends one message to the sender and one to
+the person each bill reminds, when that is someone else: the filings' own lines (or Core's plain ones), and a "Not
+needed" button under each item added, at most eight. The first "Not needed" drops the item; the other copy is
+marked with who did. A payment a filing could not place is asked once, of the person the bill reminds, with "Yes" /
+"No"; unanswered, it lapses in a week and leaves things as they are."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import sqlite3
+import time as _time
+from collections.abc import Callable, Mapping
+from datetime import datetime
+
+from .aio import sleep_or_stop
+from .buttons import callback_data
+from .config import Member
+from .db import transaction
+from .events import EventLog
+from .gatekeeper.outbox import Outbox
+from .locale import Locale
+from .recurrence import in_quiet_hours
+from .reminders import ReminderRefused, Reminders
+
+NO_ACTION = "filing_no:"
+PAY_ACTION = "pay:"
+WAIT_SECONDS = 180  # after the sender's last fresh filing
+QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
+EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
+NO_BUTTONS = 8
+BUTTON_TEXT = 40
+LOOP_SECONDS = 30.0
+
+
+class Notices:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        outbox: Outbox,
+        locale: Locale,
+        members: Mapping[str, Member],
+        reminders: Reminders,
+        events: EventLog,
+        *,
+        clock: Callable[[], float] = _time.time,
+    ) -> None:
+        self.conn, self.outbox, self.locale, self.members = conn, outbox, locale, members
+        self.reminders, self.events, self.clock = reminders, events, clock
+        self.owner = next(person for person, member in members.items() if member.role == "owner")
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Tells what settled and lapses old questions, also after quiet hours."""
+        while not stop.is_set():
+            self.send_due()
+            self.lapse()
+            await sleep_or_stop(stop, LOOP_SECONDS)
+
+    # ---- sending -----------------------------------------------------------------------------------------------------
+    def send_due(self) -> int:
+        """Each sender whose fresh filings have settled: one message to each person concerned, and at most one
+        question each. The messages sent."""
+        now = self.clock()
+        rows = self.conn.execute(
+            "SELECT e.*, ev.authenticated_subject AS sender, f.said FROM filing_effect e "
+            "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
+            "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ? ORDER BY e.id",
+            (now - EFFECT_SECONDS,),
+        ).fetchall()
+        senders: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            senders.setdefault(str(row["sender"]), []).append(row)
+        sent = 0
+        for sender, effects in senders.items():
+            if sender not in self.members or not self._settled(sender, now):
+                continue
+            people: dict[str, list[sqlite3.Row]] = {}
+            for row in effects:
+                for person in self._concerned(row, sender):
+                    people.setdefault(person, []).append(row)
+            for person, theirs in people.items():
+                untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
+                if not untold or (person != sender and self._quiet(now)):
+                    continue
+                sent += self._tell(person, sender, untold, now)
+        return sent
+
+    def _settled(self, sender: str, now: float) -> bool:
+        row = self.conn.execute(
+            "SELECT SUM(f.state IN ('queued', 'running')), MAX(f.ended_at) FROM filing f "
+            "JOIN evidence ev ON ev.id = f.evidence_id WHERE f.fresh = 1 AND ev.authenticated_subject = ?",
+            (sender,),
+        ).fetchone()
+        return not row[0] and (row[1] is None or float(row[1]) <= now - WAIT_SECONDS)
+
+    def _concerned(self, effect: sqlite3.Row, sender: str) -> set[str]:
+        """Who hears of an effect: a question, the person asked; else the sender and the person the item reminds."""
+        if effect["kind"] == "asked":
+            asked = self.conn.execute(
+                "SELECT person_id FROM payment_question WHERE filing_id = ? AND item_id = ?",
+                (effect["filing_id"], effect["item_id"]),
+            ).fetchone()
+            return set() if asked is None else {str(asked[0])}
+        return {sender} | self._reminded(int(effect["item_id"]))
+
+    def _reminded(self, item: int) -> set[str]:
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        if row is None:
+            return set()
+        if row["space_id"] == "shared" and row["nudge"]:  # a household bill reminds the owner (R2.0.4)
+            return {self.owner}
+        people = {
+            person
+            for (recipients,) in self.conn.execute(
+                "SELECT recipients FROM reminder WHERE item_id = ? AND state = 'active'", (item,)
+            )
+            for person in json.loads(recipients)
+        }
+        return people or {str(row["created_by"])}
+
+    def _told(self, person: str) -> set[int]:
+        return {
+            int(value)
+            for (value,) in self.conn.execute(
+                "SELECT j.value FROM filing_notice n, json_each(n.effects) j "
+                "WHERE n.person_id = ? AND n.mode = 'fresh'",
+                (person,),
+            )
+        }
+
+    def _quiet(self, now: float) -> bool:
+        zone = self.reminders.zone
+        return in_quiet_hours(datetime.fromtimestamp(now, zone), self.reminders.quiet, zone)
+
+    def _tell(self, person: str, sender: str, effects: list[sqlite3.Row], now: float) -> int:
+        chat = self.members[person].telegram_id
+        lines, added = self._lines(person, sender, effects)
+        key = f"filed:{person}:{effects[0]['id']}-{effects[-1]['id']}"
+        sent = 0
+        with transaction(self.conn):
+            if lines:
+                rows, buttons = [], []
+                for item in added[:NO_BUTTONS]:
+                    token = secrets.token_hex(16)
+                    label = self.locale.text("filed_no_button").format(text=_short(str(item["text"])))
+                    rows.append([{"text": label, "callback_data": callback_data(token)}])
+                    buttons.append((token, f"{NO_ACTION}{item['id']}"))
+                if len(added) > NO_BUTTONS:
+                    lines.append(self.locale.text("filed_more").format(n=len(added) - NO_BUTTONS))
+                markup = {"inline_keyboard": rows} if rows else None
+                if self.outbox.enqueue_text(key, chat, "\n".join(lines), reply_markup=markup):
+                    sent += 1
+                    for token, action in buttons:
+                        self._button(token, action, chat, key, now + EFFECT_SECONDS)
+            sent += self._ask(person, chat, effects, now)
+            self.conn.execute(
+                "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+                "VALUES (?, 'fresh', ?, ?, 'sent', ?, ?)",
+                (person, json.dumps([int(row["id"]) for row in effects]), key, now, now),
+            )
+        self.events.log("filing_told", {"person": person, "effects": len(effects)})
+        return sent
+
+    def _lines(self, person: str, sender: str, effects: list[sqlite3.Row]) -> tuple[list[str], list[sqlite3.Row]]:
+        """The filings' own lines, or Core's plain ones; another person's copy takes a filing's own line only when all
+        the filing did concerns them, so a personal record's other news stays its sender's."""
+        lines: list[str] = []
+        added: list[sqlite3.Row] = []
+        by_filing: dict[int, list[sqlite3.Row]] = {}
+        for row in effects:
+            if row["kind"] in ("added", "closed"):
+                by_filing.setdefault(int(row["filing_id"]), []).append(row)
+        for filing, rows in by_filing.items():
+            said = rows[0]["said"]
+            everything = self.conn.execute(
+                "SELECT COUNT(*) FROM filing_effect WHERE filing_id = ? AND kind IN ('added', 'closed')", (filing,)
+            ).fetchone()[0]
+            if said and (person == sender or len(rows) == everything):
+                lines.append(str(said))
+            for row in rows:
+                item = self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
+                if not (said and (person == sender or len(rows) == everything)):
+                    key = "filed_added" if row["kind"] == "added" else "filed_closed"
+                    lines.append(self.locale.text(key).format(text=item["text"]))
+                if row["kind"] == "added" and item["state"] == "open":
+                    added.append(item)
+        return lines, added
+
+    def _ask(self, person: str, chat: int, effects: list[sqlite3.Row], now: float) -> int:
+        """The oldest question among these effects, if none of them was asked yet; the others are never asked."""
+        filings = sorted({int(row["filing_id"]) for row in effects if row["kind"] == "asked"})
+        if not filings:
+            return 0
+        marks = ", ".join("?" * len(filings))
+        question = self.conn.execute(
+            f"SELECT * FROM payment_question WHERE filing_id IN ({marks}) AND person_id = ? AND state = 'pending' "
+            "ORDER BY created_at, id LIMIT 1",
+            (*filings, person),
+        ).fetchone()
+        if question is None:
+            return 0
+        key = f"pay:{question['id']}"
+        rows = []
+        for answer in ("yes", "no"):
+            token = secrets.token_hex(16)
+            rows.append({"text": self.locale.text(f"pay_{answer}_button"), "callback_data": callback_data(token)})
+            if answer == "yes":
+                yes = token
+            else:
+                no = token
+        if not self.outbox.enqueue_text(key, chat, str(question["question"]), reply_markup={"inline_keyboard": [rows]}):
+            return 0
+        self._button(yes, f"{PAY_ACTION}yes:{question['id']}", chat, key, now + QUESTION_SECONDS)
+        self._button(no, f"{PAY_ACTION}no:{question['id']}", chat, key, now + QUESTION_SECONDS)
+        self.conn.execute(
+            "UPDATE payment_question SET state = 'asked', outbound_key = ?, asked_at = ? WHERE id = ?",
+            (key, now, question["id"]),
+        )
+        return 1
+
+    def _button(self, token: str, action: str, chat: int, key: str, expires: float) -> None:
+        self.conn.execute(
+            "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (token, action, chat, key, expires),
+        )
+
+    # ---- presses -----------------------------------------------------------------------------------------------------
+    def no_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
+        """ "Not needed": the first press drops the item; every copy is spent, the other ones marked with who did."""
+        action = str(button["action"])
+        tail = action[len(NO_ACTION) :]
+        if person is None or person not in self.members or not tail.isdigit():
+            return False
+        stamp = str(self.clock())
+        with transaction(self.conn):
+            claimed = self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE action = ? AND used_at IS NULL", (stamp, action)
+            ).rowcount
+        if not claimed:
+            return False
+        key, chat = str(button["outbound_key"]), int(button["chat_id"])
+        try:
+            self.reminders.drop_item(person, int(tail), undo=False)
+        except ReminderRefused:  # gone already, by words or by another way
+            self.outbox.retire_buttons(key, chat, str(button["id"]))
+            self.outbox.enqueue_text(
+                f"filed_already:{button['id']}", chat, self.locale.text("filed_already"),
+                reply_to=self.outbox.message_id(key),
+            )  # fmt: skip
+            return True
+        mark = self.locale.text("filed_dropped_by").format(name=self.members[person].name)
+        for copy in self.conn.execute("SELECT * FROM button_action WHERE action = ? ORDER BY rowid", (action,)):
+            mine = copy["id"] == button["id"]
+            self.outbox.retire_buttons(str(copy["outbound_key"]), int(copy["chat_id"]), str(copy["id"]),
+                                       None if mine else mark)  # fmt: skip
+        self.events.log("filing_no", {"item": int(tail)})
+        return True
+
+    def pay_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
+        """Yes closes the period asked about, the record its evidence; No leaves it open. Once, by the person
+        asked."""
+        parts = str(button["action"])[len(PAY_ACTION) :].split(":")
+        if len(parts) != 2 or parts[0] not in ("yes", "no") or not parts[1].isdigit():
+            return False
+        question = self.conn.execute("SELECT * FROM payment_question WHERE id = ?", (int(parts[1]),)).fetchone()
+        if question is None or question["state"] != "asked" or person is None or person != question["person_id"]:
+            return False
+        key = str(button["outbound_key"])
+        with transaction(self.conn):
+            claimed = self.conn.execute(
+                "UPDATE payment_question SET state = ?, answered_at = ? WHERE id = ? AND state = 'asked'",
+                (parts[0], self.clock(), question["id"]),
+            ).rowcount
+            self.conn.execute(
+                "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
+                (str(self.clock()), key),
+            )
+        if not claimed:
+            return False
+        self.outbox.retire_buttons(key, int(button["chat_id"]), str(button["id"]))
+        if parts[0] == "yes":
+            row = self.conn.execute(
+                "SELECT d.cycle, ev.id FROM due_period d, filing f JOIN evidence ev ON ev.id = f.evidence_id "
+                "WHERE d.id = ? AND f.extraction_id = ?",
+                (question["row_id"], question["filing_id"]),
+            ).fetchone()
+            item, cycle = int(question["item_id"]), str(row[0]) if row is not None else None
+            done = (
+                cycle is None
+                or self.conn.execute(
+                    "SELECT 1 FROM item_done WHERE item_id = ? AND occurrence = ?", (item, cycle)
+                ).fetchone()
+            )
+            if not done and row is not None:  # the person's own answer: their mark, the record its evidence
+                with transaction(self.conn):
+                    self.reminders.close_occurrence(item, str(cycle), person, self.clock(), by_klepa=False,
+                                                    evidence=str(row[1]))  # fmt: skip
+        self.events.log("payment_answered", {"question": int(question["id"]), "answer": parts[0]})
+        return True
+
+    def lapse(self) -> int:
+        """A week unanswered: the question goes, its buttons retired; nothing changes."""
+        limit = self.clock() - QUESTION_SECONDS
+        old = self.conn.execute(
+            "SELECT * FROM payment_question WHERE state IN ('pending', 'asked') AND created_at <= ?", (limit,)
+        ).fetchall()
+        for question in old:
+            with transaction(self.conn):
+                self.conn.execute("UPDATE payment_question SET state = 'lapsed' WHERE id = ?", (question["id"],))
+                if question["outbound_key"] is not None:
+                    self.conn.execute(
+                        "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL",
+                        (str(self.clock()), question["outbound_key"]),
+                    )
+            if question["outbound_key"] is not None:
+                self.outbox.retire_buttons(
+                    str(question["outbound_key"]), self.members[question["person_id"]].telegram_id
+                )
+        return len(old)
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= BUTTON_TEXT else text[: BUTTON_TEXT - 1].rstrip() + "…"

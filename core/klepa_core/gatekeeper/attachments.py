@@ -34,6 +34,7 @@ from ..fact_moves import FactMoves
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
+from ..notices import NO_ACTION, PAY_ACTION, Notices
 from ..processing.jobs import Jobs
 from ..reminders import ACTION as REMIND_ACTION
 from ..reminders import DONE as REMINDER_DONE
@@ -118,6 +119,7 @@ class Attachments:
         self.channel = False
         self.reminders: Reminders | None = None  # stage 4a: the creator's button for a reminder that waited
         self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
+        self.notices: Notices | None = None  # bills PR 2a: "Not needed" under a filing's message, and Yes/No
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
 
@@ -336,6 +338,8 @@ class Attachments:
         too, says the button no longer works."""
         row = self.conn.execute("SELECT * FROM button_action WHERE id=?", (c.data,)).fetchone()
         answer: str | None = self.locale.text("button_expired")
+        if row is not None and str(row["action"]).startswith(NO_ACTION) and row["used_at"] is not None:
+            answer = self.locale.text("filed_already")  # R5.5: a press after the first says it is gone already
         if (
             row is not None
             and row["used_at"] is None
@@ -364,6 +368,16 @@ class Attachments:
                 and self.fact_moves.back_pressed(row, c.person_id)
             ):
                 answer = None  # bills PR 2a: a moved deadline put back where it was
+            elif (
+                action.startswith(NO_ACTION) and self.notices is not None and self.notices.no_pressed(row, c.person_id)
+            ):
+                answer = None  # bills PR 2a: a filed item dropped, the first answer wins
+            elif (
+                action.startswith(PAY_ACTION)
+                and self.notices is not None
+                and self.notices.pay_pressed(row, c.person_id)
+            ):
+                answer = None  # bills PR 2a: a payment placed, or left open
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (

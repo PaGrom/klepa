@@ -72,6 +72,7 @@ from .host.voice import ReminderVoice
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .notices import Notices
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.jobs import remove as remove_folder
@@ -1389,6 +1390,9 @@ async def run_service(
                 fact_moves = FactMoves(  # bills PR 2a: a deadline's new date moves its item, with "Put back"
                     conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
                 )
+                notices = Notices(  # bills PR 2a: what a fresh filing did, once per sender, "Not needed" for both
+                    conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
+                )
                 week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00
                     conn,
                     outbox,
@@ -1447,6 +1451,7 @@ async def run_service(
                         attachments.workflow_buttons = workflow_buttons
                 if attachments is not None:
                     attachments.reminders, attachments.fact_moves = reminders, fact_moves
+                    attachments.notices = notices
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),
@@ -1454,6 +1459,7 @@ async def run_service(
                     ("reminders", reminders.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
+                    ("filing_notices", notices.run),
                     ("topics_start", topics.keep_starting),  # returns at once when the start has answered
                     (
                         "beacon",
