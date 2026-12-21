@@ -206,7 +206,7 @@ def test_matters_and_week_say_where_klepas_reminders_are():
     assert "asked what is set, call it without query and list every one" in MATTERS_TOOL.description
     assert "a reminder a record or note mentions is history" in MATTERS_TOOL.description
     week = next(tool for tool in TOOLS if tool.name == "week")
-    assert "this week only" in week.description
+    assert "from today to Sunday" in week.description
     assert MATTERS in week.description
 
 

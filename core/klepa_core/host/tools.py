@@ -1710,16 +1710,15 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "week",
-        "The person's week from today to Sunday: reminders by day, deadlines from documents, this week only; all "
-        "of Klepa's reminders are in klepa__matters. Answer what's on this week from it. summary says whether their "
-        "Monday summary comes.",
+        "What awaits the person from today to Sunday, by day; reminders are in klepa__matters. summary: whether "
+        "their summaries come.",
         {},
         (),
         _week,
     ),
     Tool(
         "week_summary",
-        "Turn the person's Monday summary of the week on, off, or off for empty weeks, when they ask. Only theirs.",
+        "Turn the person's week and month summaries on, off, or off when empty, when they ask. Only theirs.",
         {"mode": {"type": "string", "enum": ["on", "off", "skip_empty"]}},
         ("mode",),
         _week_summary,

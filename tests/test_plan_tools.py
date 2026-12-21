@@ -1968,3 +1968,22 @@ def test_a_bill_with_no_reminders_says_nothing_of_them(box):
     call(box, "plan", BILL)
     answer = call(box, "plan", {"id": "i1", "nudge": True})
     assert "cancelled_reminders" not in answer
+
+
+# ---- bills PR 3: an item kept out of the summaries (#598) ------------------------------------------------------------
+def test_plan_can_keep_an_item_out_of_summaries(box):
+    owner(box)
+    call(box, "plan", {"text": "gym", "date": "2027-01-20", "in_summary": False})
+    assert rows(box[0].conn, "SELECT in_summary FROM item") == [(0,)]
+    [item] = loose(box)
+    assert item["in_summary"] is False
+
+
+def test_plan_changes_in_summary_and_keeps_the_reminders(box):
+    owner(box)
+    call(box, "plan", {"text": "gym", "date": "2027-01-20", "remind": [{"days_before": 1, "part": "evening"}]})
+    call(box, "plan", {"id": "i1", "in_summary": False})
+    assert rows(box[0].conn, "SELECT in_summary FROM item") == [(0,)]
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(1,)]
+    [item] = loose(box)
+    assert item["in_summary"] is False

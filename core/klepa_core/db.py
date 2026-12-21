@@ -1228,6 +1228,19 @@ def _v49(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (49)")
 
 
+# Bills PR 3 (#598): an item the person asked to keep out of the week and month summaries; its reminders still come.
+SCHEMA_V50: tuple[str, ...] = (
+    "ALTER TABLE item ADD COLUMN in_summary INTEGER NOT NULL DEFAULT 1 CHECK (in_summary IN (0, 1))",
+)
+
+
+def _v50(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V50:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (50)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1548,6 +1561,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 49:
         _v49(conn)
         current = 49
+    if current < 50:
+        _v50(conn)
+        current = 50
     return current
 
 

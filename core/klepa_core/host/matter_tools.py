@@ -338,6 +338,8 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
                         for r in rows]  # fmt: skip
     if item["nudge"]:
         view["nudged"] = NUDGED
+    if not item["in_summary"]:  # bills PR 3 (#598)
+        view["in_summary"] = False
     return view
 
 
@@ -778,7 +780,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             at_time=clock[0].strftime("%H:%M") if clock is not None and clock[1] else None,
             end_date=None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
-            nudge=int(bool(params.get("nudge", False))),
+            nudge=int(bool(params.get("nudge", False))), in_summary=int(bool(params.get("in_summary", True))),
         )  # fmt: skip
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
@@ -899,6 +901,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         fields["kind"] = kind
     if "nudge" in params:
         fields["nudge"] = int(bool(params["nudge"]))
+    if "in_summary" in params:
+        fields["in_summary"] = int(bool(params["in_summary"]))
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
@@ -1079,6 +1083,7 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: Core reminds two days before and each morning till paid"},
+        "in_summary": {"type": "boolean", "description": "false: not in summaries"},
         "period": {
             "type": "object",
             "description": "A bill's period from its document; new: true for another one beside a paid one",
