@@ -1,0 +1,263 @@
+"""Bills PR 2a: a record's filing. A record whose extraction ended with a current date in it is filed by a background
+turn on its space's reader, which makes its items, bill periods and closed payments (the turn's text and tools come in
+the host). It is fresh when a person sent the record in their chat less than a day before; else (a re-extraction, the
+old Klepa's files, the catch-up) it is silent. The daily catch-up files the documents Klepa already holds, from the
+current month on: what is still ahead first, then the rest, the oldest record first within each (R2.2)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, time, timedelta
+
+from .db import transaction
+from .recurrence import next_date
+
+CATCHUP_AT = time(10, 0)
+FRESH_SECONDS = 86400
+_BACK_DAYS = 62  # before the current month's first day (R3.0.1, the owner's "from the current month")
+_AHEAD_DAYS = 365
+_KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
+_DATES = (
+    "SELECT field_value, repeat FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
+    "AND status != 'hidden' AND field_kind LIKE 'date%'"
+)
+
+
+def _dates(conn: sqlite3.Connection, evidence_id: str) -> list[sqlite3.Row]:
+    return list(conn.execute(_DATES, (evidence_id,)))
+
+
+def _age(received_at: object, now: float) -> float | None:
+    try:
+        moment = datetime.fromisoformat(str(received_at))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return now - moment.timestamp()
+
+
+def queue_for(conn: sqlite3.Connection, extraction_id: int, now: float) -> bool:
+    """The record's filing, once per extraction, when the record holds a current date: fresh or silent. False when
+    the extraction is filed already or its record has no current date fact."""
+    row = conn.execute(
+        "SELECT x.evidence_id, e.channel, e.received_at, e.state FROM extraction x JOIN evidence e "
+        "ON e.id = x.evidence_id WHERE x.id = ?",
+        (extraction_id,),
+    ).fetchone()
+    if row is None or row["state"] not in _KEPT:
+        return False
+    if conn.execute("SELECT 1 FROM filing WHERE extraction_id = ?", (extraction_id,)).fetchone() is not None:
+        return False
+    if not _dates(conn, str(row["evidence_id"])):
+        return False
+    age = _age(row["received_at"], now)
+    fresh = row["channel"] == "telegram" and age is not None and age < FRESH_SECONDS
+    conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, ?, 'queued', ?)",
+        (extraction_id, row["evidence_id"], int(fresh), now),
+    )
+    return True
+
+
+def _days(value: str, repeat: str | None, first: date, today: date) -> set[date]:
+    """A date fact's days that matter to the catch-up: a one-off's own; a repeat's next from the window's start and
+    from today."""
+    if repeat is None:
+        day = next_date(value, None, first)
+        return set() if day is None else {day}
+    return {day for after in (first, today) if (day := next_date(value, repeat, after - timedelta(days=1)))}
+
+
+def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
+    """Silent filings for the records Klepa holds: a current date in [the month's first day - 62 days, today + a
+    year], in no thing, and its latest done extraction not filed (or its filing failed). In R2.2's order, kept by
+    `queued_at`; how many were queued."""
+    first = date(today.year, today.month, 1) - timedelta(days=_BACK_DAYS)
+    last = today + timedelta(days=_AHEAD_DAYS)
+    rows = conn.execute(
+        "SELECT e.id, e.received_at, (SELECT MAX(x.id) FROM extraction x WHERE x.evidence_id = e.id "
+        "AND x.state = 'done') AS extraction_id FROM evidence e "
+        f"WHERE e.state IN ({', '.join('?' * len(_KEPT))}) "
+        "AND NOT EXISTS (SELECT 1 FROM matter_record m WHERE m.evidence_id = e.id) "
+        "AND EXISTS (SELECT 1 FROM fact f WHERE f.source_evidence_id = e.id AND f.superseded_by IS NULL "
+        "AND f.status != 'hidden' AND f.field_kind LIKE 'date%')",
+        _KEPT,
+    ).fetchall()
+    ahead: list[tuple[str, str, int, bool]] = []
+    rest: list[tuple[str, str, int, bool]] = []
+    for row in rows:
+        if row["extraction_id"] is None:
+            continue
+        filed = conn.execute("SELECT state FROM filing WHERE extraction_id = ?", (row["extraction_id"],)).fetchone()
+        if filed is not None and filed["state"] != "failed":
+            continue
+        days = {
+            day
+            for fact in _dates(conn, str(row["id"]))
+            for day in _days(str(fact["field_value"]), fact["repeat"], first, today)
+            if first <= day <= last
+        }
+        if not days:
+            continue
+        entry = (str(row["received_at"]), str(row["id"]), int(row["extraction_id"]), filed is not None)
+        (ahead if max(days) >= today else rest).append(entry)
+    order = sorted(ahead) + sorted(rest)
+    with transaction(conn):
+        for position, (_, evidence_id, extraction_id, again) in enumerate(order):
+            at = now + position / 1000  # the order kept: filings are issued by queued_at
+            if again:
+                conn.execute(
+                    "UPDATE filing SET state = 'queued', fresh = 0, attempts = 0, uncounted = 0, not_before = 0, "
+                    "host_message_id = NULL, error = NULL, queued_at = ?, started_at = NULL, ended_at = NULL "
+                    "WHERE extraction_id = ?",
+                    (at, extraction_id),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) "
+                    "VALUES (?, ?, 0, 'queued', ?)",
+                    (extraction_id, evidence_id, at),
+                )
+    return len(order)
+
+
+# ---- the filing turn's message (bills PR 2a) -------------------------------------------------------------------------
+_LINKED_DAYS = 62  # R2.3: the facts of a thing's other records linked lately, so a bill born after its receipt closes
+_LINKED_RECORDS = 3
+_DONE_SHOWN = 3
+# open items, and done or cancelled ones of the last 62 days (the final review's I4, M10): a second letter about a paid
+# one-off adds it again never, and the turn's text does not grow with history; by the later of an item's day and its
+# last change, so a bill declined last week whose anchor is months old stays in sight (re-review N1)
+_SHOWN = (
+    "(state = 'open' OR (state IN ('done', 'cancelled') "
+    "AND MAX(COALESCE(on_date, ''), date(updated_at, 'unixepoch')) >= ?))"
+)
+
+
+def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
+    from .matters import item_visible
+
+    return item_visible(conn, person, item)
+
+
+def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str, str], indent: str) -> list[str]:
+    """An item, its periods (open ones and the last three paid, with who and when) and its reminders."""
+    when = item["on_date"] or "no date"
+    rule = f", repeats {item['rule']}" if item["rule"] and '"once"' not in str(item["rule"]) else ""
+    head = f"{indent}i{item['id']} {item['text']} ({item['kind']}, {when}{rule}"
+    head += ", nudged)" if item["nudge"] else ")"
+    if item["state"] in ("cancelled", "done"):
+        head += f" {item['state']}"
+    lines = [head]
+    rows = conn.execute(
+        "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'open' UNION ALL "
+        "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'done' ORDER BY cycle DESC LIMIT ?)) "
+        "ORDER BY cycle",
+        (item["id"], item["id"], _DONE_SHOWN),
+    ).fetchall()
+    for row in rows:
+        line = f"{indent}  p{row['id']} due {row['due_on']}" + (f" ({row['label']})" if row["label"] else "")
+        if row["state"] == "done":
+            done = conn.execute(
+                "SELECT done_by, done_at FROM item_done WHERE item_id = ? AND occurrence = ?",
+                (item["id"], row["cycle"]),
+            ).fetchone()
+            who = "" if done is None else f" by {names.get(str(done['done_by']), done['done_by'])}"
+            day = "" if done is None else f" on {datetime.fromtimestamp(float(done['done_at']), UTC).date()}"
+            line += f" paid{who}{day}"
+        else:
+            line += " open"
+        lines.append(line)
+    for reminder in conn.execute(
+        "SELECT days_before, at_time, recipients FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id",
+        (item["id"],),
+    ):
+        people = ", ".join(names.get(person, person) for person in json.loads(reminder["recipients"]))
+        lines.append(f"{indent}  reminds {reminder['days_before']} days before at {reminder['at_time']} for {people}")
+    return lines
+
+
+def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date) -> str:
+    """The message of a record's filing turn: the record and all its current facts with their quotes; the open things
+    its sender sees in the record's space (and the family's, whose bills a personal receipt may close), each with its
+    items, their periods and reminders and its cancelled items; the loose items the sender sees, theirs and the
+    family's (R2.4); the family's names."""
+    row = conn.execute(
+        "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, "
+        "COALESCE(e.label, e.original_name, e.caption, e.kind) AS name FROM filing f "
+        "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
+        (extraction_id,),
+    ).fetchone()
+    if row is None:
+        return ""
+    sender, space = str(row["authenticated_subject"]), str(row["space_id"])
+    since = (today - timedelta(days=_LINKED_DAYS)).isoformat()
+    lines = [
+        f"Filing record {row['id']} ({row['name']}), sent by {names.get(sender, sender)}, in the "
+        f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
+        f"Today is {today.isoformat()}.",
+        "",
+        "Its facts:",
+    ]
+    for fact in conn.execute(
+        "SELECT key, field_kind, field_value, repeat, statement, quote FROM fact WHERE source_evidence_id = ? "
+        "AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
+        (row["id"],),
+    ):
+        repeat = f" every {fact['repeat']}" if fact["repeat"] else ""
+        value = "" if fact["field_value"] is None else f" [{fact['field_kind']} {fact['field_value']}{repeat}]"
+        lines.append(f"- fact:{fact['key']}{value} {fact['statement']} (quote: {fact['quote']})")
+    spaces = (space,) if space == "shared" else (space, "shared")
+    lines += ["", "Open things:"]
+    shown = 0
+    for matter in conn.execute(
+        f"SELECT * FROM matter WHERE state = 'open' AND space_id IN ({', '.join('?' * len(spaces))}) ORDER BY id",
+        spaces,
+    ):
+        shown += 1
+        lines.append(f"- m{matter['id']} {matter['title']}" + (" (family)" if matter["space_id"] == "shared" else ""))
+        for item in conn.execute(
+            f"SELECT * FROM item WHERE matter_id = ? AND {_SHOWN} ORDER BY on_date, id",
+            (matter["id"], since),
+        ):
+            lines += _item_lines(conn, item, names, "  ")
+        for linked in conn.execute(
+            "SELECT evidence_id FROM matter_record WHERE matter_id = ? AND evidence_id != ? AND added_at >= ? "
+            "ORDER BY added_at DESC LIMIT ?",
+            (matter["id"], row["id"], _now_of(today) - _LINKED_DAYS * 86400, _LINKED_RECORDS),
+        ):
+            facts = [
+                str(fact[0])
+                for fact in conn.execute(
+                    "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
+                    "AND status != 'hidden' ORDER BY id LIMIT 5",
+                    (linked[0],),
+                )
+            ]
+            if facts:
+                lines.append(f"  record {linked[0]}: " + "; ".join(facts))
+    if not shown:
+        lines.append("- none")
+    lines += ["", f"Loose items {names.get(sender, sender)} sees:"]
+    loose = [
+        item
+        for item in conn.execute(
+            f"SELECT * FROM item WHERE matter_id IS NULL AND {_SHOWN} "
+            "AND space_id IN ('shared', ?) ORDER BY on_date, id",
+            (since, f"personal:{sender}"),
+        )
+        if _visible(conn, sender, item)
+    ]
+    for item in loose:
+        lines += _item_lines(conn, item, names, "")
+    if not loose:
+        lines.append("- none")
+    lines += ["", "The family: " + ", ".join(names.values()) + "."]
+    return "\n".join(lines)
+
+
+def _now_of(day: date) -> float:
+    return datetime.combine(day, time(12), UTC).timestamp()

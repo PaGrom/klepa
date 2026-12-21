@@ -126,6 +126,7 @@ class HostQueue:
         self.digests: dict[int, list[tuple[str, int]]] = {}
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
+        self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
@@ -256,6 +257,13 @@ class HostQueue:
         """An imported group's message (#412): a background turn of the reader peer, as an extraction's."""
         message = self._background(peer)
         self.conn.execute("UPDATE import_group SET host_message_id=? WHERE id=?", (message, group_id))
+        self.wake()
+        return message
+
+    def add_filing(self, extraction_id: int, peer: int) -> int:
+        """A record's filing's message (bills PR 2a): a background turn of the reader peer, as an extraction's."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE filing SET host_message_id=? WHERE extraction_id=?", (message, extraction_id))
         self.wake()
         return message
 
@@ -702,6 +710,13 @@ class HostQueue:
         ).fetchone()
         if words is not None and self.reminder_text is not None:
             return self.reminder_text(int(words["id"]))
+        filed = self.conn.execute(  # bills PR 2a: or a record's filing
+            "SELECT extraction_id, evidence_id FROM filing WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if filed is not None:
+            if self.filing_text is not None:
+                return self.filing_text(int(filed["extraction_id"]))
+            return str(filed["evidence_id"])
         week = self.conn.execute(  # stage 4b part 3: or a Monday summary
             "SELECT id FROM week_summary WHERE host_message_id=?", (host_message_id,)
         ).fetchone()

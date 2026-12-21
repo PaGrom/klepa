@@ -1,0 +1,472 @@
+"""Bills PR 2a: what a fresh filing did is told once per sender, three minutes after their last one, to the sender and
+to the person reminded; a "Not needed" under each added item, the first answer wins; a payment the filing could not
+place is asked once (design 2026-12-21-klepa-bills-and-summaries-design.md, R5.5 and R5.6)."""
+
+import json
+from datetime import date, time
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from klepa_core import matters, periods
+from klepa_core.events import EventLog
+from klepa_core.notices import NO_ACTION, PAY_ACTION, Notices
+from klepa_core.recurrence import Rule
+from klepa_core.reminders import Reminders
+from test_tools import NOW, store
+
+ZONE = ZoneInfo("Europe/Berlin")  # NOW is 2027-01-15 09:00 there
+QUIET = (time(23), time(8))
+OWNER, MEMBER = 111111, 222222
+
+
+@pytest.fixture
+def scene(core_db):
+    cfg, conn, _ = core_db
+    members = {member.person_id: member for member in cfg.members}
+    from klepa_core.gatekeeper.outbox import Outbox
+
+    clock = SimpleNamespace(now=NOW)
+    events = EventLog(conn)
+    outbox = Outbox(conn, None, events, bot="family")
+    reminders = Reminders(conn, outbox, cfg.locale, members, ZONE, QUIET, True, events, clock=lambda: clock.now)
+    notices = Notices(conn, outbox, cfg.locale, members, reminders, events, clock=lambda: clock.now)
+    return SimpleNamespace(conn=conn, notices=notices, locale=cfg.locale, clock=clock, n=0)
+
+
+def filed(scene, sender, *, private=False, fresh=True, said=None, ended=NOW - 200, state="done"):
+    """A record of the sender's and its finished filing."""
+    scene.n += 1
+    record = f"r{scene.n}"
+    store(scene.conn, record, sender, f"{record}.pdf", private=private)
+    extraction = scene.conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, 'h', ?, 'done', ?)",
+        (record, f"personal:{sender}" if private else "shared", NOW),
+    ).lastrowid
+    scene.conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at, ended_at, said) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (extraction, record, int(fresh), state, NOW - 300, ended, said),
+    )
+    return extraction
+
+
+def bill(scene, text="pay heating", *, space="shared", creator="owner"):
+    item = matters.new_item(scene.conn, space_id=space, created_by=creator, text=text, on_date=date(2027, 1, 20),
+                            rule=Rule("monthly", day=20), todo=True, kind="due", now=NOW,
+                            source="document")  # fmt: skip
+    matters.update_item(scene.conn, item, NOW, nudge=1)
+    periods.ensure_rows(scene.conn, date(2027, 1, 15), ZONE, NOW)
+    row = scene.conn.execute("SELECT id FROM due_period WHERE item_id = ? ORDER BY cycle", (item,)).fetchone()[0]
+    return item, row
+
+
+def effect(scene, filing, kind, item, row=None, line=None):
+    scene.conn.execute(
+        "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (filing, kind, item, row, line, NOW - 250),
+    )
+
+
+def question(scene, filing, item, row, person="owner", text="Paid 3 202: is it January?"):
+    effect(scene, filing, "asked", item, row, text)
+    return scene.conn.execute(
+        "INSERT INTO payment_question(filing_id, item_id, row_id, person_id, question, state, created_at) "
+        "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+        (filing, item, row, person, text, NOW - 250),
+    ).lastrowid
+
+
+def messages(scene):
+    """(chat, text, button labels) of each message sent."""
+    out = []
+    for row in scene.conn.execute("SELECT chat_id, payload FROM outbound WHERE method = 'sendMessage' ORDER BY id"):
+        payload = json.loads(row[1])
+        keyboard = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
+        out.append((row[0], payload["text"], [button["text"] for line in keyboard for button in line]))
+    return out
+
+
+def button(scene, chat, action):
+    return scene.conn.execute(
+        "SELECT * FROM button_action WHERE chat_id = ? AND action LIKE ?", (chat, f"{action}%")
+    ).fetchone()
+
+
+def confirm(scene):
+    """Telegram took every message: each has its id, as a press needs."""
+    scene.conn.execute(
+        "UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = id WHERE telegram_message_id IS NULL"
+    )
+
+
+def test_notices_wait_three_minutes_after_the_last_fresh_filing(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner", ended=NOW - 100), "added", item, row)
+    assert scene.notices.send_due() == 0
+    scene.clock.now = NOW + 81
+    assert scene.notices.send_due() == 1
+    assert scene.notices.send_due() == 0  # told once
+
+
+def test_a_queued_filing_of_the_sender_holds_the_notice(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    filed(scene, "owner", state="queued", ended=None)
+    assert scene.notices.send_due() == 0
+
+
+def test_two_records_in_a_row_make_one_notice(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    water, water_row = bill(scene, "pay water")
+    effect(scene, filed(scene, "owner"), "added", gas, gas_row)
+    effect(scene, filed(scene, "owner"), "added", water, water_row)
+    assert scene.notices.send_due() == 1
+    [(chat, text, buttons)] = messages(scene)
+    assert chat == OWNER
+    assert "pay gas" in text
+    assert "pay water" in text
+    no = scene.locale.text("filed_no_button")
+    assert buttons == [no.format(text="pay gas"), no.format(text="pay water")]
+
+
+def test_the_owner_sends_a_shared_bill_only_the_owner_hears(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == [OWNER]
+
+
+def test_a_member_sends_a_shared_bill_both_hear(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member", said="Added the heating bill."), "added", item, row)
+    assert scene.notices.send_due() == 2
+    sent = {chat: (text, buttons) for chat, text, buttons in messages(scene)}
+    assert set(sent) == {MEMBER, OWNER}
+    assert sent[MEMBER][0] == "Added the heating bill."
+    assert sent[OWNER][0] == "Added the heating bill."  # all the filing did is the owner's too
+    assert sent[OWNER][1] == sent[MEMBER][1]
+
+
+def test_another_persons_copy_leaves_out_the_senders_own_lines(scene):
+    """A personal receipt that also closed a household bill: the owner hears of the bill only, in plain lines."""
+    shared, shared_row = bill(scene)
+    own, own_row = bill(scene, "pay my phone", space="personal:member", creator="member")
+    filing = filed(scene, "member", private=True, said="Closed the heating bill and added my phone.")
+    effect(scene, filing, "closed", shared, shared_row)
+    effect(scene, filing, "added", own, own_row)
+    scene.notices.send_due()
+    sent = {chat: text for chat, text, _ in messages(scene)}
+    assert sent[MEMBER] == "Closed the heating bill and added my phone."
+    assert sent[OWNER] == scene.locale.text("filed_closed").format(text="pay heating")
+
+
+def test_a_personal_bill_only_its_member_hears(scene):
+    item, row = bill(scene, "pay my phone", space="personal:member", creator="member")
+    effect(scene, filed(scene, "member", private=True), "added", item, row)
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
+
+
+def test_first_no_wins_and_marks_the_other_copy(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member"), "added", item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    first, second = button(scene, MEMBER, NO_ACTION), button(scene, OWNER, NO_ACTION)
+    assert scene.notices.no_pressed(first, "member")
+    assert scene.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "cancelled"
+    edits = [json.loads(row[0]) for row in scene.conn.execute(
+        "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup' AND chat_id = ?", (OWNER,))]  # fmt: skip
+    mark = scene.locale.text("filed_dropped_by").format(name="Member")
+    assert any(mark in json.dumps(edit, ensure_ascii=False) for edit in edits)
+    late = scene.conn.execute("SELECT * FROM button_action WHERE id = ?", (second["id"],)).fetchone()
+    assert late["used_at"] is not None  # spent: the press that comes after answers it is already gone
+    assert not scene.notices.no_pressed(late, "owner")
+
+
+def test_no_on_an_item_dropped_by_words_says_already_gone(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    matters.set_state(scene.conn, item, "cancelled", NOW)
+    assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    assert messages(scene)[-1][1] == scene.locale.text("filed_already")
+
+
+def test_more_than_eight_items_say_and_n_more(scene):
+    filing = filed(scene, "owner")
+    for n in range(10):
+        item, row = bill(scene, f"pay bill {n}")
+        effect(scene, filing, "added", item, row)
+    scene.notices.send_due()
+    [(_, text, buttons)] = messages(scene)
+    assert len(buttons) == 8
+    assert text.endswith(scene.locale.text("filed_more").format(n=2))
+
+
+def test_a_turn_without_words_gets_the_plain_lines(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    water, water_row = bill(scene, "pay water")
+    filing = filed(scene, "owner")
+    effect(scene, filing, "added", gas, gas_row)
+    effect(scene, filing, "closed", water, water_row)
+    scene.notices.send_due()
+    [(_, text, _)] = messages(scene)
+    assert text == "\n".join((scene.locale.text("filed_added").format(text="pay gas"),
+                              scene.locale.text("filed_closed").format(text="pay water")))  # fmt: skip
+
+
+def test_one_question_per_notice_to_the_reminded_person(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    water, water_row = bill(scene, "pay water")
+    first = question(scene, filed(scene, "member", private=True), gas, gas_row, text="Gas, January?")
+    second = question(scene, filed(scene, "member", private=True), water, water_row, text="Water, January?")
+    scene.notices.send_due()
+    [(chat, text, buttons)] = messages(scene)
+    assert (chat, text) == (OWNER, "Gas, January?")
+    assert buttons == [scene.locale.text("pay_yes_button"), scene.locale.text("pay_no_button")]
+    states = dict(scene.conn.execute("SELECT id, state FROM payment_question").fetchall())
+    assert states == {first: "asked", second: "pending"}
+    scene.clock.now = NOW + 3600
+    scene.notices.send_due()
+    assert len(messages(scene)) == 1  # the others stay open, never asked
+
+
+def test_yes_closes_the_row_with_the_record_as_evidence(scene):
+    item, row = bill(scene)
+    filing = filed(scene, "owner")
+    question(scene, filing, item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    assert scene.notices.pay_pressed(button(scene, OWNER, f"{PAY_ACTION}yes:"), "owner")
+    assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "done"
+    done = scene.conn.execute("SELECT done_by, evidence FROM item_done WHERE item_id = ?", (item,)).fetchone()
+    assert tuple(done) == ("owner", "r1")
+    assert scene.conn.execute("SELECT state FROM payment_question").fetchone()[0] == "yes"
+
+
+def test_no_leaves_it_open(scene):
+    item, row = bill(scene)
+    question(scene, filed(scene, "owner"), item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    assert scene.notices.pay_pressed(button(scene, OWNER, f"{PAY_ACTION}no:"), "owner")
+    assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "open"
+    assert scene.conn.execute("SELECT state FROM payment_question").fetchone()[0] == "no"
+    assert not scene.notices.pay_pressed(button(scene, OWNER, f"{PAY_ACTION}yes:"), "owner")  # answered once
+
+
+def test_only_the_asked_person_answers(scene):
+    item, row = bill(scene)
+    question(scene, filed(scene, "owner"), item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    assert not scene.notices.pay_pressed(button(scene, OWNER, f"{PAY_ACTION}yes:"), "member")
+
+
+def test_a_question_lapses_after_seven_days(scene):
+    item, row = bill(scene)
+    question(scene, filed(scene, "owner"), item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    scene.clock.now = NOW + 7 * 86400
+    assert scene.notices.lapse() == 1
+    assert scene.conn.execute("SELECT state FROM payment_question").fetchone()[0] == "lapsed"
+    assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "open"
+
+
+def test_a_silent_filing_makes_no_notice(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member", fresh=False), "added", item, row)
+    assert scene.notices.send_due() == 0
+    assert messages(scene) == []
+
+
+def test_the_other_persons_copy_waits_out_their_quiet_hours(scene):
+    item, row = bill(scene)
+    scene.clock.now = NOW + 14 * 3600 + 200  # 23:03 in Berlin
+    effect(scene, filed(scene, "member", ended=scene.clock.now - 200), "added", item, row)
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]  # the sender's own goes at once
+    scene.clock.now = NOW + 23 * 3600  # 08:00 the next day
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER, OWNER]
+
+
+# ---- the catch-up's one message (R2.0.4, R2.7) ----
+def test_catchup_ends_with_one_message_to_the_owner(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    water, water_row = bill(scene, "pay water")
+    effect(scene, filed(scene, "owner", fresh=False, said="Added the gas bill."), "added", gas, gas_row)
+    effect(scene, filed(scene, "member", fresh=False), "closed", water, water_row)
+    filed(scene, "owner", fresh=False, state="queued", ended=None)
+    assert not scene.notices.catchup_done()  # one still waits
+    scene.conn.execute("UPDATE filing SET state = 'done' WHERE state = 'queued'")
+    assert scene.notices.catchup_done()
+    [(chat, text, buttons)] = messages(scene)
+    assert chat == OWNER
+    assert buttons == []
+    assert text.splitlines() == [scene.locale.text("catchup_header"), "Added the gas bill.",
+                                 scene.locale.text("filed_closed").format(text="pay water")]  # fmt: skip
+    assert not scene.notices.catchup_done()  # told once
+    assert scene.notices.send_due() == 0  # a silent filing is never a fresh notice
+
+
+def test_catchup_leaves_out_a_members_own_things(scene):
+    own, own_row = bill(scene, "pay my phone", space="personal:member", creator="member")
+    effect(scene, filed(scene, "member", private=True, fresh=False), "added", own, own_row)
+    assert not scene.notices.catchup_done()
+    assert messages(scene) == []
+
+
+def test_catchup_message_is_capped_at_40_lines(scene):
+    filing = filed(scene, "owner", fresh=False)
+    for n in range(45):
+        item, row = bill(scene, f"pay bill {n}")
+        effect(scene, filing, "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    lines = text.splitlines()
+    assert len(lines) == 1 + 40 + 1
+    assert lines[-1] == scene.locale.text("filed_more").format(n=5)
+
+
+def test_catchup_message_names_likely_doubles(scene):
+    """I8: things the catch-up touched, by words of letters only (a year is no shared word)."""
+    first = None
+    for title in ("Electricity bills", "Bills for electricity", "Car insurance 2026", "Tax 2026"):
+        made = matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
+        first = first or made
+    matters.new_matter(scene.conn, space_id="personal:member", title="Electricity at the cottage", notes="",
+                       created_by="member", now=NOW)  # fmt: skip
+    item, row = bill(scene)
+    matters.update_item(scene.conn, item, NOW, matter_id=first)
+    effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    pairs = scene.locale.text("catchup_doubles").format(pairs="Electricity bills / Bills for electricity")
+    assert text.splitlines()[-1] == pairs
+
+
+def test_a_catchup_that_changed_nothing_says_nothing(scene):
+    filed(scene, "owner", fresh=False)
+    assert not scene.notices.catchup_done()
+    assert messages(scene) == []
+
+
+def test_catchup_doubles_are_capped_and_only_of_things_it_touched(scene):
+    """I8: an untouched pair is left out; at most five pairs, then "and N more"."""
+    matters.new_matter(scene.conn, space_id="shared", title="Garden fence", notes="", created_by="owner", now=NOW)
+    matters.new_matter(scene.conn, space_id="shared", title="Fence repair", notes="", created_by="owner", now=NOW)
+    filing = filed(scene, "owner", fresh=False)
+    for n in range(4):
+        one = matters.new_matter(scene.conn, space_id="shared", title=f"Water bill {n}", notes="", created_by="owner",
+                                 now=NOW)  # fmt: skip
+        item, row = bill(scene, f"pay water {n}")
+        matters.update_item(scene.conn, item, NOW, matter_id=one)
+        effect(scene, filing, "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    last = text.splitlines()[-1]
+    assert "Fence" not in last
+    assert last.count(" / ") == 5
+    assert last.endswith(scene.locale.text("filed_more").format(n=1))
+
+
+def test_a_personal_records_own_line_never_reaches_another_person(scene):
+    """I7: a member's personal receipt closed a household bill: the owner hears Core's plain line, not the model's
+    line about the member's record."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member", private=True, said="Paid from the member's own account."), "closed", item, row)
+    scene.notices.send_due()
+    sent = {chat: text for chat, text, _ in messages(scene)}
+    assert sent[MEMBER] == "Paid from the member's own account."
+    assert sent[OWNER] == scene.locale.text("filed_closed").format(text="pay heating")
+
+
+def test_a_new_period_is_told_without_a_button(scene):
+    """I9: next month's bill of a bill already there."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner"), "period", item, row)
+    scene.notices.send_due()
+    [(_, text, buttons)] = messages(scene)
+    label = scene.conn.execute("SELECT due_on FROM due_period WHERE id = ?", (row,)).fetchone()[0]
+    assert text == scene.locale.text("filed_period").format(text="pay heating", period=label)
+    assert buttons == []
+
+
+def test_a_delayed_copy_leaves_out_what_the_other_person_dropped(scene):
+    """M2: the owner's copy waited out the night; the member dropped the item meanwhile."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member"), "added", item, row)
+    filed_at = scene.conn.execute("SELECT MAX(id) FROM filing_effect").fetchone()[0]
+    scene.conn.execute(
+        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+        "VALUES ('member', 'fresh', ?, 'k', 'sent', ?, ?)",
+        (json.dumps([filed_at]), NOW, NOW),
+    )
+    matters.set_state(scene.conn, item, "cancelled", NOW)
+    scene.notices.send_due()
+    assert messages(scene) == []
+
+
+def test_one_bad_row_holds_no_other_step(scene):
+    """M8: a question asked of someone no longer in the family lapses all the same, and holds no other step."""
+    item, row = bill(scene)
+    gone = question(scene, filed(scene, "owner"), item, row, person="member")
+    scene.conn.execute("UPDATE payment_question SET state = 'asked', outbound_key = 'pay:x' WHERE id = ?", (gone,))
+    scene.notices.members = {person: m for person, m in scene.notices.members.items() if person != "member"}
+    scene.clock.now = NOW + 8 * 86400
+    scene.notices.tick()
+    assert scene.conn.execute("SELECT state FROM payment_question").fetchone()[0] == "lapsed"
+
+
+def test_a_row_a_question_names_survives_a_new_rule(scene):
+    """M5: a rule-made row ahead that a question or a filing names is dropped, never deleted, when the rule moves."""
+    item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay rent",
+                            on_date=date(2027, 1, 20), rule=Rule("monthly", day=20), todo=True, kind="due",
+                            now=NOW)  # fmt: skip
+    periods.ensure_rows(scene.conn, date(2027, 1, 15), ZONE, NOW)
+    row = scene.conn.execute("SELECT id FROM due_period WHERE item_id = ? ORDER BY cycle", (item,)).fetchone()[0]
+    question(scene, filed(scene, "owner"), item, row)
+    matters.update_item(scene.conn, item, NOW, rule=Rule("monthly", day=25).to_json(), on_date="2027-01-25")
+    periods.reanchored_in(scene.conn, item, date(2027, 1, 15), ZONE, NOW)
+    assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "dropped"
+
+
+def test_a_members_own_shared_bill_closed_is_theirs_alone(scene):
+    """Re-review N2: a person-made nudged item, though shared, is its creator's: the owner hears nothing of it."""
+    item = matters.new_item(scene.conn, space_id="shared", created_by="member", text="pay my loan",
+                            on_date=date(2027, 1, 20), rule=Rule("monthly", day=20), todo=True, kind="due",
+                            now=NOW)  # fmt: skip
+    matters.update_item(scene.conn, item, NOW, nudge=1)
+    periods.ensure_rows(scene.conn, date(2027, 1, 15), ZONE, NOW)
+    row = scene.conn.execute("SELECT id FROM due_period WHERE item_id = ?", (item,)).fetchone()[0]
+    effect(scene, filed(scene, "member", private=True), "closed", item, row)
+    scene.notices.send_due()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
+
+
+def test_a_catchup_whose_items_were_all_dropped_says_nothing(scene):
+    """Re-review: no header-only message."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
+    matters.set_state(scene.conn, item, "cancelled", NOW)
+    assert not scene.notices.catchup_done()
+    assert messages(scene) == []
+
+
+def test_a_long_catchup_message_keeps_whole_lines_under_the_limit(scene):
+    """Re-review: lines are kept whole; the ones left out are counted in "and N more"."""
+    for n in range(30):
+        item, row = bill(scene, f"pay bill {n}")
+        effect(scene, filed(scene, "owner", fresh=False, said=f"{n:02d} " + "x" * 250), "added", item, row)
+    scene.notices.catchup_done()
+    [(_, text, _)] = messages(scene)
+    assert len(text) <= 4000
+    lines = text.splitlines()
+    shown = [line for line in lines if line.endswith("x" * 250)]
+    assert lines[-1] == scene.locale.text("filed_more").format(n=30 - len(shown))

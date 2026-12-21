@@ -1782,6 +1782,16 @@ def test_done_with_another_items_row_is_refused(box):
         call(box, "done", {"id": "i1", "row": f"p{other}"})
 
 
+def test_done_with_a_dropped_row_is_refused(box):
+    """#593.10: a row dropped when its item stopped being due is no period to close."""
+    owner(box)
+    call(box, "plan", {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}})
+    period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
+    box[0].conn.execute("UPDATE due_period SET state = 'dropped'")
+    with pytest.raises(ToolRefused, match="no such period of this item"):
+        call(box, "done", {"id": "i1", "row": f"p{period}"})
+
+
 def test_done_on_a_done_day_is_already_done_and_keeps_the_evidence(box):
     owner(box)
     store(box[0].conn, "ev-receipt", "owner", "receipt.pdf")
@@ -1828,3 +1838,77 @@ def test_done_closes_any_row_it_has(box):
     period = rows(box[0].conn, "SELECT id FROM due_period WHERE cycle = '2027-02-17'")[0][0]
     answer = call(box, "done", {"id": "i1", "row": f"p{period}"})
     assert (answer["status"], answer["occurrence"]) == ("done", "2027-02-17")
+
+
+# ---- bills PR 2a: a bill's nudge and its period ----------------------------------------------------------------------
+BILL = {"text": "pay rent", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}}
+
+
+def periods_of(box):
+    return rows(box[0].conn, "SELECT cycle, due_on, label, state, made_by FROM due_period ORDER BY cycle")
+
+
+def test_a_bill_is_planned_nudged_with_its_period(box):
+    owner(box)
+    answer = call(box, "plan", BILL | {"nudge": True, "period": {"due_on": "2027-01-22", "label": "January"}})
+    assert box[0].conn.execute("SELECT nudge FROM item").fetchone()[0] == 1
+    assert periods_of(box) == [("2027-01-20", "2027-01-22", "January", "open", "filing")]
+    assert answer["period"]["status"] in ("adopted", "added")
+    assert answer["period"]["due_on"] == "2027-01-22"
+    assert answer["period"]["row"].startswith("p")
+
+
+def test_period_adopts_the_near_row(box):
+    owner(box)
+    call(box, "plan", BILL)
+    assert [row[0] for row in periods_of(box)] == ["2027-01-20"]  # 02-20 is past 35 days
+    answer = call(box, "plan", {"id": "i1", "period": {"due_on": "2027-01-25"}})
+    assert answer["period"]["status"] == "adopted"
+    assert periods_of(box) == [("2027-01-20", "2027-01-25", None, "open", "filing")]
+
+
+def test_period_on_a_paid_row_says_so(box):
+    owner(box)
+    call(box, "plan", BILL)
+    period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
+    call(box, "done", {"id": "i1", "row": f"p{period}"})
+    answer = call(box, "plan", {"id": "i1", "period": {"due_on": "2027-01-21"}})
+    assert answer["period"]["status"] == "paid"
+    assert answer["period"]["say"].startswith(f"p{period} is already paid on ")
+    assert answer["period"]["say"].endswith(
+        ": if this record is that bill, do nothing; new: true only for another period"
+    )
+    assert len(periods_of(box)) == 1
+    added = call(box, "plan", {"id": "i1", "period": {"due_on": "2027-01-21", "new": True}})
+    assert added["period"]["status"] == "added"
+    assert len(periods_of(box)) == 2
+
+
+def test_nudge_refuses_remind(box):
+    owner(box)
+    with pytest.raises(ToolRefused, match=r"^this bill is reminded every morning until paid; to change that, say so$"):
+        call(box, "plan", BILL | {"nudge": True, "remind": [{}]})
+    call(box, "plan", BILL | {"nudge": True})
+    with pytest.raises(ToolRefused, match=r"^this bill is reminded every morning until paid; to change that, say so$"):
+        call(box, "plan", {"id": "i1", "remind": [{}]})
+
+
+@pytest.mark.parametrize(
+    "params", [{"text": "pay once", "date": "2027-01-20"}, BILL | {"kind": "event"}, BILL | {"kind": "task"}]
+)
+def test_nudge_on_a_one_off_is_refused(box, params):
+    owner(box)
+    with pytest.raises(ToolRefused, match=r"^nudge: a repeating due item only$"):
+        call(box, "plan", params | {"nudge": True})
+    with pytest.raises(ToolRefused, match=r"^period: a repeating due item only$"):
+        call(box, "plan", params | {"period": {"due_on": "2027-01-22"}})
+
+
+def test_matters_shows_rows_and_nudged(box):
+    owner(box)
+    call(box, "plan", BILL | {"nudge": True, "period": {"due_on": "2027-01-22", "label": "January"}})
+    [item] = loose(box)
+    [row] = item["rows"]
+    assert (row["due_on"], row["label"], row["state"]) == ("2027-01-22", "January", "open")
+    assert row["row"].startswith("p")
+    assert item["nudged"] == "two days before, then every morning until paid"

@@ -1124,6 +1124,44 @@ SCHEMA_V47: tuple[str, ...] = (
 )
 
 
+# Bills PR 2a: what a document's filing did (an item added, a period closed, a payment asked), the notices that tell
+# the family, and the payment questions it asks; the turn's own words for its notice (`filing.said`).
+SCHEMA_V48: tuple[str, ...] = (
+    """CREATE TABLE filing_effect (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        filing_id INTEGER NOT NULL REFERENCES filing(extraction_id),
+        kind TEXT NOT NULL CHECK (kind IN ('added', 'period', 'closed', 'asked')),
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        row_id INTEGER REFERENCES due_period(id),
+        line TEXT,
+        created_at REAL NOT NULL)""",
+    "CREATE INDEX filing_effect_filing ON filing_effect(filing_id)",
+    "ALTER TABLE filing ADD COLUMN said TEXT",
+    """CREATE TABLE filing_notice (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        mode TEXT NOT NULL CHECK (mode IN ('fresh', 'catchup')),
+        effects TEXT NOT NULL,
+        outbound_key TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'sent')),
+        created_at REAL NOT NULL,
+        sent_at REAL)""",
+    "CREATE INDEX filing_notice_queued ON filing_notice(state, person_id) WHERE state = 'queued'",
+    """CREATE TABLE payment_question (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        filing_id INTEGER NOT NULL REFERENCES filing(extraction_id),
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        row_id INTEGER NOT NULL REFERENCES due_period(id),
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        question TEXT NOT NULL,
+        outbound_key TEXT UNIQUE,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'asked', 'yes', 'no', 'lapsed')),
+        created_at REAL NOT NULL,
+        asked_at REAL,
+        answered_at REAL)""",
+)
+
+
 def _often(rule: str | None) -> bool:
     """A rule that comes more often than weekly: a to-do on it is a task with no real day (design R2.1)."""
     if rule is None:
@@ -1150,6 +1188,13 @@ def _v46_data(conn: sqlite3.Connection) -> None:
             kind = "due"
         conn.execute("UPDATE item SET kind = ? WHERE id = ?", (kind, row["id"]))
     matters.carry_declined_offers(conn)
+
+
+def _v48(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V48:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (48)")
 
 
 def _v47(conn: sqlite3.Connection) -> None:
@@ -1459,6 +1504,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 47:
         _v47(conn)
         current = 47
+    if current < 48:
+        _v48(conn)
+        current = 48
     return current
 
 

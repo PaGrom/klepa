@@ -320,3 +320,36 @@ def test_merging_twins_that_both_have_an_extraction_of_one_text(conn):
         )
     merge.merge_records(conn, ["ev-a", "ev-b"])
     assert [tuple(row) for row in conn.execute("SELECT evidence_id, text_hash FROM extraction")] == [("ev-a", "h")]
+
+
+def test_merge_moves_done_evidence_and_filings(conn):
+    """#593.1: a period closed by a receipt, and the receipt's filing, follow the kept record; a twin's own filing goes
+    with its twin extraction."""
+    from datetime import date as _date
+
+    from klepa_core import matters
+    from klepa_core.recurrence import Rule
+
+    original(conn, "ev-a", at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", at="2026-11-02T10:00:00Z")
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="rent", on_date=_date(2027, 1, 20),
+                            rule=Rule("monthly", day=20), todo=True, kind="due", now=1.0)  # fmt: skip
+    conn.execute(
+        "INSERT INTO item_done(item_id, occurrence, done_by, done_at, evidence) VALUES (?, '2027-01-20', 'owner', "
+        "1, 'ev-b')",
+        (item,),
+    )
+    for record_id, text in (("ev-a", "h"), ("ev-b", "h"), ("ev-b", "other")):
+        extraction = conn.execute(
+            "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, ?, 'shared', "
+            "'done', 1)",
+            (record_id, text),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, 1, 'done', 1)",
+            (extraction, record_id),
+        )
+    merge.merge_records(conn, ["ev-a", "ev-b"])
+    assert conn.execute("SELECT evidence FROM item_done").fetchone()[0] == "ev-a"
+    assert sorted(row[0] for row in conn.execute("SELECT evidence_id FROM filing")) == ["ev-a", "ev-a"]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

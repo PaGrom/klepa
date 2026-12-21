@@ -68,6 +68,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         (
             "tools.alsoAllow",
             [
+                "klepa__ask_payment",
                 "klepa__cut_pdf",
                 "klepa__done",
                 "klepa__drop",
@@ -84,6 +85,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__recall",
                 "klepa__remember",
                 "klepa__save_text",
+                "klepa__say_filed",
                 "klepa__say_reminder",
                 "klepa__search",
                 "klepa__send_original",
@@ -98,6 +100,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         (
             "gateway.tools.deny",
             [
+                "klepa__ask_payment",
                 "klepa__cut_pdf",
                 "klepa__done",
                 "klepa__drop",
@@ -114,6 +117,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__recall",
                 "klepa__remember",
                 "klepa__save_text",
+                "klepa__say_filed",
                 "klepa__say_reminder",
                 "klepa__search",
                 "klepa__send_original",
@@ -247,10 +251,10 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
         "args": ["/rt/adapter/mcp.ts"],
         "env": {"KLEPA_SOCKET": "/run/adapter.sock"},
     }
-    from klepa_core.host.instruction import EXTRACTOR_TOOLS, READER_TOOLS, REMINDER_TOOLS, WEEK_TOOLS
+    from klepa_core.host.instruction import EXTRACTOR_TOOLS, FILING_TOOLS, READER_TOOLS, REMINDER_TOOLS, WEEK_TOOLS
 
     assert sorted(table["tools.alsoAllow"]) == sorted(
-        {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS}
+        {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS}
     )  # exact names (spec 4.3)
     assert table["gateway.tools.deny"] == table["tools.alsoAllow"]  # never through /tools/invoke
     assert "mcp.servers.klepa" in ref.policy(table)  # every heartbeat proves the gateway runs this server

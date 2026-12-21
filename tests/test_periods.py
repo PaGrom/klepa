@@ -191,3 +191,23 @@ def test_one_broken_rule_stops_no_other_item(conn):
     item = monthly_due(conn, day=27, on=date(2026, 12, 27))
     assert periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW) == 1
     assert [row[0] for row in rows(conn, item)] == ["2026-12-27"]
+
+
+def test_ensure_rows_in_runs_inside_a_transaction(conn):
+    """#593.3: a caller's own transaction may hold the rows' work (a filing turn's tool, a plan)."""
+    from klepa_core.db import transaction
+
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    with transaction(conn):
+        assert periods.ensure_rows_in(conn, date(2026, 12, 21), ZONE, NOW, periods.HORIZON_DAYS) == 1
+        periods.reanchored_in(conn, item, date(2026, 12, 21), ZONE, NOW)
+    assert [row[0] for row in rows(conn, item)] == ["2026-12-28"]
+
+
+def test_ensure_rows_matches_on_cycle_not_on_a_moved_due_on(conn):
+    """#593.6: December's bill came due on 01-14; January's row of the 28th still comes."""
+    item = monthly_due(conn, day=28, on=date(2026, 12, 28))
+    periods.ensure_rows(conn, date(2026, 12, 21), ZONE, NOW)
+    conn.execute("UPDATE due_period SET due_on = '2027-01-14' WHERE item_id = ?", (item,))
+    periods.ensure_rows(conn, date(2026, 12, 25), ZONE, NOW)
+    assert [row[:2] for row in rows(conn, item)] == [("2026-12-28", "2027-01-14"), ("2027-01-28", "2027-01-28")]

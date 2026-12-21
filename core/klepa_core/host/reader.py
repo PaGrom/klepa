@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from .. import filing
 from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog
@@ -73,7 +74,7 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction", "week" or "arrange" (#412)
+    kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412) or "filing" (bills PR 2a)
     launched: bool = False  # channel mode: Core started its job through the gateway's agent RPC (1b-4)
 
     @property
@@ -82,7 +83,13 @@ class _Current:
             "extraction": "extraction",
             "week": "week_summary",
             "arrange": "import_group",
+            "filing": "filing",
         }.get(self.kind, "reading")
+
+    @property
+    def key(self) -> str:
+        """The unit's id column: a filing is keyed by its extraction."""
+        return "extraction_id" if self.kind == "filing" else "id"
 
 
 class Reader:
@@ -119,6 +126,7 @@ class Reader:
         self.wake = asyncio.Event()
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
+        self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
         # channel mode (1b-4): no fake chat serves a unit, so Core starts each one as a job of the gateway's agent RPC
         self.launch: Launch | None = None
 
@@ -195,6 +203,15 @@ class Reader:
             "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",
             (NO_READER,),
         )
+        for row in self.conn.execute("SELECT host_message_id FROM filing WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        self.conn.execute(  # bills PR 2a: a filing a stop cut off, or no reader served, is filed again
+            "UPDATE filing SET state = 'queued', host_message_id = NULL, attempts = 0, uncounted = 0, "
+            "not_before = 0, error = NULL, started_at = NULL, ended_at = NULL "
+            "WHERE state = 'running' OR (state = 'cancelled' AND error = ?)",
+            (NO_READER,),
+        )
         for row in self.conn.execute("SELECT host_message_id FROM week_summary WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
                 self.queue.retire(int(row["host_message_id"]))
@@ -209,7 +226,7 @@ class Reader:
         return self.current is not None and host_message_id == self.current.message_id
 
     def current_kind(self, peer: int | None) -> str | None:
-        """What the peer's running background turn is: "reading", "extraction", "week", "arrange", or None."""
+        """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", or None."""
         if self.current is None or peer != self.current.peer:
             return None
         return self.current.kind
@@ -260,7 +277,9 @@ class Reader:
         its tools ended the unit (1b-4 review I1)."""
         if current.reply is not None:
             return True
-        row = self.conn.execute(f"SELECT state FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
+        row = self.conn.execute(
+            f"SELECT state FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
+        ).fetchone()
         return row is None or row["state"] != "running"
 
     def _launch_failed(self) -> None:
@@ -277,7 +296,9 @@ class Reader:
         if current.kind == "week":
             self._end(current, "failed")
             return
-        row = self.conn.execute(f"SELECT uncounted FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
+        row = self.conn.execute(
+            f"SELECT uncounted FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
+        ).fetchone()
         uncounted = (0 if row is None else int(row[0])) + 1
         if uncounted >= UNCOUNTED_ATTEMPTS:
             self._end(current, "failed", uncounted=uncounted)
@@ -290,7 +311,9 @@ class Reader:
     def _settle(self) -> None:
         current = self.current
         assert current is not None
-        reading = self.conn.execute(f"SELECT * FROM {current.table} WHERE id = ?", (current.reading_id,)).fetchone()
+        reading = self.conn.execute(
+            f"SELECT * FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
+        ).fetchone()
         if reading is None or reading["state"] != "running":
             self._close(current)
             return
@@ -298,7 +321,7 @@ class Reader:
             if current.reply is not None or current.running_seconds >= WEEK_TURN_SECONDS:
                 self._end(current, "failed")
             return
-        if current.kind in ("extraction", "arrange"):  # each ends with its turn's reply
+        if current.kind in ("extraction", "arrange", "filing"):  # each ends with its turn's reply
             self._settle_extraction(current, reading)
             return
         if current.reply is not None:
@@ -386,8 +409,9 @@ class Reader:
             "WHERE e.channel != 'telegram' AND x.started_at > ?) "
             "+ (SELECT COUNT(*) FROM import_group WHERE started_at > ?) "
             "+ (SELECT COUNT(*) FROM reading r JOIN evidence e ON e.id = r.evidence_id "
-            "WHERE e.channel = 'vault' AND r.started_at > ?)",
-            (since, since, since),
+            "WHERE e.channel = 'vault' AND r.started_at > ?) "
+            "+ (SELECT COUNT(*) FROM filing WHERE fresh = 0 AND started_at > ?)",  # the catch-up's (final review I3)
+            (since, since, since, since),
         ).fetchone()
         return int(row[0]) < self.archive_per_hour
 
@@ -440,10 +464,12 @@ class Reader:
                 }
                 if row is not None:
                     self.knowledge.retire_extracted(str(row["evidence_id"]), keep, current.reading_id)
+            if current.kind == "extraction" and state == "done":  # bills PR 2a: a record with a date is filed
+                filing.queue_for(self.conn, current.reading_id, self.clock())
             self.conn.execute(
                 f"UPDATE {current.table} SET state = ?, attempts = COALESCE(?, attempts), "
                 "uncounted = COALESCE(?, uncounted), not_before = ?, ended_at = ?, "
-                "host_message_id = CASE WHEN ? = 'done' THEN host_message_id END WHERE id = ?",
+                f"host_message_id = CASE WHEN ? = 'done' THEN host_message_id END WHERE {current.key} = ?",
                 (state, attempts, uncounted, not_before, self.clock(), state, current.reading_id),
             )
         outcome = "done" if state == "done" else "failed" if state == "failed" else "retried"
@@ -517,11 +543,14 @@ class Reader:
     def _issue(self) -> None:
         if self._issue_week():
             return
+        if self._issue_filing(fresh_only=True):  # bills PR 2a: what a person just sent is filed before the rest
+            return
         row = self._next()
         if (row is None or row["channel"] == "vault") and self._issue_extraction(people_only=True):
             return  # a person's document has its facts found before the old Klepa's photos are read (review of #430)
         if row is None:
-            self._issue_extraction()  # stage 3b: the archive's facts only when no reading waits
+            if not self._issue_extraction():  # stage 3b: the archive's facts only when no reading waits
+                self._issue_silent()
             return
         space = str(row["now_space"])  # the record's space now, not when it was queued (review 5's M2)
         peers = self.queue.peers.reader_peers()
@@ -593,6 +622,52 @@ class Reader:
         self.current = _Current(int(row["id"]), message, peer, kind="extraction")
         self.events.log("extraction_issued", {})
         return True
+
+    def _issue_silent(self) -> None:
+        """A silent filing (the catch-up's, the archive's): only when nothing else waits, outside quiet hours."""
+        waiting = self.conn.execute(
+            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM extraction WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM import_group WHERE state IN ('queued', 'running') UNION ALL "
+            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
+            "LIMIT 1"
+        ).fetchone()
+        if waiting is None and not self.quiet() and self._archive_room():
+            self._issue_filing(fresh_only=False)
+
+    def _issue_filing(self, *, fresh_only: bool) -> bool:
+        """The next queued filing (bills PR 2a), on its record's space's reader, as an extraction: True when one was
+        issued. `fresh_only`: what a person sent in the last day, ahead of everything but the week."""
+        rows = self.conn.execute(
+            "SELECT f.extraction_id, e.space_id FROM filing f JOIN evidence e ON e.id = f.evidence_id "
+            "WHERE f.state = 'queued' AND f.not_before <= ? AND (f.fresh = 1 OR NOT ?) "
+            "ORDER BY f.queued_at, f.extraction_id",
+            (self.clock(), fresh_only),
+        ).fetchall()
+        peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
+        for row in rows:
+            unit, peer = int(row["extraction_id"]), peers.get(str(row["space_id"]))
+            if peer is None:
+                self.conn.execute(
+                    "UPDATE filing SET state = 'cancelled', ended_at = ?, error = ? WHERE extraction_id = ?",
+                    (self.clock(), NO_READER, unit),
+                )
+                continue
+            with transaction(self.conn):
+                self.conn.execute(
+                    "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                    "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                    (peer,),
+                )
+                self.conn.execute(
+                    "UPDATE filing SET state = 'running', started_at = ? WHERE extraction_id = ?", (self.clock(), unit)
+                )
+            message = self.queue.add_filing(unit, peer)
+            self.current = _Current(unit, message, peer, kind="filing")
+            self.events.log("filing_issued", {"fresh": bool(fresh_only)})
+            return True
+        return False
 
     def _issue_arrange(self) -> bool:
         """An imported group whose photos are read (#412), on its space's reader: True when one was issued."""

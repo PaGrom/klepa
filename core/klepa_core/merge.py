@@ -32,8 +32,18 @@ _REFERENCES = (
     ("document_version", "evidence_id"),
     ("fact", "source_evidence_id"),
     ("extraction", "evidence_id"),
+    ("filing", "evidence_id"),  # bills PR 2a (#593.1): a document's filing, and the period its receipt closed
+    ("item_done", "evidence"),
 )
 _DERIVED = ("reading", "evidence_text", "scan_page", "job")
+
+
+def _drop_filings(conn: sqlite3.Connection, extractions: str, params: tuple[str, str]) -> None:
+    """A twin extraction's filing goes with it, and what it left (#593.1): the kept record's own was filed the same."""
+    for table, column in (("filing_effect", "filing_id"), ("payment_question", "filing_id")):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+            conn.execute(f"DELETE FROM {table} WHERE {column} IN ({extractions})", params)
+    conn.execute(f"DELETE FROM filing WHERE extraction_id IN ({extractions})", params)
 
 
 def resolve(conn: sqlite3.Connection, record_id: str) -> str:
@@ -240,6 +250,8 @@ def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
                 "AND text_hash IN (SELECT text_hash FROM extraction WHERE evidence_id = ?)"
             )
             conn.execute(f"DELETE FROM extraction_fact WHERE extraction_id IN ({twins})", (old, keep))
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filing'").fetchone():
+                _drop_filings(conn, twins, (old, keep))
             conn.execute(f"DELETE FROM extraction WHERE id IN ({twins})", (old, keep))
         conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (keep, old))
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'import_group_page'").fetchone():

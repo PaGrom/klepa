@@ -14,6 +14,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping
 from dataclasses import dataclass
+from datetime import date, datetime
 from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -71,11 +72,13 @@ from .host.voice import ReminderVoice
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_host_token, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .notices import Notices
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
 from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
 from .processing.sandbox import sandbox_available, sandbox_for
+from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
@@ -772,6 +775,20 @@ def _replay(
     )  # fmt: skip
 
 
+def _filing_wiring(cfg: Config, conn: sqlite3.Connection, scheduler: Scheduler, reader: Reader) -> None:
+    """Bills PR 2a: silent filings wait out quiet hours; the documents Klepa holds are caught up at start and daily at
+    10:00, from the current month on."""
+    zone = ZoneInfo(cfg.timezone)
+    reader.quiet = lambda: in_quiet_hours(datetime.now(zone), cfg.quiet_hours, zone)
+
+    async def catch_up(day: str) -> None:
+        if filing.catch_up(conn, date.fromisoformat(day), time.time()):
+            reader.wake.set()
+
+    filing.catch_up(conn, datetime.now(zone).date(), time.time())
+    scheduler.jobs.append(DailyJob("catchup", filing.CATCHUP_AT, catch_up))
+
+
 def _voice(
     cfg: Config, conn: sqlite3.Connection, host: HostParts, reminders: Reminders, events: EventLog
 ) -> ReminderVoice:
@@ -1373,6 +1390,9 @@ async def run_service(
                 fact_moves = FactMoves(  # bills PR 2a: a deadline's new date moves its item, with "Put back"
                     conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
                 )
+                notices = Notices(  # bills PR 2a: what a fresh filing did, once per sender, "Not needed" for both
+                    conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
+                )
                 week = Week(  # stage 4b part 3: what's on this week, every Monday at 09:00
                     conn,
                     outbox,
@@ -1391,6 +1411,12 @@ async def run_service(
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
                         host.reader.week, week.turns = week, True
+                if host is not None and host.reader is not None:  # bills PR 2a: what Klepa holds is filed
+                    _filing_wiring(cfg, conn, scheduler, host.reader)
+                    names = {member.person_id: member.name for member in cfg.members}
+                    host.queue.filing_text = lambda unit: filing.filing_text(
+                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()
+                    )
                 voice = None
                 if host is not None and host.adapter is not None and host.adapter.channel and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words
@@ -1425,6 +1451,7 @@ async def run_service(
                         attachments.workflow_buttons = workflow_buttons
                 if attachments is not None:
                     attachments.reminders, attachments.fact_moves = reminders, fact_moves
+                    attachments.notices = notices
                 side_loops: list[tuple[str, Loop]] = [
                     ("documents_check", functools.partial(_check_documents_at_start, documents, alerts)),
                     ("scheduler", scheduler.run_forever),
@@ -1432,6 +1459,7 @@ async def run_service(
                     ("reminders", reminders.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
+                    ("filing_notices", notices.run),
                     ("topics_start", topics.keep_starting),  # returns at once when the start has answered
                     (
                         "beacon",

@@ -64,6 +64,7 @@ EXTRACTOR_TOOLS = (
     "offer_workflow",
 )  # what an extraction may call (stage 3b), on its own record
 ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may call (#412)
+FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")  # a filing's turn (bills PR 2a)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 SAY_CHARS = 1000
@@ -165,6 +166,9 @@ class Caller:
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
+    filing: tuple[int, str, str, bool] | None = (
+        None  # a record's filing (bills PR 2a): extraction, record, space, fresh
+    )
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
@@ -298,6 +302,8 @@ class ToolBox:
             return tool.run(self, caller, tool.check(params))
         if caller.arrange is not None and name not in ARRANGE_TOOLS:  # before the parameters say anything (#412)
             raise ToolRefused("an arrange turn may only look at its photos and make PDFs of them")
+        if caller.filing is not None and name not in FILING_TOOLS:  # before the parameters say anything (bills PR 2a)
+            raise ToolRefused("a filing may only file its record")
         if caller.extraction is not None and name not in EXTRACTOR_TOOLS:  # before the parameters say anything
             raise ToolRefused("an extraction may only read its own record and remember from it")
         checked = tool.check(params)
@@ -467,8 +473,8 @@ class ToolBox:
             "WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # stage 4b part 3: the background turn may be a Monday summary
-            return self._week(run_id, chat_id, message_id)
+        if row is None:  # bills PR 2a: the background turn may be a record's filing
+            return self._filing(run_id, chat_id, message_id)
         if row["state"] != "running":
             raise ToolRefused("the extraction is over")
         owner = str(row["authenticated_subject"])
@@ -481,6 +487,24 @@ class ToolBox:
             mid,
             extraction=(int(row["id"]), str(row["evidence_id"])),
         )
+
+    def _filing(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A record's filing (bills PR 2a) acts for the record's sender, in the record's space (and the family's, whose
+        bills a personal receipt may close); one that ended may do nothing."""
+        row = self.conn.execute(
+            "SELECT f.extraction_id, f.evidence_id, f.fresh, f.state, e.authenticated_subject, e.space_id "
+            "FROM host_run h JOIN filing f ON f.host_message_id = h.host_message_id "
+            "JOIN evidence e ON e.id = f.evidence_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:  # stage 4b part 3: the background turn may be a Monday summary
+            return self._week(run_id, chat_id, message_id)
+        if row["state"] != "running":
+            raise ToolRefused("the filing is over")
+        sender = str(row["authenticated_subject"])
+        mid = None if message_id is None else int(str(message_id))
+        unit = (int(row["extraction_id"]), str(row["evidence_id"]), str(row["space_id"]), bool(row["fresh"]))
+        return Caller(run_id, sender, chat_id, ("shared", f"personal:{sender}"), mid, filing=unit)
 
     def _arranged(self, arrange: tuple[int, tuple[str, ...]], name: str, checked: dict[str, Any]) -> None:
         """What an imported group's turn may do (#412): look at its photos, and make a new document of two or more of

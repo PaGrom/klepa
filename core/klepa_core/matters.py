@@ -365,13 +365,20 @@ def matter_visible(row: sqlite3.Row | None, person: str) -> bool:
     return row is not None and str(row["space_id"]) in visible_spaces(person)
 
 
+def household_bill(item: sqlite3.Row) -> bool:
+    """A bill of the household's: shared, nudged and made from a document; it is the owner's, every member sees it, and
+    the owner is the one it reminds and asks (bills PR 2a). A person's own nudged item, though shared, stays theirs."""
+    return bool(item["space_id"] == "shared" and item["nudge"] and item["source"] == "document")
+
+
 def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     """§5.9 call 1: a shared matter's items are the family's; a personal matter's are its owner's; a loose item is its
-    creator's and its reminders' recipients'."""
+    creator's and its reminders' recipients'; a household bill (shared and nudged, the owner's by Core's rule) is the
+    family's, whoever pays it (bills PR 2a: one a document made; a person's own stays theirs)."""
     if item["matter_id"] is not None:
         matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
         return matter_visible(matter, person)
-    if item["created_by"] == person:
+    if item["created_by"] == person or household_bill(item):
         return True
     return any(
         person in json.loads(row[0])
@@ -476,9 +483,9 @@ _UNSET = object()
 
 def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: object) -> None:
     """Columns of the item, as given: text, on_date, at_time, end_date, rule, todo, matter_id, space_id, fact_key,
-    fact_version, kind."""
+    fact_version, kind, nudge."""
     allowed = {"text", "on_date", "at_time", "end_date", "rule", "todo", "matter_id", "space_id", "fact_key",
-               "fact_version", "kind"}  # fmt: skip
+               "fact_version", "kind", "nudge"}  # fmt: skip
     for column, value in fields.items():
         if column not in allowed:
             raise ValueError(f"no such item column: {column}")
