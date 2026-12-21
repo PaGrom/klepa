@@ -189,3 +189,14 @@ def test_a_reminder_that_would_come_after_the_new_day_goes_and_is_told(scene):
     assert active.fetchone()[0] == 0
     told = sent(scene)[-1][1]
     assert scene.locale.text("fact_reminder_dropped") in told
+
+
+def test_a_moved_item_puts_off_a_reminder_that_waits_for_its_button(scene):
+    """#614: the press would set a reminder on the day the item no longer stands on."""
+    payload = {"recipients": ["member"], "text": "pay tax", "rule": Rule("once").to_json(), "start": "2027-02-10",
+               "at": "09:00", "first": "2027-02-10T09:00:00+01:00", "item": scene.item, "days_before": 0}  # fmt: skip
+    reminders = scene.moves.reminders
+    reminders.ask("owner", 1, None, payload)
+    assert len(reminders.waiting(scene.item)) == 1
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert reminders.waiting(scene.item) == []

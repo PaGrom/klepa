@@ -856,22 +856,50 @@ class Reminders:
             key, chat_id, line, reply_to, markup, alone
         )  # under the model's answer: one message (the owner, 2026-12-04)
 
-    def forget_asked(self, person: str, item: int) -> None:
-        """What still waits for the person's button on this item is off: its press sets nothing, and a question not yet
-        said is never said (the review of #612)."""
-        keys = {
-            ASK_KEY + str(row[0])
+    def waiting(self, item: int) -> list[dict[str, Any]]:
+        """The item's reminders that wait for a person's button, as asked, while a press can still set them."""
+        return [
+            json.loads(row["payload"])
             for row in self.conn.execute(
-                "SELECT action_id FROM pending_reminder WHERE person_id = ? AND json_extract(payload, '$.item') = ?",
-                (person, item),
+                "SELECT p.payload FROM pending_reminder p LEFT JOIN button_action b ON b.id = p.action_id "
+                "WHERE json_extract(p.payload, '$.item') = ? AND b.used_at IS NULL "
+                "AND COALESCE(b.expires_at, p.created_at + ?) > ? ORDER BY p.created_at, p.rowid",
+                (item, BUTTON_TTL_SECONDS, self.clock()),
+            )
+        ]
+
+    def forget_asked(self, person: str | None, item: int) -> list[dict[str, Any]]:
+        """What still waits for the person's button on this item (anyone's, with none named) is off: its press sets
+        nothing, its button greys on its message, and a question not yet said is never said (the review of #612,
+        #614). Those a press could still have set."""
+        live = self.waiting(item)
+        asked = {
+            ASK_KEY + str(row["action_id"]): int(row["chat_id"])
+            for row in self.conn.execute(
+                "SELECT action_id, chat_id FROM pending_reminder WHERE json_extract(payload, '$.item') = ? "
+                "AND (? IS NULL OR person_id = ?)",
+                (item, person, person),
             )
         }
-        with transaction(self.conn):
-            self.conn.executemany(
-                "DELETE FROM pending_reminder WHERE action_id = ?", [(key.removeprefix(ASK_KEY),) for key in keys]
-            )
         for said in self._unsaid.values():
-            said[:] = [line for line in said if line[1] not in keys]
+            said[:] = [line for line in said if line[1] not in asked]
+        for key, chat_id in asked.items():
+            action_id = key.removeprefix(ASK_KEY)
+            with transaction(self.conn):
+                self.conn.execute("DELETE FROM pending_reminder WHERE action_id = ?", (action_id,))
+                self.conn.execute(
+                    "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (utc_now_iso(), action_id)
+                )
+            self.outbox.retire_buttons(key, chat_id)
+        return live
+
+    def rename_asked(self, item: int, text: str) -> None:
+        """The item's new name goes into what waits for a button too."""
+        self.conn.execute(
+            "UPDATE pending_reminder SET payload = json_set(payload, '$.text', ?) "
+            "WHERE json_extract(payload, '$.item') = ?",
+            (text, item),
+        )
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """The creator's own press sets the reminder that waited; anyone else's does nothing."""

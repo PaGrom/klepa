@@ -131,6 +131,7 @@ class FactMoves:
             assert rule is not None
             fields["rule"] = anchored(rule, target).to_json()
         matters.update_item(self.conn, item, self.clock(), **fields)
+        self.reminders.forget_asked(None, item)  # #614: a press would set a reminder on the old day
         zone, dropped = self.reminders.zone, False
         for reminder in self.conn.execute(
             "SELECT id, created_by, start_date, days_before FROM reminder WHERE item_id = ? "
