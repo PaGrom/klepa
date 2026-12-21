@@ -387,6 +387,8 @@ def _link(box: ToolBox, caller: Caller, matter: int, space: str, records: list[s
     for ident in records:
         record = _record(box, caller, ident)
         if space == "shared" and record["space_id"] != "shared":
+            if caller.filing is not None:  # a personal receipt stays out of a family thing (R2.8)
+                continue
             raise ToolRefused("a family thing takes only family records")
         matters.link_record(box.conn, matter, str(record["id"]), caller.person_id, now)
 
@@ -410,6 +412,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             status = state or "changed"
         else:
             space = f"personal:{caller.person_id}" if params.get("private") else "shared"
+            if caller.filing is not None:
+                space = caller.filing[2]  # the record's space, whatever was passed (R2.8)
             found = matters.same_title(box.conn, space, title)
             if found is not None:
                 return {"status": "already there", "id": f"m{found}", "say": "Use this one; change it with its id"}
@@ -501,9 +505,14 @@ def _entries(
         if not todo and raw.get("comes_again") is not None:
             raise ToolRefused(NOT_TODO)
         every, times = _comes_again(raw.get("comes_again"))
+        if caller.filing is not None and "time" in raw:  # bills PR 2a: parts of the day only
+            raise ToolRefused("a filing sets reminders by part of the day")
         clock = _clock(raw) or item_clock or (DEFAULT_TIME, False)
         start = day - timedelta(days=lead)
-        start, at, exact, first_at = _first(reminders, rule, start, lead, clock[0], clock[1])
+        if caller.filing is not None and not caller.filing[3]:  # a silent filing: its regular moment, never soon (R2.5)
+            at, exact, first_at = clock[0], clock[1], None
+        else:
+            start, at, exact, first_at = _first(reminders, rule, start, lead, clock[0], clock[1])
         entries.append(
             _Entry(
                 lead,
@@ -555,7 +564,8 @@ def _add(
 ) -> dict[str, Any]:
     reminders = _reminders(box)
     first = entry.first or entry.start
-    if any(person != caller.person_id for person in entry.recipients) and _saw_a_record(box, caller):
+    others = any(person != caller.person_id for person in entry.recipients)
+    if others and caller.filing is None and _saw_a_record(box, caller):  # a filing's go: its notice tells them
         payload = {"recipients": entry.recipients, "text": text, "rule": rule.to_json(),
                    "start": entry.start.isoformat(), "at": entry.at.strftime("%H:%M"), "exact": entry.exact,
                    "night_ok": entry.night_ok, "private": private, "run_id": caller.run_id,
@@ -624,13 +634,16 @@ def _bill_check(params: dict[str, Any], rule: Rule, kind: str, nudged: bool) -> 
         raise ToolRefused(NUDGE_REMIND)
 
 
-def _period(box: ToolBox, item: int, value: object) -> dict[str, Any]:
-    """The bill's period a document gave, placed among the item's rows (`periods.place_period`)."""
+def _period(box: ToolBox, caller: Caller, item: int, value: object) -> dict[str, Any]:
+    """The bill's period a document gave, placed among the item's rows (`periods.place_period`). The catch-up keeps
+    only periods from this month on (R3.0.1, the owner's "from the current month")."""
     if not isinstance(value, dict) or "due_on" not in value:
         raise ToolRefused("period: due_on (YYYY-MM-DD), label and new as needed")
     due_on = _day(value["due_on"], "due_on")
     label = None if value.get("label") is None else str(value["label"]).strip()[:60] or None
     reminders = _reminders(box)
+    if caller.filing is not None and not caller.filing[3] and due_on < reminders.zone_now().date().replace(day=1):
+        return {"status": "not kept", "say": "before this month: not kept"}
     status, row = periods.place_period(
         box.conn, item, due_on, label, reminders.zone, box.clock(), new=bool(value.get("new", False))
     )
@@ -641,6 +654,47 @@ def _period(box: ToolBox, item: int, value: object) -> dict[str, Any]:
         when = "" if done is None else datetime.fromtimestamp(float(done["done_at"]), reminders.zone).date().isoformat()
         answer["say"] = f"p{row} is already paid on {when}: give new: true to add another period"
     return answer
+
+
+def _owner(box: ToolBox) -> str:
+    members = _reminders(box).members
+    return next(person for person, member in members.items() if member.role == "owner")
+
+
+def _filed(box: ToolBox, caller: Caller, kind: str, item: int, row: int | None, line: str | None = None) -> None:
+    """What a filing did (bills PR 2a), for its notice and the catch-up's message."""
+    assert caller.filing is not None
+    box.conn.execute(
+        "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (caller.filing[0], kind, item, row, line, box.clock()),
+    )
+
+
+def _filing_space(caller: Caller, matter: sqlite3.Row | None) -> str:
+    """A filing's items go in its record's space, whatever was passed (R2.8)."""
+    assert caller.filing is not None
+    if matter is not None and str(matter["space_id"]) != caller.filing[2]:
+        raise ToolRefused("a filing's items go in its record's space")
+    return caller.filing[2]
+
+
+def _filing_entries(
+    reminders: Reminders, caller: Caller, text: str, rule: Rule, entries: list[_Entry]
+) -> tuple[list[_Entry], list[dict[str, Any]]]:
+    """A filing's reminders: one whose moment has passed or falls in the quiet hours is skipped, not refused, and the
+    item is made all the same; no night question is ever asked."""
+    kept, skipped = [], []
+    for entry in entries:
+        try:
+            _checked(reminders, caller, text, rule, entry)
+        except ToolRefused as exc:
+            skipped.append({"status": "skipped", "days_before": entry.days_before, "reason": str(exc)})
+            continue
+        if entry.quiet:
+            skipped.append({"status": "skipped", "days_before": entry.days_before, "reason": "quiet hours"})
+            continue
+        kept.append(entry)
+    return kept, skipped
 
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -666,12 +720,17 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     space = str(matter["space_id"]) if matter is not None else (f"personal:{caller.person_id}" if private else "shared")
+    if caller.filing is not None:
+        space = _filing_space(caller, matter)
+        private = space != "shared"
     entries = _entries(box, caller, list(params.get("remind", [])), rule, day, clock, todo)
     same = None if params.get("again") else matters.same_item(box.conn, caller.person_id, text, day)
     if same is not None and _same_people(reminders, same, entries):
         row = box.conn.execute("SELECT * FROM item WHERE id = ?", (same,)).fetchone()
         answer: dict[str, Any] = {"status": "already there", "id": f"i{same}", "item": item_view(box, row),
                                   "say": SAME_ITEM}  # fmt: skip
+        if caller.filing is not None:  # nothing set, nothing asked
+            return answer
         for entry in entries:
             try:
                 reminders.prepare(caller.person_id, entry.recipients, text, rule, entry.start, entry.at, entry.exact,
@@ -682,16 +741,24 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             except ReminderRefused:
                 continue
         return answer
-    for entry in entries:
-        _checked(reminders, caller, text, rule, entry)
-    stop = _nights_settled(reminders, caller, entries)
-    if stop is not None:
-        return stop
+    skipped: list[dict[str, Any]] = []
+    if caller.filing is not None:
+        entries, skipped = _filing_entries(reminders, caller, text, rule, entries)
+    else:
+        for entry in entries:
+            _checked(reminders, caller, text, rule, entry)
+        stop = _nights_settled(reminders, caller, entries)
+        if stop is not None:
+            return stop
     now = box.clock()
+    creator = caller.person_id  # a household bill is the owner's, whoever sent it (bills PR 2a)
+    if caller.filing is not None and params.get("nudge") and space == "shared":
+        creator = _owner(box)
     with transaction(box.conn):
         item = matters.new_item(
-            box.conn, space_id=space, created_by=caller.person_id, text=text, on_date=day,
+            box.conn, space_id=space, created_by=creator, text=text, on_date=day,
             rule=None if day is None else rule, todo=todo, fact=fact, kind=kind, now=now,
+            source="person" if caller.filing is None else "document",
         )  # fmt: skip
         matters.update_item(
             box.conn, item, now,
@@ -701,11 +768,15 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             nudge=int(bool(params.get("nudge", False))),
         )  # fmt: skip
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
-    answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries]
+    answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
     planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers, "say": SAID_SET,
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if "period" in params:  # bills PR 2a: the period a document gave
-        planned["period"] = _period(box, item, params["period"])
+        planned["period"] = _period(box, caller, item, params["period"])
+    if caller.filing is not None:
+        placed = planned.get("period", {})
+        _filed(box, caller, "added", item, int(placed["row"][1:]) if placed.get("status") in ("adopted", "added")
+               else None)  # fmt: skip
     return planned
 
 
@@ -757,6 +828,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     item_clock = clock or (None if row["at_time"] is None else (time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
+    if caller.filing is not None and matter is not None:
+        _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
     moves: list[tuple[sqlite3.Row, _Entry]] = []
     for reminder in reminders.on_item(item) if day is not None else []:
@@ -852,7 +925,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "say": "Changed. Say it in your own words; Core adds nothing",
     }  # fmt: skip
     if "period" in params:  # bills PR 2a: the period a document gave
-        changed["period"] = _period(box, item, params["period"])
+        changed["period"] = _period(box, caller, item, params["period"])
     return changed
 
 
@@ -1006,6 +1079,11 @@ SAID_DONE_ITEM = "Done. Say it in your own words, in one line; Core adds nothing
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
+    if caller.filing is not None:  # bills PR 2a (R2.2): a period named, the record its evidence
+        if "row" not in params and "date" not in params:
+            raise ToolRefused("a filing names the period it closes")
+        if params.get("evidence") is None:
+            params = params | {"evidence": caller.filing[1]}
     if "row" in params and "date" in params:
         raise ToolRefused("row or date, not both")
     day = _day(params["date"], "date") if "date" in params else None
@@ -1025,6 +1103,11 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     status = "open" if undo else str(what.pop("status", "done"))
+    if caller.filing is not None and status == "done":
+        period = box.conn.execute(
+            "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (row["id"], what.get("occurrence"))
+        ).fetchone()
+        _filed(box, caller, "closed", int(row["id"]), None if period is None else int(period[0]))
     # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
     return {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
 
@@ -1102,4 +1185,84 @@ MATTER_TOOL = Tool(
     ("title",),
     _matter,
 )
-MATTER_TOOLS: tuple[Tool, ...] = (MATTERS_TOOL, MATTER_TOOL, PLAN_TOOL, DONE_TOOL, DROP_TOOL)
+
+
+# ---- a filing's own: the payment question and its line (bills PR 2a) -----------------------------------------------
+LINE_CHARS = 300
+
+
+def _asked_row(box: ToolBox, item: sqlite3.Row, params: dict[str, Any]) -> int:
+    if "row" in params:
+        found = box.conn.execute(
+            "SELECT id FROM due_period WHERE id = ? AND item_id = ? AND state != 'dropped'",
+            (_ident(params["row"], "p"), item["id"]),
+        ).fetchone()
+    elif "date" in params:
+        found = periods.nearest_row(box.conn, int(item["id"]), _day(params["date"], "date"), _reminders(box).zone)
+    else:
+        raise ToolRefused("a filing names the period it asks about")
+    if found is None:
+        raise ToolRefused("no such period of this item")
+    return int(found["id"])
+
+
+def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """A payment the record shows whose bill or period is not clear: one question a record, asked of the person the
+    bill reminds (the owner for a household bill) by the notice; a silent filing asks nothing (R2.5)."""
+    if caller.filing is None:
+        raise ToolRefused("only a filing asks about a payment")
+    question = " ".join(str(params["question"]).split())
+    if not question or len(question) > LINE_CHARS:
+        raise ToolRefused(f"question: one short sentence, at most {LINE_CHARS} characters")
+    item = _item_row(box, caller, params["item"])
+    row = _asked_row(box, item, params)
+    if not caller.filing[3]:
+        return {"status": "not asked: a silent filing; it stays open"}
+    if box.conn.execute("SELECT 1 FROM payment_question WHERE filing_id = ?", (caller.filing[0],)).fetchone():
+        raise ToolRefused("one question per record")
+    space = str(item["space_id"])
+    person = _owner(box) if space == "shared" else space.removeprefix("personal:")
+    with transaction(box.conn):
+        box.conn.execute(
+            "INSERT INTO payment_question(filing_id, item_id, row_id, person_id, question, state, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+            (caller.filing[0], item["id"], row, person, question, box.clock()),
+        )
+        _filed(box, caller, "asked", int(item["id"]), row, question)
+    return {"status": "will ask"}
+
+
+def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """The filing's own line of what it did, for the person's notice; the last one counts."""
+    if caller.filing is None:
+        raise ToolRefused("only a filing says what it filed")
+    line = " ".join(str(params["line"]).split())
+    if not line or len(line) > LINE_CHARS:
+        raise ToolRefused(f"line: one or two sentences, at most {LINE_CHARS} characters")
+    box.conn.execute("UPDATE filing SET said = ? WHERE extraction_id = ?", (line, caller.filing[0]))
+    return {"status": "kept"}
+
+
+ASK_PAYMENT_TOOL = Tool(
+    "ask_payment",
+    "A payment the record shows when its bill or period is not clear: one question to the person, Да/Нет, once a "
+    "record. item, and row (p12) or date of the period.",
+    {
+        "item": {"type": "string"},
+        "row": {"type": "string"},
+        "date": {"type": "string"},
+        "question": {"type": "string", "description": "One short sentence in the family's language"},
+    },
+    ("item", "question"),
+    _ask_payment,
+)
+SAY_FILED_TOOL = Tool(
+    "say_filed",
+    "What this filing added or closed, in one or two plain sentences of the family's language, for the person.",
+    {"line": {"type": "string"}},
+    ("line",),
+    _say_filed,
+)
+MATTER_TOOLS: tuple[Tool, ...] = (
+    MATTERS_TOOL, MATTER_TOOL, PLAN_TOOL, DONE_TOOL, DROP_TOOL, ASK_PAYMENT_TOOL, SAY_FILED_TOOL,
+)  # fmt: skip

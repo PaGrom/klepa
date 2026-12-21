@@ -41,6 +41,7 @@ from .instruction import (
     ARRANGE_TOOLS,
     CHANNEL_TOOLS,
     EXTRACTOR_TOOLS,
+    FILING_TOOLS,
     FLUSH_TOOLS,
     MEMBER_EXTRA,
     READER_TOOLS,
@@ -50,6 +51,7 @@ from .instruction import (
     WEEK_TOOLS,
     arrange_instruction,
     extractor_instruction,
+    filing_instruction,
     internal_instruction,
     reader_instruction,
     reminder_instruction,
@@ -419,6 +421,9 @@ class AdapterServer:
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip
+            if kind == "filing":  # bills PR 2a: a record's items, bills and payments
+                return {"ok": True, "instruction": filing_instruction(self.locale.code),
+                        "tools_allow": list(FILING_TOOLS), "failure": ""}  # fmt: skip
             if kind == "extraction":  # stage 3b
                 return {"ok": True, "instruction": extractor_instruction(), "tools_allow": list(EXTRACTOR_TOOLS),
                         "failure": ""}  # fmt: skip

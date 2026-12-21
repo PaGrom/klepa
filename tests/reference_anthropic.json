@@ -133,6 +133,7 @@
   },
   "tools": {
    "deny": [
+    "klepa__ask_payment",
     "klepa__cut_pdf",
     "klepa__done",
     "klepa__drop",
@@ -149,6 +150,7 @@
     "klepa__recall",
     "klepa__remember",
     "klepa__save_text",
+    "klepa__say_filed",
     "klepa__say_reminder",
     "klepa__search",
     "klepa__send_original",
@@ -372,6 +374,7 @@
    "enabled": false
   },
   "alsoAllow": [
+   "klepa__ask_payment",
    "klepa__cut_pdf",
    "klepa__done",
    "klepa__drop",
@@ -388,6 +391,7 @@
    "klepa__recall",
    "klepa__remember",
    "klepa__save_text",
+   "klepa__say_filed",
    "klepa__say_reminder",
    "klepa__search",
    "klepa__send_original",

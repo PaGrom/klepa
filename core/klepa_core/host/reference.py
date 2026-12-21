@@ -73,6 +73,7 @@ FIXED: dict[str, Any] = {
     "tools.toolSearch": False,
     "tools.codeMode": False,
     "tools.alsoAllow": [
+        "klepa__ask_payment",
         "klepa__cut_pdf",
         "klepa__done",
         "klepa__drop",
@@ -89,6 +90,7 @@ FIXED: dict[str, Any] = {
         "klepa__recall",
         "klepa__remember",
         "klepa__save_text",
+        "klepa__say_filed",
         "klepa__say_reminder",
         "klepa__search",
         "klepa__send_original",
@@ -101,6 +103,7 @@ FIXED: dict[str, Any] = {
     ],
     # never through /tools/invoke
     "gateway.tools.deny": [
+        "klepa__ask_payment",
         "klepa__cut_pdf",
         "klepa__done",
         "klepa__drop",
@@ -117,6 +120,7 @@ FIXED: dict[str, Any] = {
         "klepa__recall",
         "klepa__remember",
         "klepa__save_text",
+        "klepa__say_filed",
         "klepa__say_reminder",
         "klepa__search",
         "klepa__send_original",

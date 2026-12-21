@@ -323,6 +323,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         async with session.post("http://core/v1/tool", json={"name": "search", "arguments": params}) as response:
             refused = await response.json()
     assert sorted(tool["name"] for tool in listed["tools"]) == [
+        "ask_payment",
         "cut_pdf",
         "done",
         "drop",
@@ -339,6 +340,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "recall",
         "remember",
         "save_text",
+        "say_filed",
         "say_reminder",
         "search",
         "send_original",
@@ -884,14 +886,16 @@ class KindReader:
 
 
 # 1b-4: in channel mode a background unit is an agent-RPC job on its own session; its hooks name no chat or sender
-@pytest.mark.parametrize("kind", ["reading", "extraction", "week"])
+@pytest.mark.parametrize("kind", ["reading", "extraction", "week", "filing"])
 async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instruction_and_tools(channel, kind):
     from helpers import reader_of
     from klepa_core.host.instruction import (
         EXTRACTOR_TOOLS,
+        FILING_TOOLS,
         READER_TOOLS,
         WEEK_TOOLS,
         extractor_instruction,
+        filing_instruction,
         reader_instruction,
         week_instruction,
     )
@@ -907,6 +911,7 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
         "reading": (reader_instruction(), READER_TOOLS),
         "extraction": (extractor_instruction(), EXTRACTOR_TOOLS),
         "week": (week_instruction(adapter_server.locale.code), WEEK_TOOLS),
+        "filing": (filing_instruction(adapter_server.locale.code), FILING_TOOLS),
     }[kind]
     assert (built["instruction"], built["tools_allow"]) == (instruction, list(tools))
     assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"

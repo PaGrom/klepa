@@ -6,7 +6,9 @@ current month on: what is still ahead first, then the rest, the oldest record fi
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 
 from .db import transaction
@@ -120,3 +122,134 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
                     (extraction_id, evidence_id, at),
                 )
     return len(order)
+
+
+# ---- the filing turn's message (bills PR 2a) -------------------------------------------------------------------------
+_LINKED_DAYS = 62  # R2.3: the facts of a thing's other records linked lately, so a bill born after its receipt closes
+_LINKED_RECORDS = 3
+_DONE_SHOWN = 3
+
+
+def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
+    from .matters import item_visible
+
+    return item_visible(conn, person, item)
+
+
+def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str, str], indent: str) -> list[str]:
+    """An item, its periods (open ones and the last three paid, with who and when) and its reminders."""
+    when = item["on_date"] or "no date"
+    rule = f", repeats {item['rule']}" if item["rule"] and '"once"' not in str(item["rule"]) else ""
+    head = f"{indent}i{item['id']} {item['text']} ({item['kind']}, {when}{rule}"
+    head += ", nudged)" if item["nudge"] else ")"
+    if item["state"] == "cancelled":
+        head += " cancelled"
+    lines = [head]
+    rows = conn.execute(
+        "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'open' UNION ALL "
+        "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'done' ORDER BY cycle DESC LIMIT ?)) "
+        "ORDER BY cycle",
+        (item["id"], item["id"], _DONE_SHOWN),
+    ).fetchall()
+    for row in rows:
+        line = f"{indent}  p{row['id']} due {row['due_on']}" + (f" ({row['label']})" if row["label"] else "")
+        if row["state"] == "done":
+            done = conn.execute(
+                "SELECT done_by, done_at FROM item_done WHERE item_id = ? AND occurrence = ?",
+                (item["id"], row["cycle"]),
+            ).fetchone()
+            who = "" if done is None else f" by {names.get(str(done['done_by']), done['done_by'])}"
+            day = "" if done is None else f" on {datetime.fromtimestamp(float(done['done_at']), UTC).date()}"
+            line += f" paid{who}{day}"
+        else:
+            line += " open"
+        lines.append(line)
+    for reminder in conn.execute(
+        "SELECT days_before, at_time, recipients FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id",
+        (item["id"],),
+    ):
+        people = ", ".join(names.get(person, person) for person in json.loads(reminder["recipients"]))
+        lines.append(f"{indent}  reminds {reminder['days_before']} days before at {reminder['at_time']} for {people}")
+    return lines
+
+
+def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date) -> str:
+    """The message of a record's filing turn: the record and all its current facts with their quotes; the open things
+    its sender sees in the record's space (and the family's, whose bills a personal receipt may close), each with its
+    items, their periods and reminders and its cancelled items; the loose items the sender sees, theirs and the
+    family's (R2.4); the family's names."""
+    row = conn.execute(
+        "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, "
+        "COALESCE(e.label, e.original_name, e.caption, e.kind) AS name FROM filing f "
+        "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
+        (extraction_id,),
+    ).fetchone()
+    if row is None:
+        return ""
+    sender, space = str(row["authenticated_subject"]), str(row["space_id"])
+    lines = [
+        f"Filing record {row['id']} ({row['name']}), sent by {names.get(sender, sender)}, in the "
+        f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
+        f"Today is {today.isoformat()}.",
+        "",
+        "Its facts:",
+    ]
+    for fact in conn.execute(
+        "SELECT key, field_kind, field_value, repeat, statement, quote FROM fact WHERE source_evidence_id = ? "
+        "AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
+        (row["id"],),
+    ):
+        repeat = f" every {fact['repeat']}" if fact["repeat"] else ""
+        value = "" if fact["field_value"] is None else f" [{fact['field_kind']} {fact['field_value']}{repeat}]"
+        lines.append(f"- fact:{fact['key']}{value} {fact['statement']} (quote: {fact['quote']})")
+    spaces = (space,) if space == "shared" else (space, "shared")
+    lines += ["", "Open things:"]
+    shown = 0
+    for matter in conn.execute(
+        f"SELECT * FROM matter WHERE state = 'open' AND space_id IN ({', '.join('?' * len(spaces))}) ORDER BY id",
+        spaces,
+    ):
+        shown += 1
+        lines.append(f"- m{matter['id']} {matter['title']}" + (" (family)" if matter["space_id"] == "shared" else ""))
+        for item in conn.execute(
+            "SELECT * FROM item WHERE matter_id = ? AND state IN ('open', 'cancelled') ORDER BY on_date, id",
+            (matter["id"],),
+        ):
+            lines += _item_lines(conn, item, names, "  ")
+        for linked in conn.execute(
+            "SELECT evidence_id FROM matter_record WHERE matter_id = ? AND evidence_id != ? AND added_at >= ? "
+            "ORDER BY added_at DESC LIMIT ?",
+            (matter["id"], row["id"], _now_of(today) - _LINKED_DAYS * 86400, _LINKED_RECORDS),
+        ):
+            facts = [
+                str(fact[0])
+                for fact in conn.execute(
+                    "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
+                    "AND status != 'hidden' ORDER BY id LIMIT 5",
+                    (linked[0],),
+                )
+            ]
+            if facts:
+                lines.append(f"  record {linked[0]}: " + "; ".join(facts))
+    if not shown:
+        lines.append("- none")
+    lines += ["", f"Loose items {names.get(sender, sender)} sees:"]
+    loose = [
+        item
+        for item in conn.execute(
+            "SELECT * FROM item WHERE matter_id IS NULL AND state IN ('open', 'cancelled') "
+            "AND space_id IN ('shared', ?) ORDER BY on_date, id",
+            (f"personal:{sender}",),
+        )
+        if _visible(conn, sender, item)
+    ]
+    for item in loose:
+        lines += _item_lines(conn, item, names, "")
+    if not loose:
+        lines.append("- none")
+    lines += ["", "The family: " + ", ".join(names.values()) + "."]
+    return "\n".join(lines)
+
+
+def _now_of(day: date) -> float:
+    return datetime.combine(day, time(12), UTC).timestamp()

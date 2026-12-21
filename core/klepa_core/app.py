@@ -1409,6 +1409,10 @@ async def run_service(
                         host.reader.week, week.turns = week, True
                 if host is not None and host.reader is not None:  # bills PR 2a: what Klepa holds is filed
                     _filing_wiring(cfg, conn, scheduler, host.reader)
+                    names = {member.person_id: member.name for member in cfg.members}
+                    host.queue.filing_text = lambda unit: filing.filing_text(
+                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()
+                    )
                 voice = None
                 if host is not None and host.adapter is not None and host.adapter.channel and host.reader is not None:
                     voice = _voice(cfg, conn, host, reminders, events)  # 2026-12-18: reminders in the model's words

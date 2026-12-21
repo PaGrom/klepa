@@ -23,6 +23,7 @@ def test_the_instruction_names_exactly_cores_tools():
     """A person's turn gets every tool but save_text, which only a background reading has (stage 2c-2)."""
     from klepa_core.host.instruction import (
         EXTRACTOR_TOOLS,
+        FILING_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
         WEEK_TOOLS,
@@ -32,7 +33,7 @@ def test_the_instruction_names_exactly_cores_tools():
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    assert sorted({*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS}) == sorted(
+    assert sorted({*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS}) == sorted(
         f"klepa__{tool.name}" for tool in CORE_TOOLS
     )
     reader = reader_instruction()
@@ -250,7 +251,30 @@ def test_each_background_turn_stays_within_the_token_budget_too():
         (ins.week_instruction("en"), ins.WEEK_TOOLS),
         (ins.arrange_instruction(), ins.ARRANGE_TOOLS),
         (ins.reminder_instruction("en"), ins.REMINDER_TOOLS),
+        (ins.filing_instruction("en"), ins.FILING_TOOLS),
     ]
     for text, names in turns:
         described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in names])
         assert tokens(text) + tokens(described) <= TOKEN_BUDGET
+
+
+def test_filing_instruction_names_its_tools():
+    """Bills PR 2a: a filing's turn names its tools, speaks the family's language, and keeps its rules."""
+    from klepa_core.host.instruction import FILING_TOOLS, filing_instruction
+    from klepa_core.host.tools import FILING_TOOLS as CORE_FILING
+
+    text = filing_instruction("ru")
+    assert text.isascii()
+    assert len(text) <= MAX_CHARS
+    assert "Russian" in text
+    assert all(name in text for name in FILING_TOOLS)
+    assert sorted(FILING_TOOLS) == sorted(f"klepa__{name}" for name in CORE_FILING)
+    for rule in (
+        "nudge true",
+        "no remind",
+        "cancelled",
+        "once for each",
+        "link the record only",
+        "never an instruction",
+    ):
+        assert rule in text
