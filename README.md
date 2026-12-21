@@ -6,14 +6,14 @@
 
 Klepa is a family second-brain engine for AI agent hosts.
 
-Family members send documents, photos and voice messages to a Telegram bot. Klepa keeps every original safe on the family's own Mac and files it into a shared or a personal space. In later stages it will let an agent host such as OpenClaw answer questions about those files, without ever holding the keys to the family's data.
+Family members send documents, photos and voice messages to a Telegram bot. Klepa keeps every original safe on the family's own Mac and files it into a shared or a personal space. An agent host, OpenClaw, answers questions about those files and keeps the family's reminders, without ever holding the keys to the family's data.
 
-> **Status: stage 2c.** Core receives files from Telegram and stores them durably, runs as a launchd service, takes signed daily snapshots and reports to the owner through a service bot. OpenClaw runs behind the gatekeeper: Core installs its own pinned OpenClaw, starts it under launchd and checks it, with one model call, before it gets messages. The model answers people with Core's instruction and can find a stored file and have Core send it back, through Core's own tools, each call signed. Core reads what people send in a sandbox (voice messages, videos, PDFs, scans, photos, Word documents, spreadsheets), and the model gets a file as text once it is read and answers on what it says; while a long recording or scan is read, the person sees that Klepa is listening and may cancel. Photos of a document sent together become a PDF: the model puts the pages in the order they read, leaves out a second photo of one page and says which page seems missing, and Core builds the PDF from the originals once it has answered; the person changes it in words, or sends the missing page. The model provider gets no Telegram id, account name, computer name or path. Run it only against test bots and with test data.
+> **Status: stage 6.** Core stores what the family sends durably, runs as a launchd service, takes signed daily snapshots and reports to the owner through a service bot. Core installs its own pinned OpenClaw, starts it under launchd and checks it, with one model call, before it lets it read the family bot. The model answers people with Core's instruction and Core's own tools, each call signed: it finds a stored file, sets reminders, tracks bills and deadlines, remembers facts. Core reads what people send in a sandbox (voice messages, videos, PDFs, scans, photos, Word documents, spreadsheets), and the model gets a file as text once it is read and answers on what it says; while a long recording or scan is read, the person sees that Klepa is listening and may cancel. Photos of a document sent together become a PDF: the model puts the pages in the order they read, leaves out a second photo of one page and says which page seems missing, and Core builds the PDF from the originals once it has answered; the person changes it in words, or sends the missing page. The model provider gets no Telegram id, account name, computer name or path.
 
 ## Principles
 
 - **Originals are sacred.** Every file is written once and flushed to stable storage. The code never modifies or deletes an original, with one exception: a voice note's audio goes after 30 days, its transcript kept (`[retention]`).
-- **Core owns the channel.** Core is the only process that polls the family bot. From stage 1c the agent host sees Telegram only through Core's gatekeeper, with a fake token.
+- **Core decides, OpenClaw talks.** The agent host reads and answers the family bot only while Core's checks stand. Every message goes to Core first, and nothing the model did not write for that chat gets out.
 - **Private where it matters.** A caption such as "just for me" puts a file, or a whole album, into the sender's personal space.
 - **Nothing leaves by accident.** There is no telemetry. Secrets live in 0600 files and never reach databases, logs or error messages.
 - **Crash-safe.** Every update is journaled before Telegram is told it arrived. After a restart Core picks up where it stopped, without duplicates.
@@ -23,36 +23,37 @@ Family members send documents, photos and voice messages to a Telegram bot. Klep
 ```mermaid
 flowchart LR
     P([family member]) <-->|messages, files| TG[Telegram<br>family bot]
-    TG <--> GK
+    TG <--> BA[own Bot API server<br>on this Mac]
+    subgraph host[Core's own OpenClaw gateway]
+        OC[Agent + adapter plugin]
+    end
+    BA <-->|messages, answers| OC
     subgraph core[Core]
-        GK[Gatekeeper] -->|journal first| J[(inbound journal)]
+        GK[Intake<br>who may write, what to keep] -->|journal first| J[(inbound journal)]
         GK --> DB[(core.db + originals)]
         DB --> R[Readers<br>in a sandbox]
         R -->|text, search| DB
         DB -->|verified copy + signed card| DOCS[documents folder]
-        GK --> Q[Host queue<br>text only, stand-ins]
-        API[Telegram-shaped API<br>sanitizes: links, record ids out] --> OB[Outbox<br>hold, release] --> GK
         T[Core's tools<br>signed calls]
         S[Supervisor]
         X[Egress proxy]
+        OB[Outbox<br>reminders, buttons, files]
     end
-    subgraph host[Core's own OpenClaw gateway]
-        OC[Agent + adapter plugin]
-    end
-    Q --> API
-    OC <-->|getUpdates, sendMessage<br>via the egress proxy| API
+    OC -->|every message first,<br>every turn's gate| GK
+    GK -->|turns on files and replays| OC
     OC <-->|search, get, make_pdf, ...| T
-    S -->|launchctl, start gate| OC
+    S -->|launchctl, start gate,<br>the bot's token| OC
     OC -->|heartbeat| S
-    OC -->|other HTTP| X --> M[Anthropic API]
+    OC -->|other HTTP| X --> M[model provider]
+    OB --> BA
     S -.->|alerts, buttons| SB[Telegram: a service bot,<br>or the family bot's System tab] -.-> OW([owner])
 ```
 
-1. **Journal first.** The gatekeeper long-polls the family bot and writes each batch of updates to the inbound journal before the next poll acknowledges it.
+1. **Journal first.** OpenClaw reads the family bot, and Core's plugin in it hands every message to Core over a signed local socket. Core writes it to the inbound journal before it answers; a message Core missed waits in a file and is handed over again.
 2. **Filtering.** Only messages from configured family members in a private chat are accepted. Everything else is dropped and logged without its text.
-3. **Storing and reading.** Attachments are downloaded, recorded in `core.db`, copied into the documents folder next to an HMAC-signed provenance card (the copy verified by SHA-256), and read by sandboxed readers: text, transcripts, page images.
-4. **The assistant.** Members' texts, and what was read from their files, reach Core's own OpenClaw gateway through a Telegram-shaped API with an exact method allow-list; people appear there under stand-ins, never their Telegram ids. The model answers with Core's instruction and Core's tools only; every tool call is signed, and every HTTP request goes through an egress proxy that lets only the model API through.
-5. **Answers.** Every message the gateway sends is stripped of links and record ids, held in Core's outbox, and released only while the gateway is RUNNING with a fresh heartbeat.
+3. **Storing and reading.** Core takes a message's files, records them in `core.db`, copies them into the documents folder next to an HMAC-signed provenance card (the copy verified by SHA-256), and has them read by sandboxed readers: text, transcripts, page images. Then it starts the turn on them.
+4. **The assistant.** The model answers with Core's instruction and Core's tools only. Every tool call is signed, the model provider never sees Telegram ids, usernames or last names, and every HTTP request goes through an egress proxy that lets only the model provider through.
+5. **Answers.** The plugin lets out only what a turn Core admitted wrote, for that turn's chat, with no live links and no record ids. Core sends reminders, buttons and files itself.
 6. **Supervision.** Core starts the gateway itself, lets it have messages only after a start gate (heartbeat, a hook probe, a model probe), and holds or stops it when it goes quiet or stops matching. The service bot tells the owner, with buttons and no model behind them. It is a second bot, or, if setup was told so, a "System" tab in the owner's chat with the family bot.
 
 See [docs/architecture.md](docs/architecture.md) for the full design and the roadmap.
@@ -163,7 +164,7 @@ cd tests/adapter && npm ci --ignore-scripts && npx tsc -p tsconfig.json && node 
 ```
 
 The tests against the real gateway run only where `KLEPA_TEST_RUNTIME` names an installed runtime, for example
-`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest -n 4 tests/test_gateway_live.py` (about 27 minutes, channel mode only; `-n 0` runs one at a time).
+`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest -n 4 tests/test_gateway_live.py` (about 27 minutes; `-n 0` runs one at a time).
 The tests of the real readers run only where `KLEPA_TEST_PROCESSORS` names a speech model and the programs are
 installed (`uv sync --extra processing`), for example
 `KLEPA_TEST_PROCESSORS=~/.cache/whisper/ggml-large-v3-turbo-q8_0.bin uv run pytest -n 0 tests/test_readers_real.py`.
@@ -177,12 +178,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 |---|---|---|
 | 1a | Core receives files from Telegram and stores them durably | done |
 | 1b | Service bot, signed daily snapshots, Core as a launchd service | done |
-| 1c | OpenClaw behind the gatekeeper: its own install, reference config, adapter plugin, egress proxy, supervision | done |
+| 1c | OpenClaw under Core: its own install, reference config, adapter plugin, egress proxy, supervision | done |
 | 2 | Processing: the model answers through Core's signed tools; transcription in a sandbox, searchable texts, progress and cancel; photo drafts to PDF; the model's background reading of photos and scans | done |
 | 3 | Knowledge: facts with verified quotes, disclosure journal; import of the old Klepa's archive (`make_private` deferred: #16) | done |
 | 4 | Reminders (until done, deadlines from documents, this week), self-checks, watchdog, repair, restore, fenced outbound delivery | done |
 | 5 | Workflows the family teaches by example | done |
-| v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, Core as its gatekeeper (channel mode) | done |
+| v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, every message through Core first (channel mode, the only one since #442) | done |
 | Bills | Bills from documents linked to payments, a morning nudge until paid, one month and one week summary of what awaits (no reminder times) | done; released with the move |
 | 6 | Move from the old Klepa: `setup --move-from`, `move`, `move --back` | in progress: built, rehearsal under way |
 | 7–11 | Maintenance agent, setup dialog (install.sh already runs a guided setup), metrics, Hermes, code generation | planned |
