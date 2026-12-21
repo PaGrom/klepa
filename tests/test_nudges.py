@@ -291,6 +291,49 @@ def test_a_line_paid_another_way_is_marked(scene):
     assert scene.nudges.settle_lines() == 0
 
 
+def last_keyboard(scene):
+    row = scene.conn.execute(
+        "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return [button for line in json.loads(row[0])["reply_markup"]["inline_keyboard"] for button in line]
+
+
+def test_a_cancelled_bills_button_greys_with_no_tick(scene):
+    """#603: it was ticked as paid."""
+    electricity, *_ = two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    matters.set_state(scene.conn, electricity, "cancelled", NOW)
+    assert scene.nudges.settle_lines() == 1
+    [button] = [each for each in last_keyboard(scene) if "disabled" in each]
+    assert "pay electricity" in button["text"]
+    assert "style" not in button
+
+
+def test_yesterdays_buttons_grey_once_they_expired(scene):
+    """#603: each unpaid morning left a message whose buttons looked alive and said that they no longer work."""
+    two_bills(scene)
+    written(scene)
+    scene.nudges.send_pending()
+    confirm(scene)
+    scene.clock.now += 86400 + 60
+    assert scene.nudges.settle_lines() == 2
+    assert all("disabled" in each and "style" not in each for each in last_keyboard(scene))
+    assert scene.nudges.settle_lines() == 0
+
+
+def test_a_very_long_template_is_cut_by_whole_bills(scene):
+    for number in range(30):
+        row(scene, bill(scene, f"pay {number} " + "x" * 300), "2027-01-15")
+    scene.nudges.queue(TODAY.isoformat())
+    scene.nudges.send_pending()
+    text = json.loads(scene.conn.execute("SELECT payload FROM outbound").fetchone()[0])["text"]
+    assert len(text) <= 4000
+    shown = sum("xxx" in line for line in text.splitlines())
+    assert text.splitlines()[-1] == scene.locale.text("summary_more").format(n=30 - shown)
+
+
 def test_one_bad_row_holds_no_other_step(scene, monkeypatch):
     two_bills(scene)
     written(scene)

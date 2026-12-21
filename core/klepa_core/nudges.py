@@ -33,6 +33,7 @@ NUDGE_TURN_SECONDS = 600.0  # the model's text, or the template after this
 BUTTON_SECONDS = 24 * 3600.0  # the next morning brings a new message
 NUDGE_ACTION = "nudge_paid:"
 TEXT_CHARS = 1000
+TEMPLATE_CHARS = 4000  # inside Telegram's 4096 for one message
 BUTTON_TEXT = 40  # a bill's name on its button
 TICK_SECONDS = 30.0
 KEPT = (  # a bill still nudged and kept: open, its thing open, the period within its end (queue and send alike)
@@ -90,7 +91,7 @@ class Nudges:
             if not due:
                 continue
             texts = {item: self._text(item) for item in due}
-            template = "\n".join([self.locale.text("nudge_header"), *(self.line(texts[i], due[i]) for i in due)])
+            template = self._fitted([self.line(texts[i], due[i]) for i in due])
             with transaction(self.conn):
                 cursor = self.conn.execute(
                     "INSERT OR IGNORE INTO bill_nudge(person_id, day, template, state, queued_at) "
@@ -124,6 +125,16 @@ class Nudges:
             str(row["label"] or f"{date.fromisoformat(str(row['due_on'])):%d.%m}") for row in rows
         )
         return str(self.locale.text("nudge_periods").format(text=text, periods=named))
+
+    def _fitted(self, bills: list[str]) -> str:
+        """Core's own text: the header and a line per bill, as many as one message holds."""
+        text = str(self.locale.text("nudge_header"))
+        for kept in range(len(bills), 0, -1):
+            more = [self.locale.text("summary_more").format(n=len(bills) - kept)] if kept < len(bills) else []
+            text = "\n".join([self.locale.text("nudge_header"), *bills[:kept], *more])
+            if len(text) <= TEMPLATE_CHARS:
+                break
+        return text[:TEMPLATE_CHARS]
 
     # ---- the turn ----------------------------------------------------------------------------------------------------
     def _lines(self, nudge: int) -> list[sqlite3.Row]:
@@ -246,12 +257,7 @@ class Nudges:
                 ]
                 for line in kept
             }
-            text = "\n".join(
-                [
-                    self.locale.text("nudge_header"),
-                    *(self.line(str(line["text"]), rows[int(line["id"])]) for line in kept),
-                ]
-            )
+            text = self._fitted([self.line(str(line["text"]), rows[int(line["id"])]) for line in kept])
         key = f"nudge:{nudge['person_id']}:{nudge['day']}"
         sent = 0
         with transaction(self.conn):
@@ -308,24 +314,32 @@ class Nudges:
         return True
 
     def settle_lines(self) -> int:
-        """A bill paid another way (a receipt, «paid» in words) is ticked on the morning's message. How many."""
+        """A bill paid another way (a receipt, «paid» in words) is ticked on the morning's message; one cancelled
+        meanwhile, and what a day's buttons did not take, only greys (#603). How many."""
         now = self.clock()
         settled = 0
         for button in self.conn.execute(
             "SELECT b.*, l.row_ids, l.id AS line FROM button_action b JOIN bill_nudge_line l "
             "ON b.action = ? || l.id WHERE b.used_at IS NULL AND b.expires_at > ? AND b.action LIKE ?",
-            (NUDGE_ACTION, now, f"{NUDGE_ACTION}%"),
+            (NUDGE_ACTION, now - BUTTON_SECONDS, f"{NUDGE_ACTION}%"),
         ).fetchall():
-            if self._live(button):
+            if float(button["expires_at"]) > now and self._live(button):
                 continue
             with transaction(self.conn):
                 if not self.conn.execute(
                     "UPDATE button_action SET used_at = ? WHERE id = ? AND used_at IS NULL", (str(now), button["id"])
                 ).rowcount:
                     continue
-            self.outbox.retire_buttons(str(button["outbound_key"]), int(button["chat_id"]), str(button["id"]))
+            paid = str(button["id"]) if self._paid(button) else None
+            self.outbox.retire_buttons(str(button["outbound_key"]), int(button["chat_id"]), paid)
             settled += 1
         return settled
+
+    def _paid(self, line: sqlite3.Row) -> bool:
+        return any(
+            self.conn.execute("SELECT 1 FROM due_period WHERE id = ? AND state = 'done'", (ident,)).fetchone()
+            for ident in json.loads(line["row_ids"])
+        )
 
     # ---- the loop ----------------------------------------------------------------------------------------------------
     def tick(self) -> None:
