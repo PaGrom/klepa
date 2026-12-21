@@ -326,6 +326,17 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     )
     if rule.kind != "once":
         view["repeats"] = rule.words(on_date or today)
+    rows = box.conn.execute(  # bills PR 2a: a bill's periods, open ones and the last three paid
+        "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'open' UNION ALL "
+        "SELECT * FROM (SELECT * FROM due_period WHERE item_id = ? AND state = 'done' ORDER BY cycle DESC LIMIT 3)) "
+        "ORDER BY cycle",
+        (item["id"], item["id"]),
+    ).fetchall()
+    if rows:
+        view["rows"] = [{"row": f"p{r['id']}", "due_on": r["due_on"], "label": r["label"], "state": r["state"]}
+                        for r in rows]  # fmt: skip
+    if item["nudge"]:
+        view["nudged"] = NUDGED
     return view
 
 
@@ -597,6 +608,40 @@ def _kind(params: dict[str, Any]) -> str | None:
     return str(params["kind"])
 
 
+NUDGED = "two days before, then every morning until paid"
+NUDGE_REMIND = "this bill is reminded every morning until paid; to change that, say so"
+
+
+def _bill_check(params: dict[str, Any], rule: Rule, kind: str, nudged: bool) -> None:
+    """A bill's nudge and its period are a repeating due item's only; a nudged bill takes no reminders of its own."""
+    repeating_due = rule.kind != "once" and kind == "due"
+    if params.get("nudge") and not repeating_due:
+        raise ToolRefused("nudge: a repeating due item only")
+    if "period" in params and not repeating_due:
+        raise ToolRefused("period: a repeating due item only")
+    if (nudged or params.get("nudge")) and params.get("remind"):
+        raise ToolRefused(NUDGE_REMIND)
+
+
+def _period(box: ToolBox, item: int, value: object) -> dict[str, Any]:
+    """The bill's period a document gave, placed among the item's rows (`periods.place_period`)."""
+    if not isinstance(value, dict) or "due_on" not in value:
+        raise ToolRefused("period: due_on (YYYY-MM-DD), label and new as needed")
+    due_on = _day(value["due_on"], "due_on")
+    label = None if value.get("label") is None else str(value["label"]).strip()[:60] or None
+    reminders = _reminders(box)
+    status, row = periods.place_period(
+        box.conn, item, due_on, label, reminders.zone, box.clock(), new=bool(value.get("new", False))
+    )
+    answer: dict[str, Any] = {"status": status, "row": f"p{row}", "due_on": due_on.isoformat()}
+    if status == "paid":
+        cycle = box.conn.execute("SELECT cycle FROM due_period WHERE id = ?", (row,)).fetchone()[0]
+        done = matters.done_row(box.conn, item, str(cycle))
+        when = "" if done is None else datetime.fromtimestamp(float(done["done_at"]), reminders.zone).date().isoformat()
+        answer["say"] = f"p{row} is already paid on {when}: give new: true to add another period"
+    return answer
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _change(box, caller, params)
@@ -615,6 +660,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("until is the last day of a span: on or after its date")
     todo = bool(params.get("todo", True))
     kind = _kind(params)
+    _bill_check(params, rule, kind or matters.default_kind(todo, "person"), False)
     clock = _clock(params)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
@@ -651,11 +697,15 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             at_time=clock[0].strftime("%H:%M") if clock is not None and clock[1] else None,
             end_date=None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
+            nudge=int(bool(params.get("nudge", False))),
         )  # fmt: skip
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries]
-    return {"status": "planned", "id": f"i{item}", "matter": None if matter is None else f"m{matter['id']}",
-            "reminders": answers, "say": SAID_SET}  # fmt: skip
+    planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers, "say": SAID_SET,
+                               "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
+    if "period" in params:  # bills PR 2a: the period a document gave
+        planned["period"] = _period(box, item, params["period"])
+    return planned
 
 
 def _same_people(reminders: Reminders, item: int, entries: list[_Entry]) -> bool:
@@ -694,6 +744,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if wanted_rule != rule and kept:
             raise ToolRefused("its repeat cannot change while it has reminders: drop it and plan it anew")
         rule = wanted_rule
+    _bill_check(params, rule, _kind(params) or str(row["kind"]), bool(row["nudge"]))
     old_day = None if row["on_date"] is None else date.fromisoformat(str(row["on_date"]))
     day = _day(params["date"], "date") if "date" in params else old_day
     until = _day(params["until"], "until") if "until" in params else (
@@ -757,6 +808,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     kind = _kind(params)
     if kind is not None:
         fields["kind"] = kind
+    if "nudge" in params:
+        fields["nudge"] = int(bool(params["nudge"]))
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
@@ -791,9 +844,15 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     answers += [_add(box, caller, item, text, rule, entry, False) for entry in plan["new"]]
-    return {"status": "changed", "id": f"i{item}", "matter": None if row["matter_id"] is None and matter is None
-            else f"m{matter['id'] if matter is not None else row['matter_id']}", "reminders": answers,
-            "say": "Changed. Say it in your own words; Core adds nothing"}  # fmt: skip
+    changed: dict[str, Any] = {
+        "status": "changed", "id": f"i{item}", "reminders": answers,
+        "matter": None if row["matter_id"] is None and matter is None
+        else f"m{matter['id'] if matter is not None else row['matter_id']}",
+        "say": "Changed. Say it in your own words; Core adds nothing",
+    }  # fmt: skip
+    if "period" in params:  # bills PR 2a: the period a document gave
+        changed["period"] = _period(box, item, params["period"])
+    return changed
 
 
 def _cadence(
@@ -933,6 +992,14 @@ PLAN_TOOL = Tool(
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
+        "nudge": {"type": "boolean", "description": "A bill: Core reminds two days before and each morning till paid"},
+        "period": {
+            "type": "object",
+            "description": "A bill's period from its document; new: true for another one beside a paid one",
+            "properties": {"due_on": {"type": "string"}, "label": {"type": "string"}, "new": {"type": "boolean"}},
+            "required": ["due_on"],
+            "additionalProperties": False,
+        },
     },
     (),
     _plan,

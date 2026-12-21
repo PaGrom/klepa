@@ -209,6 +209,36 @@ def reanchored_in(conn: sqlite3.Connection, item: int, today: date, zone: ZoneIn
     return ensure_rows_in(conn, today, zone, now, HORIZON_DAYS)
 
 
+def place_period(
+    conn: sqlite3.Connection, item: int, due_on: date, label: str | None, zone: ZoneInfo, now: float, *, new: bool
+) -> tuple[str, int]:
+    """A bill's period, as a document gives it (bills PR 2a): the item's row within half a gap of `due_on` takes its
+    day and label ("adopted"), unless it is paid already ("paid", nothing changes) and `new` is not given; otherwise a
+    row of its own comes at the rule's cycle nearest `due_on`, the next free one when that is taken ("added")."""
+    row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
+    found = None if row is None else _item_rule(row)
+    if found is None:
+        raise ValueError("no repeating item")
+    rule, anchor = found
+    with transaction(conn):
+        near = nearest_row(conn, item, due_on, zone)
+        if near is not None and not new:
+            if near["state"] == "done":
+                return "paid", int(near["id"])
+            conn.execute(
+                "UPDATE due_period SET due_on = ?, label = COALESCE(?, label), made_by = 'filing', "
+                "state = CASE WHEN state = 'lapsed' THEN 'open' ELSE state END, updated_at = ? WHERE id = ?",
+                (due_on.isoformat(), label, now, near["id"]),
+            )
+            return "adopted", int(near["id"])
+        cycle = cycle_for(rule, anchor, due_on, zone)
+        taken = {str(r[0]) for r in conn.execute("SELECT cycle FROM due_period WHERE item_id = ?", (item,))}
+        if cycle.isoformat() in taken:
+            later = _cycles(rule, anchor, cycle + timedelta(days=1), cycle + timedelta(days=4 * 366), zone)
+            cycle = next((day for day in later if day.isoformat() not in taken), cycle)
+        return "added", add_row(conn, item, cycle, due_on, label, "filing", now)
+
+
 class Keeper:
     """Keeps the rows: once when Core starts, then daily at ENSURE_AT."""
 
