@@ -240,6 +240,10 @@ class EgressProxy:
             try:
                 data = await asyncio.wait_for(source.read(65536), self.idle_timeout)
             except TimeoutError:
+                # Not our timeout: the socket died with ETIMEDOUT. Every read raises that again at once, so to go on
+                # would spin and stop Core's whole loop (#491).
+                if source.exception() is not None:
+                    raise
                 if self.mono() - last[0] < self.idle_timeout:
                     continue  # the other direction is busy
                 raise

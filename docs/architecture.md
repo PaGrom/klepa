@@ -2685,7 +2685,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 - an allowed name must resolve to public addresses only;
 - the one loopback destination is the gatekeeper;
 - everything else is refused: the proxy fails closed;
-- a tunnel idle for ten minutes is closed; lookups run on threads of their own, with a timeout;
+- a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout;
 - a refusal is logged with a hash of the name, because a name may itself carry data.
 
 ## Memory
