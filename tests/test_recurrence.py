@@ -8,6 +8,7 @@ import pytest
 from klepa_core.recurrence import (
     Rule,
     in_quiet_hours,
+    next_date,
     next_occurrence,
     occurrence_for,
     occurrences,
@@ -49,9 +50,15 @@ def test_a_yearly_29_february_falls_on_28_february_in_other_years():
     assert [moment.date().isoformat() for moment in found] == ["2028-02-29", "2029-02-28", "2030-02-28"]
 
 
-def test_a_monthly_day_31_skips_months_without_it():
+def test_a_monthly_day_31_is_the_last_day_of_a_shorter_month():
+    """#591: a bill on the 31st is due in February too; a reminder that skips a month without a word is a lost one."""
     found = days(Rule("monthly", day=31), until=local(2027, 5, 1))
-    assert found == ["2026-12-31", "2027-01-31", "2027-03-31"]
+    assert found == ["2026-12-31", "2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30"]
+
+
+def test_a_monthly_rule_from_the_last_day_of_a_short_month_comes_back_to_its_own_day():
+    assert next_date("2027-01-30", "monthly", date(2027, 1, 30)) == date(2027, 2, 28)
+    assert next_date("2027-01-30", "monthly", date(2027, 2, 28)) == date(2027, 3, 30)
 
 
 def test_dst_moves_a_skipped_time_forward_and_fires_a_repeated_one_once():
@@ -112,9 +119,9 @@ def test_a_lead_fires_that_many_days_before_each_occurrence_across_month_ends():
     assert got == [date(2028, 1, 30), date(2028, 2, 28), date(2028, 3, 30), date(2028, 4, 29)]
 
 
-def test_a_monthly_31st_with_a_lead_follows_only_the_months_that_have_it():
+def test_a_monthly_31st_with_a_lead_comes_before_each_months_last_day():
     got = fired(Rule("monthly", day=31), date(2027, 1, 29), 2, date(2027, 1, 1), date(2027, 5, 31))
-    assert got == [date(2027, 1, 29), date(2027, 3, 29), date(2027, 5, 29)]
+    assert got == [date(2027, 1, 29), date(2027, 2, 26), date(2027, 3, 29), date(2027, 4, 28), date(2027, 5, 29)]
 
 
 def test_a_lead_firing_on_a_clock_change_day_keeps_its_local_time():

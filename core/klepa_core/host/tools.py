@@ -30,6 +30,7 @@ from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
+from ..recurrence import WEEKDAY_NAMES
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
@@ -1455,7 +1456,7 @@ REPEAT_SCHEMA: dict[str, Any] = {
     "properties": {
         "kind": {"type": "string", "enum": [kind for kind in REPEAT_KINDS if kind != "once"]},
         "every": {"type": "integer"},
-        "weekdays": {"type": "array", "items": {"type": "integer"}},
+        "weekdays": {"type": "array", "items": {"type": "string", "enum": list(WEEKDAY_NAMES)}},
         "day": {"type": "integer"},
         "month": {"type": "integer"},
     },

@@ -19,6 +19,7 @@ from ..db import transaction
 from ..recurrence import (
     DEFAULT_TIME,
     FLEXIBLE,
+    WEEKDAY_NAMES,
     Rule,
     anchored,
     in_quiet_hours,
@@ -455,6 +456,7 @@ class _Entry:
     quiet: bool = False  # its first time is in the person's quiet hours
     night_key: str | None = None  # the asked moment the person's answer allows it by (#571)
     rule: Rule | None = None  # a moved reminder's rule, anchored on its new day
+    new_rule: Rule | None = None  # another repeat, which a moved reminder takes as it is (#597)
 
     def key(self) -> tuple[object, ...]:
         return (self.days_before, self.at.strftime("%H:%M"), self.exact, tuple(sorted(self.recipients)))
@@ -749,6 +751,17 @@ def _filing_entries(
     return kept, skipped
 
 
+def _repeat(spec: dict[str, Any]) -> Rule:
+    """The repeat the model gives: its weekdays by name only, for a number was off by a day (#596)."""
+    named = spec.get("weekdays") or []
+    if not isinstance(named, list) or any(day not in WEEKDAY_NAMES for day in named):
+        raise ToolRefused(f"weekdays by name: {', '.join(WEEKDAY_NAMES)}")
+    try:
+        return Rule.parse(spec | {"weekdays": [WEEKDAY_NAMES.index(day) for day in named]})
+    except ValueError as exc:
+        raise ToolRefused(str(exc)) from None
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _change(box, caller, params)
@@ -756,10 +769,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     text = str(params.get("text") or "").strip()
     if not text:
         raise ToolRefused("a new item needs its text")
-    try:
-        rule = Rule.parse(params["repeat"]) if "repeat" in params else Rule("once")
-    except ValueError as exc:
-        raise ToolRefused(str(exc)) from None
+    rule = _repeat(params["repeat"]) if "repeat" in params else Rule("once")
     fact = _deadline_fact(box, caller, params.get("fact"))
     day = _day(params["date"], "date") if "date" in params else _fact_day(box, fact)
     until = _day(params["until"], "until") if "until" in params else None
@@ -855,18 +865,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     item = int(row["id"])
     text = str(params.get("text") or row["text"]).strip()
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
+    new_rule: Rule | None = None  # another repeat: every reminder takes it in place (#597)
     if "repeat" in params:
-        try:
-            wanted_rule = Rule.parse(params["repeat"])
-        except ValueError as exc:
-            raise ToolRefused(str(exc)) from None
-        kept = [  # an ended course's reminders still keep its repeat: a later until brings them back (#586)
-            reminder
-            for reminder in reminders.on_item(item)
-            if reminder["state"] == "active" or Rule.from_json(reminder["rule"]).kind != "once"
-        ]
-        if wanted_rule != rule and kept:
-            raise ToolRefused("its repeat cannot change while it has reminders: drop it and plan it anew")
+        wanted_rule = _repeat(params["repeat"])
+        new_rule = None if wanted_rule == rule else wanted_rule
         rule = wanted_rule
     _bill_check(params, rule, _kind(params) or str(row["kind"]), bool(row["nudge"]))
     old_day = None if row["on_date"] is None else date.fromisoformat(str(row["on_date"]))
@@ -893,12 +895,14 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         follows = clock is not None and (
             int(reminder["days_before"]) == 0 or str(reminder["at_time"]) == str(row["at_time"])
         )
-        if start == date.fromisoformat(str(reminder["start_date"])) and not follows:
+        came = reminder["state"] != "active" and Rule.from_json(str(reminder["rule"])).kind == "once"
+        repeats = None if came else new_rule  # a one-off that came is over: a new repeat does not bring it back
+        if start == date.fromisoformat(str(reminder["start_date"])) and not follows and repeats is None:
             continue
         try:
             anchored, at, exact = reminders.planned(
                 _actor(caller, reminder), int(reminder["id"]), start, clock[0] if clock and follows else None,
-                clock[1] if clock and follows else None,
+                clock[1] if clock and follows else None, repeats,
             )  # fmt: skip
         except ReminderRefused as exc:
             raise ToolRefused(str(exc)) from None
@@ -909,10 +913,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         entry = _Entry(int(reminder["days_before"]), json.loads(reminder["recipients"]), start, at, exact,
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
-        entry.rule = anchored
+        entry.rule, entry.new_rule = anchored, repeats
         _checked(reminders, caller, text, anchored, entry)
         moves.append((reminder, entry))
-    if day is not None and day != old_day:
+    if day is not None and day != old_day and new_rule is None:  # a new repeat names its own days
         rule = _anchor(rule, day)
     wanted = None if "remind" not in params else _entries(
         box, caller, list(params["remind"]), rule, day, item_clock, todo
@@ -954,7 +958,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     try:
         for reminder, entry in moves:
             first, _ = reminders.move(_actor(caller, reminder), int(reminder["id"]), entry.start, entry.at, entry.exact,
-                                      night_ok=entry.night_ok, first_at=entry.first_at)  # fmt: skip
+                                      night_ok=entry.night_ok, first_at=entry.first_at,
+                                      rule=entry.new_rule)  # fmt: skip
             moved = {"status": "moved", "reminder": int(reminder["id"]), "when": reminders.moment(first)}
             following = None if entry.rule is None else next_occurrence(
                 entry.rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before

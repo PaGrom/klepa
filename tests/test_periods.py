@@ -43,10 +43,10 @@ def rows(conn, item):
 
 
 def test_cycles_of_a_31st_rule_are_the_rules_own_days():
-    """A 31st follows only the months that have it, as its reminders do (test_recurrence): no row the rule lacks."""
+    """The 31st, or a shorter month's last day (#591), as its reminders come (test_recurrence)."""
     rule = Rule("monthly", day=31)
-    assert periods.cycle_for(rule, date(2027, 1, 31), date(2027, 2, 27), ZONE) == date(2027, 1, 31)
-    assert periods.cycle_for(rule, date(2027, 1, 31), date(2027, 3, 2), ZONE) == date(2027, 3, 31)
+    assert periods.cycle_for(rule, date(2027, 1, 31), date(2027, 2, 27), ZONE) == date(2027, 2, 28)
+    assert periods.cycle_for(rule, date(2027, 1, 31), date(2027, 3, 2), ZONE) == date(2027, 2, 28)
 
 
 def test_ensure_rows_makes_the_next_35_days_once(conn):

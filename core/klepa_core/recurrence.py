@@ -2,8 +2,8 @@
 
 A rule gives local dates; each is joined with the reminder's local time and placed in the zone with `fold=0`: a time
 the clock skips (spring) comes that much later, and a time it repeats (autumn) is its first occurrence, so it fires
-once. Months without the day are skipped for a monthly rule; a yearly 29 February is the 28th in other years; a rule
-every N months keeps its day, or the month's last day when the month is shorter.
+once. A month without the rule's day has it on its last day, for a monthly rule and one every N months (#591: a bill on
+the 31st is due in February too); a yearly 29 February is the 28th in other years.
 
 A reminder comes `lead` days before each date of its rule (#265): its dates are the rule's, from `start + lead`, each
 less the lead. For a one-off `start` is already the day it comes. The lead is below the rule's smallest gap, so the
@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 
 KINDS = ("once", "daily", "weekly", "monthly", "yearly", "days", "weeks", "months")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # what the model names a repeat's days by (#596)
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
            "November", "December")  # fmt: skip
 FLEXIBLE = {"morning": time(9), "day": time(13), "evening": time(19)}  # the owner's times (2026-12-04)
@@ -265,7 +266,7 @@ def _dates(rule: Rule, start: date) -> Iterator[date]:
         assert rule.day is not None
         year, month = start.year, start.month
         while True:
-            if rule.day <= calendar.monthrange(year, month)[1] and (day := date(year, month, rule.day)) >= start:
+            if (day := date(year, month, min(rule.day, calendar.monthrange(year, month)[1]))) >= start:
                 yield day
             year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     if rule.kind == "months":

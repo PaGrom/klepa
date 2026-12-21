@@ -152,7 +152,7 @@ def test_comes_again_on_something_that_just_happens_is_refused(box):
     [
         ({"kind": "monthly", "day": 1}, 28, "0 to 27"),
         ({"kind": "daily"}, 1, "0 only"),
-        ({"kind": "weekly", "weekdays": [0, 1]}, 1, "0 only"),
+        ({"kind": "weekly", "weekdays": ["mon", "tue"]}, 1, "0 only"),
     ],
 )
 def test_a_lead_not_below_the_smallest_gap_is_refused(box, repeat, lead, says):
@@ -581,7 +581,7 @@ def test_a_part_of_the_day_and_a_bare_date_get_the_owners_times(box):
 def test_a_repeated_reminder_for_another_member_by_name(box):
     turn(box, OWNER, "run-1", "remind Member every monday", 10)
     remind(box, {"text": "trash", "date": "2027-01-18", "time": "19:00", "for": "member",
-                 "repeat": {"kind": "weekly", "weekdays": [0]}})  # fmt: skip
+                 "repeat": {"kind": "weekly", "weekdays": ["mon"]}})  # fmt: skip
     row = box[0].conn.execute("SELECT recipients, rule FROM reminder").fetchone()
     assert json.loads(row["recipients"]) == ["member"]
     assert json.loads(row["rule"])["weekdays"] == [0]
@@ -1450,7 +1450,7 @@ def test_a_repeat_whose_first_day_is_not_today_starts_as_before(box):
     turn(box, OWNER, "run-1", "remind me every monday morning and on the first", 10)
     at_local(box, 21)
     remind(box, {"text": "trash", "date": "2027-01-15", "part": "morning",
-                 "repeat": {"kind": "weekly", "weekdays": [0]}})  # fmt: skip
+                 "repeat": {"kind": "weekly", "weekdays": ["mon"]}})  # fmt: skip
     remind(box, {"text": "rent", "date": "2027-01-15", "repeat": {"kind": "monthly", "day": 1}})
     assert timing(box) == [("weekly", "09:00", 0, 0, local(9, days=3), None),
                            ("monthly", "09:00", 0, 0, local(9, days=17), None)]  # fmt: skip
@@ -1699,7 +1699,7 @@ def test_plan_takes_a_lead_on_a_monthly_item(box):
 
 
 def test_a_weekly_item_with_a_lead_of_one(box):
-    answer = lead_plan(box, "2027-01-21", {"kind": "weekly", "weekdays": [3]}, 1)
+    answer = lead_plan(box, "2027-01-21", {"kind": "weekly", "weekdays": ["thu"]}, 1)
     assert answer["reminders"][0]["when"]["date"] == "2027-01-20"
 
 
@@ -1763,8 +1763,8 @@ def test_a_soon_firing_pushed_past_its_day_by_the_night_stands_for_that_day(box)
 
 
 def test_moving_an_item_checks_its_lead_against_the_new_gap(box):
-    """The final review's M2: a lead of 29 fits the 30th, not the 15th (February has 28 days between)."""
-    lead_plan(box, "2027-01-30", {"kind": "monthly", "day": 30}, 29)
+    """The final review's M2: a lead of 28 fits the 30th (29 days to 28 February), not the 15th (28 days between)."""
+    lead_plan(box, "2027-01-30", {"kind": "monthly", "day": 30}, 28)
     with pytest.raises(ToolRefused, match="0 to 27"):
         call(box, "plan", {"id": "i1", "date": "2027-03-15"})
 
@@ -1830,7 +1830,7 @@ def test_a_restore_after_a_courses_end_ends_its_reminder(box):
 def test_a_weekly_series_with_a_lead_reminds_the_evening_before_its_last_day_and_no_more(box):
     owner(box)
     call(box, "plan", {"text": "the course", "date": "2027-01-20", "until": "2027-02-03", "time": "10:00",
-                       "repeat": {"kind": "weekly", "weekdays": [2]}, "todo": False,
+                       "repeat": {"kind": "weekly", "weekdays": ["wed"]}, "todo": False,
                        "remind": [{"days_before": 1, "time": "19:00"}]})  # fmt: skip
     at(box, 2027, 2, 2, 19, 0, 1)
     assert box[0].reminders.fire_due() == 1  # for the 3rd of February, the last one
@@ -1870,13 +1870,74 @@ def test_a_later_until_brings_an_ended_course_back(box):
     assert box[0].reminders.fire_due() == 0
 
 
-def test_an_ended_course_keeps_its_repeat_until_planned_anew(box):
+def test_an_ended_course_takes_a_new_repeat_with_a_later_end(box):
     course(box)
     at(box, 2027, 1, 22, 10, 0, 1)
     assert box[0].reminders.fire_due() == 1
-    with pytest.raises(ToolRefused, match="repeat cannot change"):
-        call(box, "plan", {"id": "i1", "until": "2027-02-28", "repeat": {"kind": "weekly", "weekdays": [2]}})
-    assert rows(box[0].conn, "SELECT state FROM reminder") == [("done",)]
+    call(box, "plan", {"id": "i1", "until": "2027-02-28", "repeat": {"kind": "weekly", "weekdays": ["wed"]}})
+    assert rows(box[0].conn, "SELECT state FROM reminder") == [("active",)]
+    assert next_day(box) == date(2027, 1, 27)
+
+
+def next_day(box, reminder=1):
+    due = box[0].conn.execute("SELECT next_due FROM reminder WHERE id = ?", (reminder,)).fetchone()[0]
+    return datetime.fromtimestamp(due, ZONE).date()
+
+
+def gym(box, weekdays, **more):
+    """A weekly thing with one reminder a day ahead and one on the day."""
+    owner(box)
+    return call(box, "plan", {"text": "gym", "date": "2027-01-18", "time": "18:00", "todo": False,
+                              "repeat": {"kind": "weekly", "weekdays": weekdays},
+                              "remind": [{"time": "16:30"}, {"days_before": 1, "time": "20:00"}]} | more)  # fmt: skip
+
+
+def test_weekdays_are_named_and_a_number_is_refused(box):
+    """#596: the model counted Monday as 1, and three reminders were set a day late."""
+    from klepa_core.host.tools import REPEAT_SCHEMA
+
+    days = REPEAT_SCHEMA["properties"]["weekdays"]["items"]
+    assert days == {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}
+    gym(box, ["mon"])
+    with pytest.raises(ToolRefused, match="mon, tue, wed"):
+        call(box, "plan", {"id": "i1", "repeat": {"kind": "weekly", "weekdays": [1]}})
+    assert json.loads(rows(box[0].conn, "SELECT rule FROM item")[0][0])["weekdays"] == [0]
+
+
+def test_a_repeat_changes_in_place_with_its_reminders(box):
+    """#597: a weekly item on the wrong day could be neither changed nor, past the first, dropped in one turn."""
+    gym(box, ["tue"])
+    answer = call(box, "plan", {"id": "i1", "repeat": {"kind": "weekly", "weekdays": ["mon"]}})
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM item") == [(1,)]
+    assert rows(conn, "SELECT id, state FROM reminder ORDER BY id") == [(1, "active"), (2, "active")]
+    assert (next_day(box, 1), next_day(box, 2)) == (date(2027, 1, 18), date(2027, 1, 17))
+    assert [json.loads(rule)["weekdays"] for (rule,) in rows(conn, "SELECT rule FROM reminder")] == [[0], [0]]
+    assert json.loads(rows(conn, "SELECT rule FROM item")[0][0])["weekdays"] == [0]
+    assert [one["status"] for one in answer["reminders"]] == ["moved", "moved"]
+
+
+def test_a_new_repeat_keeps_its_own_days_whatever_the_date(box):
+    gym(box, ["mon"])
+    call(box, "plan", {"id": "i1", "date": "2027-01-19", "repeat": {"kind": "weekly", "weekdays": ["mon", "fri"]}})
+    assert json.loads(rows(box[0].conn, "SELECT rule FROM item")[0][0])["weekdays"] == [0, 4]
+    assert next_day(box) == date(2027, 1, 22)
+
+
+def test_a_new_repeat_too_close_for_a_reminder_ahead_is_refused_and_changes_nothing(box):
+    gym(box, ["mon"])
+    with pytest.raises(ToolRefused, match="takes 0 only"):
+        call(box, "plan", {"id": "i1", "repeat": {"kind": "daily"}})
+    assert json.loads(rows(box[0].conn, "SELECT rule FROM item")[0][0])["kind"] == "weekly"
+    assert next_day(box) == date(2027, 1, 18)
+
+
+def test_a_repeat_on_several_days_takes_a_new_time_in_place(box):
+    gym(box, ["mon", "fri"], remind=[{}])
+    call(box, "plan", {"id": "i1", "time": "19:00"})
+    conn = box[0].conn
+    assert rows(conn, "SELECT at_time FROM reminder") == [("19:00",)]
+    assert json.loads(rows(conn, "SELECT rule FROM reminder")[0][0])["weekdays"] == [0, 4]
 
 
 def test_a_later_until_says_when_the_course_comes_again(box):
