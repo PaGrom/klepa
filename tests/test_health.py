@@ -400,6 +400,19 @@ def test_a_full_path_turned_off_is_shown_as_off(health_check):
     assert "full path: off" in text
 
 
+def test_the_line_counts_forgets_that_are_not_through_and_stays_good(health_check):
+    """#627: the owner sees that they are there; nothing is broken, so the line calls nobody."""
+    checker, conn, _, _ = health_check
+    assert "forgets" not in checker.line(Probe(True))[0]
+    conn.execute(
+        "INSERT INTO note_forget(item, asker, agent, state, created_at, changed_at) "
+        "VALUES ('fact:1', 'owner', 'm1', 'failed', 0, 0)"
+    )
+    text, ok = checker.line(Probe(True))
+    assert ok
+    assert text.endswith("forgets not fully cleared from the notes: 1")
+
+
 def test_the_line_names_who_blocked_the_bot(health_check):
     """Fenced delivery closed (2026-12-06): a member whose reminders no longer reach her needs attention."""
     from klepa_core.blocked import clear, mark

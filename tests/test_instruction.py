@@ -25,6 +25,7 @@ def test_the_instruction_names_exactly_cores_tools():
     from klepa_core.host.instruction import (
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
+        FORGET_TOOLS,
         NUDGE_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
@@ -35,7 +36,8 @@ def test_the_instruction_names_exactly_cores_tools():
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    every = {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS}
+    background = {*WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS}
+    every = {*TOOLS, *READER_TOOLS, *background}
     assert sorted(every) == sorted(f"klepa__{tool.name}" for tool in CORE_TOOLS)
     reader = reader_instruction()
     assert all(name in reader for name in READER_TOOLS)

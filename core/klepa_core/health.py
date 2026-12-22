@@ -288,6 +288,9 @@ class Health:
             full_path=full_path,
             blocked=", ".join(blocked) if blocked else loc.service_text("blocked_none"),
         )
+        forgets = self._count("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'")
+        if forgets:  # #627: told, no trouble of the system: each is tried again at night or stands in too many lines
+            text += " · " + loc.service_text("daily_forget_failed", count=forgets)
         return text, fine
 
     def unread(self) -> int:

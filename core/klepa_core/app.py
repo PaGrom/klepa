@@ -30,6 +30,7 @@ from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
 from .fact_moves import FactMoves
+from .forgetting import Forgetting, unsure
 from .gatekeeper.attachments import Attachments
 from .gatekeeper.drafts import Drafts
 from .gatekeeper.outbox import Outbox, tell_failed_original
@@ -596,6 +597,20 @@ def _host(
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
+    forgetting = Forgetting(  # #627: a forgotten thing leaves the notes of every member it concerns
+        conn,
+        layout.host_dir,
+        [member.person_id for member in cfg.members],
+        unsure=unsure(
+            outbox,
+            cfg.locale.text("forget_unsure"),
+            {member.person_id: member.telegram_id for member in cfg.members},
+            cfg.quiet_hours,
+            ZoneInfo(cfg.timezone),
+        ),
+    )
+    knowledge.forgetting = tools.forgetting = forgetting
+    queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
     outbox.on_failed = functools.partial(tell_failed_original, outbox, cfg.locale.text("original_failed"))
@@ -611,6 +626,7 @@ def _host(
         tools,
         alerts=alerts,
     )
+    forgetting.busy = adapter.notes_busy
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
@@ -1026,6 +1042,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
+    host.reader.forgetting = host.tools.forgetting
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,

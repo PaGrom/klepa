@@ -29,6 +29,7 @@ from .. import filing
 from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog
+from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..week import WEEK_TURN_SECONDS, Week
@@ -80,7 +81,8 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a) or "nudge" (2b)
+    # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a), "nudge" (2b) or "forget" (#627)
+    kind: str = "reading"
     launched: bool = False  # Core started its job through the gateway's agent RPC (1b-4)
 
     @property
@@ -91,6 +93,7 @@ class _Current:
             "nudge": "bill_nudge",
             "arrange": "import_group",
             "filing": "filing",
+            "forget": "note_look",
         }.get(self.kind, "reading")
 
     @property
@@ -139,6 +142,7 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
+        self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.failing: Callable[[int], str | None] = lambda message: None  # the adapter's: a job between two attempts
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
 
@@ -241,13 +245,19 @@ class Reader:
             (self.clock(),),
         )
 
+        for row in self.conn.execute("SELECT host_message_id FROM note_look WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        if self.forgetting is not None:  # #627: a look begins anew from its first part
+            self.forgetting.recover()
+
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
         return self.current is not None and host_message_id == self.current.message_id
 
     def current_kind(self, peer: int | None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
-        or None."""
+        "forget", or None."""
         if self.current is None or peer != self.current.peer:
             return None
         return self.current.kind
@@ -352,6 +362,9 @@ class Reader:
         if current.kind in ("extraction", "arrange", "filing"):  # each ends with its turn's reply
             self._settle_extraction(current, reading)
             return
+        if current.kind == "forget":
+            self._settle_forget(current, reading)
+            return
         if current.reply is not None:
             ok, kind = current.reply
             if self._saved(current.reading_id):
@@ -391,6 +404,18 @@ class Reader:
         elif current.running_seconds >= JOB_SECONDS:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
+
+    def _settle_forget(self, current: _Current, row: sqlite3.Row) -> None:
+        """A look (#627) is done once its turn named the lines, or said that there are none, however the turn ended; one
+        that ended without a word on it is a try. It is over with the turn: a second call may add lines."""
+        named = self.forgetting is not None and self.forgetting.named(current.reading_id)
+        if named and (current.reply is not None or current.running_seconds >= JOB_SECONDS):
+            self._end(current, "done")
+        elif current.reply is not None and current.reply[0]:
+            attempts = int(row["attempts"]) + 1
+            self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
+        else:
+            self._settle_extraction(current, row)
 
     def _back_off(self, current: _Current) -> None:
         key = (current.kind, current.reading_id)
@@ -475,6 +500,8 @@ class Reader:
         if state != "queued" or not_before == 0.0:
             self._backoffs.pop((current.kind, current.reading_id), None)
         self._close(current)
+        if current.kind == "forget" and self.forgetting is not None:
+            self.forgetting.ended(current.reading_id)
 
     def _close(self, current: _Current) -> None:
         self.queue.retire(current.message_id)
@@ -544,8 +571,12 @@ class Reader:
         if self._issue_filing(fresh_only=True):  # bills PR 2a: what a person just sent is filed before the rest
             return
         row = self._next()
-        if (row is None or row["channel"] == "vault") and self._issue_extraction(people_only=True):
-            return  # a person's document has its facts found before the old Klepa's photos are read (review of #430)
+        if row is None or row["channel"] == "vault":
+            if self._issue_forget():  # #627: a person asked for it, and what was just sent is read
+                return
+            # a person's document has its facts found before the old Klepa's photos are read (review of #430)
+            if self._issue_extraction(people_only=True):
+                return
         if row is None:
             if not self._issue_extraction():  # stage 3b: the archive's facts only when no reading waits
                 self._issue_silent()
@@ -759,6 +790,29 @@ class Reader:
             self.events.log("nudge_issued", {})
             return True
         return False
+
+    def _issue_forget(self) -> bool:
+        """The next look through a member's notes for forgotten things (#627), on the shared reader: the asker need not
+        be the one whose notes they are. True when one was issued."""
+        peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == "shared"), None)
+        if self.forgetting is None or peer is None:
+            return False
+        look = self.forgetting.next_look()
+        if look is None:
+            return False
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute(
+                "UPDATE note_look SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), look)
+            )
+        message = self.queue.add_forget(look, peer)
+        self.current = _Current(look, message, peer, kind="forget")
+        self.events.log("forget_issued", {})
+        return True
 
     # ---- the loop ----------------------------------------------------------------------------------------------------
     async def run(self, stop: asyncio.Event) -> None:

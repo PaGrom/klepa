@@ -18,14 +18,21 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import datetime
+from datetime import time as clock_time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from . import notes
 from .db import transaction
 from .durable import replace_atomically
 from .knowledge import Refused
+from .recurrence import in_quiet_hours, quiet_end
+
+if TYPE_CHECKING:
+    from .gatekeeper.outbox import Outbox
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +45,8 @@ IN_FORCE = "('waiting', 'cleaned', 'reset', 'asked', 'failed')"  # not undone, a
 
 
 class Forgetting:
-    """`members`: the person ids in the config; `busy`: whether a memory flush of an agent runs now."""
+    """`members`: the person ids in the config; `busy`: whether a memory flush of an agent runs now; `unsure`: tells
+    the asker that a thing may still come up."""
 
     def __init__(
         self,
@@ -47,12 +55,14 @@ class Forgetting:
         members: Collection[str],
         *,
         busy: Callable[[str], bool] = lambda agent: False,
+        unsure: Callable[[str, str], None] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.conn = conn
         self.host_dir = host_dir
         self.members = members
         self.busy = busy
+        self.unsure = unsure
         self.clock = clock
 
     # ---- what a person asks for --------------------------------------------------------------------------------------
@@ -388,6 +398,10 @@ class Forgetting:
             self.conn.execute(f"DELETE FROM note_line WHERE removed_at IS NULL AND look_id IN {looks}", (look_no,))
             self.conn.execute("UPDATE note_look SET given = NULL WHERE look_no = ?", (look_no,))
             self.conn.execute("UPDATE note_forget SET look_no = NULL, look_n = NULL WHERE look_no = ?", (look_no,))
+            if self.unsure is not None:
+                for item, asker in self.untold():
+                    self.unsure(item, asker)
+                    self.told(item)
 
     # ---- what is told ------------------------------------------------------------------------------------------------
     def untold(self) -> list[tuple[str, str]]:
@@ -405,3 +419,25 @@ class Forgetting:
     def failed(self) -> int:
         """For the owner's daily line."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
+
+
+def unsure(
+    outbox: Outbox,
+    text: str,
+    chats: Mapping[str, int],
+    quiet: tuple[clock_time, clock_time],
+    zone: ZoneInfo,
+    *,
+    clock: Callable[[], float] = time.time,
+) -> Callable[[str, str], None]:
+    """What tells the asker, in their own chat and outside quiet hours; somebody who left has none."""
+
+    def tell(item: str, asker: str) -> None:
+        chat = chats.get(asker)
+        if chat is None:
+            return
+        now = datetime.fromtimestamp(clock(), zone)
+        later = quiet_end(now, quiet, zone).timestamp() if in_quiet_hours(now, quiet, zone) else None
+        outbox.enqueue_text(f"forget_unsure:{item}:{int(now.timestamp())}", chat, text, not_before=later)
+
+    return tell
