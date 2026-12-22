@@ -1538,7 +1538,7 @@ TOOLS: tuple[Tool, ...] = (
         "sends the PDF of the originals once you have answered. Say which photos you left out and which page "
         "seems missing, if any. If they are no document, pass not_a_document instead, and no PDF is made. When "
         "the person asks to reorder, drop or add pages, or sends a missing page, call this with the draft: add "
-        "lists records of more photos, numbered after the draft's pages, order the pages to keep in their new "
+        "lists records of more photos, numbered after the draft's pages; order, the pages to keep in their new "
         "order; Core sends the new version once you have answered. Without a draft, add starts a new one. A PDF "
         "over 50 MB is not made: if the person says so, split the pages into two drafts. Never show the draft's "
         "id.",
@@ -1620,7 +1620,7 @@ TOOLS: tuple[Tool, ...] = (
         " the value. Name what it is about and, for a date, number, id or address, the field and its value (a date "
         "as YYYY-MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private, pass "
         "private. status updated: the older one is replaced; same: known; conflict: ask the person which is right; "
-        "say: tell them.",
+        "say: what to tell them.",
         {
             "statement": {"type": "string", "description": "The fact, one short sentence."},
             "quote": {"type": "string", "description": "Words of the source, at most 300 characters."},

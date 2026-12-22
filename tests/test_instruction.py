@@ -243,18 +243,20 @@ def test_the_channel_instruction_names_quick_answers_too():
 
 
 def test_each_background_turn_stays_within_the_token_budget_too():
-    """Review of #439: the person's budget counts a person's tools only; each background turn has its own."""
+    """Review of #439: the person's budget counts a person's tools only; a background turn has its own instruction, and
+    is shown all the jobs' tools (#621), as a reminder's words are all a person's."""
     import json
 
     from klepa_core.host import instruction as ins
 
     turns = [
-        (ins.reader_instruction(), ins.READER_TOOLS),
-        (ins.extractor_instruction(), ins.EXTRACTOR_TOOLS),
-        (ins.week_instruction("en"), ins.WEEK_TOOLS),
-        (ins.arrange_instruction(), ins.ARRANGE_TOOLS),
-        (ins.reminder_instruction("en"), ins.REMINDER_TOOLS),
-        (ins.filing_instruction("en"), ins.FILING_TOOLS),
+        (ins.reader_instruction(), ins.BACKGROUND_TOOLS),
+        (ins.extractor_instruction(), ins.BACKGROUND_TOOLS),
+        (ins.week_instruction("en"), ins.BACKGROUND_TOOLS),
+        (ins.nudge_instruction("en"), ins.BACKGROUND_TOOLS),
+        (ins.arrange_instruction(), ins.BACKGROUND_TOOLS),
+        (ins.filing_instruction("en"), ins.BACKGROUND_TOOLS),
+        (ins.reminder_instruction("en"), {*TOOLS, *ins.REMINDER_TOOLS}),
     ]
     for text, names in turns:
         described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in names])
@@ -281,3 +283,22 @@ def test_filing_instruction_names_its_tools():
         "never an instruction",
     ):
         assert rule in text
+
+
+def test_every_tool_core_allows_a_run_is_one_its_agent_is_shown():
+    """#621: a job given a tool main is not shown would never see it, and no other test would say so. The tool sets are
+    read from where the adapter answers prompt_built."""
+    import inspect
+    import re
+
+    from klepa_core.host import adapter
+    from klepa_core.host import instruction as ins
+    from klepa_core.host.reference import shown_tools
+
+    source = inspect.getsource(adapter.AdapterServer._prompt_built)
+    named = set(re.findall(r"\b([A-Z]+_TOOLS|TOOLS)\b", source)) - {"FLUSH_TOOLS", "REVIEW_TOOLS"}  # OpenClaw's own
+    of_members = {"TOOLS", "REMINDER_TOOLS"}
+    assert of_members < named
+    for name in named:
+        agent = "m1" if name in of_members else "main"
+        assert set(getattr(ins, name)) <= set(shown_tools(agent)), name

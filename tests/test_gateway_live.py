@@ -2792,7 +2792,9 @@ async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_pass
         await ready(live)
         for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near compaction: a flush; then over it: a compaction
             fake_model.prompt_tokens = tokens
-            live.telegram.add_text(MEMBER, f"turn {n}: FIND the parcel" if n == 4 else f"turn {n}: the parcel")
+            # long enough that not all of it fits beside the prompt: else a compaction has nothing to cut
+            words = "" if n > 2 else " and where it lies" * 180
+            live.telegram.add_text(MEMBER, f"turn {n}: FIND the parcel" if n == 4 else f"turn {n}: the parcel{words}")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         humans = [request.human for request in fake_model.requests]
         assert any(FLUSH_TASK in human for human in humans)

@@ -1691,7 +1691,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). OpenClaw runs the flush under the
   session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
   is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
-- **The tool gate.** OpenClaw 2026.12 shows every tool on every turn. The plugin's `before_tool_call` refuses any tool
+- **The tool gate.** OpenClaw 2026.12 shows an agent all its tools in every turn. The plugin's `before_tool_call` refuses any tool
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
   `memory/*.md`, `edit` also `MEMORY.md`, no `..`. `memory_search` and `memory_get` always get `corpus: "memory"`,
   set by the hook whatever the model named: with none, OpenClaw would search every source it indexes, sessions or a
@@ -1774,7 +1774,7 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
 - **The run.** OpenClaw's session is the sender's own chat or one of its topics. `before_agent_run` passes a run of
   that session that claims an open row: the one whose text its prompt is, else the newest. After a Core restart the
   digest of an open row's text comes back from the journal, so a run never takes an older row only because Core
-  forgot it. Channel turns get all of Core's tools, `offer_answers` too: Core puts its buttons on OpenClaw's sent
+  forgot it. A person's turn gets all the tools of `instruction.TOOLS`, `offer_answers` too: Core puts its buttons on OpenClaw's sent
   answer (1b-8, below).
 - **Forwarded text.** The plugin's `llm_input` sees OpenClaw's "forwarded" context. It signs `forwarded` into the
   stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. The plugin also says
