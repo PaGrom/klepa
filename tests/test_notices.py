@@ -896,6 +896,13 @@ def test_a_text_still_to_be_looked_at_holds_the_line(scene):
     assert scene.notices.unfiled() == 1
 
 
+def test_a_long_scans_last_page_still_holds_the_line(scene):
+    """Re-review: the hold is counted from the text, not from the page that failed long before."""
+    record = failed(scene, at="reading", ended=NOW - 2000)
+    scene.conn.execute("INSERT INTO evidence_text VALUES (?, 2, 'pay by the 20th', 'model', ?, NULL)", (record, NOW))
+    assert scene.notices.unfiled() == 0
+
+
 def test_one_records_odd_date_holds_no_other(scene):
     odd = failed(scene)
     scene.conn.execute("UPDATE evidence SET received_at = 't' WHERE id = ?", (odd,))

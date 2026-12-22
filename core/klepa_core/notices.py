@@ -44,8 +44,8 @@ UNFILED_NAMED = 3  # failed files named in one line, then "and N more"
 TOLD = ("added", "period", "closed")
 _BUSY = "('queued', 'running')"
 # #646: documents a person sent lately whose reading, fact finding or filing used up its attempts, nothing of them
-# running or filed, and not one of a message they cancelled. `failed_at`, the last failure; `waiting`, a text no
-# extraction has looked at yet: it is queued within seconds. By the few records of the last days and their indexes, as
+# running or filed, and not one of a message they cancelled. `failed_at`, the last failure; `text_since`, when a
+# text no extraction has looked at yet came: one is queued within seconds. By the few records of the last days and their indexes, as
 # this runs every 30 s beside an archive of thousands.
 _FILINGS = "FROM filing f WHERE f.extraction_id IN (SELECT id FROM extraction WHERE evidence_id = e.id)"
 _UNFILED = f"""
@@ -56,8 +56,8 @@ _UNFILED = f"""
                 ORDER BY id DESC LIMIT 1) AS extraction_failed,
             (SELECT CASE WHEN f.state = 'failed' AND f.fresh = 1 THEN f.ended_at END {_FILINGS}
                 ORDER BY f.extraction_id DESC LIMIT 1) AS filing_failed,
-            COALESCE((SELECT MAX(created_at) FROM evidence_text WHERE evidence_id = e.id) >
-                COALESCE((SELECT MAX(text_at) FROM extraction WHERE evidence_id = e.id), 0), 0) AS waiting
+            (SELECT MAX(created_at) FROM evidence_text WHERE evidence_id = e.id AND created_at >
+                COALESCE((SELECT MAX(text_at) FROM extraction WHERE evidence_id = e.id), 0)) AS text_since
         FROM evidence e WHERE e.received_at >= :since AND e.channel = 'telegram'
         AND e.state IN ({", ".join(repr(state) for state in _KEPT)})
         AND EXISTS (SELECT 1 FROM job WHERE evidence_id = e.id AND state = 'done'
@@ -211,10 +211,10 @@ class Notices:
             last = max(float(row["failed_at"]) for row in rows)
             if sender not in self.members or now - last < WAIT_SECONDS:
                 continue
-            if now - last < READING_SECONDS and (
-                self._files(sender) or self._reads(sender, now) or any(row["waiting"] for row in rows)
-            ):
+            if now - last < READING_SECONDS and (self._files(sender) or self._reads(sender, now)):
                 continue  # what else they sent may fail too, and is told with it
+            if any(now - float(row["text_since"] or 0) < READING_SECONDS for row in rows):
+                continue  # it may be filed after all
             sent += self._tell_unfiled(sender, rows, now)
         return sent
 
