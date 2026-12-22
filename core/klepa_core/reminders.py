@@ -441,7 +441,19 @@ class Reminders:
                 latest = self._latest_sent(item, occurrence)
                 # moved since it came (#257): a repeat's open day still comes again, under the reminder as it is now;
                 # a one-off's old time is over, its new one comes
-                if latest is not None and (latest["fired"] == latest["version"] or not _once(latest["rule"])):
+                # one with a newer occurrence come since is over: that one comes again, not both
+                newer = (
+                    latest is not None
+                    and self.conn.execute(
+                        "SELECT 1 FROM reminder_firing WHERE reminder_id = ? AND due_at > ? AND state = 'sent' LIMIT 1",
+                        (latest["reminder_id"], latest["due_at"]),
+                    ).fetchone()
+                )
+                if (
+                    latest is not None
+                    and not newer
+                    and (latest["fired"] == latest["version"] or not _once(latest["rule"]))
+                ):
                     self.conn.execute(
                         "UPDATE reminder_firing SET next_repeat_at = ?, version = ? WHERE id = ?",
                         (now + REPEAT_SECONDS, latest["version"], latest["id"]),
@@ -529,7 +541,7 @@ class Reminders:
 
     def _latest_sent(self, item: int, occurrence: str) -> sqlite3.Row | None:
         found: sqlite3.Row | None = self.conn.execute(
-            "SELECT f.id, f.due_at, f.version AS fired, r.version, r.rule FROM reminder_firing f "
+            "SELECT f.id, f.reminder_id, f.due_at, f.version AS fired, r.version, r.rule FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
             "WHERE r.item_id = ? AND f.item_occurrence = ? AND f.state = 'sent' ORDER BY f.due_at DESC, f.id DESC "
             "LIMIT 1",
@@ -566,7 +578,7 @@ class Reminders:
         firsts, passed = [], []
         with transaction(self.conn):
             # a one-off done before the drop comes back done (#267 M3)
-            done = _once(row["rule"]) and self._done(item, row["on_date"]) is not None
+            done = _once(row["rule"]) and self._last_done(item) is not None
             matters.set_state(self.conn, item, "done" if done else "open", now.timestamp())
             for reminder in taken:
                 if not reminder["dropped"]:
@@ -580,7 +592,8 @@ class Reminders:
                     self.conn.execute("UPDATE reminder SET dropped = 0 WHERE id = ?", (reminder["id"],))
                     continue
                 self._restored(reminder, first, now)
-                firsts.append(first)
+                if not done:  # done, it says nothing at its time: none is promised
+                    firsts.append(first)
             restored = [r for r in taken if r["dropped"] and int(r["id"]) not in passed]
             if restored:
                 self._tell_author(restored[0], person, "reminder_restored_by", "restored")
@@ -1584,13 +1597,15 @@ def restart_repeats(conn: sqlite3.Connection, zone: ZoneInfo, now: float) -> int
     """After a restore, and after `skip_through`: no occurrence comes again as the snapshot had it (it may have come
     since), but what comes until someone marks it done would stop for good (#204: a bill every day until paid). Such
     a one, open and still coming when the snapshot was taken, comes again at its next time, unless its reminder's own
-    next time is first. One counted (three times, hourly) stays stopped. How many were set again."""
+    next time is first or was passed over just now: a later occurrence ends an older one (`repeat_due`). One counted
+    (three times, hourly) stays stopped. How many were set again."""
     moment = datetime.fromtimestamp(now, UTC).astimezone(zone)
     rows = conn.execute(
         "SELECT f.id, f.due_at, r.again_every, r.next_due FROM reminder_firing f JOIN reminder r "
         "ON r.id = f.reminder_id JOIN item i ON i.id = r.item_id "
         "WHERE f.next_repeat_at IS NOT NULL AND f.version = r.version AND r.state != 'cancelled' "
-        f"AND i.state = 'open' AND r.until_done = 1 AND r.again_times IS NULL AND {FIRING_OPEN}"
+        f"AND i.state = 'open' AND r.until_done = 1 AND r.again_times IS NULL AND r.fired_until < ? AND {FIRING_OPEN}",
+        (now,),
     ).fetchall()
     conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
     again = 0

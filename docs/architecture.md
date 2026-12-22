@@ -360,7 +360,8 @@ stopped (`service uninstall`).
    - Whatever was waiting to be sent, or whose sending is unknown, is marked failed and never sent.
    - Reminders due by now move on to their next time unsent. A repeat counted in times (hourly, three times) stops.
      One that comes until someone marks it done (a bill every day until paid) would stop for good, so it comes again at
-     its next time, a day later at its own hour, unless its reminder's next time is first (#204).
+     its next time (each day at its own hour, or in an hour), unless its reminder's next time is first, or was passed
+     over just now: a later day ends an older one (#204).
    - A daily job whose time today has passed counts as done today, as it may have run since the snapshot. One due
      later today runs at its time.
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with

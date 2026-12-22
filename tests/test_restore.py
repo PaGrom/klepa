@@ -839,6 +839,8 @@ def test_what_comes_until_done_comes_again_after_a_restore(scene):
     moved = came(conn, "moved", rule=once, every="day", times=None, version=2, next_due=later)
     dropped = came(conn, "dropped", rule=once, every="day", times=None, state="cancelled")
     pills = came(conn, "pills", rule=daily, every="day", times=None, next_due=T0 + 7200)
+    # the restore passes over its next occurrence: the open one is over, as when that one comes
+    hourly = came(conn, "hourly", rule=daily, every="hour", times=None, next_due=T0)
     paid = came(conn, "paid", rule=once, every="day", times=None, state="done")
     conn.execute(
         "INSERT INTO item_done(item_id, occurrence, done_by, done_at) SELECT item_id, '2027-01-14', 'owner', 1 "
@@ -851,4 +853,4 @@ def test_what_comes_until_done_comes_again_after_a_restore(scene):
     assert moment.timestamp() > T0 + 3600
     assert moment.timestamp() <= T0 + 3600 + 1.5 * 86400
     assert moment.hour == datetime(2027, 1, 14, 10, tzinfo=UTC).astimezone(zone).hour
-    assert again == dict.fromkeys((counted, moved, dropped, pills, paid))
+    assert again == dict.fromkeys((counted, moved, dropped, pills, hourly, paid))

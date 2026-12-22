@@ -2627,3 +2627,15 @@ def test_a_dropped_one_off_that_was_done_comes_back_done(box):
     call(box, "drop", {"id": "i1"})
     call(box, "drop", {"id": "i1", "undo": True})
     assert state(box) == [("done",)]
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_a_done_one_off_dropped_and_brought_back_promises_no_reminder(box, dated):
+    """The review of #267 M3: one with no date came back open, one with a date named a reminder that never comes."""
+    owner(box)
+    call(box, "plan", {"text": "buy milk"} | ({"date": "2027-01-20", "remind": [{}]} if dated else {}))
+    call(box, "done", {"id": "i1"})
+    call(box, "drop", {"id": "i1"})
+    answer = call(box, "drop", {"id": "i1", "undo": True})
+    assert rows(box[0].conn, "SELECT state FROM item") == [("done",)]
+    assert not answer.get("next")

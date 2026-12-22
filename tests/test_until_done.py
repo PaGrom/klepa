@@ -483,6 +483,20 @@ def test_an_undo_refused_for_a_persons_mark_names_klepas_own_last_one(setup):  #
         reminders.done_item("owner", 1, None, undo=True)
 
 
+def test_an_older_day_opened_again_stays_quiet_while_a_newer_one_comes(setup):  # noqa: F811
+    """The review of #257's fix: two days of one reminder came each hour, side by side."""
+    reminders, conn, clock, _ = setup
+    make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.done_item("owner", 1, None, undo=False)
+    at(clock, 2027, 1, 16, 10, 0, 1)
+    reminders.fire_due()
+    reminders.done_item("owner", 1, date(2027, 1, 15), undo=True)
+    coming = [row[0] for row in conn.execute("SELECT id FROM reminder_firing WHERE next_repeat_at IS NOT NULL")]
+    assert coming == [2]
+
+
 def test_a_second_mark_after_an_undo_names_the_right_person(setup):  # noqa: F811
     """#257: Klepa marked it for one of them, opened it again, and the other had done it."""
     reminders, conn, clock, _ = setup
