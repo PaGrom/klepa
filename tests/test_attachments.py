@@ -193,6 +193,27 @@ def test_the_word_cancels_the_file_being_read_though_another_was_just_read(setup
     assert len(stopped) == 1
 
 
+def test_a_batch_that_only_waits_for_words_gets_no_interim_answer(setup):
+    attachments, queue, conn, clock, _ = setup
+    queue.burst_seconds = 60.0
+    message = batch(queue, conn, state="done")
+    clock.advance(2.5)
+    attachments.tick()
+    assert outbound(conn, f"interim:{message}") is None
+
+
+def test_an_interim_answer_ends_with_the_reading_though_the_batch_waits_for_words(setup):
+    attachments, queue, conn, clock, _ = setup
+    queue.burst_seconds = 60.0
+    message = batch(queue, conn)
+    clock.advance(2.5)
+    attachments.tick()
+    confirm(conn, f"interim:{message}", 777)
+    conn.execute("UPDATE job SET state='done'")
+    attachments.tick()
+    assert outbound(conn, f"interim_edit:{message}")[2]["text"] == "🎧 listened"
+
+
 def test_the_word_is_the_persons_when_nothing_is_read_or_it_says_more(setup):
     attachments, queue, conn, *_ = setup
     assert attachments.cancel_word(OWNER, 11, "cancel") is False

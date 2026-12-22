@@ -38,9 +38,10 @@ SINCE = (
 
 
 def after_pause(conn: sqlite3.Connection, since: float, now: float) -> None:
-    """#345: the time of the owner's pause is not the person's: a turn that was within its ten minutes when the pause
-    began, and whose run ended or died with no answer, is within them after Resume, so it is started once more. A text
-    with no run is not touched here: OpenClaw may still hold it."""
+    """#345: the time of the owner's pause is not the person's. A turn with no answer that was within its ten minutes
+    when the pause began is started once more after Resume, unless its run still lives (the file loop and the replay see
+    to that): a batch has what was left of its ten minutes, a text ten from Resume. A text with no run is not touched
+    here: OpenClaw may still hold it."""
     took_no_answer = (
         "answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
         "AND replayed_at IS NULL"

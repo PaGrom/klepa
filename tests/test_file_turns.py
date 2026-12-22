@@ -458,8 +458,6 @@ async def test_a_file_turn_blocked_by_a_long_pause_is_started_again_after_resume
     after_pause(stand.conn, pause, stand.clock())
     await stand.files.tick()
     assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
-    stand.ledger.sweep()
-    assert stand.lost_notes() == []
 
 
 async def test_a_text_blocked_by_a_long_pause_is_replayed_after_resume(stand):

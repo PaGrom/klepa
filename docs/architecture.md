@@ -1998,9 +1998,9 @@ never reaches the model:
   RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
   the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
   its ten minutes run from when Core got a message back (the spool, or Resume), not from the message.
-  A turn the pause itself blocked, a text's or a batch's, gets back the time the pause took (`ledger.after_pause`,
-  #345): still within its ten minutes when Pause was pressed (`paused_at` in `host_setting`), it is within them after
-  Resume, and is started once more. One already past them is not.
+  A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
+  #345). Still within its ten minutes when Pause was pressed (`paused_at` in `host_setting`), it is started once more
+  after Resume: a batch has what was left of them, a text ten from Resume. One already past them is not started.
 - **The System tab has two walls.** The intake takes a message's topic from the plugin, or, for a topic Klepa made,
   from OpenClaw's session key when the plugin lost it, so the gatekeeper routes the tab's text to the service part.
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
