@@ -164,6 +164,37 @@ def test_a_late_page_of_another_person_or_space_joins_nothing(conn):
     assert groups(conn) == [("shared", "owner", "queued", ("a", "b"))]
 
 
+def test_a_photo_a_restore_brought_back_with_no_date_is_grouped_by_when_it_came(conn):
+    vault_photo(conn, "a", None)
+    vault_photo(conn, "b", None)
+    conn.execute("UPDATE evidence SET received_at = '2024-05-01T10:00:0' || (id = 'b') || '.500+00:00'")
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn) == [("shared", "owner", "queued", ("a", "b"))]
+    assert conn.execute("SELECT message_date FROM evidence WHERE id = 'b'").fetchone()[0] == 1714557601
+
+
+def test_a_page_merged_into_a_chats_record_stays_when_its_group_is_made_anew(conn):
+    vault_photo(conn, "a", 1000)
+    vault_photo(conn, "b", 1001)
+    arrange.group(conn, lambda: NOW)
+    conn.execute("UPDATE evidence SET channel = 'telegram', authenticated_subject = 'member' WHERE id = 'b'")
+    vault_photo(conn, "late", 1002)
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn) == [("shared", "owner", "queued", ("a", "b", "late"))]
+
+
+def test_an_import_does_not_look_through_the_archive_for_each_photo(conn):
+    for n in range(40):  # twenty groups of two, and forty photos alone
+        vault_photo(conn, f"g{n}", 100_000 + (n // 2) * 1000 + n % 2)
+        vault_photo(conn, f"alone{n}", 900_000 + n * 1000)
+    assert arrange.group(conn, lambda: NOW) == 20
+    asked: list[str] = []
+    conn.set_trace_callback(asked.append)
+    assert arrange.group(conn, lambda: NOW) == 0
+    conn.set_trace_callback(None)
+    assert len(asked) < 10
+
+
 def test_the_odd_photo_of_a_long_run_does_not_arrange_it_again_at_every_import(conn, monkeypatch):
     monkeypatch.setattr(arrange, "MAX_PAGES", 3)
     for n in range(7):
@@ -183,7 +214,7 @@ def test_the_odd_photo_of_a_long_run_does_not_arrange_it_again_at_every_import(c
     [
         (("a", "b", "c"), "personal:owner", ("personal:owner", "owner", "running", ("a", "b", "c"))),
         (("b",), "shared", ("shared", "owner", "running", ("a", "c"))),
-        (("a", "b"), None, ("shared", "owner", "cancelled", ("a", "b", "c"))),
+        (("a", "b"), "personal:owner", ("personal:owner", "owner", "running", ("a", "b"))),
     ],
 )
 def test_a_group_is_arranged_in_the_space_its_photos_are_in(worker, moved, issued, group):
@@ -195,9 +226,19 @@ def test_a_group_is_arranged_in_the_space_its_photos_are_in(worker, moved, issue
     asyncio.run(reader.step())
     assert groups(conn) == [group]
     arranging = [s for s in ("shared", "personal:owner") if reader.current_kind(reader_of(s)) == "arrange"]
-    assert arranging == ([issued] if issued else [])
-    reader.recover()  # a group that is over stays so
-    assert (groups(conn)[0][2] == "cancelled") == (issued is None)
+    assert arranging == [issued]
+
+
+def test_a_group_with_no_two_photos_in_one_space_is_over(worker):
+    reader, conn, _ = worker
+    for n, record_id in enumerate("ab"):
+        vault_photo(conn, record_id, 1000 + n, text=record_id)
+    arrange.group(conn, lambda: NOW)
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'b'")
+    asyncio.run(reader.step())
+    reader.recover()  # it stays so
+    assert groups(conn) == [("shared", "owner", "cancelled", ("a", "b"))]
+    assert reader.current_kind(reader_of("shared")) != "arrange"
 
 
 # ---- readiness and the turn's text ----------------------------------------------------------------------------------

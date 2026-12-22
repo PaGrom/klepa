@@ -444,12 +444,13 @@ def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, docum
     conn.execute(
         "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, documents_path, mime, size, "
         "sha256, received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state, "
-        "copy_state, caption, tags, derived_from, imported_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?, ?)",
+        "copy_state, caption, tags, derived_from, imported_at, message_date) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?, ?, "
+        "CAST(strftime('%s', ?) AS INTEGER))",  # the card has no date of the message but this one
         (card["evidence_id"], card["space_id"], kind, card["original_name"], card["disk_name"], incoming,
          documents, card["mime"], card["size"], card["sha256"], card["received_at"], card["channel"],
          card["chat_id"], card["message_id"], card["authenticated_subject"], key, card["caption"], tags, derived,
-         imported),
+         imported, card["received_at"]),
     )  # fmt: skip
 
     conn.execute(

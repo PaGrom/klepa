@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from bisect import bisect_left, insort
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Sequence
 
 from ..db import transaction
@@ -29,17 +31,25 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
     the first import) makes that group anew, with it. Returns how many groups it made; run again, it makes nothing
     twice."""
     made: set[int] = set()
+    ungrouped = "e.channel = 'vault' AND NOT EXISTS (SELECT 1 FROM import_group_page p WHERE p.evidence_id = e.id)"
     with transaction(conn):
-        for run in _runs(_photos(conn, "NOT EXISTS (SELECT 1 FROM import_group_page p WHERE p.evidence_id = e.id)")):
+        conn.execute(  # a record an earlier version's restore brought back from its card has no date of its own
+            "UPDATE evidence SET message_date = CAST(strftime('%s', received_at) AS INTEGER) "
+            "WHERE channel = 'vault' AND message_date IS NULL"
+        )
+        dates = _grouped_dates(conn)
+        for run in _runs(_photos(conn, ungrouped)):
+            space, person = str(run[0]["space_id"]), str(run[0]["person"])
             pages, old = run, set[int]()
-            while near := _groups_near(conn, pages) - old:
+            while near := _groups_near(dates[space, person], pages) - old:
                 old |= near
-                pages = _photos(
+                pages = _photos(  # a group's page may be a chat's record by now: its photo was merged into its twin
                     conn,
-                    f"e.space_id = ? AND e.authenticated_subject = ? AND (e.id IN ({_marks(run)}) OR e.id IN "
+                    f"e.space_id = ? AND (e.id IN ({_marks(run)}) OR e.id IN "
                     f"(SELECT p.evidence_id FROM import_group_page p WHERE p.group_id IN ({_marks(old)})))",
-                    (run[0]["space_id"], run[0]["person"], *(row["id"] for row in run), *old),
+                    (space, *(row["id"] for row in run), *old),
                 )
+                pages.sort(key=lambda row: int(row["message_date"]))  # the twin may be another person's
             chunks = [
                 [str(row["id"]) for row in pages[start : start + MAX_PAGES]]  # a run longer than a document takes
                 for start in range(0, len(pages), MAX_PAGES)
@@ -50,12 +60,15 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
                 continue  # one photo alone, or the odd one of a long run: nothing new to arrange
             if any(_made_document(conn, photos) for photos in before):
                 continue  # its document stands, made without this photo
-            _dissolve(conn, old, clock())
-            made -= old
+            if old:
+                _dissolve(conn, old, clock())
+                made -= old
+                dates[space, person] = [entry for entry in dates[space, person] if entry[1] not in old]
+            sent = {str(row["id"]): int(row["message_date"]) for row in pages}
             for chunk in chunks:
                 cursor = conn.execute(
                     "INSERT INTO import_group(space_id, person_id, state, queued_at) VALUES (?, ?, 'queued', ?)",
-                    (run[0]["space_id"], run[0]["person"], clock()),
+                    (space, person, clock()),
                 )
                 group_id = int(cursor.lastrowid or 0)
                 conn.executemany(
@@ -63,6 +76,8 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
                     [(group_id, n, record) for n, record in enumerate(chunk, 1)],
                 )
                 made.add(group_id)
+                for record in chunk:
+                    insort(dates[space, person], (sent[record], group_id))
     return len(made)
 
 
@@ -70,7 +85,7 @@ def _photos(conn: sqlite3.Connection, where: str, params: Sequence[object] = ())
     """The imported pages a draft takes: photos, and files of an image type its renderer draws, in the order sent."""
     rows = conn.execute(
         "SELECT e.*, e.authenticated_subject AS person FROM evidence e "
-        f"WHERE e.channel = 'vault' AND e.state IN ({_marks(USABLE)}) AND {where} "
+        f"WHERE e.message_date IS NOT NULL AND e.state IN ({_marks(USABLE)}) AND {where} "
         # within a second, the order of the old Klepa's messages: names sort "page 10" before "page 2"
         "ORDER BY e.space_id, e.authenticated_subject, e.message_date, "
         "(SELECT MIN(a.message_id) FROM arrival a WHERE a.evidence_id = e.id), e.original_name, e.id",
@@ -94,15 +109,24 @@ def _runs(rows: list[sqlite3.Row]) -> list[list[sqlite3.Row]]:
     return runs
 
 
-def _groups_near(conn: sqlite3.Connection, run: list[sqlite3.Row]) -> set[int]:
-    """The groups with a photo of the same person and space sent within GROUP_SECONDS of this run (a later import)."""
+def _grouped_dates(conn: sqlite3.Connection) -> defaultdict[tuple[str, str], list[tuple[int, int]]]:
+    """When each grouped photo was sent, and its group, in order, by the space it is in and its group's person: read
+    once, for an archive has thousands of photos, and each run asks for its neighbours."""
+    dates: defaultdict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
+    for row in conn.execute(
+        "SELECT e.space_id, g.person_id, e.message_date, p.group_id FROM import_group_page p "
+        "JOIN import_group g ON g.id = p.group_id JOIN evidence e ON e.id = p.evidence_id "
+        "WHERE e.message_date IS NOT NULL ORDER BY e.message_date, p.group_id"
+    ):
+        dates[str(row[0]), str(row[1])].append((int(row[2]), int(row[3])))
+    return dates
+
+
+def _groups_near(dates: list[tuple[int, int]], run: list[sqlite3.Row]) -> set[int]:
+    """The groups with a photo sent within GROUP_SECONDS of this run (a later import)."""
     first, last = int(run[0]["message_date"]), int(run[-1]["message_date"])
-    rows = conn.execute(
-        "SELECT DISTINCT p.group_id FROM import_group_page p JOIN evidence e ON e.id = p.evidence_id "
-        "WHERE e.space_id = ? AND e.authenticated_subject = ? AND e.message_date BETWEEN ? AND ?",
-        (run[0]["space_id"], run[0]["person"], first - GROUP_SECONDS, last + GROUP_SECONDS),
-    )
-    return {int(row[0]) for row in rows}
+    start = bisect_left(dates, (first - GROUP_SECONDS, 0))
+    return {group_id for _, group_id in dates[start : bisect_left(dates, (last + GROUP_SECONDS + 1, 0))]}
 
 
 def _made_document(conn: sqlite3.Connection, photos: list[str]) -> bool:
@@ -155,8 +179,8 @@ def end_made(conn: sqlite3.Connection, recreated: Collection[str], now: float) -
 
 def settle_space(conn: sqlite3.Connection, group_id: int, now: float) -> bool:
     """#422: a photo may have moved to another space since it was grouped, and the turn sees one space only. The group
-    goes with its photos when all moved together; else the ones that left are out of it. False: fewer than two are
-    left, and the group is over."""
+    stays with the photos left in its space, two at least; else it goes where most of them went. The others are out of
+    it. False: no two are in one space, and the group is over."""
     spaces = {
         str(row["evidence_id"]): str(row["space_id"])
         for row in conn.execute(
@@ -165,10 +189,10 @@ def settle_space(conn: sqlite3.Connection, group_id: int, now: float) -> bool:
             (group_id,),
         )
     }
-    if len(set(spaces.values())) == 1:
-        conn.execute("UPDATE import_group SET space_id = ? WHERE id = ?", (*set(spaces.values()), group_id))
-        return True
-    space = conn.execute("SELECT space_id FROM import_group WHERE id = ?", (group_id,)).fetchone()[0]
+    space = str(conn.execute("SELECT space_id FROM import_group WHERE id = ?", (group_id,)).fetchone()[0])
+    held = Counter(spaces.values())
+    if held[space] < MIN_PAGES:
+        space = max(held, key=lambda name: (held[name], name))
     left = [record for record, now_in in spaces.items() if now_in == space]
     with transaction(conn):
         if len(left) < MIN_PAGES:
@@ -178,6 +202,7 @@ def settle_space(conn: sqlite3.Connection, group_id: int, now: float) -> bool:
                 (now, group_id),
             )
             return False
+        conn.execute("UPDATE import_group SET space_id = ? WHERE id = ?", (space, group_id))
         conn.executemany(
             "DELETE FROM import_group_page WHERE evidence_id = ?",
             [(record,) for record in spaces if record not in left],

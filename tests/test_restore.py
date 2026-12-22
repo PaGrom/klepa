@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+from datetime import datetime
 
 import pytest
 
@@ -755,7 +756,9 @@ def test_a_restored_mp3_whose_old_card_says_voice_is_not_removed(scene):
     folder = snapshot(scene)
     voice_card(scene.cfg, "ev-m", expired=False, channel="vault", name="memo.mp3")
     conn, _ = restore(scene, folder)
-    assert conn.execute("SELECT kind FROM evidence WHERE id = 'ev-m'").fetchone()[0] == "audio"
+    row = conn.execute("SELECT kind, received_at, message_date FROM evidence WHERE id = 'ev-m'").fetchone()
+    assert row["kind"] == "audio"
+    assert row["message_date"] == int(datetime.fromisoformat(row["received_at"]).timestamp())  # as at its import
 
 
 def test_an_old_vault_card_counts_from_the_restore(scene):
