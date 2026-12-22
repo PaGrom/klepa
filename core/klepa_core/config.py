@@ -703,6 +703,10 @@ def read_token(cfg: Config) -> str:
     return _read_secret(cfg.token_file, "token file")
 
 
+class SameBot(ConfigError):
+    """The service bot was given the family bot's token."""
+
+
 def read_service_token(cfg: Config) -> str:
     """Read the service bot token from its 0600 file. Errors never include the token."""
     if cfg.service_token_file is None:
@@ -712,7 +716,7 @@ def read_service_token(cfg: Config) -> str:
     token = _read_secret(cfg.service_token_file, "service bot token file")
     if bot_id(token) == bot_id(read_token(cfg)):
         # Two pollers on one bot would each take updates meant for the other: family files would go missing.
-        raise ConfigError("the service bot token belongs to the family bot; the service bot needs a bot of its own")
+        raise SameBot("the service bot token belongs to the family bot; the service bot needs a bot of its own")
     return token
 
 

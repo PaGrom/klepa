@@ -32,9 +32,11 @@ from zoneinfo import ZoneInfo
 from . import releases
 from .app import AlreadyRunning, acquire_lock
 from .config import Config, ConfigError, read_service_token
+from .events import utc_now_iso
 from .instance import label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
+from .upgrade_job import STARTING_KEY
 from .watchdog import BRIEF_NAME, _send, note_planned_restart, send_to
 
 GATE_SECONDS = 600.0  # the new Core passes its start gate within ten minutes, or is rolled back
@@ -354,6 +356,7 @@ class _Owner:
         if not isinstance(self.chat, int) or self.cfg.service_token_file is None:
             self.steps("the owner is not told: no service bot bound")
             return
+        withdraw_starting(self.cfg)
         try:
             token = read_service_token(self.cfg)
         except ConfigError as exc:
@@ -363,6 +366,22 @@ class _Owner:
         url = f"{self.api_root.rstrip('/')}/bot{token}/sendMessage"
         if not send_to(self.send, url, self.chat, text, self.thread, self.mark):
             self.steps("the owner could not be told: sendMessage failed")
+
+
+def withdraw_starting(cfg: Config) -> None:
+    """Core's own "upgrading" line, when it has not left by now, would come after the outcome: it never leaves
+    (#189)."""
+    if not cfg.core_db_path.exists():
+        return
+    try:
+        with contextlib.closing(sqlite3.connect(cfg.core_db_path, timeout=10)) as conn, conn:
+            conn.execute(
+                "UPDATE outbound SET state='FAILED', last_error='withdrawn', updated_at=? "
+                "WHERE substr(idempotency_key, 1, ?) = ? AND state IN ('PENDING', 'RETRY_WAIT')",
+                (utc_now_iso(), len(STARTING_KEY), STARTING_KEY),
+            )
+    except sqlite3.Error:
+        pass  # a line out of order is no reason to stop an upgrade
 
 
 def tell_owner(cfg: Config, key: str, **values: object) -> None:
@@ -518,6 +537,7 @@ class _Switch:
                     return self._stuck()
                 self.owner.tell("upgrade_not_done", version=self.to, log=steps.path)
                 return Outcome.FAILED_EARLY
+            withdraw_starting(cfg)  # before the copy, which a rollback puts back
             aside = copy_aside(cfg, self.current, with_host_state=self.pins_changed, clock=self.clock)
             steps(f"databases copied aside into {aside}")
             since = self.clock()

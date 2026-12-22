@@ -171,7 +171,7 @@ model_gone = "⚠️ Nalog više nema model {model}: dok ne izabereš drugi, lju
 model_gone_unlisted = "⚠️ Nalog više nema model {model}: dok ne izabereš drugi, ljudi dobijaju izvinjenje. Spisak modela naloga nije mogao da se pročita: pokreni\n{klepa} host models --config {config}\nupiši jedan u host.model, pa\n{klepa} service restart --config {config}"
 model_switching = "Prelazim na {model}: Klepa se ponovo pokreće i proverava ga, nekoliko minuta."
 model_switch_failed = "{model} nije mogao da se upiše u konfiguraciju; ništa se nije promenilo. Pokreni\n{klepa} host models --config {config}\ni upiši host.model ručno."
-release_offer = "🆕 Izašla je Klepa {version}.\n{notes}{url}\nDa ažuriram? Klepa staje na nekoliko minuta; ako nova verzija ne krene, vraća se sadašnja."
+release_offer = "🆕 Izašla je Klepa {version}.\n{url}\nDa ažuriram? Klepa staje na nekoliko minuta; ako nova verzija ne krene, vraća se sadašnja."
 upgrade_button = "Ažuriraj"
 upgrade_later_button = "Ne sada"
 upgrade_starting = "Ažuriram na {version}: Klepa nekoliko minuta ne odgovara. Javiću kad završim."
@@ -265,6 +265,10 @@ alert_reader_reset_failed = "⚠️ Jezgro ne može da poništi sesiju pozadinsk
 alert_jobs_not_starting = "⚠️ Gateway odbija da pokrene Klepin rad u pozadini: čitanje fotografija i skenova, traženje činjenica i rokova u dokumentima, pregled nedelje. Pokušaću ponovo kasnije; proveri gateway\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepin sopstveni Telegram server ne odgovara: poruke porodičnom botu čekaju u Telegramu, najviše jedan dan. macOS ponovo pokreće server. Ako se sam ne podigne, restartuj Mac."
 alert_topics_unavailable = "⚠️ Kartice u četovima sa Klepom nisu uključene: poruke idu bez kartica."
+service_bot_refused = "⚠️ Servisni bot ne radi: Telegram ne prihvata njegov token. Upozorenja o Klepi ne stižu do tebe, kao ni poruka Stražara ako Klepa stane. Uzmi važeći token bota od @BotFather, upiši ga u\n{path}\ni pokreni\n{klepa} service restart --config {config}"
+service_bot_taken = "⚠️ Poruke servisnog bota čita drugi program, pa njegova dugmad i /status ne rade. Upozorenja i dalje stižu. Zaustavi taj program ili mu daj posebnog bota."
+service_bot_unread = "⚠️ Servisni bot ne radi: fajl sa njegovim tokenom ne može da se pročita ili ga mogu čitati drugi. Upozorenja o Klepi ne stižu do tebe. Upiši token bota od @BotFather u\n{path}\n(samo ti smeš da čitaš fajl: chmod 600) i pokreni\n{klepa} service restart --config {config}"
+service_bot_same = "⚠️ Servisni bot ne radi: dobio je token porodičnog bota, a treba mu poseban bot. Upozorenja o Klepi ne stižu do tebe. Napravi još jednog bota kod @BotFather, upiši njegov token u\n{path}\ni pokreni\n{klepa} service restart --config {config}"
 service_mark = "🔧 Sistem · "
 
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named

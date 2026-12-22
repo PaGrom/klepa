@@ -731,6 +731,23 @@ flowchart TD
 - the daily full path failed, naming the step (below);
 - a member blocked the family bot (Delivery), once a day at most.
 
+**A dead service bot (#228).** With two bots each tells of the other. The service bot cannot report itself, so the
+family bot writes to the owner in their own chat: a fixed text, no model, once a day per reason
+(`servicebot.tell_dead`, `alert_state` class `service_bot_dead:<reason>`). The watchdog sends with the service
+bot's token too, so when Telegram refuses it the text says that its word is lost as well. With one bot there is no other bot to say it.
+
+```mermaid
+flowchart LR
+    P[the service bot's getUpdates, every minute while it fails] --> E{what does Telegram say?}
+    E -->|Unauthorized or Not Found: a revoked token, or none at all| R[refused: told at once]
+    E -->|Conflict: another program polls it| C{four in a row?}
+    C -->|no: Core's own dropped poll| P
+    C -->|yes| K[taken: only its buttons and /status are dead, alerts still go out]
+    F[at start: no usable token file] --> U[unread, or same: it holds the family bot's token]
+    R & K & U --> D{told in the last day?}
+    D -->|no| O[the family bot, in the owner's own chat]
+```
+
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
   is not cancelled, and has no turn that ended normally. Any answer counts, the interim one included. A turn that
@@ -828,8 +845,8 @@ leaving it (a send aging out of its 48 hours, one file read again) tells nothing
 was last told (`attention`) and each item told (`attention_item:<digest of the item>`). At most 20 items, the rest
 counted; nothing sent or marked while the owner's service chat is not bound. A time not as Core writes it shows as "?",
 never stopping the list. Sending a file again reads it again, which takes it off the list. A file that can never be
-read (damaged, password-protected) is taken off by the list's button "Stop listing these files", shown when the list
-shows an unread original. The button carries the records the list showed, and only those get
+read (damaged, password-protected) is taken off by the list's button "Stop listing these files". The button and the
+line on sending a file again come only when the list has room for an unread original: undelivered messages go first. The button carries the records the list showed, and only those get
 `evidence.unread_set_aside_at`, so they leave the list and the line's count; a file whose reading failed after the list
 went is not touched. They stay kept. Another file that fails later is listed, and so is a set-aside file sent again
 whose reading fails again: the new reading clears the mark (#401).
@@ -942,7 +959,7 @@ and `full_path` (its configured time, last).
 
 **Fault isolation.** Only family intake can stop Core; launchd then starts it again. The service bot, the scheduler,
 the snapshot copier and the start-up probe restart themselves after a failure, and a broken service bot token turns
-only the service bot off.
+only the service bot off, which the family bot then tells the owner (Service bot and health).
 
 ## Instances
 
@@ -1038,12 +1055,17 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 - **The offer.** Once a day, at `schedule.release_check_at`, the service bot reads GitHub's latest release. Drafts and
   pre-releases are skipped. A version newer than Core's is offered once, with «Upgrade» and «Not now» buttons that
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
-  now» waits for the next version.
+  now» waits for the next version. The offer names the version and links the release's page. The release's notes are
+  not quoted: they are English and say how to install by hand (#223).
 - **The press.** «Upgrade» writes and loads a one-shot launchd agent, `klepa[.<name>].upgrade`. It runs `klepa_core
   upgrade --config C --to X --report` from Core's own python, and its output goes to `logs/upgrade.out.log`. Its plist
   is in `data_dir/launchd/`, never in LaunchAgents: launchd would run it again at every login, a failed upgrade too.
   The job outlives Core, which it stops and replaces. With `--report`, a failure before anything changed is told as
   well, for example the download or the lock.
+- **«Upgrading…» never comes after the outcome (#189).** Core puts the line into its outbox before it loads the job,
+  held until the job has started; a job that does not start withdraws it. If it is still unsent when the upgrade has
+  stopped Core, or is about to tell an outcome, the upgrade withdraws it (`withdraw_starting`). That is before the
+  copy aside, so a rollback does not bring it back.
 - **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
   one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
 - **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
@@ -1115,11 +1137,14 @@ sequenceDiagram
     S->>GH: daily: releases/latest
     S->>O: «Klepa X is out» [Upgrade] [Not now]
     O->>S: Upgrade
+    S->>S: queue «upgrading…», held
     S->>L: load klepa.upgrade (one-shot job)
+    S->>O: «upgrading…», once the job has started
     L->>U: klepa_core upgrade --to X
     U->>GH: install.sh + SHA256SUMS of vX
     U->>U: install.sh --root R --build-venv → R/venv-X
     U->>L: bootout watchdog, core (wait for core.lock)
+    U->>U: withdraw «upgrading…» if still unsent
     U->>U: copy core.db, inbound.db (+ host state if OpenClaw changed) aside
     U->>L: venv-X python: [host install], service install
     L->>C: start
@@ -3568,7 +3593,7 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token, which the family bot tells the owner; a failing service loop; the service token never on disk.
 - **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), on a `ChannelCore` with the fake adapter plugin (`tests/fakeadapter.py`):
   - S14 — unsigned or foreign adapter messages change nothing;
   - Pause and Resume from the service bot: the hold's reply, then the replay of what waited as an agent run in the person's session;

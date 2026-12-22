@@ -170,7 +170,7 @@ model_gone = "⚠️ The account no longer has the model {model}: people get an 
 model_gone_unlisted = "⚠️ The account no longer has the model {model}: people get an apology until you pick another. The account's models could not be read: run\n{klepa} host models --config {config}\nput one in host.model, then\n{klepa} service restart --config {config}"
 model_switching = "Switching to {model}: Klepa restarts and checks it, a few minutes."
 model_switch_failed = "{model} could not be written into the config; nothing changed. Run\n{klepa} host models --config {config}\nand set host.model by hand."
-release_offer = "🆕 Klepa {version} is out.\n{notes}{url}\nUpgrade? Klepa stops for a few minutes; if the new version does not start, the current one comes back."
+release_offer = "🆕 Klepa {version} is out.\n{url}\nUpgrade? Klepa stops for a few minutes; if the new version does not start, the current one comes back."
 upgrade_button = "Upgrade"
 upgrade_later_button = "Not now"
 upgrade_starting = "Upgrading to {version}: Klepa does not answer for a few minutes. I will write when it is done."
@@ -264,6 +264,10 @@ alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's se
 alert_jobs_not_starting = "⚠️ The gateway refuses to start Klepa's background work: reading photos and scans, finding facts and deadlines in documents, the week's summary. It is tried again later; check the gateway\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepa's own Telegram server does not answer, so messages to the family bot wait at Telegram, for up to a day. macOS is restarting the server. If it does not come back by itself, restart the Mac."
 alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."
+service_bot_refused = "⚠️ The service bot is off: Telegram refuses its token. Alerts about Klepa do not reach you, nor does the Watchdog's word when Klepa stops. Take the bot's current token from @BotFather, put it in\n{path}\nand run\n{klepa} service restart --config {config}"
+service_bot_taken = "⚠️ Another program reads the service bot's messages, so its buttons and /status do not work. Alerts still go out. Stop the other program, or give it a bot of its own."
+service_bot_unread = "⚠️ The service bot is off: its token file cannot be read, or others can read it. Alerts about Klepa do not reach you. Put the bot's token from @BotFather in\n{path}\n(only you may read the file: chmod 600), then run\n{klepa} service restart --config {config}"
+service_bot_same = "⚠️ The service bot is off: it was given the family bot's token, and it needs a bot of its own. Alerts about Klepa do not reach you. Make another bot with @BotFather, put its token in\n{path}\nand run\n{klepa} service restart --config {config}"
 service_mark = "🔧 System · "
 
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
