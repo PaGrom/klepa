@@ -258,6 +258,13 @@ async def test_half_a_character_is_made_whole(tmp_path):
     assert answer.text == "a?b \U0001f600"
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-be", "utf-32-be", "utf-8-sig"])
+def test_a_line_is_utf_8_alone(encoding):
+    """json reads UTF-16 and UTF-32 too, where the half of a pair would not be seen."""
+    line = (json.dumps({"id": 1, "result": {"text": "a\ud800b"}}) + "\n").encode(encoding)
+    assert module._message(line) is None
+
+
 async def test_its_egress_is_its_own(tmp_path, core_db, caplog):
     caplog.set_level(logging.DEBUG)
     asked = []

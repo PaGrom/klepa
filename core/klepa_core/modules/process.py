@@ -222,8 +222,9 @@ class ModuleProcess:
 
 def _message(line: bytes) -> dict[str, Any] | None:
     try:
-        message = json.loads(line)
-        if b"\\ud" in line.lower():  # half of a pair would fail wherever Core writes it
+        text = line.decode("utf-8")  # json would take UTF-16 and UTF-32 too
+        message = json.loads(text)
+        if "\\ud" in text.lower():  # half of a pair would fail wherever Core writes it
             message = json.loads(json.dumps(message, ensure_ascii=False).encode("utf-8", "replace"))
     except (ValueError, RecursionError):  # a library's greeting on stdout, say
         return None
