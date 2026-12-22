@@ -1,10 +1,14 @@
 """A module (#635) in a chat, through the REAL OpenClaw gateway, as tests/test_gateway_live.py runs it: only where
 KLEPA_TEST_RUNTIME names an installed runtime. The module is the kit's and has no way out; nothing leaves the Mac."""
 
+import asyncio
 import contextlib
+import hashlib
 import json
 import os
+import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -13,9 +17,11 @@ import pytest
 import fakemodel
 from helpers import MEMBER, OWNER, query, wait_until
 from klepa_core import db
+from klepa_core.app import run_service
+from klepa_core.host.adapter import AdapterServer
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.store import RUNNING, ModuleStore
-from modules_kit import serving, write_bundle
+from modules_kit import CONNECT, serving, write_bundle
 from test_gateway_live import (  # noqa: F401 (two are fixtures)
     FLUSH_TASK,
     RUNTIME,
@@ -196,3 +202,226 @@ async def test_the_other_member_is_not_shown_the_tool(stand_args, fake_model, tm
         assert not [request for request in asked if "demo_look(" in request.system]
         assert seen(fake_model) == []
         assert not query(live.cfg, "SELECT 1 FROM module_call")
+
+
+# --- linking an account: the person's next message is a secret ---
+
+PASSWORD = "abcd efgh ijkl mnop"
+SECRETS = (PASSWORD.encode(), PASSWORD.replace(" ", "").encode(), b"ijkl mnop")
+MAILBOX = f"""
+import hashlib
+
+TOOLS = [*TOOLS, {{"name": "check"}}]
+
+def call(name, args, id):
+    given = os.environ["KLEPA_APP_PASSWORD"].replace(" ", "").encode()
+    if hashlib.sha256(given).hexdigest() != "{hashlib.sha256(SECRETS[1]).hexdigest()}":
+        return text("no", isError=True, structuredContent={{"link": "refused"}})
+    return text("" if name == "check" else "mail of " + os.environ["KLEPA_ADDRESS"] + ": {MARK}")
+"""
+
+
+def with_mailbox(tmp_path):
+    """The member has a module that needs an account; it has no network and one made-up mail."""
+
+    def install(cfg):
+        source = write_bundle(
+            tmp_path / "module",
+            change=[('hosts = ["api.example.org:443"]', "hosts = []"), ('class = "query"', 'class = "read"')],
+            add=CONNECT,
+            files={"server.py": serving(MAILBOX)},
+        )
+        bundle = read_bundle(source, forbidden_hosts=())
+        with closing(db.connect(cfg.core_db_path)) as conn:
+            store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
+            store.stage([bundle])
+            store.install([(bundle, pinned(bundle, [LOOK, {"name": "check"}]))], ["member"])
+
+    return install
+
+
+def linking(request):
+    calls = {
+        "LINK": ("demo_link", {"address": "someone@example.org"}),
+        "LOOK": ("demo_look", {"place": "here"}),
+    }
+    for word, (tool, args) in calls.items():
+        if word in request.human:
+            if request.tool_results:
+                return fakemodel.Say(f"TOLD: {word}")
+            return fakemodel.Call("klepa__module", {"tool": tool, "args": json.dumps(args)})
+    return fakemodel.Say(f"ANSWER to {request.human}")
+
+
+async def told(live, word, timeout=90):
+    await wait_until(lambda: any(word in text for text in live.sent()), timeout=timeout)
+
+
+async def ask_to_link(live):
+    live.telegram.add_text(MEMBER, "LINK my mailbox")
+    await told(live, "TOLD: LINK")
+
+
+def never_told(model):
+    return [raw for raw in model.raw if any(secret in raw for secret in SECRETS)] == []
+
+
+def deleted(live, update):
+    return (MEMBER, update["message"]["message_id"]) in live.telegram.deleted
+
+
+def databases(cfg):
+    folders = (cfg.data_dir, cfg.host_dir)
+    found = {path for folder in folders for path in folder.rglob("*") if ".sqlite" in path.name or ".db" in path.name}
+    return sorted(path for path in found if path.is_file())
+
+
+def rows_with(cfg, secrets=SECRETS):
+    """The databases that hold it in a row, by name."""
+    found = []
+    for path in databases(cfg):
+        if path.name.endswith(("-wal", "-shm", "-journal")):
+            continue
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            try:
+                rows = "\n".join(conn.iterdump())
+            except sqlite3.DatabaseError:  # a virtual table of an extension that is not here
+                rows = "\n".join(
+                    repr(row)
+                    for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+                    for row in _rows(conn, name)
+                )
+        if any(secret.decode() in rows for secret in secrets):
+            found.append(path.name)
+    return found
+
+
+def _rows(conn, table):
+    with contextlib.suppress(sqlite3.DatabaseError):
+        return conn.execute(f'SELECT * FROM "{table}"').fetchall()
+    return []
+
+
+async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # noqa: F811
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        update = live.telegram.add_text(MEMBER, PASSWORD)
+        await told(live, "the account is linked")
+        await wait_until(lambda: deleted(live, update), timeout=30)
+        await look(live, "LOOK there")
+        await told(live, "TOLD: LOOK")
+        [asked] = seen(fake_model)
+        assert "mail of someone@example.org" in fake_model.raw[asked].decode()
+        assert never_told(fake_model)
+        assert not any(PASSWORD in text for text in live.sent())
+
+
+async def test_the_password_is_in_no_file_but_its_own(stand_args, fake_model, tmp_path):  # noqa: F811
+    """OpenClaw writes every message down before Core sees it, and clears it once it is dispatched."""
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        live.telegram.add_text(MEMBER, PASSWORD)
+        await told(live, "the account is linked")
+        await wait_until(lambda: rows_with(live.cfg) == [], timeout=60)
+        live.telegram.add_text(MEMBER, "and now")
+        await told(live, "ANSWER to and now")
+        assert rows_with(live.cfg) == []
+
+        stores, plain, raw = set(databases(live.cfg)), set(), {}
+        for folder in (live.cfg.data_dir, live.cfg.host_dir, live.cfg.botapi_dir):
+            for path in folder.rglob("*"):
+                with contextlib.suppress(OSError):  # a socket, or a file gone meanwhile
+                    count = sum(path.read_bytes().count(secret) for secret in SECRETS[:2]) if path.is_file() else 0
+                    if count and path in stores:
+                        raw[path.name] = count
+                    elif count:
+                        plain.add(str(path.relative_to(live.cfg.data_dir)))
+        assert plain == {"keys/modules/demo/member.json"}
+        print(f"\nraw bytes of the password left in database files: {raw or 'none'}")
+
+
+async def test_with_core_down_it_is_not_spooled(stand_args, fake_model, tmp_path):  # noqa: F811
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        await asyncio.sleep(5)  # the plugin hears of the wait with Core's next answer
+        live.stop.set()
+        await asyncio.wait_for(live.core, 30)
+        live.telegram.add_text(MEMBER, PASSWORD)
+        await told(live, live.cfg.locale.text("link_held"))
+        assert list(live.cfg.spool_dir.glob("*.json")) == []
+
+        states = len(live.states())
+        live.stop = asyncio.Event()
+        live.core = asyncio.create_task(
+            run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0)
+        )
+        await wait_until(lambda: any(s["state"] == "RUNNING" for s in live.states()[states:]), timeout=90)
+        assert not any("the account is linked" in text for text in live.sent())
+        update = live.telegram.add_text(MEMBER, PASSWORD)
+        await told(live, "the account is linked")
+        await wait_until(lambda: deleted(live, update), timeout=30)
+        assert never_told(fake_model)
+        assert rows_with(live.cfg) == []
+
+
+async def test_an_edited_and_a_joined_message(stand_args, fake_model, tmp_path):  # noqa: F811
+    """A slip put right in place, and a word sent right after: OpenClaw may join what comes within a second."""
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        first = live.telegram.add_text(MEMBER, "abcd efgh ijkl mno")["message"]
+        await told(live, "does not look like")
+        live.telegram.push({"edited_message": {**first, "text": PASSWORD, "edit_date": int(time.time())}})
+        await asyncio.sleep(10)
+        assert never_told(fake_model)
+
+        if not any("the account is linked" in text for text in live.sent()):
+            live.telegram.add_text(MEMBER, PASSWORD)
+            live.telegram.add_text(MEMBER, "done")
+            await told(live, "the account is linked")
+        await asyncio.sleep(10)
+        assert never_told(fake_model)
+        assert rows_with(live.cfg) == []
+        print("\nwhat the person read:", [text for text in live.sent() if "TOLD" not in text])
+
+
+async def test_the_date_is_when_it_was_sent(stand_args, fake_model, tmp_path, monkeypatch):  # noqa: F811
+    """After the gateway was down: a password sent in time is not late because it was read late."""
+    heard, real = [], AdapterServer._channel_dispatch
+
+    async def listening(self, message):
+        heard.append(message)
+        return await real(self, message)
+
+    monkeypatch.setattr(AdapterServer, "_channel_dispatch", listening)
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        sent = int(time.time()) - 60
+        live.telegram.add_text(MEMBER, "a minute ago", date=sent)
+        await told(live, "ANSWER to a minute ago")
+        assert [message["date"] for message in heard] == [sent * 1000]
+
+
+async def test_the_mails_text_is_only_in_the_turn_that_asked(stand_args, fake_model, tmp_path):  # noqa: F811
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        live.telegram.add_text(MEMBER, PASSWORD)
+        await told(live, "the account is linked")
+        live.telegram.add_text(MEMBER, "LOOK there")
+        await told(live, "TOLD: LOOK")
+        after = len(fake_model.raw)
+        live.telegram.add_text(MEMBER, "and now")
+        await told(live, "ANSWER to and now")
+        assert seen(fake_model, start=after) == []
+        assert seen(fake_model, STUB, start=after)
+        assert rows_with(live.cfg, (MARK.encode(),)) == []

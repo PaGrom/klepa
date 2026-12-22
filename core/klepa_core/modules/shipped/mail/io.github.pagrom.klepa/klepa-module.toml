@@ -35,7 +35,7 @@ kind = "secret"
 pattern = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}"
 
 [connect.fields.help]
-en = "an app password for mail, 16 letters, not the usual password. Google: myaccount.google.com/apppasswords. Yandex: id.yandex.ru, Security, App passwords"
-ru = "пароль приложения для почты, 16 букв, не обычный пароль. Google: myaccount.google.com/apppasswords. Яндекс: id.yandex.ru, Безопасность, Пароли приложений"
-sr = "lozinka aplikacije za poštu, 16 slova, ne uobičajena lozinka. Google: myaccount.google.com/apppasswords. Yandex: id.yandex.ru, Security, App passwords"
-uk = "пароль застосунку для пошти, 16 літер, не звичайний пароль. Google: myaccount.google.com/apppasswords. Яндекс: id.yandex.ru, Безпека, Паролі застосунків"
+en = "an app password for mail, 16 letters. Google: myaccount.google.com/apppasswords. Yandex: id.yandex.ru/security, and allow IMAP in the mail settings; a new one works after 2-3 hours"
+ru = "пароль приложения для почты, 16 букв. Google: myaccount.google.com/apppasswords. Яндекс: id.yandex.ru/security, и разрешите IMAP в настройках почты; новый заработает через 2–3 часа"
+sr = "lozinka aplikacije za poštu, 16 slova. Google: myaccount.google.com/apppasswords. Yandex: id.yandex.ru/security, i dozvolite IMAP u podešavanjima pošte; nova radi posle 2–3 sata"
+uk = "пароль застосунку для пошти, 16 літер. Google: myaccount.google.com/apppasswords. Яндекс: id.yandex.ru/security, і дозвольте IMAP у налаштуваннях пошти; новий запрацює за 2–3 години"

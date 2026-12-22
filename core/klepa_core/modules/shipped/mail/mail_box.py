@@ -61,7 +61,8 @@ class Box:
         self.used = False  # whether it has answered: one that then breaks off is worth a new one
         self.imap = _Imap(host, ports[f"{host}:993"])
         try:
-            self.imap.login(address, password.replace(" ", ""))
+            # Yandex takes the part before the @ (its help page, 2026-12-22), Google the whole address
+            self.imap.login(address if self.folder is None else address.partition("@")[0], password.replace(" ", ""))
         except imaplib.IMAP4.abort:
             self.close()
             raise

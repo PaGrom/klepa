@@ -186,8 +186,10 @@ def test_an_empty_mailbox(server, imap):
 
 def test_yandex_has_its_inbox_and_its_own_host(server, imap, monkeypatch):
     monkeypatch.setenv("KLEPA_ADDRESS", "someone@ya.ru")
-    imap.refusal = "[AUTHENTICATIONFAILED] no"
-    refused(server, "search")
+    imap.user = "someone"  # its help page: the part before the @
+    imap.add(1, mail("in the inbox"))
+    assert "in the inbox" in said(server, "read", id="77.1")
+    assert 'EXAMINE "INBOX"' in imap.asked
     box = sys.modules["mail_box"]
     for domain in ("ya.ru", "yandex.ru", "Yandex.com"):
         assert box.host_of(f"a@{domain}") == ("imap.yandex.com", "INBOX")

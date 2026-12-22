@@ -56,6 +56,7 @@ class FakeImap:
         self.asked: list[str] = []  # every command, its literals in it, without the password
         self.fetched: list[str] = []
         self.sign_ins = 0
+        self.user = "someone@gmail.com"
         self.refusal: str | None = None  # what LOGIN answers instead of OK
         self.stall_on: str | None = None  # the command that is never answered
         self.drip = False  # and which sends a byte now and then
@@ -127,7 +128,7 @@ class FakeImap:
             if verb == "LOGIN":
                 self.sign_ins += 1
                 name, password = re.findall(r'"([^"]*)"|(\S+)', rest)[1:3]
-                right = (name[0] or name[1]) == "someone@gmail.com" and (password[0] or password[1]) == PASSWORD
+                right = (name[0] or name[1]) == self.user and (password[0] or password[1]) == PASSWORD
                 if self.refusal is not None or not right:
                     say(f"{tag} NO {self.refusal or '[AUTHENTICATIONFAILED] Invalid credentials (Failure)'}")
                     continue
