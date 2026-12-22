@@ -594,9 +594,13 @@ async def poll_until(bot, done):
         await asyncio.wait_for(task, 5)
 
 
-async def test_a_revoked_service_token_is_told_by_the_family_bot_once_a_day(covered, fake_tg, service_tg):
+@pytest.mark.parametrize(("status", "description"), [(401, "Unauthorized"), (404, "Not Found")])
+async def test_a_refused_service_token_is_told_by_the_family_bot_once_a_day(
+    covered, fake_tg, service_tg, status, description
+):
+    """401: a revoked token. 404: one of no token's shape, a bad paste."""
     bot, waits, now = covered
-    service_tg.fail("getUpdates", status=401, description="Unauthorized", times=1000)
+    service_tg.fail("getUpdates", status=status, description=description, times=1000)
     await poll_until(bot, lambda: len(waits) > 60)  # an hour of refusals
     await bot.family.send_due()
     [notice] = fake_tg.sent

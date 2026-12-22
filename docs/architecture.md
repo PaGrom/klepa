@@ -733,17 +733,17 @@ flowchart TD
 
 **A dead service bot (#228).** With two bots each tells of the other. The service bot cannot report itself, so the
 family bot writes to the owner in their own chat: a fixed text, no model, once a day per reason
-(`servicebot.tell_dead`, `alert_state` class `service_bot_dead:<reason>`). The watchdog and the upgrade send with the
-service bot's token too, so the text says that their word is lost as well. With one bot there is no other bot to say it.
+(`servicebot.tell_dead`, `alert_state` class `service_bot_dead:<reason>`). The watchdog sends with the service
+bot's token too, so the text says that its word is lost as well. With one bot there is no other bot to say it.
 
 ```mermaid
 flowchart LR
     P[the service bot's getUpdates, every minute while it fails] --> E{what does Telegram say?}
-    E -->|Unauthorized: a revoked token| R[refused: told at once]
+    E -->|Unauthorized or Not Found: a revoked token, or none at all| R[refused: told at once]
     E -->|Conflict: another program polls it| C{four in a row?}
     C -->|no: Core's own dropped poll| P
     C -->|yes| K[taken: only its buttons and /status are dead, alerts still go out]
-    F[at start: the token file is missing or not private] --> U[unread]
+    F[at start: no usable token file] --> U[unread, or same: it holds the family bot's token]
     R & K & U --> D{told in the last day?}
     D -->|no| O[the family bot, in the owner's own chat]
 ```

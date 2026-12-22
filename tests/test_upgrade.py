@@ -666,6 +666,23 @@ def test_an_upgrading_line_still_unsent_never_comes_after_the_outcome(world, gat
         f"{upgrade_job.STARTING_KEY}2": "CONFIRMED",
         "daily:1": "PENDING",
     }
+    # a rollback puts this copy back and starts the old Core on it before the owner is told
+    [aside] = w.cfg.data_dir.glob(f"{upgrade.ASIDE_PREFIX}*/core.db")
+    assert _states(aside)[f"{upgrade_job.STARTING_KEY}0"] == "FAILED"
+
+
+def test_a_core_db_that_cannot_be_opened_never_stops_the_word_to_the_owner(world, monkeypatch):
+    w = world()
+    connect = sqlite3.connect
+
+    def refused(path, *args, **kwargs):
+        if kwargs.get("timeout") == 10:  # the withdraw's own
+            raise sqlite3.OperationalError("unable to open database file")
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(upgrade.sqlite3, "connect", refused)
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
 
 
 def test_an_upgrade_that_failed_early_withdraws_the_upgrading_line_too(world):

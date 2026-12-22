@@ -47,7 +47,8 @@ CONFLICTS_TOLD = 4  # in a row, a minute apart: one right after a dropped poll i
 
 def tell_dead(cfg: Config, family: Outbox, events: EventLog, why: str, now: float) -> bool:
     """The service bot cannot report itself, so the family bot tells the owner, in their own chat (#228). `why` is
-    refused (its token), taken (another program polls it) or unread (its token file). True when it was queued."""
+    refused (its token), taken (another program polls it), unread (its token file) or same (the family bot's token in
+    it). True when it was queued."""
     name = f"service_bot_dead:{why}"
     row = family.conn.execute("SELECT last_sent_at FROM alert_state WHERE class=?", (name,)).fetchone()
     if row is not None and 0 <= now - float(row["last_sent_at"]) < DEAD_EVERY:
@@ -558,7 +559,12 @@ class ServiceBot:
             try:
                 updates = await until_stopped(stop, self.api.get_updates(offset, self.cfg.poll_timeout_seconds))
                 backoff, conflicts = 1.0, 0
-            except (Unauthorized, Conflict) as exc:
+            except (Unauthorized, Conflict, BadRequest) as exc:
+                if isinstance(exc, BadRequest) and exc.code != 404:  # 404: a token of no token's shape, a bad paste
+                    self.events.log("service_poll_error", {"error": type(exc).__name__})
+                    await sleep_or_stop(stop, backoff)
+                    backoff = min(backoff * 2, 60.0)
+                    continue
                 self.events.log("service_channel_error", {"error": type(exc).__name__})
                 conflicts = conflicts + 1 if isinstance(exc, Conflict) else 0
                 if self.family is not None and (conflicts == 0 or conflicts >= CONFLICTS_TOLD):
@@ -569,7 +575,7 @@ class ServiceBot:
             except TooManyRequests as exc:
                 await sleep_or_stop(stop, exc.retry_after or 1.0)
                 continue
-            except (NotSent, Ambiguous, BadRequest) as exc:
+            except (NotSent, Ambiguous) as exc:
                 self.events.log("service_poll_error", {"error": type(exc).__name__})
                 await sleep_or_stop(stop, backoff)
                 backoff = min(backoff * 2, 60.0)

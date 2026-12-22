@@ -229,9 +229,10 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "model_switching": ("model",),
     "model_switch_failed": ("model", "klepa", "config"),
     "release_offer": ("version", "url"),
-    "service_bot_refused": ("path", "klepa", "config"),  # #228: these three go through the family bot
+    "service_bot_refused": ("path", "klepa", "config"),  # #228: these four go through the family bot
     "service_bot_taken": (),
     "service_bot_unread": ("path", "klepa", "config"),
+    "service_bot_same": ("path", "klepa", "config"),
     "upgrade_button": (),
     "upgrade_later_button": (),
     "upgrade_starting": ("version",),

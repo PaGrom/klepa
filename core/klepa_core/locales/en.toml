@@ -263,9 +263,10 @@ alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's se
 alert_jobs_not_starting = "⚠️ The gateway refuses to start Klepa's background work: reading photos and scans, finding facts and deadlines in documents, the week's summary. It is tried again later; check the gateway\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepa's own Telegram server does not answer, so messages to the family bot wait at Telegram, for up to a day. macOS is restarting the server. If it does not come back by itself, restart the Mac."
 alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."
-service_bot_refused = "⚠️ The service bot is off: Telegram refuses its token. Alerts about Klepa do not reach you, nor does the watchdog's word when Klepa stops. Take the bot's current token from @BotFather, put it in\n{path}\nand run\n{klepa} service restart --config {config}"
+service_bot_refused = "⚠️ The service bot is off: Telegram refuses its token. Alerts about Klepa do not reach you, nor does the Watchdog's word when Klepa stops. Take the bot's current token from @BotFather, put it in\n{path}\nand run\n{klepa} service restart --config {config}"
 service_bot_taken = "⚠️ Another program reads the service bot's messages, so its buttons and /status do not work. Alerts still go out. Stop the other program, or give it a bot of its own."
-service_bot_unread = "⚠️ The service bot is off: its token file cannot be read, or others can read it. Alerts about Klepa do not reach you, nor does the watchdog's word when Klepa stops. Put the bot's token from @BotFather in\n{path}\n(only you may read the file: chmod 600), then run\n{klepa} service restart --config {config}"
+service_bot_unread = "⚠️ The service bot is off: its token file cannot be read, or others can read it. Alerts about Klepa do not reach you, nor does the Watchdog's word when Klepa stops. Put the bot's token from @BotFather in\n{path}\n(only you may read the file: chmod 600), then run\n{klepa} service restart --config {config}"
+service_bot_same = "⚠️ The service bot is off: it was given the family bot's token, and it needs a bot of its own. Alerts about Klepa do not reach you, nor does the Watchdog's word when Klepa stops. Make another bot with @BotFather, put its token in\n{path}\nand run\n{klepa} service restart --config {config}"
 service_mark = "🔧 System · "
 
 [cancel]

@@ -25,7 +25,7 @@ from . import botapi, db, filing, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
-from .config import NO_HOST, Config, ConfigError, read_service_token, read_token, set_model
+from .config import NO_HOST, Config, ConfigError, SameBot, read_service_token, read_token, set_model
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -147,6 +147,17 @@ def _stopped_unexpectedly(conn: sqlite3.Connection) -> bool:
         "SELECT kind FROM event_log WHERE kind IN ('core_started', 'core_stopped') ORDER BY id DESC LIMIT 1"
     ).fetchone()
     return row is not None and row["kind"] == "core_started"
+
+
+def _no_token_why(cfg: Config) -> str:
+    """Why the service bot has no token of its own, for `tell_dead`."""
+    try:
+        read_service_token(cfg)
+    except SameBot:
+        return "same"
+    except ConfigError:
+        pass
+    return "unread"
 
 
 def _service_token(cfg: Config, events: EventLog) -> str | None:
@@ -1181,7 +1192,7 @@ async def run_service(
                         service_outbox = Outbox(conn, service_api, events, bot="service")
                     service_outbox.recover()
                 elif cfg.service_token_file is not None and not cfg.service_in_family:
-                    tell_dead(cfg, outbox, events, "unread", time.time())  # #228
+                    tell_dead(cfg, outbox, events, _no_token_why(cfg), time.time())  # #228
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
                 topics = await _topics(cfg, journal, api, alerts, events)

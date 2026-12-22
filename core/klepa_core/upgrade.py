@@ -279,9 +279,8 @@ def withdraw_starting(cfg: Config) -> None:
     (#189)."""
     if not cfg.core_db_path.exists():
         return
-    conn = sqlite3.connect(cfg.core_db_path, timeout=10)
     try:
-        with conn:
+        with contextlib.closing(sqlite3.connect(cfg.core_db_path, timeout=10)) as conn, conn:
             conn.execute(
                 "UPDATE outbound SET state='FAILED', last_error='withdrawn', updated_at=? "
                 "WHERE substr(idempotency_key, 1, ?) = ? AND state IN ('PENDING', 'RETRY_WAIT')",
@@ -289,8 +288,6 @@ def withdraw_starting(cfg: Config) -> None:
             )
     except sqlite3.Error:
         pass  # a line out of order is no reason to stop an upgrade
-    finally:
-        conn.close()
 
 
 def tell_owner(cfg: Config, key: str, **values: object) -> None:
