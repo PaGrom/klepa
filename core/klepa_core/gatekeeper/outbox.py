@@ -410,7 +410,8 @@ class Outbox:
                     str(by_id["method"]), str(by_id["field"]), chat_id, str(by_id["file_id"]), payload.get("reply_to")
                 )
             except BadRequest as exc:
-                if exc.code != 400:  # a blocked bot or a gone chat: the upload would fail the same way
+                # a blocked bot, a gone chat, or a tab gone twice (#229): the upload would fail the same way
+                if exc.code != 400 or "thread not found" in exc.description.lower():
                     raise
                 # an id Telegram no longer holds, or one this method does not take: the stored bytes go instead
                 self.events.log(

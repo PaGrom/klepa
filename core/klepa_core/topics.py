@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from .aio import sleep_or_stop, until_stopped
 from .events import EventLog
-from .telegram.client import Ambiguous, BadRequest, NotSent, TelegramError, Unauthorized
+from .telegram.client import Ambiguous, BadRequest, Conflict, NotSent, TelegramError, TooManyRequests, Unauthorized
 
 if TYPE_CHECKING:
     from .telegram.client import BotApi
@@ -64,10 +64,11 @@ class Topics:
         self.events = events
         self.enabled = False
         self.started = False  # Telegram answered once this run: `enabled` is what it said
-        self.on_refused: Callable[[str], None] | None = None  # Telegram would not turn the tabs on: tell the owner
+        self.on_refused: Callable[[str], None] | None = None  # Telegram would not turn tabs on, or make one: tell
         self.retry_after = START_RETRY_SECONDS
         self.clock: Callable[[], float] = time.monotonic
         self._next_start = 0.0
+        self._told_to_wait = 0.0  # Telegram's own "not before": the start's retries on their own keep it too
         self._start_lock = asyncio.Lock()
         self._chat_locks: dict[int, asyncio.Lock] = {}
         self._icons: dict[str, str] | None = None  # emoji -> custom emoji id, read once a run (once it answers)
@@ -78,6 +79,9 @@ class Topics:
                 PRIMARY KEY (chat_id, purpose))"""
         )
         conn.execute("CREATE TABLE IF NOT EXISTS topic_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for (chat,) in conn.execute("SELECT DISTINCT chat_id FROM topic").fetchall():
+            if not self.tabs(int(chat)):  # a tab made under the rule before is no tab of Klepa's any more (#393)
+                conn.execute("DELETE FROM topic WHERE chat_id = ?", (chat,))
 
     async def start(self) -> bool:
         """Turn topic mode on once per installation; after that only read it, so the owner may turn it off.
@@ -111,7 +115,7 @@ class Topics:
         rows = self.conn.execute("SELECT chat_id, purpose, thread_id FROM topic").fetchall()
         for chat_id, purpose, thread in rows:
             chat, thread, name = int(chat_id), int(thread), self.names.get(str(purpose))
-            if name is None or not self._tabs(chat) or self._named(chat, thread) == name:
+            if name is None or self._named(chat, thread) == name:
                 continue
             params: dict[str, object] = {"chat_id": chat, "message_thread_id": thread, "name": name}
             icon = await self._icon(str(purpose))
@@ -149,16 +153,22 @@ class Topics:
     async def ensure_started(self) -> None:
         """Start once per run. Without an answer (no network yet, a timeout) it is tried again on a later send; a
         refusal is told once and the run goes on without tabs."""
-        if self.started or self.clock() < self._next_start:
+        if self.started or self.clock() < max(self._next_start, self._told_to_wait):
             return
         async with self._start_lock:
-            if self.started or self.clock() < self._next_start:
+            if self.started or self.clock() < max(self._next_start, self._told_to_wait):
                 return
             try:
                 await self.start()
             except NotSent as exc:  # refused at once (the Bot API server not up yet): the next send tries again
                 self.events.log("topics_not_started", {"error": type(exc).__name__})
             except (Ambiguous, Unauthorized) as exc:  # a timeout costs a send its time; a token the intake alert covers
+                self._next_start = self.clock() + self.retry_after
+                self.events.log("topics_not_started", {"error": type(exc).__name__})
+            except TooManyRequests as exc:  # "come back later" is no refusal (#252, #229)
+                self._told_to_wait = self.clock() + (exc.retry_after or 1.0)
+                self.events.log("topics_not_started", {"error": type(exc).__name__})
+            except Conflict as exc:
                 self._next_start = self.clock() + self.retry_after
                 self.events.log("topics_not_started", {"error": type(exc).__name__})
             except TelegramError as exc:
@@ -170,7 +180,8 @@ class Topics:
         send to bring the tabs (family trial 2026-12-14: the local Bot API server was not up yet)."""
         delay = first_retry
         while not self.started and not stop.is_set():
-            await sleep_or_stop(stop, delay)  # the start at Core's start was the first try
+            # the start at Core's start was the first try
+            await sleep_or_stop(stop, max(delay, self._told_to_wait - self.clock()))
             if stop.is_set():
                 return
             self._next_start = 0.0  # this loop keeps its own pace
@@ -183,8 +194,9 @@ class Topics:
             self.on_refused(reason)
 
     async def thread(self, chat_id: int, purpose: str = CHAT) -> int | None:
-        """The chat's topic for `purpose`, made the first time it is needed; None sends without one."""
-        if not self._tabs(chat_id):
+        """The chat's topic for `purpose`, made the first time it is needed; None sends without one. Raises when
+        Telegram was not reached or said to wait: the send is tried again, instead of landing outside the tab."""
+        if not self.tabs(chat_id):
             return None
         await self.ensure_started()
         if not self.enabled:
@@ -193,7 +205,7 @@ class Topics:
         async with self._chat_locks.setdefault(chat_id, asyncio.Lock()):
             return await self._thread(chat_id, purpose)
 
-    def _tabs(self, chat_id: int) -> bool:
+    def tabs(self, chat_id: int) -> bool:
         """The chat gets tabs: a member's, and one of the tabbed when only some are."""
         return chat_id in self.members and (self.tabbed is None or chat_id in self.tabbed)
 
@@ -209,8 +221,13 @@ class Topics:
             params["icon_custom_emoji_id"] = icon
         try:
             made = await self.api.call("createForumTopic", params, timeout=30)
-        except (TelegramError, NotSent, Ambiguous) as exc:  # a blocked bot, say: the send goes without a topic
+        except (NotSent, TooManyRequests) as exc:
             self.events.log("topic_create_failed", {"purpose": purpose, "error": type(exc).__name__})
+            raise
+        except (TelegramError, Ambiguous) as exc:  # a blocked bot, say: the send goes without a topic
+            self.events.log("topic_create_failed", {"purpose": purpose, "error": type(exc).__name__})
+            if isinstance(exc, BadRequest) and exc.code == 400 and "chat not found" not in exc.description.lower():
+                self._refused("tab")
             return None
         thread = made.get("message_thread_id") if isinstance(made, dict) else None
         if not isinstance(thread, int):

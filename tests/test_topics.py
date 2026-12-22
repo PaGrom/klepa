@@ -94,6 +94,70 @@ async def test_a_topic_that_cannot_be_made_is_none(fake_tg, topics_for):
     assert await topics.thread(OWNER) is not None  # tried again on the next send
 
 
+async def test_a_refused_tab_is_told_and_the_send_goes_without_one(fake_tg, topics_for):
+    """#229: a tab Telegram would not make was only logged."""
+    api, topics = await family(fake_tg, topics_for)
+    told: list[str] = []
+    topics.on_refused = told.append
+    fake_tg.fail("createForumTopic", status=400, description="Bad Request: not enough rights to create a topic")
+    await api.send_message(OWNER, "no tab")
+    assert "message_thread_id" not in fake_tg.sent[-1]["params"]
+    assert told == ["tab"]
+
+
+@pytest.mark.parametrize(
+    ("status", "description"),
+    [(400, "Bad Request: chat not found"), (403, "Forbidden: bot was blocked by the user")],
+)
+async def test_a_chat_the_bot_cannot_write_to_is_no_refused_tab(fake_tg, topics_for, status, description):
+    """Not started yet, or blocked: nothing is wrong with the tabs, and the send's own answer says it."""
+    api, topics = await family(fake_tg, topics_for)
+    told: list[str] = []
+    topics.on_refused = told.append
+    fake_tg.fail("createForumTopic", status=status, description=description)
+    await api.send_message(OWNER, "hello")
+    assert told == []
+
+
+async def test_a_tab_told_to_wait_holds_the_send_instead_of_dropping_it_outside(fake_tg, topics_for, core_db):
+    """#229: one 429 on the tab sent that message to the chat's All."""
+    _, conn, _ = core_db
+    api, topics = await family(fake_tg, topics_for)
+    now = [1000.0]
+    outbox = Outbox(conn, api, EventLog(conn), clock=lambda: now[0])
+    outbox.enqueue_text("fam:1", OWNER, "hello")
+    fake_tg.fail("createForumTopic", status=429, description="Too Many Requests", retry_after=5)
+    assert await outbox.send_due() == 0
+    assert fake_tg.sent == []
+    now[0] += 6
+    assert await outbox.send_due() == 1
+    assert replies(fake_tg) == [("hello", await topics.thread(OWNER))]
+
+
+async def test_a_picture_and_a_file_by_id_go_into_the_tab(fake_tg, topics_for):
+    """#229: the two ways of sending that had no test of the tabs."""
+    api, topics = await family(fake_tg, topics_for)
+    await api.send_photo(OWNER, b"jpeg", "caption")
+    await api.send_by_id("sendDocument", "document", OWNER, "FILE")
+    thread = await topics.thread(OWNER)
+    assert int(fake_tg.photos[-1]["params"]["message_thread_id"]) == thread
+    assert fake_tg.by_id[-1]["params"]["message_thread_id"] == thread
+
+
+async def test_an_old_tab_of_an_untabbed_chat_is_forgotten(fake_tg, topics_for):
+    """#393: a message there counted as in a tab, so the turn and Klepa's notes went on inside it."""
+    fake_tg.topics_allowed = True
+    before = topics_for(fake_tg)
+    kept, old = await before.thread(OWNER), await before.thread(MEMBER)
+    assert old is not None
+    now = topics_for(fake_tg, tabbed={OWNER})
+    assert now.purpose_of(MEMBER, old) is None
+    assert now.purpose_of(OWNER, kept) == CHAT
+    await now.start()
+    await now.renaming
+    assert fake_tg.edited_topics == []  # nothing in Telegram is touched
+
+
 async def test_a_forgotten_topic_is_made_again(fake_tg, topics_for):
     fake_tg.topics_allowed = True
     topics = topics_for(fake_tg)
@@ -308,6 +372,42 @@ async def test_a_start_refused_at_once_holds_no_send_back(fake_tg, topics_for):
     await topics.ensure_started()
     assert not topics.started
     assert await topics.thread(OWNER) is not None
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"status": 429, "description": "Too Many Requests", "retry_after": 30},
+        {"status": 409, "description": "Conflict: terminated by other getUpdates request"},
+    ],
+)
+async def test_a_start_told_to_wait_is_no_refusal(fake_tg, topics_for, failure):
+    """#252, #229: "come back later" is no answer yet. The tabs were off for the run and the owner was told so."""
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    now, told = [1000.0], []
+    topics.clock, topics.on_refused = lambda: now[0], told.append
+    fake_tg.fail("setMySettings", **failure)
+    await topics.ensure_started()
+    assert not topics.started
+    now[0] += 29
+    assert await topics.thread(OWNER) is None  # not asked again before the time Telegram named
+    assert fake_tg.calls.count("setMySettings") == 1
+    now[0] += 32
+    assert await topics.thread(OWNER) is not None
+    assert told == []
+
+
+async def test_the_starts_own_retries_wait_as_long_as_telegram_says(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    fake_tg.fail("setMySettings", status=429, description="Too Many Requests", retry_after=0.5)
+    await topics.ensure_started()
+    before = asyncio.get_running_loop().time()
+    await asyncio.wait_for(topics.keep_starting(asyncio.Event(), first_retry=0.01), 5)
+    assert topics.started
+    assert asyncio.get_running_loop().time() - before >= 0.4
+    assert fake_tg.calls.count("setMySettings") == 2
 
 
 async def test_a_first_start_that_telegram_refuses_is_told(fake_tg, topics_for):
