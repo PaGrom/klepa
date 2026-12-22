@@ -1286,23 +1286,65 @@ def test_the_notice_of_a_filing_goes_at_once_before_its_reminder(scene):
     assert scene.notices.send_due() == 0  # told once
 
 
-def test_the_reminder_waits_while_its_filing_still_works(scene):
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_the_reminder_waits_while_its_filing_still_works(scene, state):
     item = item_of(scene, soon(scene))
-    filing = filed(scene, "owner", state="running", ended=None)
+    filing = filed(scene, "owner", state=state, ended=None)
     effect(scene, filing, "added", item)
-    assert fire(scene, 121) == 0
-    assert messages(scene) == []
-    scene.conn.execute("UPDATE filing SET state = 'done', ended_at = ? WHERE extraction_id = ?", (NOW + 130, filing))
-    assert fire(scene, 151) == 1
-    assert len(messages(scene)) == 2
+    soon(scene, text="take the pills", at=time(9, 3))  # another reminder waits for nothing
+    assert fire(scene, 181) == 1
+    assert [text for _, text, _ in messages(scene)] == ["Reminder: take the pills"]
+    scene.conn.execute("UPDATE filing SET state = 'done', ended_at = ? WHERE extraction_id = ?", (NOW + 190, filing))
+    assert fire(scene, 200) == 1
+    assert len(messages(scene)) == 3
 
 
-def test_a_filing_that_does_not_end_holds_its_reminder_ten_minutes_at_most(scene):
+def test_a_filing_that_does_not_end_holds_its_reminder_four_minutes_at_most(scene):
+    """Less than makes a reminder late: Klepa was not off."""
     item = item_of(scene, soon(scene))
     effect(scene, filed(scene, "owner", state="running", ended=None), "added", item)
-    assert fire(scene, 120 + 599) == 0
-    assert fire(scene, 120 + 601) == 1
-    assert [text.splitlines()[0] for _, text, _ in messages(scene)] == ["Reminder: vet visit"]
+    assert fire(scene, 120 + 239) == 0
+    assert fire(scene, 120 + 241) == 1
+    assert [text for _, text, _ in messages(scene)] == ["Reminder: vet visit"]
+
+
+@pytest.mark.parametrize("at", [time(22, 55), time(22, 58), time(22, 59)])
+def test_the_wait_never_reaches_into_the_quiet_hours(scene, at):
+    """There the reminder would go on waiting until the morning (the review)."""
+    midnight = NOW - 9 * 3600
+    item = item_of(scene, soon(scene, at=at))
+    effect(scene, filed(scene, "owner", state="running", ended=None), "added", item)
+    gone = None
+    for second in range(22 * 3600 + 55 * 60, 23 * 3600 + 60):
+        scene.clock.now = midnight + second
+        if scene.notices.reminders.fire_due():
+            gone = f"{second // 3600}:{second // 60 % 60:02d}:{second % 60:02d}"
+            break
+    assert gone == "22:59:00"
+
+
+def test_two_reminders_of_a_filed_thing_make_one_notice(scene):
+    created = soon(scene)
+    item = item_of(scene, created)
+    scene.notices.reminders.create(
+        creator="owner", recipients=["owner"], text="vet visit", rule=Rule("once"), start=date(2027, 1, 15),
+        at=time(9, 4), exact=False, night_ok=False, private=False, run_id=None, item=item, days_before=0,
+    )  # fmt: skip
+    effect(scene, filed(scene, "owner", ended=NOW - 10), "added", item)
+    fire(scene, 121)
+    fire(scene, 241)
+    assert [text.startswith("Reminder") for _, text, _ in messages(scene)] == [False, True, True]
+
+
+def test_the_other_ones_notice_and_reminder_come_together_after_their_quiet_hours(scene):
+    scene.clock.now = NOW - 9 * 3600  # midnight
+    item = item_of(scene, soon(scene, "member", recipients=("owner", "member"), at=time(8)))
+    effect(scene, filed(scene, "member", ended=scene.clock.now - 200), "added", item)
+    assert scene.notices.send_due() == 1  # the sender's, at once
+    fire(scene, -3600 + 1)
+    assert [(chat, text.startswith("Reminder")) for chat, text, _ in messages(scene) if chat == OWNER] == [
+        (OWNER, False), (OWNER, True)]  # fmt: skip
+    assert len([chat for chat, _, _ in messages(scene) if chat == MEMBER]) == 2
 
 
 def test_each_one_reminded_is_told_first(scene):

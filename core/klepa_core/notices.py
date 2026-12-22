@@ -32,7 +32,8 @@ from .reminders import NO_ACTION, ReminderRefused, Reminders
 
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
-HOLD_SECONDS = 600  # a reminder waits this long at most for the filing that made it to end (#726)
+HOLD_SECONDS = 240  # a reminder waits for the filing that made it, less than makes it a late one (#726)
+HOLD_MARGIN = 60  # and goes this long before the quiet hours: in them it would wait until the morning
 READING_SECONDS = 1800  # and this long at most for a document of theirs still being read
 QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
 EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
@@ -171,7 +172,7 @@ class Notices:
     def before_reminder(self, item: int, due: float) -> bool:
         """A reminder of the item is due: may it go now? The notice of the fresh filing that made the item goes first,
         at once, so that nobody is reminded of a thing they were not told of (#726). While that filing still works, the
-        reminder waits, HOLD_SECONDS at most; nothing that goes wrong here holds it."""
+        reminder waits, HOLD_SECONDS at most and never into the quiet hours; nothing that goes wrong here holds it."""
         try:
             now = self.clock()
             filing = self.conn.execute(
@@ -182,7 +183,7 @@ class Notices:
             if filing is None:
                 return True
             if filing["state"] in ("queued", "running"):
-                return now - due > HOLD_SECONDS
+                return now - due > HOLD_SECONDS or self._quiet(now + HOLD_MARGIN)
             effects = self.conn.execute(
                 f"{_DID} AND f.extraction_id = ? ORDER BY e.id", (now - EFFECT_SECONDS, filing["extraction_id"])
             ).fetchall()
