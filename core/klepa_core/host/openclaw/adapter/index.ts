@@ -830,14 +830,14 @@ function noteSpooled(sessionKey: unknown, messageId: unknown): void {
  * message (`answers`), and hears of no other's; when its message is not known, it takes the oldest, and Core hears of
  * them all and tells which still wait for an answer (#373): a message that got no turn of its own (two joined into one
  * run) leaves its mark behind. */
-function takeSpooled(sessionKey: unknown, answers: string | undefined): string[] {
+function takeSpooled(sessionKey: unknown, answers: string | undefined, take = true): string[] {
   if (typeof sessionKey !== "string") return [];
   const sessions = spooledSessions();
   const marks = sessions.get(sessionKey);
   if (marks === undefined) return [];
   for (const [message, at] of marks) if (Date.now() - at >= SPOOLED_MS) marks.delete(message);
   const due = answers === undefined ? [...marks.keys()] : [...marks.keys()].filter((message) => message === answers);
-  if (due[0] !== undefined) marks.delete(due[0]);
+  if (take && due[0] !== undefined) marks.delete(due[0]);
   if (marks.size === 0) sessions.delete(sessionKey);
   return due;
 }
@@ -2153,7 +2153,7 @@ export function hookHandlers(
       }
       const resumed = resumedRun(ctx) || resumedRun(event); // OpenClaw's own, of no message dispatched here
       const answers = resumed || run === undefined ? undefined : takeDispatched(run, session, event?.prompt);
-      const spooled = resumed ? [] : takeSpooled(session, answers);
+      const spooled = resumed ? [] : takeSpooled(session, answers, run?.startsWith(REPLAY_PREFIX) !== true); // a replay takes none
       // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
       const unreachable = (spooled.length > 0 && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       try {
