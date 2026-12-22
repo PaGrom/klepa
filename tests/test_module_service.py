@@ -28,7 +28,7 @@ async def test_core_with_a_module_starts_and_stops_its_processes(fake_tg, channe
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     try:
-        store = ModuleStore(conn, cfg.modules_dir)
+        store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
         code = serving("""
             def call(name, args, id):
                 return text(str(os.getpid()))
@@ -83,7 +83,7 @@ async def test_old_calls_go_with_the_days_retention(core_db):
     cfg, conn, _ = core_db
     for days_ago in (31, 1):
         clock = time.time() - days_ago * 86_400
-        store = ModuleStore(conn, cfg.modules_dir, clock=lambda now=clock: now)
+        store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir, clock=lambda now=clock: now)
         store.log("demo", "member", f"run-{days_ago}", "look", "read", {}, "ok", 1)
     assert CALL_LOG_SECONDS == 30 * 86_400
     with pytest.raises(AttributeError):  # a store without its folder

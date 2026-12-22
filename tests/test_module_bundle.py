@@ -10,6 +10,7 @@ from klepa_core.modules.bundle import (
     MAX_ENTRIES,
     MAX_FILES,
     BundleRefused,
+    Field,
     ToolRule,
     copy_bundle,
     digest,
@@ -17,7 +18,7 @@ from klepa_core.modules.bundle import (
     read_bundle,
 )
 from klepa_core.modules.schema import SchemaRefused, check_args, check_schema, one_line, plain
-from modules_kit import MCP_SCHEMA, SERVER, write_bundle
+from modules_kit import CONNECT, MCP_SCHEMA, SERVER, write_bundle
 
 KIND = 'kind = "ability"'
 TOOL = '[[tool]]\nname = "look"\nclass = "query"\n'
@@ -76,7 +77,6 @@ def test_what_a_module_may_leave_out(tmp_path):
         ([('class = "query"', 'class = "inner"')], "", "newer Klepa"),
         ([('class = "query"', 'class = "outward"')], "", "newer Klepa"),
         ([('class = "query"', 'class = "other"')], "", "class"),
-        ([], '[connect]\nmethod = "secret"\n', "newer Klepa"),
         ([], '[connect]\nmethod = "none"\nfields = []\n', "fields"),
         ([], TOOL, "tool"),
         ([(TOOL, "")], "", "tool"),
@@ -93,7 +93,96 @@ def test_a_bad_bundle_is_refused_and_the_reason_names_the_field(tmp_path, change
 
 
 def test_a_connect_method_of_none_is_taken(tmp_path):
-    assert read(write_bundle(tmp_path / "b", add='[connect]\nmethod = "none"\n')).id == "demo"
+    assert read(write_bundle(tmp_path / "b", add='[connect]\nmethod = "none"\n')).connect is None
+
+
+def test_connect_reads_whole(tmp_path):
+    connect = read(write_bundle(tmp_path / "b", add=CONNECT)).connect
+
+    assert connect.check == "check"
+    assert connect.plain == (Field("address", "text", "[^@\\s]{1,64}@[^@\\s]{1,190}", "the mailbox address"),)
+    assert connect.secret == Field("app_password", "secret", "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}", "16 letters")
+    assert connect.names == ("address", "app_password")
+
+
+SECRET = '{ name = "app_password", kind = "secret"'
+PLAIN = '{ name = "address", kind = "text"'
+WORD = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "word"),
+    [
+        ('method = "secret"', 'method = "oauth"', "newer Klepa"),
+        ('check = "check"\n', "", "check"),
+        ('check = "check"', 'check = "look"', "check"),  # what the model may call
+        ('check = "check"', 'check = "Check it"', "check"),
+        ('check = "check"', 'check = "check"\ncolour = 1', "colour"),
+        (SECRET, '{ name = "app_password", kind = "text"', "one secret"),
+        (PLAIN, '{ name = "address", kind = "secret"', "one secret"),
+        (PLAIN, '{ name = "address", kind = "file"', "kind"),
+        (PLAIN, '{ name = "app_password", kind = "text"', "twice"),
+        (PLAIN, '{ name = "Address", kind = "text"', "name"),
+        (PLAIN, '{ name = "forward", kind = "text"', "name"),  # KLEPA_FORWARD is Core's own
+        (PLAIN, '{ name = "address", colour = 1, kind = "text"', "colour"),
+        (
+            "fields = [",
+            "fields = [" + "".join(f'{{name="f{n}",kind="text",pattern="a",help="h"}},' for n in range(3)),
+            "at most 3",
+        ),
+        ('help = "16 letters"', f'help = "{"x" * 201}"', "help"),
+        ('help = "16 letters"', 'help = "a\\nb"', "help"),
+        ('help = "16 letters"', 'help = " "', "help"),
+        (WORD, "[a-z", "pattern"),
+        (WORD, "[z-a]", "pattern"),
+        (WORD, "a" * 121, "pattern"),
+        (WORD, "(a)", "pattern"),
+        (WORD, "a+", "pattern"),
+        (WORD, "a*", "pattern"),
+        (WORD, "a{4,}", "pattern"),
+        (WORD, "a{,4}", "pattern"),  # JavaScript reads it as plain characters
+        (WORD, "^a$", "pattern"),
+        (WORD, "\\\\bab", "pattern"),
+        (WORD, "\u0430bc", "pattern"),
+        (WORD, "a?", "pattern"),  # nothing at all would be a secret
+        (WORD, "[a-z]{1,99}" * 9, "pattern"),  # it could try for hours
+        (WORD, "", "pattern"),
+    ],
+)
+def test_a_bad_connect_is_refused(tmp_path, old, new, word):
+    assert CONNECT.count(old) == 1
+    with pytest.raises(BundleRefused, match=word):
+        read(write_bundle(tmp_path / "b", add=CONNECT.replace(old, new)))
+
+
+@pytest.mark.parametrize("name", ["link", "unlink"])
+def test_the_names_of_cores_own_tools_are_not_a_modules(tmp_path, name):
+    with pytest.raises(BundleRefused, match=name):
+        read(write_bundle(tmp_path / "b", change=[('name = "look"', f'name = "{name}"')]))
+
+
+def test_a_field_matches_whole_and_without_the_spaces_around():
+    secret = Field("key", "secret", WORD, "h")
+    plain_one = Field("name", "text", "[^@]{1,20}", "h")
+
+    assert secret.taken("  abcd efgh ijkl mnop\n") == "abcd efgh ijkl mnop"
+    assert secret.taken("abcdefghijklmnop") == "abcdefghijklmnop"
+    for text in ("abcd efgh ijkl mno", "x abcd efgh ijkl mnop", "abcd efgh ijkl mnop now", ""):
+        assert secret.taken(text) is None
+    any_four = Field("key", "secret", "[^x]{4}", "h")
+    assert any_four.taken("ab\nc") is None  # a secret is one line of ASCII, whatever its pattern lets by
+    assert any_four.taken("\u0430bcd") is None
+    assert plain_one.taken("\u0418\u043c\u044f") == "\u0418\u043c\u044f"
+    assert plain_one.taken("a\u202eb") is None
+
+
+def test_the_check_must_be_listed_and_is_never_shown(tmp_path):
+    bundle = read(write_bundle(tmp_path / "b", add=CONNECT))
+    look = {"name": "look", "description": "", "inputSchema": {"type": "object"}}
+
+    with pytest.raises(BundleRefused, match="check"):
+        pinned(bundle, [look])
+    assert list(pinned(bundle, [look, {"name": "check"}])) == ["look"]
 
 
 @pytest.mark.parametrize(

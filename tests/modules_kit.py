@@ -24,6 +24,15 @@ hosts = ["api.example.org:443"]
 name = "look"
 class = "query"
 """
+CONNECT = """\
+[connect]
+method = "secret"
+check = "check"
+fields = [
+  { name = "address", kind = "text", pattern = '[^@\\s]{1,64}@[^@\\s]{1,190}', help = "the mailbox address" },
+  { name = "app_password", kind = "secret", pattern = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}", help = "16 letters" },
+]
+"""
 SERVER = {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}
 
 

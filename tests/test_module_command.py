@@ -38,7 +38,7 @@ def installed(cfg, folder):
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
     db.seed(conn, cfg)
-    store = ModuleStore(conn, cfg.data_dir / "modules")
+    store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
     bundle = read_bundle(folder, forbidden_hosts=())
     store.stage([bundle])
     store.install([(bundle, {})], ["owner"])

@@ -91,7 +91,7 @@ class Stand:
 
     def __init__(self, conn, root, *, sandboxed=True, masks=lambda: ROWS):
         self.conn, self.root = conn, root
-        self.store = ModuleStore(conn, root / "modules")
+        self.store = ModuleStore(conn, root / "modules", root / "keys")
         self.alerts, self.events = FakeAlerts(), EventLog(conn)
         self.made, self.listed, self.says = [], [LOOK], Answer("seen", error=False)
         self.now, self.memory = 1000.0, {}
@@ -679,7 +679,7 @@ def test_memory_of_a_process():
 @pytest.mark.skipif(not sandbox_available(), reason="needs sandbox-exec")
 async def test_a_real_module_is_called_and_watched(core_db, tmp_path, monkeypatch):
     _, conn, _ = core_db
-    store, alerts, events = ModuleStore(conn, tmp_path / "modules"), FakeAlerts(), EventLog(conn)
+    store, alerts, events = ModuleStore(conn, tmp_path / "modules", tmp_path / "keys"), FakeAlerts(), EventLog(conn)
     code = serving("""
         kept = []
         def call(name, args, id):

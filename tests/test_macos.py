@@ -165,6 +165,7 @@ def test_init_keeps_token_files_outside_keys_out_of_time_machine(make_config, in
         os.umask(previous)
     assert calls == [
         ["tmutil", "addexclusion", str(install["data_dir"] / "keys")],
+        ["tmutil", "addexclusion", str(install["data_dir"] / "modules")],
         ["tmutil", "addexclusion", str(elsewhere)],
     ]
 

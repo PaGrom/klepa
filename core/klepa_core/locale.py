@@ -413,6 +413,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_provider": (),
     "module_card_tenants": (),
     "module_card_skills": (),
+    "module_card_connect": (),
+    "module_card_secret": (),
     "module_card_over": ("limit",),
     "module_over_line": ("person", "over"),
     "module_all_button": (),

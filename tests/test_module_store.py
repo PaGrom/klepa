@@ -16,7 +16,7 @@ from klepa_core.modules.budget import (
 )
 from klepa_core.modules.bundle import BundleRefused, read_bundle
 from klepa_core.modules.store import CALL_LOG_SECONDS, ModuleStore
-from modules_kit import write_bundle
+from modules_kit import CONNECT, write_bundle
 
 TOOLS = {
     "look": {
@@ -30,7 +30,7 @@ TOOLS = {
 @pytest.fixture
 def store(core_db, tmp_path):
     _, conn, _ = core_db
-    return ModuleStore(conn, tmp_path / "modules", clock=lambda: 1000.0)
+    return ModuleStore(conn, tmp_path / "modules", tmp_path / "keys" / "modules", clock=lambda: 1000.0)
 
 
 def bundle(tmp_path, folder="b", **more):
@@ -131,6 +131,79 @@ def test_remove_leaves_nothing(store, tmp_path):
     assert not (store.root / "demo").exists()
 
 
+LINKED = {"address": "someone@example.org", "app_password": "abcd efgh ijkl mnop"}
+
+
+def test_a_module_knows_how_it_is_linked(store, tmp_path):
+    install(store, bundle(tmp_path), ["owner"])
+    assert store.get("demo").connect is None
+
+    linking = bundle(tmp_path, "c", add=CONNECT)
+    install(store, linking)
+
+    assert store.get("demo").connect == linking.connect
+
+
+def test_a_secret_file_is_private_and_whole(store, tmp_path, monkeypatch):
+    install(store, bundle(tmp_path, add=CONNECT), ["owner"])
+    assert store.linked("demo", "owner") is None
+
+    store.link("demo", "owner", LINKED)
+
+    path = tmp_path / "keys" / "modules" / "demo" / "owner.json"
+    assert store.linked("demo", "owner") == LINKED
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert {folder.stat().st_mode & 0o777 for folder in (path.parent, path.parent.parent)} == {0o700}
+    assert "abcd" not in "".join(str(tuple(row)) for row in store.conn.execute("SELECT * FROM module"))
+
+    def crash(*_):
+        raise OSError("no room left")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("os.replace", crash)
+        with pytest.raises(OSError, match="no room left"):
+            store.link("demo", "owner", {**LINKED, "app_password": "x"})
+    assert store.linked("demo", "owner") == LINKED
+    assert [one.name for one in path.parent.iterdir()] == ["owner.json"]  # nothing half-written with a secret in it
+
+
+def test_what_was_linked_for_other_fields_does_not_count(store, tmp_path):
+    install(store, bundle(tmp_path, add=CONNECT), ["owner"])
+    store.link("demo", "owner", LINKED)
+
+    install(store, bundle(tmp_path, "c", add=CONNECT.replace('name = "app_password"', 'name = "token"')))
+
+    assert store.linked("demo", "owner") is None
+
+
+@pytest.mark.parametrize("broken", [b"", b"[]", b"\xff", b'{"address": 1, "app_password": "x"}'])
+def test_a_broken_secret_file_is_no_link(store, tmp_path, broken):
+    install(store, bundle(tmp_path, add=CONNECT), ["owner"])
+    store.link("demo", "owner", LINKED)
+    (tmp_path / "keys" / "modules" / "demo" / "owner.json").write_bytes(broken)
+
+    assert store.linked("demo", "owner") is None
+
+
+def test_turning_off_removing_and_unlinking_delete_the_secret(store, tmp_path):
+    install(store, bundle(tmp_path, add=CONNECT), ["owner", "member"])
+    keys = tmp_path / "keys" / "modules" / "demo"
+    for person_id in ("owner", "member"):
+        store.link("demo", person_id, LINKED)
+
+    store.unlink("demo", "member")
+    store.unlink("demo", "member")  # twice is fine
+    assert (store.linked("demo", "member"), store.linked("demo", "owner")) == (None, LINKED)
+
+    store.turn_off("demo", "owner")
+    assert list(keys.iterdir()) == []
+
+    store.turn_on("demo", "owner")
+    store.link("demo", "owner", LINKED)
+    store.remove("demo")
+    assert not keys.exists()
+
+
 def test_the_call_log_keeps_a_querys_arguments_and_only_a_digest_of_a_reads(store):
     for cls in ("query", "read"):
         store.log("demo", "owner", "run-1", "look", cls, {"place": "Someplace"}, "ok", 10)
@@ -193,6 +266,23 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
 
     assert conn.execute("SELECT * FROM member").fetchall() == before
     for table in ("module", "module_person", "module_call"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_schema_52_to_53_keeps_the_modules(core_db, tmp_path, monkeypatch, make_config):
+    conn = db.connect(tmp_path / "older.db")
+    cfg = make_config()
+    with monkeypatch.context() as older:
+        older.setattr(db, "_v53", lambda conn: None)
+        db.migrate(conn)
+    db.seed(conn, cfg)
+    conn.execute("INSERT INTO module VALUES ('demo', '0.1.0', 'Demo', 'h', 'x', '{}', '{}', 1, 5)")
+
+    assert db.migrate(conn) == 53
+
+    [module] = ModuleStore(conn, tmp_path / "modules", tmp_path / "keys").all()
+    assert (module.id, module.connect) == ("demo", None)
+    for table in ("module_link_wait", "module_secret_message"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 

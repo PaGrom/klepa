@@ -64,7 +64,7 @@ def with_module(tmp_path):
         )
         bundle = read_bundle(source, forbidden_hosts=())
         with closing(db.connect(cfg.core_db_path)) as conn:
-            store = ModuleStore(conn, cfg.modules_dir)
+            store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
             store.stage([bundle])
             store.install([(bundle, pinned(bundle, [LOOK]))], ["member"])
 

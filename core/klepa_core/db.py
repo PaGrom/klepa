@@ -1321,6 +1321,35 @@ def _v53(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (53)")
 
 
+# Linking an account (#635): how a module is linked; whose next message is a secret, kept a day after the wait ended so
+# that a late one is caught too; and which messages were taken as one, by id alone (modules/link.py).
+SCHEMA_V56: tuple[str, ...] = (
+    "ALTER TABLE module ADD COLUMN connect TEXT",
+    """CREATE TABLE module_link_wait (
+        person_id TEXT PRIMARY KEY REFERENCES member(person_id),
+        chat_id INTEGER NOT NULL,
+        module_id TEXT NOT NULL,
+        plain TEXT NOT NULL,
+        asked_at REAL NOT NULL,
+        until REAL NOT NULL,
+        ended_at REAL
+    )""",
+    """CREATE TABLE module_secret_message (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        at REAL NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+    )""",
+)
+
+
+def _v56(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V56:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (56)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1653,6 +1682,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 53:
         _v53(conn)
         current = 53
+    if current < 56:
+        _v56(conn)
+        current = 56
     return current
 
 

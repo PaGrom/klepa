@@ -659,7 +659,7 @@ def _modules(
     events: EventLog,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
-    store = ModuleStore(conn, cfg.modules_dir)
+    store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
     masks = host.adapter.masks
     hub = ModuleHub(
         store,
@@ -1227,7 +1227,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63) and
     modules' calls (#635)."""
     events = store.events
-    ModuleStore(store.conn, cfg.modules_dir).forget_old()
+    ModuleStore(store.conn, cfg.modules_dir, cfg.module_keys_dir).forget_old()
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,

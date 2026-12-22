@@ -124,7 +124,7 @@ def _store(cfg: Config) -> Iterator[ModuleStore | None]:
         return
     with contextlib.closing(conn):
         conn.row_factory = sqlite3.Row
-        store = ModuleStore(conn, cfg.modules_dir)
+        store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
         try:
             store.all()
         except sqlite3.OperationalError:  # a database from before modules
