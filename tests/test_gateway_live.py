@@ -2961,6 +2961,88 @@ async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_t
         assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
 
 
+async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_path):
+    """#627: a member asks to forget a thing of the family's; a job of the agent RPC names its lines in each member's
+    notes, Core takes them out, and the search no longer finds them; an undo brings them back."""
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "entity": "the bike lock",
+        "entity_type": "thing",
+    }
+    looks, item = [], []
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            looks.append(request.human)
+            file, named = 0, []
+            for line in request.human.splitlines():
+                if line.startswith("File "):
+                    file = int(line.split()[1].rstrip(":"))
+                elif file and "ZEBRA42" in line:
+                    named.append([file, int(line.split(":")[0].lstrip("*")), 1])
+            return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            item.append(json.loads(request.tool_results[0])["items"][0]["id"])
+            return fakemodel.Call("klepa__forget", {"item": item[0]})
+        if "BRING-IT-BACK" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__forget", {"item": item[0], "undo": True})
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if request.tool_results:
+            return fakemodel.Say("TOOL: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
+        plain = "".join(
+            f"- shelf {n} holds jars of plums and a box of nails\n" for n in range(700)
+        )  # near a whole part
+        texts = {
+            "owner": ("MEMORY.md", f"{plain}- the two-wheeler opens with ZEBRA42\n- the parcel is next door\n"),
+            "member": ("memory/2026-12-01.md", "- bike: ZEBRA42\n- the plumber comes on Friday\n"),
+        }
+        notes = {}
+        for person, (name, text) in texts.items():
+            notes[person] = live.cfg.host_dir / f"workspace-m{index[person]}" / name
+            notes[person].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            notes[person].write_text(text)
+        answers = lambda: [text for text in live.sent() if "TOOL:" in text]  # noqa: E731
+        live.telegram.add_text(MEMBER, "REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await wait_until(lambda: len(answers()) == 1, timeout=60)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(answers()) == 2, timeout=90)
+        assert "ZEBRA42" in answers()[1]  # the search does find it before
+        live.telegram.add_text(MEMBER, "FORGET-IT")
+        await wait_until(lambda: len(answers()) == 3, timeout=60)
+        assert '"hidden"' in answers()[2]
+        states = lambda: [row["state"] for row in query(live.cfg, "SELECT state FROM note_forget")]  # noqa: E731
+        await wait_until(lambda: states() == ["cleaned"] * len(index), timeout=180)
+        assert notes["owner"].read_text() == f"{plain}- the parcel is next door\n"
+        assert notes["member"].read_text() == "- the plumber comes on Friday\n"
+        assert len(looks) == 2
+        assert not [text for text in looks if "parcel" in text and "plumber" in text]  # one member's notes at a time
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(answers()) == 4, timeout=90)
+        assert "ZEBRA42" not in answers()[3]
+        live.telegram.add_text(MEMBER, "BRING-IT-BACK")
+        await wait_until(lambda: len(answers()) == 5, timeout=60)
+        assert notes["owner"].read_text().endswith("- the parcel is next door\n- the two-wheeler opens with ZEBRA42\n")
+        assert notes["member"].read_text() == "- the plumber comes on Friday\n- bike: ZEBRA42\n"
+        assert set(states()) == {"undone"}
+        for raw in fake_model.raw:
+            assert str(MEMBER).encode() not in raw
+            assert str(OWNER).encode() not in raw
+
+
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
     """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
     search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and
