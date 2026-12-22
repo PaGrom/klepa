@@ -45,7 +45,7 @@ from .agents import Agents
 from .answers import answer_text
 from .intake import ChannelIntake, thread_of_session
 from .ledger import LOOKBACK_SECONDS
-from .queue import late
+from .queue import PART_STRIDE, late
 from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
@@ -420,24 +420,45 @@ class Replay:
             held.add(chat)
         return chat in held
 
-    async def release(self, chat: int) -> bool:
-        """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
-        that nothing written later passes it. True when one was: the next may go. False when none is left, or the
-        gateway did not take it, and the ticks go on. Each counts from now: a hold may have lasted for days."""
-        if not self.ready() or self.boot() is None or any(self._chat_of(row_id) == chat for row_id in self._again):
-            return False
+    def keep(self, chat: int) -> list[sqlite3.Row]:
+        """#627: the chat's messages that wait for a hold's end, in order. Each counts from now, so that a hold of days
+        loses none; one that nobody answered for a day before that is nobody's any more, as in due()."""
+        now = self.clock()
         rows = self.conn.execute(
             "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? AND spooled_at IS NOT NULL "
+            "AND MAX(created_at, spooled_at) > ? "
             "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
             "AND replayed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
             "ORDER BY id",
-            (chat,),
+            (chat, now - LOOKBACK_SECONDS),
         ).fetchall()
-        self.conn.executemany(
-            "UPDATE host_message SET spooled_at = ? WHERE id = ?", [(self.clock(), row["id"]) for row in rows]
-        )
-        first = next((row for row in rows if not self.intake.waits_for_files(row)), None)
-        return first is not None and await self._replay(first)
+        self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", [(now, row["id"]) for row in rows])
+        return rows
+
+    async def release(self, chat: int) -> bool:
+        """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
+        that nothing written later passes it. True when one was: the next may go. False when the rest is for the ticks:
+        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along."""
+        first = next((row for row in self.keep(chat) if not self.intake.waits_for_files(row)), None)
+        if first is None or not self.ready() or self.boot() is None or self._behind_a_file(first):
+            return False
+        if any(self._chat_of(row_id) == chat for row_id in self._again):
+            return False
+        try:
+            return await self._replay(first)
+        except Exception:  # the reset before it stands
+            log.exception("the replay of a message that waited failed")
+            return False
+
+    def _behind_a_file(self, row: sqlite3.Row) -> bool:
+        """A batch of files sent before the text has no turn yet, however long the text waited for it already."""
+        found = self.conn.execute(
+            "SELECT 1 FROM host_message m WHERE kind = 'attachment' AND chat_id = ? AND message_id % ? < ? "
+            "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) LIMIT 1",
+            (row["chat_id"], PART_STRIDE, row["message_id"]),
+        ).fetchone()
+        return found is not None
 
     def _chat_of(self, row_id: int) -> int | None:
         row = self.conn.execute("SELECT chat_id FROM host_message WHERE id = ?", (row_id,)).fetchone()

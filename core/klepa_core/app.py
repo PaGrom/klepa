@@ -1126,7 +1126,9 @@ def _restore_forget(
 def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts) -> ForgetReset:
     """#627: after a forget each member's talk begins anew in Core's own gateway, at its next quiet hour."""
     assert cfg.host is not None
+    replay = host.adapter.replay
     assert host.tools.forgetting is not None
+    assert replay is not None
     runtime, layout, agents = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter.turns.agents
 
     async def listed() -> list[str] | None:
@@ -1147,7 +1149,8 @@ def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts
         ready=host.supervisor.may_release,
         busy=host.adapter.notes_busy,
         boot=lambda: host.adapter.boots.boot_id,
-        release=None if host.adapter.replay is None else host.adapter.replay.release,
+        release=replay.release,
+        keep=replay.keep,
         alerts=alerts,
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )

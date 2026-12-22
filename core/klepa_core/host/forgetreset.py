@@ -41,7 +41,8 @@ Reset = Callable[[str], Awaitable[bool]]
 class ForgetReset:
     """`chats`: each agent's private chat and its session's key; `listed`: every session of the gateway, None when it
     does not say; `reset`: one session begun anew; `busy`: whether a memory flush of the agent runs; `boot`: the
-    gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one."""
+    gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one; `keep`: a
+    chat's messages wait on, and none of them grows too old for an answer."""
 
     def __init__(
         self,
@@ -55,6 +56,7 @@ class ForgetReset:
         busy: Callable[[str], bool] = lambda agent: False,
         boot: Callable[[], str | None] = lambda: None,
         release: Callable[[int], Awaitable[bool]] | None = None,
+        keep: Callable[[int], object] = lambda chat: None,
         alerts: Alerts | None = None,
         wake: Callable[[], None] = lambda: None,
         clock: Callable[[], float] = time.time,
@@ -71,6 +73,7 @@ class ForgetReset:
         self.busy = busy
         self.boot = boot
         self.release = release
+        self.keep = keep
         self.alerts = alerts
         self.wake = wake
         self.clock = clock
@@ -83,13 +86,12 @@ class ForgetReset:
 
     def holds(self, chat: int) -> bool:
         """Whether that chat's messages wait: while a session of it is reset, and from Core's start on for a member who
-        was away, until their talk began anew."""
-        if self.mono() < self._held.get(chat, 0.0):
-            return True
-        agent = self.agents.get(chat)
-        return agent is not None and self.forgetting.away(agent)
+        was away, until their talk began anew and what waited is on its way."""
+        return self.mono() < self._held.get(chat, 0.0) or self.agents.get(chat) in self._kept
 
     async def tick(self) -> None:
+        for agent in self._kept:  # also while the gateway is away
+            self.keep(self.chats[agent][0])
         for agent, (chat, base) in self.chats.items():
             if not self.ready():
                 return
@@ -108,7 +110,7 @@ class ForgetReset:
             # in one step with the hold: no message comes between. One that came goes first: it waited for one session
             if not self._due(agent, chat):
                 break
-            if not await self._alone(chat, self.reset, key, more=self.forgetting.away(agent)):
+            if not await self._alone(chat, self.reset, key, more=agent in self._kept):
                 listed = None
                 break
         else:
@@ -201,7 +203,7 @@ class ForgetReset:
                 if self._live(chat):  # a turn began while this waited
                     return False
                 rows = self.forgetting.owes_reset(agent)
-                if not await self._alone(chat, forget, key):
+                if not await self._alone(chat, forget, key, more=agent in self._kept):
                     return False
                 if rows or self.forgetting.away(agent):
                     self._begun(agent, rows)
@@ -218,7 +220,7 @@ class ForgetReset:
                 if agent is None:
                     return await reset(key)
                 chat = self.chats[agent][0]
-                return not self._live(chat) and await self._alone(chat, reset, key)
+                return not self._live(chat) and await self._alone(chat, reset, key, more=agent in self._kept)
 
         return one
 
