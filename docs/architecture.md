@@ -2411,10 +2411,14 @@ sequenceDiagram
   into the same place within five seconds after the text, by Telegram's dates, the text is held as one written after a
   file is, and `FileTurns` joins it to the batch, before the files. A plain message costs that one look and no wait.
   - **Words that point at something** ("add this too": `pointing.words` of each locale) are worth a short wait: Core
-    looks again for up to 2.5 s, of the 5 s OpenClaw waits for a dispatch. Not for a question, a reply or a long text.
-  - **The wait ends** when OpenClaw hands the file over. From there the batch's own rows hold the text. A file that gets
-    no turn (too large, a kind Core cannot read) lets the text go on alone at once, one that never comes after a
-    minute. A restart of Core meanwhile forgets the wait, and the text is answered alone.
+    looks again for up to 2.5 s, of the 5 s OpenClaw waits for a dispatch. Not for a question, a reply, a text of over
+    80 characters, or one Core got late.
+  - **The wait ends** when OpenClaw hands over the last of the files Core saw, or a later one. From there the batch's own
+    rows hold the text. A file that gets no turn (too large, a kind Core cannot read) lets the text go on alone at
+    once. While OpenClaw still fetches a big file, the text waits on (`ChannelIntake.look_again`), for the five minutes
+    of any held text at most. One OpenClaw gave up lets the text go on after a minute. A restart of Core meanwhile
+    forgets the wait: the text goes with the file if Core has it by then, else alone.
+  - Words between two files go with the later one, if that is what they were held for.
 
 ```mermaid
 flowchart TD
@@ -2427,7 +2431,7 @@ flowchart TD
   L2 -->|yes| H
   H --> F{"the file is handed over"}
   F -->|it has a turn| J["one turn: the words, then the files"]
-  F -->|it has none, or a minute passed| R["Core's replay answers the text alone"]
+  F -->|it has none, or never comes| R["Core's replay answers the text alone"]
 ```
 
 - **A reply is not its quote** (#550, seen live 2026-12-20). OpenClaw 2026.12 appends the quoted message's media

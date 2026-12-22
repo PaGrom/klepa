@@ -15,7 +15,14 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.files import FileTurns
-from klepa_core.host.intake import COMING_SECONDS, FILE_HOLD_SECONDS, LOOK_SECONDS, TOGETHER_SECONDS, ChannelIntake
+from klepa_core.host.intake import (
+    COMING_SECONDS,
+    FILE_HOLD_SECONDS,
+    JOIN_SECONDS,
+    LOOK_SECONDS,
+    TOGETHER_SECONDS,
+    ChannelIntake,
+)
 from klepa_core.host.ledger import MISS_SECONDS, Ledger, after_pause
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
@@ -822,7 +829,7 @@ async def test_a_plain_message_costs_one_look_and_no_wait(stand):
     assert await comment(stand, "remind me to call the bank tomorrow") is False
     assert await comment(stand, "what is this?", message_id=8) is False  # a question is never slower
     assert await comment(stand, "do this", message_id=7, raw={"reply_to_message": {"message_id": 3}}) is False
-    assert await comment(stand, "this " + "and more of it " * 20, message_id=6) is False
+    assert await comment(stand, "this " + "and more of it " * 6, message_id=6) is False
     assert (behind.asked, behind.slept) == (4, 0)
 
 
@@ -883,10 +890,83 @@ async def test_a_comment_whose_file_gets_no_turn_is_answered_alone_at_once(stand
     assert "the new contract" in call["message"]
 
 
+async def test_only_the_awaited_file_ends_the_wait(stand):
+    """A sticker, or a first file that gets no turn, in between."""
+    Behind(stand, comes(11), comes(12))
+    replay = stand.replay()
+    stand.intake.pressed = replay.press
+    assert await comment(stand, "the new contract") is True
+    facts = {"sender_id": str(MEMBER), "chat_id": str(MEMBER), "text": "", "media": True, "date": SENT * 1000}
+    for message_id in (10, 11):
+        await stand.intake.dispatch(facts | {"message_id": str(message_id), "update_id": str(5000 + message_id)})
+        await asyncio.sleep(0)
+    assert stand.calls == []
+    await stand.photo(message_id=12)
+    await stand.files.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_words_before_a_file_do_not_go_with_the_file_before_them(stand):
+    stand.files.behind = stand.intake.file_after
+    first = await stand.photo(message_id=8, caption="")
+    Behind(stand, comes(10, after=1))
+    assert await comment(stand, "the new contract") is True
+    await stand.files.tick()
+    second = await stand.photo(message_id=10, caption="")
+    await stand.files.tick()
+    assert [(call["idempotencyKey"], "the new contract" in call["message"]) for call in stand.calls] == [
+        (f"replay-{first}", False),
+        (f"replay-{second}", True),
+    ]
+
+
+async def test_forwards_that_come_under_the_last_ones_later_date_take_the_comment(stand):
+    Behind(stand, comes(10, after=4), comes(11, after=7))
+    assert await comment(stand, "the new contract") is True
+    stand.conn.execute("UPDATE host_message SET date = date - 7")  # the photos of this stand have one date
+    await stand.photo(message_id=11)
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await stand.replay().tick()
+    assert stand.calls == []
+    await stand.files.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_a_comment_waits_on_while_openclaw_fetches_a_big_file(stand):
+    behind = Behind(stand, comes(10))
+    replay = stand.replay()
+    stand.intake.running_time = stand.mono
+    assert await comment(stand, "the new film") is True
+    for _ in range(40):
+        stand.later(5)
+        await replay.tick()
+    assert stand.calls == []
+    stand.later(FILE_HOLD_SECONDS)  # no text waits longer for any file
+    await replay.tick()
+    assert len(stand.calls) == 1
+    assert behind.asked < 20
+
+
+async def test_a_message_core_got_late_is_looked_for_once(stand):
+    behind = Behind(stand)
+    facts = {"sender_id": str(MEMBER), "chat_id": str(MEMBER), "message_id": "9", "text": "add this too",
+             "date": SENT * 1000, "update_id": "5009"}  # fmt: skip
+    await stand.replay().take(facts)
+    assert (behind.asked, behind.slept) == (1, 0)
+
+
+async def test_a_topics_own_mark_is_no_reply(stand):
+    behind = Behind(stand)
+    in_tab = {"message_thread_id": 77, "is_topic_message": True, "reply_to_message": {"message_id": 77}}
+    await comment(stand, "add this too", raw=in_tab)
+    assert behind.slept > 0
+
+
 async def test_a_comment_whose_file_never_comes_is_answered_after_a_minute(stand):
-    Behind(stand, comes(10))
+    behind = Behind(stand, comes(10))
     replay = stand.replay()
     assert await comment(stand, "the new contract") is True
+    behind.later = []  # OpenClaw gave it up
     stand.later(COMING_SECONDS - 1)
     await replay.tick()
     assert stand.calls == []
@@ -923,7 +1003,7 @@ async def test_an_old_text_is_not_drawn_into_a_photos_turn(stand):
     stand.paused = True
     stand.intake.holding = lambda: stand.paused
     assert await stand.text("an old question", message_id=5) is True
-    stand.conn.execute("UPDATE host_message SET date = ?", (SENT - TOGETHER_SECONDS - 1,))
+    stand.conn.execute("UPDATE host_message SET date = ?", (SENT - JOIN_SECONDS - 1,))
     stand.paused = False
     await stand.photo(message_id=10)
     await stand.files.tick()

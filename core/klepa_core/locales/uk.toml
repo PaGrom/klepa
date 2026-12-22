@@ -320,7 +320,7 @@ words = [
 
 # #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
 [pointing]
-words = ["це", "цей", "цю", "ці", "ось", "тут"]
+words = ["це", "цей", "ця", "цю", "ці", "цих", "цієї", "цього", "цьому", "цим", "ось", "тут"]
 
 [cancel]
 words = ["скасувати", "скасуй", "відміна", "стоп", "cancel", "stop"]

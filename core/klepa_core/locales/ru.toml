@@ -322,7 +322,7 @@ words = [
 
 # #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
 [pointing]
-words = ["это", "этот", "эту", "эти", "вот", "здесь", "тут"]
+words = ["это", "этот", "эта", "эту", "эти", "этих", "этой", "этого", "этом", "этому", "этим", "вот", "здесь", "тут"]
 
 [cancel]
 words = ["отмена", "отмени", "отменить", "стоп", "cancel", "stop"]

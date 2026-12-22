@@ -28,7 +28,7 @@ from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, message_of, thread_of
 from ..topics import tab_of
-from .intake import TOGETHER_SECONDS
+from .intake import JOIN_SECONDS
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
 from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
@@ -72,6 +72,8 @@ class FileTurns:
         self.mono = mono
         self.zone = zone
         self.release: Callable[[int], Awaitable[bool]] | None = None  # the replay runs a held text now (Replay.press)
+        # a file comes after the text (ChannelIntake.file_after)
+        self.behind: Callable[[sqlite3.Row], bool] = lambda row: False
         self.starting: set[int] = set()  # the chats whose files' turn is being started: a text of theirs waits for it
         self.waits: Callable[[sqlite3.Row], bool] = lambda row: (
             False
@@ -158,11 +160,13 @@ class FileTurns:
                     batch["chat_id"],
                     batch["sender_id"],
                     int(batch["message_id"]) % PART_STRIDE,
-                    int(batch["date"]) - TOGETHER_SECONDS,
+                    int(batch["date"]) - JOIN_SECONDS,
                     batch["date"],
                 ),
             )
             if self.intake_thread(row) == thread
+            # the words before another file go with that one
+            and (int(row["message_id"]) < int(batch["message_id"]) % PART_STRIDE or not self.behind(row))
         ]
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 
