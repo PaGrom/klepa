@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import re
+import time
 
 import pytest
 
@@ -1232,6 +1233,33 @@ def test_resume_starts_the_replay_window_of_what_the_pause_held(make, core_db):
     stamps = [row[0] for row in conn.execute("SELECT spooled_at FROM host_message ORDER BY message_id")]
     assert stamps[0] > 1_000_000
     assert stamps[1] is None
+
+
+def test_resume_gives_back_the_time_a_pause_took_from_a_blocked_turn(make, core_db):
+    """#345: across a restart of Core too, and from the first press of Pause."""
+    _, conn, _ = core_db
+    supervisor, _, _ = make(channel=FakeChannel())
+    now = time.time()
+    conn.execute(
+        "INSERT INTO host_message(id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (1, 'attachment', 1, 10, 1, 0, ?), (2, 'text', 1, 11, 1, 0, ?)",
+        (now - 3700, now - 3700),
+    )
+    conn.execute("INSERT INTO host_update(update_id, host_message_id, issued_at) VALUES (1, 1, ?)", (now - 3650,))
+    conn.executemany(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, ended_at) VALUES (?, 'boot', ?, ?)",
+        [("run-1", 1, now - 3590), ("run-2", 2, now - 3590)],
+    )
+    supervisor.pause()
+    conn.execute("UPDATE host_setting SET value = ? WHERE key = 'paused_at'", (str(now - 3600),))
+    supervisor.pause()
+    again, _, _ = make(channel=FakeChannel())
+    again.resume()
+    assert conn.execute("SELECT issued_at FROM host_update").fetchone()[0] == pytest.approx(now - 50, abs=5)
+    assert conn.execute("SELECT spooled_at FROM host_message WHERE id = 2").fetchone()[0] >= now
+    issued = conn.execute("SELECT issued_at FROM host_update").fetchone()[0]
+    again.resume()  # Resume with no pause gives nothing
+    assert conn.execute("SELECT issued_at FROM host_update").fetchone()[0] == issued
 
 
 # ---- 1b-7b-3 (#322): the gate is quiet, and Core may peek at the System tab, only once nothing polls ----

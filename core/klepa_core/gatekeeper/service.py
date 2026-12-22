@@ -107,9 +107,12 @@ class Gatekeeper:
         self._service_failed = asyncio.Event()
 
     async def process_pending(self) -> None:
-        """Finish journaled updates left 'new' by a crash or a failed attempt."""
+        """Finish journaled updates left 'new' by a crash or a failed attempt. A file taken at dispatch is
+        process_taken's: a large one would hold the first dispatches after a start (#346)."""
         now = time.monotonic()
         for update_id, update in self.journal.pending():
+            if taken_at_dispatch(update):
+                continue
             if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
                 continue
             if self.journal.state(update_id) != "new":  # the other loop took it meanwhile

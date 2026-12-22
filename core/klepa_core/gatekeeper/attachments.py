@@ -127,7 +127,7 @@ class Attachments:
             "WHERE m.kind='attachment' AND m.chat_id=? AND u.update_id IS NULL AND m.answered_at IS NULL ORDER BY m.id",
             (chat_id,),
         ).fetchall()
-        return [row for row in rows if not self.queue.ready(row)]
+        return [row for row in rows if not self.queue.looked_at(row)]
 
     def _records(self, host_message_id: int) -> list[sqlite3.Row]:
         return self.conn.execute(
@@ -465,7 +465,7 @@ class Attachments:
             (self.clock() - self.interim_after,),  # from when the batch closed and its reading began
         ).fetchall()
         for row in due:
-            if not self.queue.ready(row):  # one that ended sooner gets no interim answer
+            if not self.queue.looked_at(row):  # one that ended sooner gets no interim answer
                 self._show(row)
         if self.background:
             self._show_reading()
@@ -608,7 +608,7 @@ class Attachments:
         """What the interim answer says once the reading ended; None while it goes on."""
         if row["cancelled_at"] is not None:
             return "interim_cancelled"
-        if not self.queue.ready(row):
+        if not self.queue.looked_at(row):
             return None
         if self.background:
             units = self._units(row)
