@@ -38,6 +38,7 @@ reminder_not_set = "Не вдалося поставити нагадуванн�
 reminder_for_you = "тобі"
 reminder_for_both = "вам обом"
 reminder_cancelled_by = "{who} скасовує твоє нагадування: {text}"
+reminder_changed_by = "{who} змінює твоє нагадування: {text}. Наступне: {when}."
 reminder_restored_by = "{who} повертає твоє нагадування: {text}"
 bill_dropped_by = "{who} прибирає рахунок: {text}"
 bill_restored_by = "{who} повертає рахунок: {text}"

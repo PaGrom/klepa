@@ -38,6 +38,7 @@ reminder_not_set = "Nisam uspela da postavim podsetnik: to vreme je već prošlo
 reminder_for_you = "tebi"
 reminder_for_both = "vama oboma"
 reminder_cancelled_by = "{who} otkazuje tvoj podsetnik: {text}"
+reminder_changed_by = "{who} menja tvoj podsetnik: {text}. Sledeći: {when}."
 reminder_restored_by = "{who} vraća tvoj podsetnik: {text}"
 bill_dropped_by = "{who} uklanja račun: {text}"
 bill_restored_by = "{who} vraća račun: {text}"

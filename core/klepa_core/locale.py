@@ -48,6 +48,7 @@ TEXT_KEYS = (
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
+    "reminder_changed_by",
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
@@ -160,6 +161,7 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "reminder_changed_by": ("who", "text", "when"),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
     "draft_built": ("n",),
