@@ -9,6 +9,7 @@ from helpers import MEMBER, OWNER, topic_table, wait_until
 from hub_stand import Stand as HubStand
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolRefused
+from klepa_core.modules.bundle import Field
 from klepa_core.modules.link import LATE_SECONDS, WAIT_SECONDS, Linking, forget_old
 from klepa_core.modules.process import Answer, ModuleFailed
 from klepa_core.telegram.client import BadRequest, NotSent
@@ -176,6 +177,12 @@ WITH_WORDS = [
     "abcd efgh ijkl mnop\n\u0433\u043e\u0442\u043e\u0432\u043e",
     "password: abcdefghijklmnop",
     "done\nabcd efgh ijkl mnop",
+    "\u043f\u0430\u0440\u043e\u043b\u044c - abcd efgh ijkl mnop",
+    "\u041f\u0430\u0440\u043e\u043b\u044c=abcdefghijklmnop",
+    "[abcd efgh ijkl mnop]",
+    "password - abcd efgh ijkl mnop",
+    "\u0161ifra abcd efgh ijkl mnop",
+    "\u0432\u043e\u0442\x1fabcd efgh ijkl mnop",
 ]
 
 
@@ -198,6 +205,19 @@ async def test_a_late_one_among_words_never_reaches_the_model(stand, text):
     stand.time = NOW + WAIT_SECONDS + 60
     assert await stand.send(text)
     assert (stand.linked(), stand.model_had(), stand.deleted) == (None, [], [(MEMBER, 10)])
+
+
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [
+        (r"\w{8}", "\u043f\u043e\u0434\u043e\u0436\u0434\u0438\u0442\u0435 \u043d\u0435\u043c\u043d\u043e\u0433\u043e"),
+        (r"\d{6}", "\u043a\u043e\u0434 \uff11\uff12\uff13\uff14\uff15\uff16"),
+        (r"[^@ ]{6}", "\U0001f600\U0001f600\U0001f600 \u043e\u043a"),
+    ],
+)
+def test_words_that_are_not_latin_are_no_secret(pattern, text):
+    """A secret is ASCII, whatever a pattern's classes take."""
+    assert Field("key", "secret", pattern, "a key").among(text, anywhere=True) is False
 
 
 async def test_ordinary_words_of_four_letters_pass_the_day_after(stand):

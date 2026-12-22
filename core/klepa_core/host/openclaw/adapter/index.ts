@@ -761,16 +761,16 @@ export class Waits {
 
   /** Core's own rule (Linking._kind), but for a cancel word, which is no secret. */
   private static claims(wait: Wait, written: string, date: unknown): boolean {
-    const plain = written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " "); // as Core's spaced()
+    const plain = written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " ").replace(/(?!\t)\p{Cc}/gu, "\n"); // as Core's spaced()
     const line = plain.trim();
     const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
     const ascii = /^[\x20-\x7e]+$/.test(line);
+    const now = wait.asked <= sent && sent <= wait.until;
     let whole = true; // a pattern this side cannot read: anything may be it
     try {
-      whole = ascii && new RegExp(`^(?:${wait.pattern})$`).test(line);
+      whole = (ascii && new RegExp(`^(?:${wait.pattern})$`).test(line)) || Waits.among(wait.pattern, plain, now);
     } catch {}
-    const now = wait.asked <= sent && sent <= wait.until;
-    if (whole || Waits.among(wait.pattern, plain, now)) return wait.since <= sent && sent <= wait.late;
+    if (whole) return wait.since <= sent && sent <= wait.late;
     const mistyped = ascii && line.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
     return mistyped && now;
   }
@@ -778,15 +778,17 @@ export class Waits {
   /** Core's Field.among: a secret in a text that is more than that. The pattern is one this side can read. */
   private static among(pattern: string, plain: string, anywhere: boolean): boolean {
     const alone = new RegExp(`^(?:${pattern})$`);
-    for (const line of plain.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)) {
-      const own = line.replace(/[^\x00-\x7f]+/g, " ");
-      const colon = own.indexOf(":");
-      for (const part of [own, colon < 0 ? "" : own.slice(colon + 1)]) {
-        const value = part.replace(/^[ \t.,:;!?"'()<>]+|[ \t.,:;!?"'()<>]+$/g, "");
-        if (/^[\x20-\x7e]+$/.test(value) && alone.test(value)) return true;
+    const taken = (value: string) => /^[\x20-\x7e]+$/.test(value.trim()) && alone.test(value.trim());
+    const latin = plain.replace(/[^\x00-\x7f]+/g, " ");
+    for (const lines of [latin, plain.replace(/\S+/g, (word) => (/^[\x00-\x7f]+$/.test(word) ? word : " "))]) {
+      for (const line of lines.split(/[\n\u2028\u2029]/)) {
+        const after = [":", "=", " - "].filter((mark) => line.includes(mark)).map((mark) => line.slice(line.indexOf(mark) + mark.length));
+        for (const part of [line, ...after]) {
+          if (taken(part) || taken(part.replace(/^[ \t!-/:-@[-`{-~]+|[ \t!-/:-@[-`{-~]+$/g, ""))) return true;
+        }
       }
     }
-    return anywhere && !plain.includes("?") && new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`).test(plain);
+    return anywhere && !plain.includes("?") && new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`).test(latin);
   }
 }
 

@@ -4099,7 +4099,7 @@ test("the plugin holds back what Core would claim, and spools the rest", async (
   await waiting(dir, chatWaits(), async ({ say, spooled }) => {
     for (const text of [" abcdefgh\n", "abcd efg", "ok", "abcd\u00a0efgh", "abcd\u202fefg"]) assert.equal((await say(text))?.handled, true, text);
     const among = ["\u043f\u0430\u0440\u043e\u043b\u044c: abcd efgh", "\u0432\u043e\u0442 abcd efgh, \u0442\u0430\u043a?", "abcd efgh\n\u0433\u043e\u0442\u043e\u0432\u043e"];
-    for (const text of [...among, "it is abcd efgh \u0436", "\ufeffabcd\u2009efgh"]) assert.equal((await say(text))?.handled, true, text);
+    for (const text of [...among, "it is abcd efgh \u0436", "\ufeffabcd\u2009efgh", "\x1f abcd efgh\x85"]) assert.equal((await say(text))?.handled, true, text);
     assert.equal(spooled(), 0);
     const others = ["abcd\nefgh", "a".repeat(101), "/start", "where is it?", "\u0433\u0434\u0435", " "];
     for (const text of others) assert.equal(await say(text), undefined, text);
@@ -4114,7 +4114,7 @@ test("in the day after a wait only what holds a whole secret is held back, and t
   const dir = spoolDir();
   const now = Math.floor(Date.now() / 1000);
   await waiting(dir, chatWaits({ until: now - 10 }), async ({ say, spooled }) => {
-    for (const text of ["abcd efgh", "\u0432\u043e\u0442: abcd efgh", "password: abcd efgh"]) assert.equal((await say(text))?.handled, true, text);
+    for (const text of ["abcd efgh", "\u0432\u043e\u0442: abcd efgh", "password: abcd efgh", "\u0432\u043e\u0442 - abcd efgh", "\u0432\u043e\u0442=abcdefgh", "[abcd efgh]", "\u0161ifra abcd efgh"]) assert.equal((await say(text))?.handled, true, text);
     for (const text of ["abcd efg", "please send this mail then"]) assert.equal(await say(text), undefined, text);
     assert.equal(spooled(), 2);
   });
@@ -4176,6 +4176,7 @@ test("waits that cannot be read hold every chat's text back, until Core answers"
 test("a pattern this side cannot read holds back every text of its chat", async () => {
   const dir = spoolDir();
   await waiting(dir, chatWaits({ pattern: "[" }), async ({ say }) => {
+    assert.equal((await say("\u0434\u0430"))?.handled, true);
     assert.equal((await say("what is it?"))?.handled, true);
     assert.equal(await say("what is it?", "111111"), undefined);
   });

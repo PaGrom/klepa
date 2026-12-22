@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import string
 import tomllib
 import unicodedata
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -92,19 +93,31 @@ class Field:
         """Whether a secret stands in a text that is more than that: with words that are not Latin around it, after
         "password:", in a line of its own. `anywhere`: among any words, which four short English ones may be too."""
         text = spaced(text)
-        for line in text.splitlines():
-            own = re.sub(r"[^\x00-\x7f]+", " ", line)
-            for part in (own, own.partition(":")[2]):
-                if self.taken(part.strip(" \t.,:;!?\"'()<>")) is not None:
-                    return True
-        found = anywhere and "?" not in text and re.search(rf"(?<![A-Za-z0-9])(?:{self.pattern})(?![A-Za-z0-9])", text)
+        latin = _FOREIGN.sub(" ", text)
+        for lines in (
+            latin,
+            re.sub(r"\S+", lambda word: word[0] if word[0].isascii() else " ", text),
+        ):  # "\u0161ifra" is no word less its first letter
+            for line in lines.splitlines():
+                for part in (line, *(line.partition(mark)[2] for mark in (":", "=", " - "))):
+                    if self.taken(part) is not None or self.taken(part.strip(" \t" + string.punctuation)) is not None:
+                        return True
+        found = anywhere and "?" not in text and re.search(rf"(?<![A-Za-z0-9])(?:{self.pattern})(?![A-Za-z0-9])", latin)
         return bool(found)
 
 
+_FOREIGN = re.compile(r"[^\x00-\x7f]+")
+
+
 def spaced(text: str) -> str:
-    """With plain spaces for all others, and without what cannot be seen: a person copies both with a secret."""
-    kinds = ((char, unicodedata.category(char)) for char in text)
-    return "".join(" " if kind == "Zs" else char for char, kind in kinds if kind != "Cf")
+    """With plain spaces for all others, without what cannot be seen, and with a new line for a control character: a
+    person copies them with a secret."""
+    found = []
+    for char in text:
+        kind = unicodedata.category(char)
+        if kind != "Cf":
+            found.append(" " if kind == "Zs" else "\n" if kind == "Cc" and char != "\t" else char)
+    return "".join(found)
 
 
 @dataclass(frozen=True)
