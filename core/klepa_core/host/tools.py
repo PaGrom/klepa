@@ -29,6 +29,7 @@ from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..locale import common_words
 from ..merge import reindex, resolve
+from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..processing.jobs import KINDS, job_kind
@@ -211,41 +212,11 @@ class Tool:
         missing = [name for name in self.required if name not in params]
         if missing:
             raise ToolRefused(f"missing parameters: {', '.join(missing)}")
-        params = {name: _yes_or_no(value, self.properties[name]) for name, value in params.items()}
+        params = {name: yes_or_no(value, self.properties[name]) for name, value in params.items()}
         for name, value in params.items():
-            schema = self.properties[name]
-            if not _typed(value, schema):
-                kind = schema["type"]
-                what = f"a list of {schema['items']['type']}s" if kind == "array" else f"a {kind}"
-                if "enum" in schema:
-                    what = "one of " + ", ".join(str(choice) for choice in schema["enum"])
-                raise ToolRefused(f"{name} must be {what}")
+            if not is_typed(value, self.properties[name]):
+                raise ToolRefused(f"{name} must be {wanted(self.properties[name])}")
         return dict(params)
-
-
-def _yes_or_no(value: Any, schema: Mapping[str, Any]) -> Any:
-    """A yes or no the model wrote as a word is taken as one (the owner's test, 2026-12-04: "true" was refused and the
-    model gave up)."""
-    if schema["type"] == "boolean" and isinstance(value, str) and value.strip().lower() in ("true", "false"):
-        return value.strip().lower() == "true"
-    return value
-
-
-def _typed(value: Any, schema: Mapping[str, Any]) -> bool:
-    kind = schema["type"]
-    if "enum" in schema and value not in schema["enum"]:
-        return False
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind == "array":
-        return isinstance(value, list) and all(_typed(item, schema["items"]) for item in value)
-    if kind == "object":  # its own content is checked by the tool (a reminder's repeat: recurrence.Rule.parse)
-        return isinstance(value, dict)
-    return False
 
 
 class ToolBox:
