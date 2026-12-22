@@ -345,6 +345,7 @@ def test_a_newer_install_is_refused(home):
     out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
     assert out.returncode == 1
     assert f"is newer (99.0.0) than this installer ({__version__})" in out.stderr
+    assert not (home / "Library/Application Support/Klepa/family/klepa").exists()  # nor is its command made older
     assert not (home / "calls").exists()
 
 
@@ -473,3 +474,38 @@ def test_klepa_is_reserved(home):
     out = bash(home, MAIN_STUBS + "main --instance klepa", stubs=MAC)
     assert out.returncode == 1
     assert "cannot name a Klepa" in out.stderr
+
+
+@pytest.mark.parametrize("version", ["0.1.0", __version__, None])
+def test_every_run_for_an_install_puts_klepa_on_the_path(home, version):
+    """#464: a new install, an upgrade, and the same version run again."""
+    if version is not None:
+        installed_at(home, "family", version)
+    if version == "0.1.0":
+        new = installed_at(home, "other", __version__)
+        new.parent.parent.rename(home / "Library" / "Application Support" / "Klepa" / "family" / f"venv-{__version__}")
+        agent_running(home, "family", home / "Library/Application Support/Klepa/family/venv-0.1.0/bin/python")
+    out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
+    assert out.returncode == 0, out.stderr
+    assert (home / ".local" / "bin" / "klepa").exists()
+
+
+def test_cores_own_upgrade_writes_the_dispatcher_only_for_a_program_folder(home, tmp_path):
+    out = bash(home, MAIN_STUBS + f'main --root "{tmp_path / "elsewhere"}" --build-venv', stubs=MAC)
+    assert out.returncode == 0, out.stderr
+    assert not (home / ".local").exists()
+    root = home / "Library" / "Application Support" / "Klepa"
+    for folder in (root / "family", root):
+        out = bash(home, MAIN_STUBS + f'rm -rf "$HOME/.local"; main --root "{folder}" --build-venv', stubs=MAC)
+        assert out.returncode == 0, out.stderr
+        assert (home / ".local" / "bin" / "klepa").exists(), folder
+        assert ".zshrc" not in out.stderr  # nobody reads it there
+
+
+def test_the_command_a_stuck_install_is_sent_to_is_there(home):
+    """#466: the hint named `<root>/klepa` before anything had written it."""
+    agent_running(home, "family", home / "gone" / "python")
+    out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
+    command = home / "Library" / "Application Support" / "Klepa" / "family" / "klepa"
+    assert f"'{command}' service status" in out.stderr
+    assert command.exists()

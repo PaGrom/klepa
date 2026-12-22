@@ -70,7 +70,8 @@ It installs a pinned uv (`~/Library/Application Support/Klepa/uv/`, shared by ev
 Klepa's own Python and Core under `~/Library/Application Support/Klepa/family/`, checks the downloads against their
 SHA-256, and starts the setup run: the bots' tokens, who is in the family, the model
 (Claude or ChatGPT), reading voice messages and files, a paper copy of the signing key. It ends with Klepa running.
-No `sudo`; a run that stopped goes on when you start it again. On a Klepa of this version that is installed already
+It also puts a small `klepa` into `~/.local/bin`, so that `klepa service status` works from anywhere
+([docs/setup.md](docs/setup.md)). No `sudo`; a run that stopped goes on when you start it again. On a Klepa of this version that is installed already
 it only goes on with the setup run, never reinstalling under it; on an older one it upgrades it (below). See
 [docs/setup.md](docs/setup.md).
 
