@@ -465,6 +465,7 @@ class _Entry:
     night_key: str | None = None  # the asked moment the person's answer allows it by (#571)
     rule: Rule | None = None  # a moved reminder's rule, anchored on its new day
     new_rule: Rule | None = None  # another repeat, which a moved reminder takes as it is (#597)
+    only_soon: bool = False  # it comes soon and never again: the rule's next is past the item's end (#588)
 
     def key(self) -> tuple[object, ...]:
         return (self.days_before, self.at.strftime("%H:%M"), self.exact, tuple(sorted(self.recipients)))
@@ -574,6 +575,7 @@ def _checked(
     if until is None or rule.kind == "once" or entry.first is None:
         return
     lead, today = entry.days_before, reminders.zone_now().date()
+    entry.only_soon = entry.first_at is not None and past_end(entry.first, lead, until, reminders.zone)
     if entry.first_at is not None:  # it comes soon, for the day whose lead today is in (#265)
         over = occurrence_for(rule, entry.start, lead, today) > until
     else:
@@ -666,7 +668,7 @@ def _add(
     answer = {"status": "set", "reminder": created.id, "when": reminders.moment(created.first),
               "for": reminders.names(entry.recipients),
               "comes_again": {"every": entry.every, "times": entry.times} if entry.until_done else None}  # fmt: skip
-    if entry.first is not None and created.first != entry.first:  # its first time today, then the rule's
+    if entry.first is not None and created.first != entry.first and not entry.only_soon:  # today, then the rule's
         answer["then"] = reminders.moment(entry.first)
     return answer
 
@@ -1035,7 +1037,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             following = None if entry.rule is None else next_occurrence(
                 entry.rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before
             )  # fmt: skip
-            if entry.first_at is not None and first == entry.first_at and following is not None:
+            if first == entry.first_at and following is not None and not entry.only_soon:
                 moved["then"] = reminders.moment(following)  # its first time today, then the rule's: say both
             answers.append(moved)
         if todo != bool(row["todo"]) and wanted is None:  # to do or not: how its reminders come again follows

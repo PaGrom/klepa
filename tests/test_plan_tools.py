@@ -2437,6 +2437,7 @@ def test_a_reminder_set_inside_the_lead_of_the_last_day_comes_and_is_shown(box):
             "todo": False, "remind": [{"days_before": 3}]}  # fmt: skip
     answer = call(box, "plan", plan | {"until": "2027-01-17"})
     assert answer["reminders"][0]["status"] == "set"
+    assert "then" not in answer["reminders"][0]  # the rule's next one is past the end
     assert loose(box)[0]["reminders"][0]["next"]["date"] == "2027-01-15"
     at(box, 2027, 1, 15, 13, 0, 1)
     assert box[0].reminders.fire_due() == 1
