@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,6 +47,7 @@ from .served import clean
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
     from ..knowledge import Knowledge
+    from ..modules.hub import ModuleHub
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
     from .cut import Cutter
@@ -110,6 +111,16 @@ class Picture:
     meta: dict[str, Any]
     data: bytes
     mime: str = "image/jpeg"
+
+
+@dataclass(frozen=True)
+class Outside:
+    """A tool's answer that others wrote (#635). The model reads `text` once; the session keeps `stub` alone, which the
+    adapter sends first and the plugin stores."""
+
+    stub: str
+    text: str
+    error: bool = False
 
 
 class ToolRefused(Exception):
@@ -180,6 +191,12 @@ class Caller:
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
+
+    @property
+    def background(self) -> bool:
+        """The turn answers no words of a person's: Core started it."""
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.reminder, self.arrange, self.filing)
+        return any(job is not None for job in jobs)
 
 
 @dataclass(frozen=True)
@@ -256,6 +273,7 @@ class ToolBox:
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
+        self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -270,6 +288,8 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        if name == "module" and caller.background:  # before the parameters say anything (#635)
+            raise ToolRefused("only a person's own turn calls a module")
         if (caller.reminder is not None) != (name in REMINDER_TOOLS):  # before the parameters say anything
             if caller.reminder is not None:
                 raise ToolRefused("a reminder's turn may only say it")
@@ -1512,6 +1532,13 @@ STEP_SCHEMA: dict[str, Any] = {
 }
 FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type": "string"}}
 
+
+def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[Outside]:
+    if box.modules is None:
+        raise ToolRefused("They have no modules.")
+    return box.modules.call(caller.person_id, caller.run_id, params["tool"], params["args"])
+
+
 TOOLS: tuple[Tool, ...] = (
     Tool(
         "search",
@@ -1784,6 +1811,14 @@ TOOLS: tuple[Tool, ...] = (
         {"about": {"type": "string"}, "mine": {"type": "boolean"}},
         (),
         _recall,
+    ),
+    Tool(
+        "module",
+        "Call a tool of one of the person's modules (listed under Modules). args: its arguments as a JSON object, in "
+        "a string.",
+        {"tool": {"type": "string"}, "args": {"type": "string"}},
+        ("tool", "args"),
+        _module,
     ),
     Tool(
         "forget",

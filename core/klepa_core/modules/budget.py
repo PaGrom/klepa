@@ -7,7 +7,7 @@ import json
 import math
 from collections.abc import Sequence
 
-from ..host.instruction import REMINDER_TOOLS, TOOLS, instruction, web_search_part
+from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, instruction, web_search_part
 from ..host.served import clean
 from ..host.tools import TOOLS as CORE_TOOLS
 from .schema import one_line
@@ -48,7 +48,7 @@ def modules_part(modules: Sequence[Installed]) -> str:
 def person_cost(*, search: bool, modules: str) -> int:
     """All a person's agent is shown, whatever a turn may call (#485, #621). The memory part and the habits have caps
     of their own and are not counted."""
-    shown = {*TOOLS, *REMINDER_TOOLS}
+    shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
     text = instruction("en") + (web_search_part() if search else "") + modules
     return tokens(text) + tokens(described) + (WEB_SEARCH_TOOL_TOKENS if search else 0)

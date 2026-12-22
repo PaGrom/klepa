@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import os
 import signal
 import stat
 import subprocess
+import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +34,7 @@ CALL_SECONDS = 20.0
 MAX_LINE = 1024 * 1024
 PROTOCOL = "2025-06-18"
 SAME_START_SECONDS = 3.0  # ps knows whole seconds, and Core notes the time just after the start
+_FOOTPRINT = 2 + 7  # ri_phys_footprint in rusage_info_v0, in numbers of 8 bytes
 BREATH_LINES = 100  # a module that writes without end must not hold Core's loop
 
 
@@ -70,6 +73,10 @@ class ModuleProcess:
         self._process: asyncio.subprocess.Process | None = None
         self._note: Path | None = None
         self._last_id = 0
+
+    @property
+    def pid(self) -> int:
+        return 0 if self._process is None else self._process.pid
 
     @property
     def alive(self) -> bool:
@@ -224,11 +231,16 @@ def _message(line: bytes) -> dict[str, Any] | None:
     try:
         text = line.decode("utf-8")  # json would take UTF-16 and UTF-32 too
         message = json.loads(text)
-        if "\\ud" in text.lower():  # half of a pair would fail wherever Core writes it
-            message = json.loads(json.dumps(message, ensure_ascii=False).encode("utf-8", "replace"))
+        if "\\ud" in text.lower():
+            message = whole(message)
     except (ValueError, RecursionError):  # a library's greeting on stdout, say
         return None
     return message if isinstance(message, dict) else None
+
+
+def whole(value: Any) -> Any:
+    """What JSON gave, with a ? for each half of a surrogate pair: it would fail wherever Core writes it."""
+    return json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
 
 
 def _text(part: object) -> str | None:
@@ -243,6 +255,20 @@ def _own_folder(folder: Path) -> None:
         if not stat.S_ISDIR(folder.lstat().st_mode):
             folder.unlink()
             folder.mkdir(mode=0o700)
+
+
+def memory_of(pids: Sequence[int]) -> dict[int, int]:
+    """The bytes of memory each process holds, of those that are there: macOS's footprint, which counts what it has
+    compressed or swapped out too. ps would not, and a module could hold much and seem small."""
+    if sys.platform != "darwin":  # no module runs elsewhere
+        return {}
+    ask = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
+    held = {}
+    for pid in pids:
+        usage = (ctypes.c_uint64 * 12)()  # rusage_info_v0: an id of 16 bytes, then ten numbers
+        if ask(ctypes.c_int(pid), ctypes.c_int(0), ctypes.byref(usage)) == 0:
+            held[pid] = int(usage[_FOOTPRINT])
+    return held
 
 
 def _started_at(pid: int) -> float:

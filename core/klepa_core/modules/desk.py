@@ -256,6 +256,7 @@ class ModuleDesk:
             return self._say("module_unusable")
         before = self.store.get(bundle.id)
         if before is not None and before.tools == tools and await asyncio.to_thread(_holds, before.bundle, bundle):
+            await self._drop(bundle.id, None)  # the hub may have refused it since
             return self._say("module_same", title=bundle.title, version=bundle.version)
         text = card_text(
             self.cfg.locale, bundle, tools, source=request.source, old=None if before is None else before.version

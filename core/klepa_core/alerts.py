@@ -46,6 +46,9 @@ DEFAULT_LIMITS: dict[str, float] = {
     "processing_unavailable": 6 * 3600,
     "memory_search_degraded": 7 * 24 * 3600,  # #494 part C: said at a start; restarts do not repeat it
     "web_search_no_key": 7 * 24 * 3600,  # #63: the same
+    "module_missing": 24 * 3600,  # #635: each names every module it is true of
+    "module_changed": 24 * 3600,
+    "module_data_emptied": 24 * 3600,
     "reading_stuck": 6 * 3600,  # stage 2c-2: the background reader
     "reader_reset_failed": 3600,
     "jobs_not_starting": 6 * 3600,  # v3 1b-4: the gateway refuses the background units' jobs

@@ -138,7 +138,7 @@ def _subpaths(paths: Sequence[Path]) -> str:
     return " ".join(f"(subpath {_quote(_real(path))})" for path in paths)
 
 
-def _usage(folder: Path, stop_at: int) -> tuple[int, int]:
+def usage(folder: Path, stop_at: int) -> tuple[int, int]:
     """Bytes and entries below a folder; counting stops once the entries pass `stop_at`."""
     size = count = 0
     for root, folders, files in os.walk(folder):
@@ -271,7 +271,7 @@ class Sandbox:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(process.wait(), WATCH_SECONDS)
                 return
-            size, count = await asyncio.to_thread(_usage, job, self.max_job_files)
+            size, count = await asyncio.to_thread(usage, job, self.max_job_files)
             if size > self.max_job_bytes or count > self.max_job_files:
                 raise ProcessingStopped(
                     f"{name} wrote more than {self.max_job_bytes >> 20} MB or {self.max_job_files} files"

@@ -24,6 +24,7 @@ from ..signing import canonical_json
 from .bundle import Bundle, copy_bundle
 
 CALL_LOG_SECONDS = 30 * 86_400.0
+SEARCH_BYTES = 4_500  # what one web search brings, at most: Core does not see it
 REQUESTS = "_requests"  # no module's id starts so
 RUNNING = "_running"
 
@@ -37,6 +38,7 @@ class Installed:
     sha256: str
     tools: Mapping[str, Mapping[str, Any]]  # as the owner approved them: class, description, schema
     bundle: Path
+    installed_at: float = 0.0  # which install of it this is
 
 
 def described(bundle: Bundle, tools: Mapping[str, Any]) -> Installed:
@@ -149,9 +151,13 @@ class ModuleStore:
         )
 
     def run_bytes(self, run_id: str) -> int:
-        """How much outside text a turn has read from modules."""
-        row = self.conn.execute("SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = ?", (run_id,))
-        return int(row.fetchone()[0])
+        """How much outside text a turn has read, from modules and from the web searches it was allowed."""
+        row = self.conn.execute(
+            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = :run), "
+            "(SELECT COUNT(*) FROM web_search_log WHERE run_id = :run AND refused IS NULL)",
+            {"run": run_id},
+        ).fetchone()
+        return int(row[0]) + SEARCH_BYTES * int(row[1])
 
     def forget_old(self) -> int:
         return self.conn.execute("DELETE FROM module_call WHERE at < ?", (self.clock() - CALL_LOG_SECONDS,)).rowcount
@@ -165,6 +171,7 @@ class ModuleStore:
             sha256=str(row["sha256"]),
             tools=json.loads(row["tools"]),
             bundle=self.root / str(row["id"]) / "bundle",
+            installed_at=float(row["installed_at"]),
         )
 
     def _write(self, bundle: Bundle, tools: Mapping[str, Any]) -> None:

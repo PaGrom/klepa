@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from klepa_core import db
+from klepa_core.modules import budget
 from klepa_core.modules.budget import (
     TOKEN_BUDGET,
     WEB_SEARCH_TOOL_TOKENS,
@@ -203,6 +204,13 @@ def test_a_modules_words_cannot_open_cores_marks(store, tmp_path):
 
     assert not any(mark in part for mark in ("⟦", "⟧", "OpenClaw runtime context:", "System prompt update."))
     assert "[file]" in part
+
+
+def test_everyone_pays_for_the_modules_tool(monkeypatch):
+    """Their agent is shown it whether they have a module or not."""
+    whole = person_cost(search=False, modules="")
+    monkeypatch.setattr(budget, "CORE_TOOLS", tuple(tool for tool in budget.CORE_TOOLS if tool.name != "module"))
+    assert 60 < whole - person_cost(search=False, modules="") < 150
 
 
 def test_what_a_person_costs():

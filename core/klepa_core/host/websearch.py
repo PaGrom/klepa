@@ -72,14 +72,19 @@ def _long_number(text: str) -> bool:
     return False
 
 
+def unhidden(text: str) -> str:
+    """Full-width letters and digits as plain ones, and no invisible characters: they must not hide a number or a
+    name."""
+    return "".join(char for char in unicodedata.normalize("NFKC", text) if unicodedata.category(char) != "Cf")
+
+
 def problem(query: object) -> str | None:
     """Why this query may not leave, as a key of REASONS; None when it may."""
     if not isinstance(query, str):
         return "empty"
     if len(query) > MAX_QUERY:
         return "long"
-    # full-width letters and digits as plain ones, and no invisible characters: they must not hide a number
-    text = "".join(char for char in unicodedata.normalize("NFKC", query) if unicodedata.category(char) != "Cf")
+    text = unhidden(query)
     if not text.strip():
         return "empty"
     if _STAND_IN.search(text):

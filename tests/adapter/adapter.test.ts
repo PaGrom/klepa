@@ -1890,6 +1890,105 @@ test("a search result that cannot be made a stub is held, never stored raw (#63)
   }
 });
 
+// ---- #635: modules ----
+const FOUND = "Text from outside, written by others: Quaxley's letter";
+const MODULE_STUB = "[klepa module] demo_look";
+const NOT_KEPT = [{ type: "text", text: "[klepa module] not kept" }];
+
+function moduleResult(texts: string[], fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false,
+    content: texts.map((text) => ({ type: "text", text })), details: { content: FOUND }, ...fields,
+  };
+}
+
+test("klepa__module: only the first block is stored (#635)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
+  const stub = [{ type: "text", text: MODULE_STUB }];
+  const cases: [Record<string, unknown>, unknown][] = [
+    [moduleResult([MODULE_STUB, FOUND]), { ...kept, content: stub }],
+    [moduleResult([MODULE_STUB, FOUND], { isError: true, errorMessage: FOUND }), { ...kept, isError: true, content: stub }],
+    // Core refused, failed or did not answer; or somebody joined the blocks
+    [moduleResult([FOUND], { isError: true }), { ...kept, isError: true, content: NOT_KEPT }],
+    [moduleResult([]), { ...kept, content: NOT_KEPT }],
+    [moduleResult([`${MODULE_STUB}\n${FOUND}`]), { ...kept, content: NOT_KEPT }],
+    [moduleResult([`${MODULE_STUB} ${FOUND}`]), { ...kept, content: NOT_KEPT }],
+    [moduleResult([FOUND, MODULE_STUB]), { ...kept, content: NOT_KEPT }],
+    [{ ...moduleResult([]), content: `${MODULE_STUB}` }, { ...kept, content: NOT_KEPT }],
+    [{ ...moduleResult([]), content: [null, { type: "text", text: FOUND }] }, { ...kept, content: NOT_KEPT }],
+  ];
+  try {
+    for (const [message, stored] of cases) {
+      assert.deepEqual(hooks.tool_result_persist({ message }, {}), { message: stored });
+      assert.deepEqual(hooks.before_message_write({ message }, {}), { message: stored });
+    }
+    // OpenClaw names the tool in the hook's context, the event or the message, or not at all: the stub is enough
+    const { toolName: _, ...unnamed } = moduleResult([MODULE_STUB, FOUND]);
+    const { toolName: __, ...bare } = kept;
+    for (const [event, ctx] of [[{}, { toolName: "klepa__module" }], [{ toolName: "klepa__module" }, {}], [{}, {}]] as const) {
+      assert.deepEqual(hooks.tool_result_persist({ message: unnamed, ...event }, ctx), { message: { ...bare, content: stub } });
+    }
+    // another tool of Core's is stored as before, and so is what the model wrote
+    const other = { role: "toolResult", toolCallId: "c", toolName: "klepa__get", content: [{ type: "text", text: "a page" }] };
+    assert.equal(hooks.tool_result_persist({ message: other }, { toolName: "klepa__get" }), undefined);
+    const said = { role: "assistant", content: [{ type: "text", text: MODULE_STUB }] };
+    assert.equal(hooks.before_message_write({ message: said }, { toolName: "klepa__module" }), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("what a module returned is held when it cannot be made a stub (#635)", () => {
+  const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
+  const unreadable = Object.defineProperty(moduleResult([]), "content", {
+    enumerable: true, get() { throw new Error("no content"); },
+  });
+  for (const [table, message] of [[[ROW], unreadable], [undefined, moduleResult([MODULE_STUB, FOUND])]] as const) {
+    const { hooks, cleanup } = persisting(table as unknown[] | undefined);
+    try {
+      assert.deepEqual(hooks.tool_result_persist({ message }, {}), {
+        message: { ...kept, content: [{ type: "text", text: HELD }] },
+      });
+      assert.deepEqual(hooks.before_message_write({ message }, {}), { block: true });
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+function moduleArgs(args: unknown, lastName = "Quaxley"): { args: unknown; signed: boolean } {
+  const core = fakeCore(() => ({}));
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, last_name: lastName }]);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const call = { toolName: "klepa__module", params: { tool: "demo_look", args } };
+    const { params } = hooks.before_tool_call(call, { runId: "run-args", toolCallId: "call-m" }) as unknown as {
+      params: Record<string, unknown> & { _klepa: { sig: string } };
+    };
+    const { _klepa, ...rest } = params;
+    return { args: rest.args, signed: _klepa.sig === toolSignature(KEY, "run-args", "call-m", "module", rest) };
+  } finally {
+    cleanup();
+  }
+}
+
+test("stand-ins inside args are turned back in the parsed value (#635)", () => {
+  const quoted = moduleArgs('{"who": "Surname1", "also": ["@user1", 3]}', 'O"Neil');
+  assert.deepEqual(JSON.parse(quoted.args as string), { who: 'O"Neil', also: ["@wombat", 3] });
+  assert.equal(quoted.signed, true);
+  // with nothing to turn back it goes as written, spaces and all
+  assert.deepEqual(moduleArgs('{ "who":  "anyone" }'), { args: '{ "who":  "anyone" }', signed: true });
+});
+
+test("args that are not JSON are signed as written (#635)", () => {
+  for (const args of ["Surname1, please", '{"who": "Surname1"', ""]) {
+    assert.deepEqual(moduleArgs(args), { args, signed: true });
+  }
+});
+
 /** What a tool receives: OpenClaw lays a hook's params over the model's, so one left out would stay. */
 function received(written: Record<string, unknown>, hook: unknown): Record<string, unknown> {
   const merged = { ...written, ...(hook as { params: Record<string, unknown> }).params };

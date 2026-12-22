@@ -306,9 +306,11 @@ async def test_the_same_files_again_say_so_and_ask_nothing(stand):
     await stand.desk.look()
     await stand.press("Only for me")
 
+    stand.dropped.clear()
     stand.ask("again")
     await stand.desk.look()
     assert "same files" in stand.last()
+    assert [dropped[:2] for dropped in stand.dropped] == [("demo", None)]  # the hub looks at it afresh
     assert stand.requests() == []
 
     (stand.store.root / "demo" / "bundle" / "server.py").unlink()  # as after a restore: it is asked again

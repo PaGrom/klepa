@@ -40,6 +40,7 @@ TOOLS = (
     WORKFLOWS,
 )  # a person's turn
 SAVE_TEXT = "klepa__save_text"
+MODULE = "klepa__module"  # #635: a tool of one of the person's modules; in a turn's list only when they have one
 READER_TOOLS = (VIEW_PAGE, SAVE_TEXT)  # a background reading's turn (stage 2c-2)
 WRITE_WEEK = "klepa__write_week"
 WEEK_TOOLS = (WRITE_WEEK,)  # a Monday summary's turn (stage 4b part 3)
