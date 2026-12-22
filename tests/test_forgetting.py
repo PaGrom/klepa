@@ -553,3 +553,37 @@ def test_a_facts_earlier_values_are_looked_for_too(stand):
     assert "the code is 4711" in prompt
     assert "the code is 1234" in prompt
     assert "*1: gate 1234\n*2: gate 4711" in prompt
+
+
+def test_a_line_stays_out_while_its_thing_is_forgotten_a_second_time(stand):
+    path = stand.note("m1", "- the dog drinks tea\n")
+    tea, dog = stand.words("tea"), stand.words("dog")
+    stand.look("tea", "dog")
+    stand.undo(tea)
+    stand.words("tea")
+    assert stand.undo(dog) == 0
+    assert path.read_text() == ""
+    assert stand.undo(tea) == 1
+    assert path.read_text() == "- the dog drinks tea\n"
+
+
+def test_a_workspace_that_became_a_link_is_not_written_through(stand, tmp_path):
+    path = stand.note("m1", "- likes tea\n", "memory/2026-12-01.md")
+    stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1]])
+    workspace = path.parent.parent
+    workspace.rename(tmp_path / "elsewhere")
+    workspace.symlink_to(tmp_path / "elsewhere")
+    stand.end(look)
+    assert (tmp_path / "elsewhere/memory/2026-12-01.md").read_text() == "- likes tea\n"
+
+
+def test_asked_again_the_talk_has_its_reset_still_to_come(stand):
+    stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.end(stand.begin(), "failed")
+    stand.conn.execute("UPDATE note_forget SET reset_at = 1")
+    stand.words("tea")
+    stand.look("tea")
+    assert stand.states(item) == {"m1": "cleaned"}

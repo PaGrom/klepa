@@ -80,7 +80,8 @@ class Forgetting:
             agent = f"m{int(row['k'])}"
             # one asked for once more goes through the notes again: they may say it anew, or the last look failed
             again = self.conn.execute(
-                "UPDATE note_forget SET state = 'waiting', reason = NULL, told_at = NULL, not_before = 0, asker = ?, "
+                "UPDATE note_forget SET state = 'waiting', reason = NULL, told_at = NULL, reset_at = NULL, not_before = 0, "
+                "asker = ?, "
                 "changed_at = ? WHERE item = ? AND agent = ? AND state IN ('failed', 'cleaned')",
                 (asker, now, item, agent),
             )
@@ -101,7 +102,9 @@ class Forgetting:
             "SELECT l.*, f.agent FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
             "WHERE f.item = ? AND l.removed_at IS NOT NULL AND l.returned_at IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM note_line o JOIN note_forget g ON g.id = o.forget_id "
-            "WHERE g.item != f.item AND g.state != 'undone' AND o.look_id = l.look_id "
+            "JOIN note_forget h ON h.item = g.item AND h.agent = g.agent "
+            "AND h.state != 'undone' "  # the other thing is forgotten, perhaps for the second time
+            "WHERE g.item != f.item AND o.look_id = l.look_id "
             "AND o.path = l.path AND o.line = l.line AND o.nth = l.nth AND o.removed_at IS NOT NULL) ORDER BY l.id",
             (item,),
         ).fetchall()
@@ -154,7 +157,8 @@ class Forgetting:
         """Put a note's changed lines in its place, unless somebody wrote to it since it was read: then it is read and
         changed anew. `change` returns None to leave it. False for a note that is no plain text file of its own; an
         OSError when it cannot be written."""
-        if not notes.is_folder(path.parent):
+        workspace = path.parent.parent if path.parent.name == "memory" else path.parent
+        if not notes.is_folder(workspace) or not notes.is_folder(path.parent):
             return False
         for _ in range(REWRITES):
             before = _state(path)
@@ -381,7 +385,10 @@ class Forgetting:
             log.warning("a note could not be written: %s", type(exc).__name__)
             self._over(int(row["look_no"]), failed=True)
             return
-        self._over(int(row["look_no"]), many=many, failed=self._unread(str(row["agent"])))
+        unread = self._unread(str(row["agent"]))
+        if unread:
+            log.warning("a note of %s cannot be read: what was to be forgotten may still be in it", row["agent"])
+        self._over(int(row["look_no"]), many=many, failed=unread)
 
     def _take_out(self, look_no: int, agent: str) -> set[int]:
         """Take the named lines out of the files. The rows whose thing stands in more lines than the cap keep theirs,
