@@ -472,16 +472,20 @@ def _ingress_watch(
 
 
 def _service_peek(
-    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, events: EventLog
+    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, outbox: Outbox, events: EventLog
 ) -> ServicePeek | None:
-    """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed."""
+    """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed, and tells
+    whoever has written meanwhile that Klepa is not here now (#557)."""
     if not cfg.service_in_family or host is None or host.adapter.intake is None:
         return None
     gate = host.supervisor.channel
     if not isinstance(gate, ChannelGate):  # a test's
         return None
     owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
-    return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events)
+    queue = host.adapter.intake.queue
+    tell = functools.partial(queue.closed_reply, outbox, cfg.locale.text("hold"))
+    return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events,
+                       members={member.telegram_id for member in cfg.members}, tell=tell)  # fmt: skip
 
 
 async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
@@ -1394,7 +1398,7 @@ async def run_service(
                     ingress = _ingress_watch(cfg, host, api, outbox, events)
                     if ingress is not None:  # #381: a big file is told while it downloads
                         side_loops.append(("ingress", ingress.run))
-                    peek = _service_peek(cfg, host, api, journal, events)
+                    peek = _service_peek(cfg, host, api, journal, outbox, events)
                     if peek is not None:  # #322: the System tab hears the owner while the channel is closed
                         side_loops.append(("service_peek", peek.run))
                 if processing is not None:

@@ -743,6 +743,17 @@ class HostQueue:
         )
         return cursor.rowcount == 1
 
+    def closed_reply(self, outbox: Outbox, text: str, chat_id: int, written: int) -> bool:
+        """#557: the fixed reply to a chat whose message waits at Telegram while OpenClaw's channel is closed: once for
+        what waits (`written`: when its newest message was sent), and at most every ten minutes."""
+        with transaction(self.conn):
+            last = self.conn.execute(
+                "SELECT sent_at FROM host_notice WHERE chat_id = ? AND kind = 'hold'", (chat_id,)
+            ).fetchone()
+            if (last is not None and written <= last[0]) or not self.claim_notice(chat_id, "hold"):
+                return False
+            return outbox.enqueue_text(f"hold:{chat_id}:{self.clock():.3f}", chat_id, text)
+
     def send_hold_replies(self, outbox: Outbox, text: str) -> int:
         """While the host is on hold, a chat with waiting text gets the fixed reply (spec 4.6): once for what waits,
         again only when a new message came since, and at most every ten minutes (#418)."""
