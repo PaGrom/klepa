@@ -194,7 +194,8 @@
         "klepa__week_summary",
         "klepa__workflows",
         "klepa__write_nudge",
-        "klepa__write_week"
+        "klepa__write_week",
+        "web_search"
       ]
     }
   },
@@ -363,6 +364,7 @@
             "tools.sessions.visibility",
             "tools.toolSearch",
             "tools.web.search.enabled",
+            "tools.web.search.openaiCodex.enabled",
             "update.auto.enabled",
             "update.checkOnStart"
           ],
@@ -490,7 +492,10 @@
     "toolSearch": false,
     "web": {
       "search": {
-        "enabled": false
+        "enabled": false,
+        "openaiCodex": {
+          "enabled": false
+        }
       }
     }
   },
