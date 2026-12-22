@@ -84,6 +84,7 @@ SEARCH_KEEP = 200  # and the runs that may search the web (#63)
 # the run is taken as over
 ATTEMPT_SECONDS = 120.0
 ATTEMPT_CHECK_SECONDS = 5.0
+TABS_GRACE_SECONDS = 120.0  # a tab not bound for this long, with the gateway running, is a fault and not a start
 FINAL_KINDS = frozenset({"billing", "model"})  # and never after one of these; a refused sign-in may be renewed
 CALL_ID_MAX = 256
 # #577: Core's runs of a person's message (a quick answer pressed, a message no run answered, a file batch, a quoted
@@ -223,6 +224,8 @@ class AdapterServer:
         self.boots = BootSequence()
         self._rejected_at: dict[str, float] = {}
         self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
+        self._tabs_since: float | None = None  # a tab is not bound since then (#718), and whether the owner was told
+        self._tabs_told = False
         self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
         self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
         self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
@@ -238,13 +241,16 @@ class AdapterServer:
         app.router.add_post("/v1/tool", self._tool_call)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=1.0)
         await runner.setup()
+        starting = asyncio.ensure_future(web.UnixSite(runner, str(self.path)).start())
         try:
-            await web.UnixSite(runner, str(self.path)).start()
+            await asyncio.shield(starting)
             os.chmod(self.path, 0o600)
             while not stop.is_set():
                 self.settle_attempts()
                 await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
+            # A start cut half-way leaves a socket nobody closes, which goes on answering with Core's databases closed
+            await asyncio.wait({starting})
             await runner.cleanup()
 
     def _rejected(self, reason: str) -> bool:
@@ -374,13 +380,30 @@ class AdapterServer:
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
+        self._tabs(message.get("tabs"))
         answer: dict[str, Any] = {"ok": not problems, "problems": problems}
         table = self.masks.table() if self.masks is not None else None
         if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
             answer["mask"] = table
         # #297: what the plugin says itself, with Core down, of a message it spooled
         answer["spooled_text"] = self.locale.text("spooled")
+        answer["tabs"] = self.turns.tabs()  # #718: Klepa's tab and the chat itself are one conversation
         return answer
+
+    def _tabs(self, problem: object) -> None:
+        """#718: the plugin could not bind a tab to its chat's session. For a moment at a start or a stop of the channel
+        that is nothing; the owner hears of one that stays, once. Messages in the tab go through the replay then."""
+        if not isinstance(problem, str) or not self.supervisor.may_release():
+            self._tabs_since = None
+            return
+        now = self.mono()
+        if self._tabs_since is None:
+            self._tabs_since = now
+        elif now - self._tabs_since >= TABS_GRACE_SECONDS and not self._tabs_told:
+            self._tabs_told = True  # once for this Core; the alert's own limit keeps it from coming at each restart
+            self.events.log("tabs_unbound", {"reason": problem[:200]})
+            if self.alerts is not None:
+                self.alerts.raise_("tabs_unbound")
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
         """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. OpenClaw

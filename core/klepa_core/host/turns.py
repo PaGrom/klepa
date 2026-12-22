@@ -96,6 +96,21 @@ class TurnRegistry:
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
 
+    def tabs(self) -> list[dict[str, str]]:
+        """Klepa's tab of each chat, as OpenClaw names the topic, and the session of the chat it belongs to (#718)."""
+        if self.topics is None:
+            return []
+        try:
+            rows = self.topics.execute(
+                "SELECT chat_id, thread_id FROM topic WHERE purpose = ? ORDER BY chat_id", (CHAT,)
+            )
+            return [
+                {"topic": f"{chat}:topic:{thread}", "session": self.agents.person_key(int(chat))}
+                for chat, thread in rows
+            ]
+        except sqlite3.OperationalError:  # no tab was ever made
+            return []
+
     def prune(self) -> None:
         """Runs, their calls and what their writes answered go after a week: an answer may name what a person keeps. At
         Core's start, and every hour of a Core that runs for weeks (#299, host/replay.py)."""
