@@ -166,7 +166,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 ├─ snapshots/                 signed snapshots of core.db and the members' notes, <day>-g<generation>/
 ├─ logs/                      Core's stdout and stderr under launchd, 0600, tokens redacted
 ├─ run/adapter.sock           the adapter plugin's Unix socket, 0600
-├─ host/                      0700, out of Time Machine and snapshots: Core's own gateway
+├─ host/                      0700, out of Time Machine; a snapshot takes the members' notes from it: Core's own gateway
 │  ├─ openclaw.json           the reference config Core writes; OpenClaw may not change it
 │  ├─ gateway.token           0600: the gateway's own auth token, a secret like those in keys/
 │  ├─ applied.sha256          the digest of the config, adapter, plist and Core's tools Core last loaded
@@ -268,22 +268,26 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - Retention counts good snapshots only: the latest of each of the last 14 days and the first of each of the last 12 months. A snapshot that failed its integrity check stays two weeks for diagnosis and is never copied.
 - `privacy_journal_head` is the privacy journal's head when the snapshot was taken (below).
 - **What each member's agent noted** goes with it (`klepa_core/notes.py`; #494 part E): OpenClaw's memory files of each
-  member's agent, `MEMORY.md` and `memory/*.md`, in `notes/m<k>/`, each with its SHA-256 in the signed manifest. So the
-  notes are always those of the `core.db` they lie beside, and are kept, copied and removed with it. They hold stand-ins
-  for ids, usernames and last names. Nothing else of OpenClaw's is taken: its stores hold the model's sign-in, the search
-  index is built again from the notes, and the sessions are not needed. Notes that cannot be taken never hold the
-  snapshot back: it goes without them, and the owner is told (`notes_not_saved`).
+  current member's agent, `MEMORY.md` and `memory/*.md`, as a table (`agent_note`) of the copy of `core.db`. So the notes
+  are always those of the `core.db` they lie in, under its checksum and signature, and are kept, copied and removed with
+  it; no file of theirs lies in the documents folder to be opened by itself. The live `core.db` never has the table. Only
+  plain files are read, never a link. A note that cannot be read is passed over and the owner is told
+  (`notes_not_saved`): it holds back neither the others nor the snapshot. A member who left takes their notes out.
+  Nothing else of OpenClaw's is taken: its stores hold the model's sign-in, the search index is built again from the
+  notes, and the sessions are not needed.
+- The host's messages that wait to be sent are blanked in the copy, and `core.db` keeps no message's text. What a
+  snapshot does hold of a conversation is what was drawn from it: facts with their quotes, reminders, and the notes, the
+  model's own digest of each person's talk.
+- The signing key lives in `keys/` and on paper: `keys paper-backup` prints it for the owner.
 
 ```mermaid
 flowchart LR
-    DB[(core.db)] -->|VACUUM INTO, checked| P[.partial-day-g]
-    W["host/workspace-m1, m2, …<br/>MEMORY.md, memory/*.md"] -->|plain files only| P
-    P -->|manifest with every SHA-256, signed| S[snapshots/day-g]
+    DB[(core.db)] -->|VACUUM INTO| P[(the copy, .partial-day-g)]
+    W["host/workspace-m1, m2, …<br/>MEMORY.md, memory/*.md"] -->|plain files, a table of the copy| P
+    P -->|checked, SHA-256, signed| S[snapshots/day-g]
     S -->|copied, checked again| D[documents/_klepa/snapshots/day-g]
     O["OpenClaw's stores<br/>sign-in, sessions, index"] -. never .-> P
 ```
-- The host's messages that wait to be sent are blanked in the copy: a snapshot never holds a family conversation.
-- The signing key lives in `keys/` and on paper: `keys paper-backup` prints it for the owner.
 
 **The privacy journal (D24; stage 4c part 4A).** Code: `klepa_core/privacy.py`.
 - **What goes in:** a person's hide of a fact or a habit (`forget`), and its undo. Each is one entry, written in the
@@ -360,11 +364,10 @@ stopped (`service uninstall`).
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
      their text.
 6. **The members' notes** (#494 part E). Once `core.db` is in place, each note of the snapshot that is not there now is
-   put back into its member's agent, for the agents the restored `core.db` knows. A note that is there stays as it is: it
-   is at least as new, so a restore for `core.db`'s sake takes nothing Klepa noted since, and on a new Mac all of them
-   come back. Nothing is overwritten or removed. A note that does not match the manifest brings none back, and takes no
-   `core.db` with it: the terminal says so. `forget` hides facts and habits in `core.db` only, so what a note says of a
-   thing hidden since comes back with it.
+   put back into its member's agent. A note that is there stays as it is: it is at least as new, so a restore for
+   `core.db`'s sake takes nothing Klepa noted since, and on a new Mac all of them come back. Nothing is overwritten or
+   removed, and nothing is written through a link. The terminal says how many came back, stayed or failed. `forget` hides
+   facts and habits in `core.db` only, so what a note says of a thing hidden since comes back with it (#627).
 7. **The report**, in the terminal and then in the service bot. It lists:
    - members and roles to confirm, as the config has them;
    - what was hidden, shown, recreated or set aside;

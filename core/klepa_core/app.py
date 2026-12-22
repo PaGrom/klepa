@@ -226,8 +226,8 @@ class Backups:
             self.alerts.raise_("snapshot_failed", error=type(exc).__name__)
             return
         self._failed = False
-        if taken.notes_error is not None:
-            self.alerts.raise_("notes_not_saved", error=taken.notes_error)
+        if taken.notes.failed:
+            self.alerts.raise_("notes_not_saved", count=taken.notes.failed, error=taken.notes.why)
         await self.copy()
         try:
             await self.documents.call(self.snapshots.prune, timeout=SNAPSHOT_FOLDER_TIMEOUT_SECONDS)

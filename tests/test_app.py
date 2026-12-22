@@ -317,6 +317,42 @@ async def test_a_daily_snapshot_that_failed_is_taken_again_a_few_times(tmp_path)
     assert alerts.raised == ["snapshot_failed"] * app.SNAPSHOT_TAKES
 
 
+async def test_notes_a_snapshot_went_without_are_told_and_the_snapshot_is_copied(tmp_path):
+    """#494 part E."""
+    from klepa_core import notes
+    from klepa_core.snapshot import SnapshotInfo
+
+    copied, raised = [], []
+
+    class Snapshots:
+        def take(self):
+            return SnapshotInfo(
+                1, "2026-12-02", "2026-12-02-g000001", "h", 1, "ok", notes.Taken(3, failed=2, why="OSError")
+            )
+
+        def copy_pending(self):
+            copied.append(1)
+            return 1
+
+        def prune(self):
+            pass
+
+    class Documents:
+        async def call(self, function, *args, timeout=None):
+            return function(*args)
+
+    class Alerts:
+        def raise_(self, name, **fields):
+            raised.append((name, fields))
+
+        def documents_ok(self):
+            pass
+
+    await app.Backups(Snapshots(), Documents(), Alerts(), None).daily("2026-12-02")
+    assert raised == [("notes_not_saved", {"count": 2, "error": "OSError"})]
+    assert copied == [1]
+
+
 async def test_backups_copy_mirrors_the_journal(tmp_path):
     """Stage 4c part 4A: each copy pass also mirrors the privacy journal into the documents folder; a conflict there
     alerts like a snapshot conflict."""

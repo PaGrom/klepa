@@ -2788,15 +2788,16 @@ async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_t
 
     def restored(cfg):
         """What the other Mac noted, as its snapshot holds it, put back here before the first start."""
-        there, taken = tmp_path / "other-mac" / "host", tmp_path / "taken"
-        taken.mkdir(mode=0o700)
+        there, taken = tmp_path / "other-mac" / "host", tmp_path / "taken.db"
         with contextlib.closing(db.connect(cfg.core_db_path)) as conn:
             index = standins.assign(conn, cfg.members)
+            conn.execute("VACUUM INTO ?", (str(taken),))
         note = there / f"workspace-m{index['member']}" / "memory" / "2026-12-01.md"
         note.parent.mkdir(mode=0o700, parents=True)
         note.write_text("- bike lock code ZEBRA42\n")
-        manifest = {"notes": notes.save(there, taken)}
-        assert notes.bring_back(cfg.host_dir, cfg.core_db_path, notes.read(taken, manifest)) == (1, 0)
+        with contextlib.closing(sqlite3.connect(taken, isolation_level=None)) as copy:
+            assert notes.save(there, copy).done == 1
+        assert notes.bring_back(cfg.host_dir, taken).done == 1
 
     fake_model.script = script
     async with stand(stand_args, fake_model, before_start=restored) as live:

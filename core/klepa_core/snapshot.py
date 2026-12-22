@@ -5,8 +5,8 @@ generation number is signed with the snapshot key; only then is the snapshot cop
 folder. On both sides a snapshot is built under a `.partial-` name and renamed only when it is complete, so an
 incomplete snapshot never appears under a final name. Retention keeps the latest good snapshot of each of the
 last 14 days and the first good one of each of the last 12 months; a snapshot that failed its integrity check
-stays two weeks for diagnosis. What each member's agent noted goes with it, under the same signature (notes.py).
-Nothing outside the snapshot folders is ever touched.
+stays two weeks for diagnosis. The copy also holds what each member's agent noted (notes.py). Nothing outside the
+snapshot folders is ever touched.
 
 Every method opens its own connection to core.db, so Core runs them on worker threads: `take` and `sweep`
 with asyncio.to_thread, `copy_pending` and `prune` through DocumentsFolder, because they touch that folder.
@@ -24,7 +24,7 @@ import shutil
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -60,7 +60,7 @@ class SnapshotInfo:
     sha256: str
     size: int
     integrity: str
-    notes_error: str | None = None  # why the members' notes are not in it; the snapshot stands without them
+    notes: notes.Taken = field(default_factory=notes.Taken)
 
 
 def dir_name(day: str, generation: int) -> str:
@@ -112,8 +112,7 @@ def _flush(path: Path) -> None:
 
 
 def verify_snapshot(directory: Path, key: bytes) -> dict[str, Any]:
-    """Check the signature, the checksum and SQLite's own integrity check; return the manifest. The members' notes are
-    checked where they are used (notes.read): their trouble takes no core.db with it."""
+    """Check the signature, the checksum and SQLite's own integrity check; return the manifest."""
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         signature = (directory / "manifest.sig").read_text(encoding="utf-8").strip()
@@ -186,6 +185,7 @@ class Snapshotter:
                 db_path = partial / "core.db"
                 conn.execute("VACUUM INTO ?", (str(db_path),))
                 _drop_host_text(db_path)
+                noted = self._notes(db_path)
                 _flush(db_path)
                 integrity = check_integrity(db_path)
                 # the final review's C1: the head of the copy itself, never of the live db, which a hide may have
@@ -193,7 +193,6 @@ class Snapshotter:
                 # Read-only, before the hash: the copy's bytes must stay as they are.
                 head = _copy_head(db_path)
                 digest, size = _sha256(db_path)
-                kept, notes_error = self._notes(partial)
                 manifest = {
                     "format": MANIFEST_FORMAT,
                     "generation": generation,
@@ -205,7 +204,6 @@ class Snapshotter:
                     "schema_version": int(conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]),
                     "engine_version": __version__,
                     "privacy_journal_head": head,  # stage 4c part 4A, D24
-                    "notes": kept,  # #494 part E: what each member's agent noted
                 }
                 write_exclusive(partial, "manifest.json", canonical_json(manifest))
                 write_exclusive(partial, "manifest.sig", sign(self.key, manifest).encode("ascii"))
@@ -219,18 +217,20 @@ class Snapshotter:
                 "UPDATE snapshot SET sha256=?, size=?, integrity=? WHERE generation=?",
                 (digest, size, integrity, generation),
             )
-            EventLog(conn).log("snapshot_taken", {"generation": generation, "integrity": integrity})
+            EventLog(conn).log(
+                "snapshot_taken", {"generation": generation, "integrity": integrity, "notes": noted.done}
+            )
         if integrity != "ok":
             raise SnapshotError(f"generation {generation} fails the integrity check")
-        return SnapshotInfo(generation, day, name, digest, size, integrity, notes_error)
+        return SnapshotInfo(generation, day, name, digest, size, integrity, noted)
 
-    def _notes(self, partial: Path) -> tuple[list[dict[str, Any]], str | None]:
-        """The members' notes beside core.db. Their trouble never holds the snapshot back: it goes without any."""
+    def _notes(self, db_path: Path) -> notes.Taken:
+        """The members' notes into the copy. Their trouble never holds the snapshot back."""
         try:
-            return notes.save(self.host_dir, partial), None
-        except (OSError, notes.NotesError) as exc:
-            shutil.rmtree(partial / notes.SUBDIR, ignore_errors=True)
-            return [], type(exc).__name__
+            with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as copy, transaction(copy):
+                return notes.save(self.host_dir, copy)
+        except (OSError, sqlite3.Error) as exc:
+            return notes.Taken(failed=1, why=type(exc).__name__)
 
     def sweep(self) -> int:
         """At start, after a crash: remove half-built snapshots, and keep one whose rename finished before its
@@ -301,13 +301,7 @@ class Snapshotter:
         partial.mkdir()
         for file_name in FILES:
             write_exclusive(partial, file_name, (self.root / name / file_name).read_bytes())
-        manifest = verify_snapshot(partial, self.key)
-        try:
-            for path, data in notes.read(self.root / name, manifest).items():
-                notes.put(partial, path, data)
-            notes.read(partial, manifest)
-        except notes.NotesError as exc:
-            raise SnapshotError(str(exc)) from None
+        verify_snapshot(partial, self.key)
         os.rename(partial, final)
         fsync_dir(target_root)
 

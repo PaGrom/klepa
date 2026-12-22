@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -250,60 +251,71 @@ def note(cfg, agent, name, text):
     return path
 
 
-def test_a_snapshot_holds_each_members_notes_under_its_signature_and_so_does_its_copy(setup):
-    cfg, _, snapshotter, _ = setup
+@pytest.fixture
+def agents(setup):
+    """The two members as Core numbered them."""
+    cfg, conn, snapshotter, _ = setup
+    for person, k in (("owner", 1), ("member", 2)):
+        conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    return cfg, conn, snapshotter
+
+
+def noted(folder):
+    copy = sqlite3.connect(folder / "core.db")
+    try:
+        return {row[0]: bytes(row[1]) for row in copy.execute("SELECT path, data FROM agent_note")}
+    finally:
+        copy.close()
+
+
+def test_a_snapshot_holds_each_members_notes_and_so_does_its_copy(agents):
+    cfg, conn, snapshotter = agents
     cfg.documents_dir.mkdir(parents=True, exist_ok=True)
     note(cfg, "m1", "MEMORY.md", "likes tea")
     note(cfg, "m2", "memory/2026-10-04.md", "the parcel is at the pharmacy")
     info = snapshotter.take()
-    assert info.notes_error is None
+    assert (info.notes.done, info.notes.failed) == (2, 0)
     assert snapshotter.copy_pending() == 1
     for folder in (snapshotter.root / info.name, snapshotter.documents_root / info.name):
-        manifest = verify_snapshot(folder, KEY)
-        assert notes.read(folder, manifest) == {
+        assert verify_snapshot(folder, KEY)
+        assert noted(folder) == {
             "m1/MEMORY.md": b"likes tea",
             "m2/memory/2026-10-04.md": b"the parcel is at the pharmacy",
         }
+        assert sorted(path.name for path in folder.iterdir()) == sorted(snapshot.FILES)  # no file to read beside it
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'agent_note'").fetchone()[0] == 0
 
 
-def test_only_the_members_own_notes_are_taken(setup, tmp_path):
-    cfg, _, snapshotter, _ = setup
+def test_only_the_members_own_plain_notes_are_taken(agents, tmp_path):
+    cfg, _, snapshotter = agents
     note(cfg, "m1", "memory/2026-10-04.md", "mine")
     note(cfg, "m1", "memory/.dreams/corpus.md", "OpenClaw's own work")
     note(cfg, "m1", "secrets.md", "no note of the memory")
-    (tmp_path / "elsewhere.md").write_text("not Klepa's")
-    (cfg.host_dir / "workspace-m1" / "memory" / "link.md").symlink_to(tmp_path / "elsewhere.md")
-    main = cfg.host_dir / "workspace" / "memory"
-    main.mkdir(parents=True)
-    (main / "2026-10-04.md").write_text("main keeps none")
+    note(cfg, "m9", "MEMORY.md", "nobody's agent")
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("not Klepa's")
+    memory = cfg.host_dir / "workspace-m1" / "memory"
+    (memory / "link.md").symlink_to(elsewhere)
+    (memory / "hard.md").hardlink_to(elsewhere)
+    os.mkfifo(memory / "pipe.md")
+    (cfg.host_dir / "workspace-m2").symlink_to(cfg.host_dir / "workspace-m9")
     info = snapshotter.take()
-    manifest = verify_snapshot(snapshotter.root / info.name, KEY)
-    assert [entry["path"] for entry in manifest["notes"]] == ["m1/memory/2026-10-04.md"]
+    assert noted(snapshotter.root / info.name) == {"m1/memory/2026-10-04.md": b"mine"}
+    assert (info.notes.done, info.notes.failed) == (1, 3)  # the link, the second name and the pipe
 
 
-def test_notes_that_cannot_be_taken_never_hold_the_snapshot_back(setup):
-    cfg, _, snapshotter, _ = setup
+def test_a_member_who_left_takes_their_notes_out_of_the_snapshots(agents):
+    cfg, conn, snapshotter = agents
+    note(cfg, "m2", "MEMORY.md", "theirs")
+    conn.execute("UPDATE member_mask SET retired_at = 1 WHERE k = 2")
+    assert noted(snapshotter.root / snapshotter.take().name) == {}
+
+
+def test_a_note_that_cannot_be_taken_holds_back_neither_the_others_nor_the_snapshot(agents):
+    cfg, _, snapshotter = agents
     note(cfg, "m1", "MEMORY.md", "x" * (notes.MAX_BYTES + 1))
+    note(cfg, "m2", "MEMORY.md", "likes tea")
     info = snapshotter.take()
-    assert info.notes_error == "NotesError"
-    folder = snapshotter.root / info.name
-    assert verify_snapshot(folder, KEY)["notes"] == []
-    assert not (folder / notes.SUBDIR).exists()
-
-
-def test_a_changed_note_is_never_taken_for_the_signed_one(setup):
-    cfg, _, snapshotter, _ = setup
-    note(cfg, "m1", "MEMORY.md", "likes tea")
-    info = snapshotter.take()
-    folder = snapshotter.root / info.name
-    (folder / notes.SUBDIR / "m1" / "MEMORY.md").write_text("likes coffee")
-    manifest = verify_snapshot(folder, KEY)  # core.db is whole: it can still be restored
-    with pytest.raises(notes.NotesError, match="does not match"):
-        notes.read(folder, manifest)
-    with pytest.raises(notes.NotesError, match="path"):
-        notes.read(folder, {"notes": [{"path": "../../keys/x.md", "sha256": "", "size": 0}]})
-
-
-def test_a_snapshot_from_before_the_notes_has_none(setup):
-    _, _, snapshotter, _ = setup
-    assert notes.read(snapshotter.root, {"generation": 1}) == {}
+    assert (info.notes.done, info.notes.failed, info.notes.why) == (1, 1, "ValueError")
+    assert verify_snapshot(snapshotter.root / info.name, KEY)
+    assert noted(snapshotter.root / info.name) == {"m2/MEMORY.md": b"likes tea"}

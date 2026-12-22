@@ -31,7 +31,6 @@ from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
 from .gatekeeper.outbox import Outbox
 from .host.sessions import RESTORE_MARK
-from .keys import KeyFileError
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
@@ -150,12 +149,12 @@ class Report:
     window_messages: dict[str, int] = field(default_factory=dict)
     members: list[dict[str, Any]] = field(default_factory=list)
     settings: dict[str, str] = field(default_factory=dict)
-    notes_back: int = 0  # members' notes put back, and those that were there and stayed (#494 part E)
-    notes_stayed: int = 0
-    notes_problem: str = ""  # why none came back
+    # told in the terminal only, and not kept with the others: the db is restored before the notes are
+    notes: notes.Taken = field(default_factory=notes.Taken)
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+        kept = {name: value for name, value in asdict(self).items() if name != "notes"}
+        return json.dumps(kept, ensure_ascii=False, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> Report:
@@ -504,11 +503,9 @@ def prepare(
             _move_aside(path, folder)
     # last, and on its own: core.db is restored by now, and a note that cannot be put back takes nothing with it
     try:
-        report.notes_back, report.notes_stayed = notes.bring_back(
-            cfg.host_dir, cfg.core_db_path, notes.read(snapshot_dir, manifest)
-        )
-    except (OSError, sqlite3.Error, KeyFileError, notes.NotesError) as exc:
-        report.notes_problem = str(exc) if isinstance(exc, notes.NotesError) else type(exc).__name__
+        report.notes = notes.bring_back(cfg.host_dir, snapshot_dir / "core.db")
+    except (OSError, sqlite3.Error) as exc:
+        report.notes = notes.Taken(failed=1, why=type(exc).__name__)
     return report
 
 
@@ -534,6 +531,7 @@ def _restore_db(
         seed(conn, cfg)
         events = EventLog(conn)
         with transaction(conn):
+            notes.forget(conn)  # the snapshot's own table: the live db keeps none
             epoch = max(int(conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM restore").fetchone()[0]), epoch_floor) + 1
             report = Report(epoch, int(manifest["generation"]), str(manifest["created_at"]),
                             max(0, round((now - taken) / 3600)), rollback=rollback)  # fmt: skip
@@ -733,8 +731,8 @@ def describe(report: Report) -> str:
         f"Not sent again: {report.sends_failed} messages; reminders passed over: {report.reminders_skipped}.",
         "Messages since the snapshot, not handled again: "
         + (", ".join(f"{person} {count}" for person, count in sorted(report.window_messages.items())) or "none"),
-        f"Members' notes: {report.notes_back} put back, {report.notes_stayed} were there and stayed."
-        + (f" Not all: {report.notes_problem}." if report.notes_problem else ""),
+        f"Members' notes: {report.notes.done} put back, {report.notes.stayed} were there and stayed"
+        + (f", {report.notes.failed} failed ({report.notes.why})." if report.notes.failed else "."),
         "Members: " + ", ".join(f"{member['name']} ({member['role']})" for member in report.members),
     ]
     if report.rollback:

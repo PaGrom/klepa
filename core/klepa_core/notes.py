@@ -1,112 +1,126 @@
-"""What each member's agent noted (#494, part E): OpenClaw's memory files, kept with the snapshot of core.db they
-belong to (docs/architecture.md: Storage, Snapshots).
+"""What each member's agent noted (#494, part E): OpenClaw's memory files, kept in the snapshot of core.db they belong
+to (docs/architecture.md: Storage, Snapshots).
 
-OpenClaw writes a member's notes into their agent's workspace, `MEMORY.md` and `memory/*.md`, with stand-ins for ids,
-usernames and last names. They are in no other backup: the gateway's folder stays out of Time Machine and of the
-documents folder, as it holds the model's sign-in. The notes hold none, so a snapshot takes them. The search index is
-not taken, since OpenClaw builds it again from the files, and neither are the sessions.
+OpenClaw writes a member's notes into their agent's workspace, `MEMORY.md` and `memory/*.md`. They are in no other
+backup: the gateway's folder stays out of Time Machine and of the documents folder, as it holds the model's sign-in. The
+notes hold none, so a snapshot takes them, as a table of the copy of core.db: under its checksum and signature, and no
+easier to open than the rest of what Klepa knows. The live core.db never has the table. The search index is not taken,
+since OpenClaw builds it again from the files, and neither are the sessions.
 """
 
 from __future__ import annotations
 
-import hashlib
+import contextlib
 import os
 import re
 import sqlite3
+import stat
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from .durable import fsync_dir, write_exclusive
-from .keys import ensure_private_dir
+from .durable import write_exclusive
+from .keys import KeyFileError, ensure_private_dir
 
-SUBDIR = "notes"  # in a snapshot's folder: notes/m<k>/MEMORY.md, notes/m<k>/memory/<name>.md
-MAX_BYTES = 4 * 1024 * 1024  # of one file: OpenClaw's own notes are a few kilobytes
-_WORKSPACE = re.compile(r"^workspace-(m[1-9]\d*)$")
-_PATH = re.compile(r"^(m[1-9]\d*)/(MEMORY\.md|memory/[^/\x00]+\.md)$")
-
-
-class NotesError(Exception):
-    """The notes in a snapshot are not what its manifest says."""
+TABLE = "agent_note"  # in a snapshot's copy only
+MAX_BYTES = 4 * 1024 * 1024  # of one note: OpenClaw's own are a few kilobytes
+MAX_TOTAL = 64 * 1024 * 1024
+_PATH = re.compile(r"(m[1-9]\d*)/(MEMORY\.md|memory/[^/\x00]+\.md)")
 
 
-def _own(workspace: Path) -> list[Path]:
-    """The note files of one workspace, relative to it: plain files only, never a link."""
-    found = [Path("MEMORY.md")]
-    folder = workspace / "memory"
-    if folder.is_dir() and not folder.is_symlink():
-        found += [Path("memory") / path.name for path in sorted(folder.glob("*.md")) if not path.name.startswith(".")]
-    return [path for path in found if (workspace / path).is_file() and not (workspace / path).is_symlink()]
+@dataclass(frozen=True)
+class Taken:
+    """How many notes were taken or put back, how many were there and stayed, and what went wrong with the others."""
+
+    done: int = 0
+    stayed: int = 0
+    failed: int = 0
+    why: str = ""  # the first failure's kind: never a name, which may carry a person's words
 
 
-def save(host_dir: Path, into: Path) -> list[dict[str, Any]]:
-    """Copy every member agent's notes into the snapshot folder `into`; what the manifest says of them."""
-    entries: list[dict[str, Any]] = []
-    workspaces = sorted(host_dir.iterdir()) if host_dir.is_dir() else []
-    for workspace in workspaces:
-        match = _WORKSPACE.match(workspace.name)
-        if match is None or workspace.is_symlink() or not workspace.is_dir():
+def _agents(conn: sqlite3.Connection) -> set[str]:
+    """The agents of the members Klepa has now: a member who left takes their notes out of the snapshots."""
+    return {f"m{int(row[0])}" for row in conn.execute("SELECT k FROM member_mask WHERE retired_at IS NULL")}
+
+
+def _folder(path: Path) -> bool:
+    """A folder of its own, no link to one."""
+    return path.is_dir() and not path.is_symlink()
+
+
+def _read(path: Path) -> bytes:
+    """A note's bytes: a plain file with one name, opened without following a link or waiting for a pipe."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("not a plain file")
+        if info.st_size > MAX_BYTES:
+            raise ValueError("too large")
+        data = handle.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:  # it grew meanwhile
+        raise ValueError("too large")
+    return data
+
+
+def save(host_dir: Path, copy: sqlite3.Connection) -> Taken:
+    """Put every member agent's notes into the snapshot's copy of core.db. One that cannot be read is passed over."""
+    copy.execute(f"DROP TABLE IF EXISTS {TABLE}")
+    copy.execute(f"CREATE TABLE {TABLE} (path TEXT PRIMARY KEY, data BLOB NOT NULL)")
+    done = failed = total = 0
+    why = ""
+    for agent in sorted(_agents(copy)):
+        workspace = host_dir / f"workspace-{agent}"
+        if not _folder(workspace):
             continue
-        for note in _own(workspace):
-            data = (workspace / note).read_bytes()
-            if len(data) > MAX_BYTES:
-                raise NotesError("a note is too large")
-            put(into, f"{match[1]}/{note.as_posix()}", data)
-            entries.append(_entry(f"{match[1]}/{note.as_posix()}", data))
-    return entries
+        names = ["MEMORY.md"] if os.path.lexists(workspace / "MEMORY.md") else []
+        if _folder(workspace / "memory"):
+            names += [f"memory/{path.name}" for path in sorted((workspace / "memory").glob("*.md"))]
+        for name in names:
+            try:
+                data = _read(workspace / name)
+                if total + len(data) > MAX_TOTAL:
+                    raise ValueError("too large together")
+                copy.execute(f"INSERT INTO {TABLE}(path, data) VALUES (?, ?)", (f"{agent}/{name}", data))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                failed, why = failed + 1, why or type(exc).__name__
+                continue
+            done, total = done + 1, total + len(data)
+    return Taken(done, failed=failed, why=why)
 
 
-def _entry(path: str, data: bytes) -> dict[str, Any]:
-    return {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+def forget(conn: sqlite3.Connection) -> None:
+    """The restored core.db is the live one now, which keeps no notes."""
+    conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
 
 
-def put(folder: Path, path: str, data: bytes) -> None:
-    """One note into a snapshot folder, flushed, its folders made as needed."""
-    target = folder / SUBDIR / path
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    write_exclusive(target.parent, target.name, data)
-    for parent in (target.parent.parent, folder / SUBDIR, folder):
-        fsync_dir(parent)
-
-
-def read(folder: Path, manifest: dict[str, Any]) -> dict[str, bytes]:
-    """The notes of a snapshot whose signature holds, each checked against the manifest. A snapshot from before the
-    notes were taken has none."""
-    notes: dict[str, bytes] = {}
-    entries = manifest.get("notes", [])
-    for entry in entries if isinstance(entries, list) else ():
-        path = str(entry.get("path"))
-        if _PATH.match(path) is None:
-            raise NotesError("a note's path is not one of a member's agent")
+def bring_back(host_dir: Path, snapshot_db: Path) -> Taken:
+    """After a restore: put back each note of the snapshot that is not there now, for the members it knows. A note that
+    is there stays as it is, since it is at least as new; nothing is overwritten or removed."""
+    uri = snapshot_db.resolve().as_uri() + "?mode=ro&immutable=1"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (TABLE,)).fetchone() is None:
+            return Taken()  # a snapshot from before the notes were taken
+        known = _agents(conn)
+        rows = conn.execute(f"SELECT path, data FROM {TABLE} ORDER BY path").fetchall()
+    done = stayed = failed = 0
+    why = ""
+    for path, data in rows:
+        match = _PATH.fullmatch(str(path))
+        if match is None or match[1] not in known:
+            continue
+        target = host_dir / f"workspace-{match[1]}" / match[2]
         try:
-            data = (folder / SUBDIR / path).read_bytes()
-        except OSError as exc:
-            raise NotesError(f"a note is missing: {type(exc).__name__}") from None
-        if _entry(path, data) != entry:
-            raise NotesError("a note does not match the manifest")
-        notes[path] = data
-    return notes
-
-
-def bring_back(host_dir: Path, core_db: Path, notes: dict[str, bytes]) -> tuple[int, int]:
-    """After a restore: put back each note that is not there now, for the agents the restored core.db knows. A note that
-    is there stays as it is, since it is at least as new, and nothing is ever overwritten or removed. How many came
-    back, and how many stayed."""
-    conn = sqlite3.connect(f"{core_db.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        known = {f"m{int(row[0])}" for row in conn.execute("SELECT k FROM member_mask")}
-    finally:
-        conn.close()
-    back = stayed = 0
-    for path, data in sorted(notes.items()):
-        agent, _, rest = path.partition("/")
-        if agent not in known:
+            if os.path.lexists(target):
+                stayed += 1
+                continue
+            ensure_private_dir(host_dir)
+            for folder in (host_dir / f"workspace-{match[1]}", target.parent):
+                folder.mkdir(mode=0o700, exist_ok=True)
+                if not _folder(folder):
+                    raise OSError("a link stands where a folder was")
+            write_exclusive(target.parent, target.name, bytes(data))
+        except (OSError, KeyFileError) as exc:
+            failed, why = failed + 1, why or type(exc).__name__
             continue
-        target = host_dir / f"workspace-{agent}" / rest
-        if os.path.lexists(target):
-            stayed += 1
-            continue
-        ensure_private_dir(host_dir)
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_exclusive(target.parent, target.name, data)
-        back += 1
-    return back, stayed
+        done += 1
+    return Taken(done, stayed, failed, why)
