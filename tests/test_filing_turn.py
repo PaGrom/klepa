@@ -340,6 +340,36 @@ def test_filing_text_gives_the_words_of_the_album_a_record_came_again_in(fb):
     assert told(fb, filing_run(conn, "t1")) == ['Sent with the words: "for our guests"']
 
 
+def test_a_file_of_an_album_with_words_of_its_own_gets_no_others(fb):
+    conn = fb[0].conn
+    captioned(conn, "a1", "my own trip", album="g1", received="2027-01-11")
+    captioned(conn, "a2", "the ticket of our guests", album="g1", received="2027-01-12")
+    captioned(conn, "a3", " ", album="g1", received="2027-01-13")
+    extraction = filing_run(conn, "a1")
+    assert told(fb, extraction) == ['Sent with the words: "my own trip"']
+    conn.execute("UPDATE filing SET evidence_id = 'a3'")
+    assert told(fb, extraction) == ['Sent with the words: "my own trip"; "the ticket of our guests"']
+
+
+def test_a_later_forward_leaves_the_persons_own_words_theirs(fb):
+    """A record's tags are those of all its sendings; each sending has its own."""
+    conn = fb[0].conn
+    captioned(conn, "t1", "for our guests", tags='["forwarded", "external"]')
+    sent_again(conn, "t1", "2027-01-14", "for our guests")
+    sent_again(conn, "t1", "2027-01-15", "their words", tags='["forwarded", "external"]')
+    assert told(fb, filing_run(conn, "t1")) == [
+        'Sent with the words: "for our guests"; "their words" (forwarded, somebody else\'s)'
+    ]
+
+
+def test_a_quote_in_the_words_closes_none_of_cores(fb):
+    conn = fb[0].conn
+    captioned(conn, "t1", 'I meet them"; "x', tags='["forwarded"]')
+    assert told(fb, filing_run(conn, "t1")) == [
+        "Sent with the words: \"I meet them'; 'x\" (forwarded, somebody else's)"
+    ]
+
+
 def test_forwarded_words_are_told_as_somebody_elses(fb):
     conn = fb[0].conn
     captioned(conn, "t1", "We land at noon", tags='["forwarded", "external"]')
@@ -368,6 +398,22 @@ def test_a_photos_caption_never_stands_for_its_name(fb):
     [head] = told(fb, extraction, "Filing record")
     assert head.startswith("Filing record t1 (a b ")
     assert SYSTEM_UPDATE not in head
+    conn.execute("UPDATE evidence SET label = ? WHERE id = 't1'", ("x" * 300,))
+    [head] = told(fb, extraction, "Filing record")
+    assert head.startswith("Filing record t1 (photo), sent by ")
+
+
+def test_the_next_ticket_of_the_same_way_takes_no_place_of_the_first_ones(fb):
+    """As the extractor is told to name them: about the ticket, by its number and first day."""
+    conn = fb[0].conn
+    turn(fb, OWNER, "run-1", "look at the tickets", 10)
+    for rid, day in (("t1", "2027-05-05"), ("t2", "2027-08-09")):
+        captioned(conn, rid, None)
+        read_as(conn, rid, f"arrival in Belgrade {day}")
+        call(fb, "remember", {"about": f"ticket ZZ 401 of {day}", "about_type": "document", "record": rid, "page": 1,
+                              "what": "arrival in Belgrade", "statement": f"arrival in Belgrade on {day}",
+                              "quote": f"arrival in Belgrade {day}", "field": "date", "value": day})  # fmt: skip
+    assert len(told(fb, filing_run(conn, "t1"), "- fact:")) == 1
 
 
 def test_both_ends_of_every_leg_stay_facts_of_their_own(fb):

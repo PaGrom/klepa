@@ -201,22 +201,24 @@ def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str,
 
 def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row, names: Mapping[str, str]) -> list[str]:
     """What people wrote with the record, each once, the newest last (#727: they say what the paper means to the
-    family): with every sending of it, and with the other files of an album it came in, for Telegram keeps an album's
-    caption with one of them. Only from the record's space. Somebody else's are told so: a forward's, and those of
+    family): with every sending of it, and with the other files of an album it came in with no words of its own, for
+    Telegram keeps an album's caption with one of them. Only from the record's space. Somebody else's are told so: a forward's, and those of
     another sender by name."""
     from .host.recent import one_line  # it reads DOCUMENTS from here
 
     words: dict[str, None] = {}
     for sent in conn.execute(
         "WITH sending AS (SELECT id AS record, space_id, chat_id, media_group_id, received_at, authenticated_subject, "
-        "caption, tags FROM evidence UNION ALL SELECT e.id, e.space_id, a.chat_id, a.media_group_id, a.received_at, "
-        "a.authenticated_subject, a.caption, a.tags FROM arrival a JOIN evidence e ON e.id = a.evidence_id) "
+        "caption, tags FROM evidence WHERE id NOT IN (SELECT evidence_id FROM arrival) "
+        "UNION ALL SELECT e.id, e.space_id, a.chat_id, a.media_group_id, a.received_at, a.authenticated_subject, "
+        "a.caption, a.tags FROM arrival a JOIN evidence e ON e.id = a.evidence_id) "
         "SELECT * FROM sending WHERE space_id = :space AND caption IS NOT NULL AND (record = :record OR EXISTS ("
         "SELECT 1 FROM sending own WHERE own.record = :record AND own.chat_id = sending.chat_id "
-        "AND own.media_group_id = sending.media_group_id)) ORDER BY received_at, record",
+        "AND own.media_group_id = sending.media_group_id AND TRIM(COALESCE(own.caption, '')) = '')) "
+        "ORDER BY received_at, record",
         {"space": record["space_id"], "record": record["id"]},
     ):
-        said = one_line(sent["caption"], _WORDS_CHARS)
+        said = one_line(sent["caption"], _WORDS_CHARS).replace('"', "'")
         if not said:
             continue
         who = str(sent["authenticated_subject"])
@@ -238,7 +240,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
     sender sees, theirs and the family's (R2.4); the family's names."""
     row = conn.execute(
         "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, "
-        "COALESCE(e.label, e.original_name, e.kind) AS name FROM filing f "
+        "COALESCE(e.label, e.original_name, e.kind) AS name, e.kind FROM filing f "
         "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
         (extraction_id,),
     ).fetchone()
@@ -248,7 +250,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
 
     sender, space = str(row["authenticated_subject"]), str(row["space_id"])
     since = (today - timedelta(days=_LINKED_DAYS)).isoformat()
-    name = one_line(row["name"], _NAME_CHARS)
+    name = one_line(row["name"], _NAME_CHARS) or row["kind"]
     lines = [
         f"Filing record {row['id']} ({name}), sent by {names.get(sender, sender)}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
