@@ -2876,6 +2876,41 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
         assert "send_cancelled" not in events(live.cfg)
 
 
+async def test_channel_openclaws_copy_of_an_answer_in_the_tab_holds_no_last_name(stand_args, fake_model, tmp_path):
+    """#723: a file's turn is Core's run on the chat's session, and its answer goes into the tab. OpenClaw files a copy
+    of the sent text under the tab's own session, after the plugin put the real name back."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        name = re.search(r"Surname\d+", request.human)
+        return fakemodel.Say(f"FILED for {name.group(0)}" if name and "record ev" in request.human else "OK")
+
+    fake_model.script = script
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", "first_name": "Zorka", "last_name": "Quaxley"}
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        thread = seed_chat_topic(live)
+        topic = {"message_thread_id": thread, "is_topic_message": True}
+        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), caption="a receipt of Quaxley", **topic)
+        await wait_until(lambda: "FILED for Quaxley" in live.sent(), timeout=180)  # the person reads the real name
+        await asyncio.sleep(5)
+        stored = {}
+        for path in (reference.layout_of(live.cfg).host_dir / "state" / "agents").glob("*/agent/openclaw-agent.sqlite"):
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+                for key, event in conn.execute(
+                    "SELECT n.session_key, t.event_json FROM session_nodes n JOIN transcript_events t "
+                    "ON t.session_id = json_extract(n.entry_json, '$.sessionId') WHERE t.message_role = 'assistant' "
+                    "AND t.event_json IS NOT NULL"
+                ):
+                    stored.setdefault(key, []).append(json.dumps(json.loads(event)["message"]["content"]))
+        copies = [said for key, texts in stored.items() if f":thread:{MEMBER}:{thread}" in key for said in texts]
+        assert any("FILED for" in said for said in copies), (
+            stored
+        )  # else OpenClaw keeps none, and this test proves nothing
+        assert not [said for texts in stored.values() for said in texts if "Quaxley" in said], stored
+
+
 async def test_channel_a_failed_turn_gives_the_person_cores_words_and_nothing_of_openclaws(stand_args, fake_model):
     def script(request):
         if "Klepa start check" in request.human:
