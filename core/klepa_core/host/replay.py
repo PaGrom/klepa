@@ -563,12 +563,14 @@ class Replay:
         return run is not None and run["prompt_built_at"] is not None
 
     def _model_saw(self, row_id: int) -> bool:
-        """Whether Core heard from the model of a run of the row (its reply, or a tool call), which carries the
-        plugin's forwarded mark. A blocked run, one never run, or one that died before saying anything leaves its
-        framing unknown (1b-2b review I5, #313)."""
+        """Whether Core heard from the model of OpenClaw's own run of the row (its reply, or a tool call), which carries
+        the plugin's forwarded mark. A blocked run, one never run, or one that died before saying anything leaves its
+        framing unknown (1b-2b review I5, #313), and so does a replay, whose text is Core's own."""
         return (
             self.conn.execute(
-                "SELECT 1 FROM host_run WHERE host_message_id = ? AND reached_model_at IS NOT NULL", (row_id,)
+                "SELECT 1 FROM host_run WHERE host_message_id = ? AND reached_model_at IS NOT NULL "
+                "AND substr(run_id, 1, ?) != ?",
+                (row_id, len(REPLAY_PREFIX), REPLAY_PREFIX),
             ).fetchone()
             is not None
         )

@@ -481,6 +481,21 @@ async def test_a_replay_that_died_with_its_gateway_is_run_once_more(stand, core_
     assert stand.row()["missed_at"] is None
 
 
+async def test_a_second_replay_knows_no_more_of_a_forward_than_the_first(stand):
+    """A message that came while Core was away: whether it was forwarded is not known. The first replay reached the
+    model, which tells nothing of it, and the person's own words were then given as certainly forwarded."""
+    row_id = await replayed(stand)
+    came(stand, f"replay-{row_id}")
+    stand.conn.execute("UPDATE host_run SET reached_model_at = ?", (stand.clock(),))
+    stand.boot = "boot-newer-1"
+    await stand.replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await stand.replay.tick()
+    first, second = (call["message"] for call in stand.calls)
+    assert UNSURE_MARK in first
+    assert second == first
+
+
 async def test_a_turn_core_started_at_once_is_run_once_more_too(stand):
     """A quick answer, a message in a tab not bound yet, a question held behind a file: all start by `press`."""
     row_id = await stand.message()
