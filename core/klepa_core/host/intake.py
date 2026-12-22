@@ -192,6 +192,10 @@ class ChannelIntake:
         elif await self._too_large_parts(chat, sender, facts, parts):
             return True
         if facts.get("media") is True:
+            unread = self.updates is not None and sent_as is None
+            facts = facts | {
+                "album": group if group is not None else _unread_album(chat, message_id) if unread else None
+            }
             oversize = _oversize(raw)
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
@@ -368,13 +372,11 @@ class ChannelIntake:
         through the gatekeeper. OpenClaw awaits this before it stages a file for a turn, and it runs no turn: no model
         gets the file itself. False when no file could be taken. An album is Telegram's `group` when the raw update
         told it, so a part OpenClaw hands over later joins it (#560); `sent`: the raw messages the files came in."""
-        caption = None if _ENVELOPE.match(text) or not text.strip() else text
+        caption = _caption(text)
         # the raw update could not be read (Core was down, OpenClaw's table was busy): the gatekeeper finds the album
         # by when its parts were sent (#657), a lone file's too
         unread = self.updates is not None and not sent
-        album = (
-            group if group is not None else f"{UNREAD_ALBUM}{chat}:{message_id}" if unread or len(files) > 1 else None
-        )
+        album = group if group is not None else _unread_album(chat, message_id) if unread or len(files) > 1 else None
         names = _SentNames(sent)
         parts: list[int] = []
         async with self._lock:
@@ -387,7 +389,7 @@ class ChannelIntake:
                         continue
                     named = facts | {"file_name": names.of(fact, size)}
                     update = self._file_update(part_update, chat, sender, part, fact, size, named)
-                    if index == 0 and caption is not None:
+                    if not parts and caption is not None:  # the first that was taken: a refused one keeps no words
                         update["message"]["caption"] = caption
                     if album is not None:
                         update["message"]["media_group_id"] = album
@@ -634,6 +636,10 @@ class ChannelIntake:
         }
         if facts.get("media") is not True:  # a file, a voice note, a sticker: none Core can read yet (1b-5)
             message["text"] = text
+        elif (caption := _caption(text)) is not None:  # a file that could not be taken: its private word counts (#657)
+            message["caption"] = caption
+        if facts.get("album") is not None:
+            message["media_group_id"] = facts["album"]
         oversize = facts.get("oversize")
         if isinstance(oversize, dict):  # the gatekeeper answers it too large and keeps its record (v2's way)
             kind, file, caption = oversize["kind"], oversize["file"], oversize.get("caption")
@@ -645,6 +651,15 @@ class ChannelIntake:
         if thread is not None:
             message |= {"message_thread_id": thread, "is_topic_message": True}
         return {"update_id": update_id, "message": message}
+
+
+def _caption(text: str) -> str | None:
+    """A file's own words: OpenClaw's envelope stands for none."""
+    return None if _ENVELOPE.match(text) or not text.strip() else text
+
+
+def _unread_album(chat: int, message_id: int) -> str:
+    return f"{UNREAD_ALBUM}{chat}:{message_id}"
 
 
 def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:

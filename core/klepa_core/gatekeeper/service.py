@@ -258,6 +258,11 @@ class Gatekeeper:
         elif c.action == "text":
             self._text_for_host(update_id, c)
         elif c.action == "unsupported":
+            if is_private_caption(
+                c.caption, self.cfg.private_keywords
+            ):  # its file is not kept, its word still is (#657)
+                self._space_for(c)
+                self._tell_left_shared(c)
             self._reply(update_id, c, "unsupported")
         else:
             await self._ingest(update_id, c)
@@ -347,74 +352,59 @@ class Gatekeeper:
         space_id = decide_space(c.caption, c.person_id, self.cfg.default_space, self.cfg.private_keywords)
         if c.media_group_id is None:
             return space_id
+        albums = self._albums_of(c)
         if space_id != personal and (
-            self._album_caption_is_private(c.chat_id, c.media_group_id)
-            or personal in self.store.album_spaces(c.chat_id, c.media_group_id)
+            self._album_caption_is_private(c)
+            or any(personal in self.store.album_spaces(c.chat_id, album) for album in albums)
         ):
             space_id = personal
         if space_id == personal:
-            self.store.move_album(c.chat_id, c.media_group_id, personal)
-            copied = self.store.album_copied_count(c.chat_id, c.media_group_id)
-            if copied and self.alerts is not None and (c.chat_id, c.media_group_id) not in self._album_alerted:
-                self._album_alerted.add((c.chat_id, c.media_group_id))
-                self.alerts.raise_("album_private_after_copy", count=copied)
+            for album in albums:
+                self.store.move_album(c.chat_id, album, personal)
+                copied = self.store.album_copied_count(c.chat_id, album)
+                if copied and self.alerts is not None and (c.chat_id, album) not in self._album_alerted:
+                    self._album_alerted.add((c.chat_id, album))
+                    self.alerts.raise_("album_private_after_copy", count=copied)
         return space_id
 
-    def _in_its_album(self, c: Classified) -> tuple[Classified, set[str]]:
-        """#657: a part whose raw update could not be read does not know its album (UNREAD_ALBUM). Telegram gives an
-        album's parts one time, so it joins what the person sent at that time: the nearest by message id, when they
-        are several albums. The second value: those it may as well be of."""
-        if c.media_group_id is None or c.date is None or c.chat_id is None or c.person_id is None:
-            return c, set()
-        mine, own = c.media_group_id, (c.message_id or 0) % PART_STRIDE
-        far: dict[str, int] = {}
-        for row in self.store.sent_together(c.chat_id, c.person_id, c.date, ALBUM_SECONDS):
-            away = abs(int(row["message_id"]) % PART_STRIDE - own)
-            far[row["media_group_id"]] = min(away, far.get(row["media_group_id"], away))
-        far.pop(mine, None)
-        if not mine.startswith(UNREAD_ALBUM):  # Telegram's own: the unread ones are parts of it
-            unread = {group for group in far if group.startswith(UNREAD_ALBUM)}
-            if len(far) > len(unread):  # and another album was sent then: which one they are of is not known
-                return c, unread
-            for group in unread:
-                self.store.join_albums(c.chat_id, group, mine)
-            return c, set()
-        if not far:
-            return c, set()
-        nearest = min(far, key=lambda group: (far[group], group.startswith(UNREAD_ALBUM), group))
-        return dataclasses.replace(c, media_group_id=nearest), far.keys() - {nearest}
+    def _albums_of(self, c: Classified) -> list[str]:
+        """The albums this item is of, its own first. #657: an item whose raw update could not be read does not know
+        its album (UNREAD_ALBUM). Telegram gives an album's items one time, so it may be of any album the person sent
+        then, and any of them may have its private caption: they are all kept as private as the most private one."""
+        if c.media_group_id is None or c.chat_id is None or c.date is None:
+            return []
+        mine = c.media_group_id
+        then = self.store.albums_sent(c.chat_id, c.date - ALBUM_SECONDS, c.date + ALBUM_SECONDS)
+        return [mine, *(album for album in then if album != mine and _may_be_one(album, mine))]
 
-    def _tell_left_shared(self, c: Classified, others: set[str]) -> None:
-        """A private caption came too late, or its album is not known for certain: the person is told how many of the
-        files sent with it the family still sees (#657)."""
-        assert c.chat_id is not None
-        assert c.message_id is not None
-        assert c.person_id is not None
-        if c.media_group_id is None or c.date is None:
+    def _tell_left_shared(self, c: Classified) -> None:
+        """A private caption that came too late for some of its album (copied, or merged into a document the family
+        has): the person is told how many of the files the family still sees (#657)."""
+        if c.chat_id is None or c.message_id is None or not is_private_caption(c.caption, self.cfg.private_keywords):
             return
-        left = [
-            row
-            for row in self.store.sent_together(c.chat_id, c.person_id, c.date, ALBUM_SECONDS)
-            if row["space_id"] == "shared" and row["media_group_id"] in {c.media_group_id, *others}
-        ]
+        left = self.store.albums_left_shared(c.chat_id, self._albums_of(c))
         if left:
             self.outbox.enqueue_text(
                 f"left_shared:{c.chat_id}:{c.message_id}",
                 c.chat_id,
-                self.cfg.locale.text("album_left_shared").format(count=len(left)),
+                self.cfg.locale.text("album_left_shared").format(count=left),
                 reply_to=c.message_id % PART_STRIDE,
                 thread=c.thread_id,
             )
 
-    def _album_caption_is_private(self, chat_id: int, media_group_id: str) -> bool:
+    def _album_caption_is_private(self, c: Classified) -> bool:
         """Look at every journaled item of the album, including ones whose download has not succeeded yet."""
         for _, update in self.journal.pending():
             msg = update.get("message") or {}
+            album, sent = msg.get("media_group_id"), msg.get("date")
             if (
-                msg.get("media_group_id") == media_group_id
-                and (msg.get("chat") or {}).get("id") == chat_id
-                and is_private_caption(msg.get("caption"), self.cfg.private_keywords)
+                album is None
+                or (msg.get("chat") or {}).get("id") != c.chat_id
+                or not is_private_caption(msg.get("caption"), self.cfg.private_keywords)
             ):
+                continue
+            together = c.date is not None and sent is not None and abs(sent - c.date) <= ALBUM_SECONDS
+            if album == c.media_group_id or (together and _may_be_one(album, str(c.media_group_id))):
                 return True
         return False
 
@@ -458,14 +448,12 @@ class Gatekeeper:
         )
 
     async def _ingest(self, update_id: int, c: Classified) -> None:
-        c, others = self._in_its_album(c)
         att = c.attachment
         assert att is not None
         assert c.chat_id is not None
         assert c.message_id is not None
         space_id = self._space_for(c)  # before the download: a failed download must not reopen the album
-        if is_private_caption(c.caption, self.cfg.private_keywords):
-            self._tell_left_shared(c, others)
+        self._tell_left_shared(c)
         if att.file_id.startswith(CHANNEL_FILE):
             await self._ingest_taken(update_id, c, space_id)
             return
@@ -699,6 +687,11 @@ class Gatekeeper:
                 elif copied:
                     self.alerts.documents_ok()
             await sleep_or_stop(stop, self.copy_interval)
+
+
+def _may_be_one(album: str, other: str) -> bool:
+    """Two of Telegram's own ids are two albums; the key of an item that could not be read may stand for any (#657)."""
+    return album.startswith(UNREAD_ALBUM) or other.startswith(UNREAD_ALBUM)
 
 
 def taken_at_dispatch(update: dict[str, Any]) -> bool:

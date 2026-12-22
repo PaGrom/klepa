@@ -589,8 +589,6 @@ async def test_a_private_caption_moves_an_album_split_over_dispatches_core_could
         words = PRIVATE if n == private else ENVELOPE
         await sent(intake, inbound, n, 7 + n, group="77001" if read[n] else None, text=words)
     assert spaces(conn) == ["personal", "personal"]
-    groups = {row["media_group_id"] for row in evidence(conn)}
-    assert groups == ({"77001"} if any(read) else {f"channel:{MEMBER}:7"})
     assert told_left_shared(conn) == []
 
 
@@ -629,14 +627,57 @@ async def test_what_stays_shared_of_an_album_is_told_to_the_person(ch):
     assert told["reply_to"] == 8
 
 
-async def test_of_two_albums_sent_at_once_the_nearest_moves_and_the_other_is_told(ch):
+@pytest.mark.parametrize("order", [(1, 2, 3), (2, 1, 3), (3, 1, 2), (1, 3, 2)])
+async def test_of_two_albums_sent_at_once_neither_stays_shared_for_a_guess(ch, order):
+    """More than ten photos are two albums: which one the unread part is of is not known, so both go private."""
     intake, conn, _, inbound, _ = ch
+    parts = {1: (10, "77001", ENVELOPE), 2: (11, None, PRIVATE), 3: (15, "77002", ENVELOPE)}
+    for n in order:
+        message_id, group, text = parts[n]
+        await sent(intake, inbound, n, message_id, group=group, text=text)
+    assert spaces(conn) == ["personal"] * 3
+    assert told_left_shared(conn) == []
+
+
+async def test_two_albums_telegram_named_stay_two(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 8, group="77001", text=PRIVATE)
+    await sent(intake, inbound, 2, 10, group="77002")
+    assert spaces(conn) == ["personal", "shared"]
+
+
+async def test_an_unread_part_goes_with_the_private_album_sent_with_it(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 8, group="77009", text=PRIVATE)
+    await sent(intake, inbound, 2, 10, group="77002")
+    await sent(intake, inbound, 3, 9)
+    assert conn.execute("SELECT space_id FROM evidence WHERE message_id = 9").fetchone()[0].startswith("personal:")
+
+
+async def test_a_part_merged_into_a_document_the_family_has_is_told(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 3, group="70000", seconds=-9000)
     await sent(intake, inbound, 1, 7, group="77001")
-    await sent(intake, inbound, 2, 20, group="77002")
-    await sent(intake, inbound, 3, 21, text=PRIVATE)
-    assert spaces(conn) == ["shared", "personal", "personal"]
+    assert intake.gatekeeper.store.merge_settled(lambda row: True)
+    await sent(intake, inbound, 2, 8, group="77001", text=PRIVATE)
     [told] = told_left_shared(conn)
-    assert "1" in told["text"]
+    assert told["text"] == intake.gatekeeper.cfg.locale.text("album_left_shared").format(count=1)
+
+
+async def test_a_private_word_on_a_file_that_could_not_be_taken_still_counts(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7)
+    raw_album(intake)
+    await intake.dispatch(facts([], text=PRIVATE, message_id=8, update_id="6002") | {"date": SENT * 1000})
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_refused_first_file_leaves_its_private_word_to_the_next(ch):
+    intake, conn, _, inbound, _ = ch
+    gone = {"path": str(inbound / "gone---9a19.jpg"), "content_type": "image/jpeg", "kind": "image"}
+    await intake.dispatch(facts([gone, picture(inbound, 1), picture(inbound, 2)], text=PRIVATE))
+    await settled(intake)
+    assert spaces(conn) == ["personal", "personal"]
 
 
 async def test_an_album_of_files_over_the_servers_limit_is_answered_too_large(ch):

@@ -2223,10 +2223,10 @@ it:
   hands over later, in a dispatch of its own, still joins its album, and its private caption moves the whole album
   (#560). When the raw update cannot be read (its row gone, or Core was down and the message came from the spool), the
   files of one dispatch, one alone too, get a key of their own, `channel:<chat>:<message id>`. Telegram gives an
-  album's parts one time, so the gatekeeper joins such a key with what the person sent within a second of it
-  (`_in_its_album`, #657), whichever dispatch came first, and a private caption moves the whole album. Of several
-  albums sent then it takes the nearest by message id. What the family still sees after a private caption, files
-  copied to the documents folder already, or another album the part may be of, the person is told with their number
+  album's parts one time, so such a part may be of any album the person sent within a second of it (`_albums_of`,
+  #657), and Core does not guess which: a private caption on any of them makes them all private, whichever dispatch
+  came first. It counts on a part that could not be taken too, for what came before it. Files already copied to the
+  documents folder, or merged into a document the family has, stay shared: the person is told how many
   (`album_left_shared`). A message whose files
   were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one
   over the server's limit, it is told under that id and the saved files go under the last part that was saved.
