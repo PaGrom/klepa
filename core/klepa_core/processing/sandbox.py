@@ -304,7 +304,8 @@ MODULE_CODE = MODULE_SYSTEM[:3]  # of these, what may be loaded as code
 def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[int]) -> str:
     """What a module's process may do (#635). Unlike a reader it has hosts to send to, so nothing is allowed but this:
     to read its bundle, its Python and macOS's own libraries, to write its folder, to reach its own ports of Core's.
-    It may ask whether any path exists, which Python does on its way to each of these, and nothing more of it."""
+    Of any other path it may learn that it exists, its size and its times, since Python looks on its way to each of
+    these; of other processes nothing."""
     program = _real(python)
     runtime = program.parents[1]
     data = _real(data_dir.parent) / data_dir.name
@@ -316,13 +317,16 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
         f"(allow process-exec (literal {_quote(program)}))",  # sandbox-exec becomes it; with no fork it runs no more
         "(allow signal (target self))",
         "(allow sysctl-read)",
+        # both: what another process was started with, its keys among it, can be read either way
+        '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
+        "(deny process-info* (target others))",
         "(allow file-read-metadata)",
         '(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") '
         f"{_subpaths((*MODULE_SYSTEM, runtime, bundle, data))})",
         f"(allow file-map-executable {_subpaths((*MODULE_CODE, runtime))})",
         f'(allow file-write* {_subpaths((data,))} (literal "/dev/null"))',
         f"(deny file-write-unlink file-write-create (literal {_quote(data)}))",  # it stays the folder Core made
-        *(f'(allow network-outbound (remote ip "localhost:{int(port)}"))' for port in ports),
+        *(f'(allow network-outbound (remote tcp4 "localhost:{int(port)}"))' for port in ports),
     ]
     return "\n".join(rules)
 

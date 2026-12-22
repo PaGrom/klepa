@@ -234,6 +234,30 @@ async def test_one_that_does_not_start_says_nothing_of_why(tmp_path, monkeypatch
     assert list((tmp_path / "running").iterdir()) == []
 
 
+async def test_an_odd_answer_at_the_start_is_a_failed_start(tmp_path):
+    code = serving().replace('send(id=id, result={"tools": TOOLS})', 'send(id=id, error={}, result="x")')
+    assert code != serving()
+    with pytest.raises(ModuleFailed, match="start"):
+        await build(tmp_path, code=code).start()
+
+
+async def test_half_a_character_is_made_whole(tmp_path):
+    """JSON can carry half of a surrogate pair, which no file, database or socket of Core's would take."""
+    body = """
+    TOOLS = [{"name": "look", "description": "a\\ud800b", "inputSchema": {"type": "object"}}]
+    def call(name, args, id):
+        return text("a\\ud800b \\U0001f600")
+    """
+    process = build(tmp_path, body)
+    try:
+        [tool] = await process.start()
+        answer = await process.call("look", {})
+    finally:
+        await process.stop()
+    assert tool["description"] == "a?b"
+    assert answer.text == "a?b \U0001f600"
+
+
 async def test_its_egress_is_its_own(tmp_path, core_db, caplog):
     caplog.set_level(logging.DEBUG)
     asked = []
@@ -294,7 +318,7 @@ async def test_a_killed_cores_leftover_is_ended(tmp_path):
         (mine,) = running.iterdir()
         other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
         try:
-            (running / str(other.pid)).write_text("Mon Jan  1 00:00:00 2024")  # another program got its number
+            (running / str(other.pid)).write_text(str(time.time() - 3600))  # another program got its number
             (running / "notes").write_text("x")
 
             assert await asyncio.to_thread(end_leftovers, running) == 1
@@ -307,6 +331,22 @@ async def test_a_killed_cores_leftover_is_ended(tmp_path):
             os.killpg(other.pid, signal.SIGKILL)
             other.wait()
     assert mine.name.isdigit()
+
+
+async def test_its_note_is_there_from_the_first_moment(tmp_path, monkeypatch):
+    """A Core killed right after the start must find it again."""
+    process = build(tmp_path)
+    notes = []
+
+    async def asked(method, params):
+        notes.extend((tmp_path / "running").iterdir())
+        raise ModuleFailed("died")
+
+    monkeypatch.setattr(process, "_request", asked)
+    monkeypatch.setattr(module, "_started_at", lambda pid: pytest.fail("ps may not answer"))
+    with pytest.raises(ModuleFailed):
+        await process.start()
+    assert len(notes) == 1
 
 
 def test_with_no_folder_there_is_nothing_left_over(tmp_path):

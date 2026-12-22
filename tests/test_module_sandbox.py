@@ -46,11 +46,28 @@ def fork():
         os._exit(0)
 def write(path):
     with open(path, "w") as f: f.write("x")
+libc = ctypes.CDLL(None, use_errno=True)
+def refused():
+    raise PermissionError if ctypes.get_errno() == 1 else OSError(ctypes.get_errno(), "")
+def sysctl(*name):
+    size, out = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
+    if libc.sysctl((ctypes.c_int * len(name))(*name), len(name), out, ctypes.byref(size), None, 0):
+        refused()
+    return out.raw[:size.value].decode("latin-1")
+def info(pid, flavor):
+    out = ctypes.create_string_buffer(1 << 16)
+    if libc.proc_pidinfo(pid, flavor, ctypes.c_uint64(0), out, len(out)) <= 0:
+        refused()
+    return out.raw.strip(b"\\0").decode("latin-1")
+def datagram(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b"x", ("127.0.0.1", port))
 def works():
     ssl.create_default_context(); zoneinfo.ZoneInfo("Europe/Berlin"); os.urandom(8)
 do = {
     "connect": connect, "listen": listen, "fork": fork, "write": write, "works": works,
-    "resolve": lambda name: socket.getaddrinfo(name, 443),
+    "arguments": lambda pid: sysctl(1, 49, pid), "processes": lambda: len(sysctl(1, 14, 0)), "info": info,
+    "datagram": datagram, "resolve": lambda name: socket.getaddrinfo(name, 443),
     "read": lambda path: open(path).read(), "list": os.listdir,
     "run": lambda path: subprocess.run([path], check=False),
     "link": os.link, "rename": os.rename, "rmdir": os.rmdir, "symlink": os.symlink,
@@ -134,6 +151,30 @@ async def test_a_module_reaches_its_port_and_nothing_else(tmp_path, listener, ot
         ):
             assert await module.ask(*what) == REFUSED, what
         assert await module.ask("resolve", "example.org") == ["refused", "gaierror"]
+
+
+async def test_its_port_is_one_protocol_of_one_address(tmp_path, listener):
+    with socket.socket(socket.AF_INET6) as six:
+        six.bind(("::1", port(listener)))
+        six.listen()
+        async with running(tmp_path, [port(listener)]) as module:
+            assert await module.ask("connect", "::1", port(listener)) == REFUSED
+            assert await module.ask("datagram", port(listener)) == REFUSED
+
+
+async def test_a_module_sees_nothing_of_other_processes(tmp_path):
+    """Neither what they were started with, which may hold a key, nor where they are and what they hold open."""
+    other = subprocess.Popen(["/bin/sleep", "60"], env={"KEY": "SECRETMAIL77"})
+    try:
+        async with running(tmp_path) as module:
+            assert await module.ask("arguments", other.pid) == REFUSED
+            assert await module.ask("processes") == REFUSED
+            for flavor in (1, 3, 9):  # its open files, its own data, its folder
+                assert await module.ask("info", other.pid, flavor) == REFUSED, flavor
+            assert await module.ask("works") == ["ok", None]
+    finally:
+        other.kill()
+        other.wait()
 
 
 async def test_with_no_port_it_reaches_nothing(tmp_path, listener):

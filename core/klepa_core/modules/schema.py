@@ -17,8 +17,14 @@ WORDS = {"string": "text", "integer": "number", "boolean": "true|false"}
 NOTES = {"title", "description", "default"}  # said to a reader, never checked
 
 
+REFUSAL_CHARS = 200
+
+
 class SchemaRefused(ValueError):
-    pass
+    """Its text may quote what a module's author or its server wrote: it is made one short plain line here, once."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__("".join(char if plain(char) else "?" for char in text[:REFUSAL_CHARS]))
 
 
 def yes_or_no(value: Any, schema: Mapping[str, Any]) -> Any:
@@ -55,8 +61,14 @@ def wanted(schema: Mapping[str, Any]) -> str:
 
 
 def plain(text: str) -> bool:
-    """One line with nothing hidden in it: no line break, control character or change of direction."""
-    return not any(unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") and char != "\u200d" for char in text)
+    """One line with nothing hidden in it: no line break, control character, change of direction, half a character or
+    one without a meaning. An emoji's joiner and its two usual variants stay."""
+    return not any(
+        (unicodedata.category(char) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") and char != "\u200d")
+        or "\ufe00" <= char <= "\ufe0d"
+        or "\U000e0100" <= char <= "\U000e01ef"
+        for char in text
+    )
 
 
 def check_schema(tool: str, schema: object) -> None:

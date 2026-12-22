@@ -15,8 +15,10 @@ import os
 import signal
 import stat
 import subprocess
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ START_SECONDS = 5.0
 CALL_SECONDS = 20.0
 MAX_LINE = 1024 * 1024
 PROTOCOL = "2025-06-18"
+SAME_START_SECONDS = 3.0  # ps knows whole seconds, and Core notes the time just after the start
 BREATH_LINES = 100  # a module that writes without end must not hold Core's loop
 
 
@@ -80,7 +83,8 @@ class ModuleProcess:
                 hello = {"protocolVersion": PROTOCOL, "capabilities": {}}
                 await self._request("initialize", {**hello, "clientInfo": {"name": "klepa", "version": __version__}})
                 await self._send({"method": "notifications/initialized"})
-                tools = (await self._request("tools/list", {})).get("result", {}).get("tools")
+                result = (await self._request("tools/list", {})).get("result")
+                tools = result.get("tools") if isinstance(result, dict) else None
                 if not isinstance(tools, list):
                     raise ModuleFailed("protocol")
                 return tools
@@ -155,10 +159,8 @@ class ModuleProcess:
             env=env,
             limit=MAX_LINE,
         )
-        pid = self._process.pid
-        if since := await asyncio.to_thread(_started_at, pid):
-            self._note = self.running / str(pid)
-            self._note.write_text(since)
+        self._note = self.running / str(self._process.pid)
+        self._note.write_text(str(time.time()))
 
     def _folders(self) -> Path:
         """Its own folder, with what it needs in there. A link the module left there is taken away, not followed."""
@@ -221,6 +223,8 @@ class ModuleProcess:
 def _message(line: bytes) -> dict[str, Any] | None:
     try:
         message = json.loads(line)
+        if b"\\ud" in line.lower():  # half of a pair would fail wherever Core writes it
+            message = json.loads(json.dumps(message, ensure_ascii=False).encode("utf-8", "replace"))
     except (ValueError, RecursionError):  # a library's greeting on stdout, say
         return None
     return message if isinstance(message, dict) else None
@@ -240,14 +244,14 @@ def _own_folder(folder: Path) -> None:
             folder.mkdir(mode=0o700)
 
 
-def _started_at(pid: int) -> str:
-    """When a process started, as ps says it, always in one language and time zone; empty if there is none."""
+def _started_at(pid: int) -> float:
+    """When a process started, as ps says it, to the second; 0 if there is none."""
     ps = ["/bin/ps", "-o", "lstart=", "-p", str(pid)]
     try:
         answer = subprocess.run(ps, env={"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return answer.stdout.strip()
+        return datetime.strptime(answer.stdout.strip() + " +0000", "%a %b %d %H:%M:%S %Y %z").timestamp()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
 
 
 def end_leftovers(running: Path) -> int:
@@ -255,9 +259,9 @@ def end_leftovers(running: Path) -> int:
     left alone: its start time is another."""
     ended = 0
     for note in running.iterdir() if running.is_dir() else ():
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ValueError):
             pid = int(note.name) if note.name.isdecimal() else 0
-            if pid > 1 and _started_at(pid) == note.read_text().strip() != "":
+            if pid > 1 and abs(_started_at(pid) - float(note.read_text())) < SAME_START_SECONDS:
                 os.killpg(pid, signal.SIGKILL)
                 ended += 1
         note.unlink(missing_ok=True)

@@ -7,6 +7,7 @@ import pytest
 
 from klepa_core.modules.bundle import (
     MAX_BYTES,
+    MAX_ENTRIES,
     MAX_FILES,
     BundleRefused,
     ToolRule,
@@ -15,7 +16,7 @@ from klepa_core.modules.bundle import (
     pinned,
     read_bundle,
 )
-from klepa_core.modules.schema import SchemaRefused, check_args, check_schema, one_line
+from klepa_core.modules.schema import SchemaRefused, check_args, check_schema, one_line, plain
 from modules_kit import MCP_SCHEMA, SERVER, write_bundle
 
 KIND = 'kind = "ability"'
@@ -205,6 +206,30 @@ def test_big_bundles_are_refused(tmp_path):
     (big / "data").write_bytes(b"x" * (rest + 1))
     with pytest.raises(BundleRefused, match="5 MiB"):
         read(big)
+
+
+def test_folders_count_too(tmp_path):
+    many = write_bundle(tmp_path / "many")
+    for number in range(MAX_ENTRIES):
+        (many / f"f{number}").mkdir()
+    with pytest.raises(BundleRefused, match="folders"):
+        read(many)
+
+
+def test_a_refusal_is_one_short_plain_line(tmp_path):
+    """It quotes the module's author, and goes to a terminal, a log or a message."""
+    root = write_bundle(tmp_path / "b", add='"a\\u001b[2J\\n' + "x" * 1000 + '" = 1\n')
+    with pytest.raises(BundleRefused) as refused:
+        read(root)
+    assert len(str(refused.value)) <= 200
+    assert "\x1b" not in str(refused.value)
+    assert "\n" not in str(refused.value)
+
+
+@pytest.mark.parametrize("char", ["\ud800", "\ue000", "\U000e0101", "\ufe01", "\u202e", "\n"])
+def test_what_cannot_be_seen_is_not_plain(char):
+    assert not plain(f"a{char}b")
+    assert plain("Weather \u2600\ufe0f \U0001f468\u200d\U0001f469")
 
 
 def test_the_hash_is_of_names_and_contents(tmp_path):

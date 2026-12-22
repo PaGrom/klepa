@@ -18,6 +18,7 @@ from .schema import NAME, SchemaRefused, check_schema, plain
 
 MODULE_API = (1, 0)
 MAX_FILES = 200
+MAX_ENTRIES = 1000  # files and folders
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TOOLS = 20
 MANIFEST = "io.github.pagrom.klepa/klepa-module.toml"
@@ -35,7 +36,7 @@ KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "n
 LATER = ("feed", "needs", "wake", "prompt", "limits")  # the spec has them, this Core does not
 
 
-class BundleRefused(ValueError):
+class BundleRefused(SchemaRefused):
     pass
 
 
@@ -137,9 +138,14 @@ def pinned(bundle: Bundle, listed: Sequence[Mapping[str, Any]]) -> dict[str, Any
 def _files(root: Path) -> list[tuple[str, Path]]:
     """Every file that counts, by its path in the bundle, in the order of those paths."""
     found: list[tuple[str, Path]] = []
-    size = 0
+    size = entries = 0
     try:
         for name, path, info in _walk(root, ""):
+            entries += 1
+            if entries > MAX_ENTRIES:
+                raise BundleRefused(f"it has more than {MAX_ENTRIES} files and folders")
+            if stat.S_ISDIR(info.st_mode):
+                continue
             found.append((name, path))
             size += info.st_size
             if len(found) > MAX_FILES:
@@ -158,6 +164,7 @@ def _walk(folder: Path, prefix: str) -> Iterator[tuple[str, Path, os.stat_result
         name = prefix + entry.name
         info = entry.stat(follow_symlinks=False)
         if stat.S_ISDIR(info.st_mode):
+            yield name, Path(entry.path), info
             yield from _walk(Path(entry.path), name + "/")
         elif stat.S_ISREG(info.st_mode):
             yield name, Path(entry.path), info
