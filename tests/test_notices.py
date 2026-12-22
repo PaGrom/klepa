@@ -1255,3 +1255,125 @@ def test_what_a_failed_filing_added_itself_silences_nothing(scene):
     filing = scene.conn.execute("SELECT extraction_id FROM filing WHERE evidence_id = ?", (record,)).fetchone()[0]
     effect(scene, filing, "added", item, row)
     assert scene.notices.unfiled() == 1
+
+
+# ---- a reminder never comes before the notice of its filing (#726) --------------------------------------------------
+def soon(scene, creator="owner", *, recipients=("owner",), text="vet visit", at=time(9, 2)):
+    """A filed thing whose first reminder comes two minutes from now."""
+    return scene.notices.reminders.create(
+        creator=creator, recipients=list(recipients), text=text, rule=Rule("once"), start=date(2027, 1, 15), at=at,
+        exact=False, night_ok=False, private=False, run_id=None, source="document",
+    )  # fmt: skip
+
+
+def item_of(scene, created):
+    return scene.conn.execute("SELECT item_id FROM reminder WHERE id = ?", (created.id,)).fetchone()[0]
+
+
+def fire(scene, seconds):
+    scene.clock.now = NOW + seconds
+    return scene.notices.reminders.fire_due()
+
+
+def test_the_notice_of_a_filing_goes_at_once_before_its_reminder(scene):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", ended=NOW - 10, said="I added the vet visit."), "added", item)
+    assert scene.notices.send_due() == 0  # it would wait three minutes
+    assert fire(scene, 121) == 1
+    told = messages(scene)
+    assert [text.splitlines()[0] for _, text, _ in told] == ["I added the vet visit.", "Reminder: vet visit"]
+    assert told[0][2] == ["Not needed — vet visit"]
+    assert scene.notices.send_due() == 0  # told once
+
+
+def test_the_reminder_waits_while_its_filing_still_works(scene):
+    item = item_of(scene, soon(scene))
+    filing = filed(scene, "owner", state="running", ended=None)
+    effect(scene, filing, "added", item)
+    assert fire(scene, 121) == 0
+    assert messages(scene) == []
+    scene.conn.execute("UPDATE filing SET state = 'done', ended_at = ? WHERE extraction_id = ?", (NOW + 130, filing))
+    assert fire(scene, 151) == 1
+    assert len(messages(scene)) == 2
+
+
+def test_a_filing_that_does_not_end_holds_its_reminder_ten_minutes_at_most(scene):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", state="running", ended=None), "added", item)
+    assert fire(scene, 120 + 599) == 0
+    assert fire(scene, 120 + 601) == 1
+    assert [text.splitlines()[0] for _, text, _ in messages(scene)] == ["Reminder: vet visit"]
+
+
+def test_each_one_reminded_is_told_first(scene):
+    item = item_of(scene, soon(scene, "member", recipients=("owner", "member")))
+    effect(scene, filed(scene, "member", ended=NOW - 10), "added", item)
+    fire(scene, 121)
+    for chat in (OWNER, MEMBER):
+        texts = [text for to, text, _ in messages(scene) if to == chat]
+        assert len(texts) == 2
+        assert texts[1].startswith("Reminder: vet visit")
+
+
+def test_an_early_notice_tells_all_that_filing_did_and_leaves_the_others_to_wait(scene):
+    first = filed(scene, "owner", ended=NOW - 10)
+    effect(scene, first, "added", item_of(scene, soon(scene)))
+    effect(scene, first, "added", item_of(scene, soon(scene, text="buy food", at=time(20))))
+    later, row = bill(scene)
+    effect(scene, filed(scene, "owner", ended=NOW + 100), "added", later, row)
+    fire(scene, 121)
+    [(_, notice, _), (_, reminder, _)] = messages(scene)
+    assert ("buy food" in notice, "pay heating" in notice) == (True, False)
+    assert reminder == "Reminder: vet visit"
+    scene.clock.now = NOW + 281
+    assert scene.notices.send_due() == 1
+    assert "pay heating" in messages(scene)[-1][1]
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_what_nobody_filed_just_now_is_not_held(scene, fresh):
+    """An old one told before, and a silent filing, which makes no notice of its own."""
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", fresh=fresh), "added", item)
+    if fresh:
+        assert scene.notices.send_due() == 1
+    before = len(messages(scene))
+    assert fire(scene, 121) == 1
+    assert len(messages(scene)) == before + 1
+
+
+def test_the_mornings_bills_come_after_the_notice_of_a_bill_filed_just_now(scene):
+    from klepa_core.nudges import Nudges
+
+    members = scene.notices.members
+    nudges = Nudges(scene.conn, scene.notices.outbox, scene.locale, members, scene.notices.reminders,
+                    scene.notices.events, clock=lambda: scene.clock.now)  # fmt: skip
+    item, row = bill(scene)
+    scene.conn.execute("UPDATE due_period SET due_on = '2027-01-15' WHERE id = ?", (row,))
+    filing = filed(scene, "member", state="running", ended=None)
+    effect(scene, filing, "added", item, row)
+    assert nudges.queue("2027-01-15") == 1  # the day's only one: it waits for nothing
+    assert messages(scene) == []
+    scene.conn.execute("DELETE FROM bill_nudge_line")
+    scene.conn.execute("DELETE FROM bill_nudge")
+    scene.conn.execute("UPDATE filing SET state = 'done', ended_at = ?", (NOW - 10,))
+    assert nudges.queue("2027-01-15") == 1
+    assert sorted(chat for chat, _, _ in messages(scene)) == [OWNER, MEMBER]
+
+
+def test_a_reminder_comes_even_when_the_notice_fails(scene, monkeypatch):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", ended=NOW - 10), "added", item)
+    monkeypatch.setattr(scene.notices, "_tell", lambda *args: 1 / 0)
+    assert fire(scene, 121) == 1
+    assert [text for _, text, _ in messages(scene)] == ["Reminder: vet visit"]
+
+
+def test_a_thing_pressed_away_from_the_early_notice_is_not_reminded(scene):
+    """The notice leaves with the reminder, so the press comes after; a second reminder is then gone too."""
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", ended=NOW - 10), "added", item)
+    fire(scene, 121)
+    confirm(scene)
+    assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    assert scene.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "cancelled"
