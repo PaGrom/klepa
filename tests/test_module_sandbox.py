@@ -1,0 +1,230 @@
+"""The sandbox a module's process lives in (#635): it is told what it may do, everything else is refused."""
+
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import textwrap
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+
+from klepa_core.processing.sandbox import module_profile, sandbox_available, start_module, stop_module
+
+pytestmark = pytest.mark.skipif(not sandbox_available(), reason="sandbox-exec exists on macOS only")
+
+REFUSED = ["refused", "PermissionError"]  # by the sandbox, not by a missing file or a closed port
+PYTHON = Path(os.path.realpath(sys._base_executable))
+FETCH = """
+import ctypes, sys
+objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+def send(target, name, *args):
+    call = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, *[type(a) for a in args])
+    return call(("objc_msgSend", objc))(target, objc.sel_registerName(name), *args)
+def fetch(url):
+    text = send(objc.objc_getClass(b"NSString"), b"stringWithUTF8String:", ctypes.c_char_p(url.encode()))
+    link = send(objc.objc_getClass(b"NSURL"), b"URLWithString:", ctypes.c_void_p(text))
+    return send(objc.objc_getClass(b"NSData"), b"dataWithContentsOfURL:", ctypes.c_void_p(link))
+"""
+PROBE = (
+    FETCH
+    + """
+import json, os, socket, ssl, subprocess, zoneinfo
+def connect(host, port):
+    socket.create_connection((host, port), 3).close()
+def listen():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); s.listen()
+def fork():
+    if os.fork() == 0:
+        os._exit(0)
+def write(path):
+    with open(path, "w") as f: f.write("x")
+def works():
+    ssl.create_default_context(); zoneinfo.ZoneInfo("Europe/Berlin"); os.urandom(8)
+do = {
+    "connect": connect, "listen": listen, "fork": fork, "write": write, "works": works,
+    "resolve": lambda name: socket.getaddrinfo(name, 443),
+    "read": lambda path: open(path).read(), "list": os.listdir,
+    "run": lambda path: subprocess.run([path], check=False),
+    "env": lambda: sorted(os.environ), "fetch": lambda url: bool(fetch(url)), "cwd": os.getcwd,
+}
+for line in sys.stdin:
+    name, *args = json.loads(line)
+    try:
+        answer = ["ok", do[name](*args)]
+    except Exception as error:
+        answer = ["refused", type(error).__name__]
+    print(json.dumps(answer, default=str), flush=True)
+"""
+)
+
+
+class Module:
+    def __init__(self, tmp_path):
+        self.bundle, self.data = tmp_path / "core" / "bundle", tmp_path / "core" / "demo" / "1"
+        self.other = tmp_path / "core" / "demo" / "2"
+        for folder in (self.bundle, self.data, self.other):
+            folder.mkdir(parents=True)
+        (self.bundle / "server.py").write_text(PROBE)
+        (self.other / "secret").write_text("x")
+        (tmp_path / "core" / "core.db").write_text("x")
+        self.core = tmp_path / "core"
+        self.process = None
+
+    async def ask(self, *what):
+        self.process.stdin.write(json.dumps(what).encode() + b"\n")
+        return json.loads(await asyncio.wait_for(self.process.stdout.readline(), 20))
+
+
+@asynccontextmanager
+async def running(tmp_path, ports=(), env=None, code=None):
+    module = Module(tmp_path)
+    if code is not None:
+        (module.bundle / "server.py").write_text(code)
+    module.process = await start_module(
+        [str(PYTHON), "-I", "-B", str(module.bundle / "server.py")],
+        module_profile(PYTHON, module.bundle, module.data, ports),
+        cwd=module.bundle,
+        env=env or {},
+    )
+    try:
+        yield module
+    finally:
+        await stop_module(module.process)
+
+
+@pytest.fixture
+def listener():
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(1)
+        yield server
+
+
+@pytest.fixture
+def other_listener():
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(1)
+        yield server
+
+
+def port(server):
+    return server.getsockname()[1]
+
+
+async def test_a_module_reaches_its_port_and_nothing_else(tmp_path, listener, other_listener):
+    async with running(tmp_path, [port(listener)]) as module:
+        assert await module.ask("works") == ["ok", None]
+        assert (await module.ask("connect", "127.0.0.1", port(listener)))[0] == "ok"
+        for what in (
+            ("connect", "127.0.0.1", port(other_listener)),
+            ("connect", "1.1.1.1", 443),
+            ("listen",),
+        ):
+            assert await module.ask(*what) == REFUSED, what
+        assert await module.ask("resolve", "example.org") == ["refused", "gaierror"]
+
+
+async def test_with_no_port_it_reaches_nothing(tmp_path, listener):
+    async with running(tmp_path) as module:
+        assert await module.ask("connect", "127.0.0.1", port(listener)) == REFUSED
+
+
+async def test_a_module_reads_its_bundle_and_writes_only_its_folder(tmp_path):
+    async with running(tmp_path) as module:
+        assert (await module.ask("read", str(module.bundle / "server.py")))[0] == "ok"
+        assert await module.ask("cwd") == ["ok", os.path.realpath(module.bundle)]
+        assert (await module.ask("write", str(module.data / "mine")))[0] == "ok"
+        assert await module.ask("read", str(module.data / "mine")) == ["ok", "x"]
+        for what in (
+            ("write", str(module.bundle / "server.py")),
+            ("write", str(module.other / "secret")),
+            ("write", "/private/tmp/klepa-module-test"),
+            ("list", str(Path.home())),
+            ("list", "/Users"),
+            ("list", "/Applications"),
+            ("list", "/Library/Application Support"),
+            ("list", "/private/tmp"),
+            ("list", str(module.core)),
+            ("read", "/etc/passwd"),
+            ("read", str(module.core / "core.db")),
+            ("read", str(module.other / "secret")),
+        ):
+            assert await module.ask(*what) == REFUSED, what
+
+
+async def test_a_module_starts_no_process(tmp_path):
+    async with running(tmp_path) as module:
+        for what in (("run", "/bin/ls"), ("run", "/usr/bin/osascript"), ("run", str(PYTHON)), ("fork",)):
+            assert await module.ask(*what) == REFUSED, what
+
+
+def heard(server):
+    try:
+        server.accept()[0].close()
+    except TimeoutError:
+        return False
+    return True
+
+
+async def test_a_module_cannot_ask_a_system_service_to_fetch(tmp_path, other_listener):
+    url = f"http://127.0.0.1:{port(other_listener)}/"
+    outside = subprocess.Popen([str(PYTHON), "-I", "-c", f"{FETCH}\nfetch({url!r})"])
+    try:
+        assert await asyncio.to_thread(heard, other_listener)  # it does fetch where nothing forbids it
+    finally:
+        outside.kill()
+        outside.wait()
+    while heard(other_listener):
+        pass
+
+    async with running(tmp_path) as module:
+        assert await module.ask("fetch", url) == ["ok", False]
+        assert not await asyncio.to_thread(heard, other_listener)
+
+
+async def test_it_gets_none_of_cores_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("KLEPA_X", "1")
+
+    async with running(tmp_path, env={"LANG": "en_US.UTF-8", "MODE": "a"}) as module:
+        _, names = await module.ask("env")
+
+    assert [name for name in names if not name.startswith("__CF")] == ["LANG", "MODE"]
+
+
+async def test_stop_ends_it(tmp_path):
+    code = textwrap.dedent("""
+        import signal, sys, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("up", flush=True)
+        while True: time.sleep(1)
+    """)
+    async with running(tmp_path, code=code) as module:
+        assert await asyncio.wait_for(module.process.stdout.readline(), 20) == b"up\n"
+        await asyncio.wait_for(stop_module(module.process), 5)
+        assert module.process.returncode == -signal.SIGKILL
+        await stop_module(module.process)  # once more does no harm
+
+
+async def test_stop_ends_one_that_floods(tmp_path):
+    code = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
+    async with running(tmp_path, code=code) as module:
+        await asyncio.sleep(1)  # nobody reads: its pipe and Core's buffer are full
+        await asyncio.wait_for(stop_module(module.process), 5)
+
+
+def test_a_quote_in_a_path_stays_inside_it(tmp_path):
+    folder = tmp_path / 'a" (subpath "/'
+    folder.mkdir()
+
+    assert r"/a\" (subpath \"" in module_profile(PYTHON, folder, tmp_path, [])

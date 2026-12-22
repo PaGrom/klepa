@@ -244,16 +244,7 @@ class Sandbox:
         name = Path(argv[0]).name
         with _fresh(job / ".stdout") as out, _fresh(job / ".stderr") as err:
             process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-S",
-                "-c",
-                _LIMITS,
-                str(self.max_file_bytes),
-                str(SANDBOX_EXEC),
-                "-p",
-                self.profile(job, gpu=gpu),
-                *argv,
+                *_limited(self.max_file_bytes, self.profile(job, gpu=gpu), argv),
                 cwd=job,
                 env=environment,
                 stdin=asyncio.subprocess.DEVNULL,
@@ -288,6 +279,78 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
     await process.wait()
+
+
+# What a module's Python needs of macOS: the loader's cache and libraries, time zones, the certificates' folder.
+MODULE_SYSTEM = tuple(
+    Path(folder)
+    for folder in (
+        "/usr/lib",
+        "/System/Library",
+        "/System/Volumes/Preboot/Cryptexes",
+        "/private/var/db/dyld",
+        "/usr/share/zoneinfo",
+        "/usr/share/zoneinfo.default",
+        "/private/var/db/timezone",
+        "/private/etc/ssl",
+    )
+)
+MODULE_CODE = MODULE_SYSTEM[:3]  # of these, what may be loaded as code
+
+
+def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[int]) -> str:
+    """What a module's process may do (#635). Unlike a reader it has hosts to send to, so nothing is allowed but this:
+    to read its bundle, its Python and macOS's own libraries, to write its folder, to reach its own ports of Core's.
+    It may ask whether any path exists, which Python does on its way to each of these, and nothing more of it."""
+    program = _real(python)
+    runtime = program.parents[1]
+    rules = [
+        "(version 1)",
+        "(deny default)",
+        f"(allow process-exec (literal {_quote(program)}))",  # sandbox-exec becomes it; with no fork it runs no more
+        "(allow signal (target self))",
+        "(allow sysctl-read)",
+        "(allow file-read-metadata)",
+        '(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") '
+        f"{_subpaths((*MODULE_SYSTEM, runtime, bundle, data_dir))})",
+        f"(allow file-map-executable {_subpaths((*MODULE_CODE, runtime))})",
+        f'(allow file-write* {_subpaths((data_dir,))} (literal "/dev/null"))',
+        *(f'(allow network-outbound (remote ip "localhost:{int(port)}"))' for port in ports),
+    ]
+    return "\n".join(rules)
+
+
+async def start_module(
+    argv: Sequence[str], profile: str, *, cwd: Path, env: Mapping[str, str]
+) -> asyncio.subprocess.Process:
+    """A program that stays open and talks over its stdin and stdout. What it says on stderr is outside text nobody
+    asked for, and goes nowhere."""
+    return await asyncio.create_subprocess_exec(
+        *_limited(MAX_FILE_BYTES, profile, argv),
+        cwd=cwd,
+        env=dict(env),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+async def stop_module(process: asyncio.subprocess.Process) -> None:
+    """Ends it whatever it is doing. The caller has stopped reading: what it wrote and nobody read is thrown away here,
+    since asyncio calls a process ended only once its output is read to the end."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    if process.stdout is not None:
+        while await process.stdout.read(1 << 16):
+            pass
+    await process.wait()
+
+
+def _limited(max_file_bytes: int, profile: str, argv: Sequence[str]) -> tuple[str, ...]:
+    """The command that runs `argv` under a profile, with the limits of every program Core puts in the sandbox."""
+    launcher = (sys.executable, "-I", "-S", "-c", _LIMITS, str(max_file_bytes))
+    return (*launcher, str(SANDBOX_EXEC), "-p", profile, *argv)
 
 
 def sandbox_for(processing: ProcessingConfig, private: Sequence[Path]) -> Sandbox:
