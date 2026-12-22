@@ -2455,9 +2455,9 @@ def test_a_run_that_ended_without_an_answer_says_cores_lines_soon(box):
     assert reminders.say_unsaid() == 0  # its run goes on
     reminders.run_ended(OWNER, 10)
     assert reminders.say_unsaid() == 0
-    reminders.clock = lambda: start + 34
+    reminders.clock = lambda: start + 49
     assert reminders.say_unsaid() == 0
-    reminders.clock = lambda: start + 35
+    reminders.clock = lambda: start + 50
     assert reminders.say_unsaid() == 1
     assert rows(box[0].conn, count) == [(1,)]
     reminders.run_ended(OWNER, 10)  # nothing waits: nothing to do

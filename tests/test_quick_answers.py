@@ -197,6 +197,7 @@ def test_an_answer_button_is_in_klepas_namespace_and_old_ones_still_resolve(setu
 def test_the_offered_answers_go_on_the_sent_answer(setup):
     answers, _, _, _, conn = setup
     answers.offer(OWNER, 10, ["Set it", "At 22:00"])
+    assert answers.attach(OWNER, 10, None) is False  # a send whose id is not known keeps them for the next part (#548)
     assert answers.attach(OWNER, 10, 4321) is True
     edit = conn.execute("SELECT method, chat_id, payload FROM outbound WHERE idempotency_key = ?",
                         (f"answers:{OWNER}:4321",)).fetchone()  # fmt: skip

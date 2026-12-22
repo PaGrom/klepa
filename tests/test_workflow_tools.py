@@ -370,7 +370,7 @@ def test_channel_a_run_without_an_answer_brings_its_card_soon(wf):
     cards, start = box.workflow_buttons, box.workflow_buttons.clock()
     cards.run_ended(OWNER, 10)
     assert cards.say_unsaid() == 0
-    cards.clock = lambda: start + 15
+    cards.clock = lambda: start + 30
     assert cards.say_unsaid() == 1
     assert set(buttons_of(box.conn, OWNER)) == {"✅ Turn on", "✖️ No"}
 

@@ -477,7 +477,8 @@ class AdapterServer:
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """A run is over. One that reached the model and sent nothing (its answer was no reply) closes
-        its row; a run that failed or was blocked does not end with success, and its row waits for recovery."""
+        its row; a run that failed or was blocked does not end with success, and its row waits for recovery. What
+        waited for the answer of one that ended well goes soon (`run_ended`, #548)."""
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
@@ -500,15 +501,16 @@ class AdapterServer:
         if message.get("success") is True:
             self._closed(run_id, "ended")
             asked = self.turns.asked(run_id)
-            if asked is not None and self.run_ended is not None:
+            if asked is not None and self.run_ended is not None and not self.turns.send_failed(run_id):
                 self.run_ended(*asked)
         else:  # blocked or failed: no longer live, so its row is the replay's (1b-2b)
             self.turns.ended(run_id)
         return {"ok": True}
 
     def _turn_sent(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """OpenClaw failed to send a run's reply, after its end closed the person's message (a gateway
-        restart: the 1b-2b live capture). The message is open again, and the replay answers it."""
+        """OpenClaw sent a run's reply: what waited for it goes now (`answer_sent`). Or it failed to, after the run's
+        end closed the person's message (a gateway restart: the 1b-2b live capture): the message is open again, and
+        the replay answers it."""
         run_id = message.get("run_id")
         if not isinstance(message.get("success"), bool):
             return {"ok": True}

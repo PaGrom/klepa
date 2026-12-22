@@ -28,7 +28,7 @@ ACTION = "wf:"  # wf:on|no:<workflow>:<version>, wf:back:<workflow>:<active vers
 BUTTON_TTL_SECONDS = 7 * 86400.0  # a proposal waits a week for its approver
 OFFER_AFTER_SECONDS = 86400.0  # a record read later is offered only this soon after it came
 SAY_WAIT_SECONDS = 120.0  # a line no answer took goes alone
-ENDED_WAIT_SECONDS = 15.0  # and this long once the run has ended (#548)
+ENDED_WAIT_SECONDS = 30.0  # and this long once the run has ended (#548), as a draft's PDF does
 TICK_SECONDS = 30.0
 
 

@@ -815,17 +815,18 @@ def _ledger_parts(
 
 
 def _each(*calls: Callable[..., object]) -> Callable[..., None]:
-    """What goes once OpenClaw sent the model's answer to a person's message, in order: the quick answers'
-    buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541)."""
+    """These calls in order, as one. Once OpenClaw sent the model's answer to a person's message: the quick answers'
+    buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541); once its run ended with
+    perhaps no answer, those lines and cards soon (#548)."""
 
-    def sent(*args: int | None) -> None:
+    def told(*args: int | None) -> None:
         for call in calls:  # one that fails holds no other: what it kept goes by its own loop's fallback
             try:
                 call(*args)
             except Exception:
-                log.exception("a sent answer's follow-up failed")
+                log.exception("a turn's follow-up failed")
 
-    return sent
+    return told
 
 
 def _agent_probes(

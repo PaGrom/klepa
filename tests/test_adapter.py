@@ -1275,6 +1275,11 @@ async def test_a_run_that_ended_well_is_told_for_the_lines_that_wait_for_its_ans
         await adapter.send("turn_end", run_id=f"run-{number}", session_key=CHANNEL_IDS["session_key"], success=success)
     await adapter.send("turn_end", run_id="unknown", session_key=CHANNEL_IDS["session_key"], success=True)
     assert seen == [(MEMBER, 20)]
+    channel_row(adapter_server, journal, 3, 30, "three")
+    await channel_turn(adapter, "run-3", "three")
+    await adapter.send("turn_sent", run_id="run-3", success=False)  # its send failed before its end: the replay's
+    await adapter.send("turn_end", run_id="run-3", session_key=CHANNEL_IDS["session_key"], success=True)
+    assert seen == [(MEMBER, 20)]
 
 
 async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the_reader_reads(channel):
