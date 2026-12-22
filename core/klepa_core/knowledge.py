@@ -40,6 +40,7 @@ _WORDS = re.compile(r"\w+")
 # #624: what may stand between two groups of one number's digits: "1.234,56", "12 345 678", "(030) 123-45-67"
 _GROUPS = re.compile(r"\d+(?:(?:[ \u00a0\u202f.,'\u2019/\-]|\) ?| ?\()\d+)*")
 _ZERO_CENTS = re.compile(r"[.,]00(?!\d)")
+_CENTS = re.compile(r"(.*?)(?:[.,](\d{1,2}))?", re.DOTALL)
 _TOKENS = re.compile(r"\d+(?:[.,:/\-]\d+)*|[^\W_]+")  # a number whole, so 1,5 is not 15
 _BROKEN = re.compile(r"(?<=\w)-\s*\n\s*(?=\w)")  # a word broken at a line's end
 _WORD = re.compile(r"\w+")
@@ -132,6 +133,19 @@ def numbers_held(text: str, quote: str, more: Collection[str] = ()) -> bool:
         if joined not in held and not _numbers(chain) <= held:
             return False
     return True
+
+
+def _value_key(value: str | None) -> str:
+    """A field's value for "is it the same": a number however its digits are grouped, its cents kept apart (#624)."""
+
+    def number(chain: re.Match[str]) -> str:
+        whole, cents = _CENTS.fullmatch(chain[0]).groups()  # type: ignore[union-attr]
+        return "".join(_DIGITS.findall(whole)) + ("" if cents is None else f".{cents}")
+
+    text = value or ""
+    if _ISO_DATE.fullmatch(text.strip()) or text.strip().startswith("--"):
+        return normalize(text)
+    return normalize(_GROUPS.sub(number, _ZERO_CENTS.sub("", text)))
 
 
 def quoted_in(quote: str, text: str) -> bool:
@@ -282,7 +296,7 @@ class Knowledge:
                     (entity_id, field_kind, space),
                 ).fetchone()
             equal = current is not None and (
-                normalize(current["field_value"] or "") == normalize(field_value or "")
+                _value_key(current["field_value"]) == _value_key(field_value)
                 or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
             )
             if current is not None and repeat is None:
@@ -312,7 +326,7 @@ class Knowledge:
                     (current["id"],),
                 ).fetchall()
                 for row in known:
-                    if normalize(row["field_value"] or "") == normalize(field_value or ""):
+                    if _value_key(row["field_value"]) == _value_key(field_value):
                         return Remembered("same", str(row["key"]), int(row["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
             if (
@@ -361,7 +375,7 @@ class Knowledge:
             and current is not None
             and result in ("updated", "conflict")
             and (field_kind or "").startswith("date")
-            and normalize(current["field_value"] or "") != normalize(field_value or "")
+            and _value_key(current["field_value"]) != _value_key(field_value)
             and not equal  # the same day, now with its year: nothing moved (the final review's M3)
             and not _day_kept(str(current["field_value"] or ""), str(field_value or ""), repeat)
             and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
@@ -406,7 +420,7 @@ class Knowledge:
                 field_kind is not None
                 and row["field_kind"] == field_kind
                 and row["entity_id"] == entity_id
-                and normalize(row["field_value"] or "") == normalize(field_value or "")
+                and _value_key(row["field_value"]) == _value_key(field_value)
             )
             if same_field or normalize(row["statement"]) == normalize(statement):
                 found: sqlite3.Row = row

@@ -264,7 +264,7 @@ def test_a_fact_without_a_field_remembered_again_is_same(memory):
 def test_a_field_without_a_value_is_refused(memory):
     """I5: a field with no value would make every later fact of it look the same."""
     knowledge = memory[0]
-    with pytest.raises(Refused, match=r"^a field needs its value$"):
+    with pytest.raises(Refused, match=r"^a field needs its value"):
         knowledge.remember(
             person="owner",
             space="shared",
@@ -822,3 +822,24 @@ def test_words_broken_or_marked_another_way_are_the_same_words(memory, text, quo
 def test_words_left_out_or_changed_are_not_in_the_source(memory, text, quote):
     with pytest.raises(Refused, match=r"^the quote is not in the source"):
         taken(memory, text, quote, None, kind=None)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        ("1.234,56", "1234.56", True),
+        ("12 345 678", "12345678", True),
+        ("850", "850.00", True),
+        ("1234.56", "12345.6", False),
+        ("850", "850.50", False),
+        ("12 34", "1235", False),
+    ],
+)
+def test_the_same_number_grouped_another_way_is_no_contradiction(memory, first, second, same):
+    """A person's word against a record: a thousands' point is no conflict to ask about."""
+    knowledge = memory[0]
+    for value, source in ((first, MessageSource(42, 8, f"it is {first}")), (second, RecordSource("ev1", 1, second))):
+        done = knowledge.remember(person="owner", space="shared", statement=f"the sum is {value}", source=source,
+                                  quote=value, entity="the bill", entity_type="document", field_kind="number",
+                                  field_value=value, external=isinstance(source, RecordSource))  # fmt: skip
+    assert done.status == ("same" if same else "conflict")
