@@ -94,12 +94,18 @@ def _whole(path: Path) -> bool:
         return False
 
 
+# OpenClaw takes an agent message that starts so as its own command, and resets the session (#756). Core answers every
+# text that starts with / itself, but a file's turn starts with the file's caption
+_COMMAND = re.compile(r"\s*/(new|reset)(\s|$)", re.IGNORECASE)
+NO_COMMAND = "[the person's words, no command]\n"
+
+
 def turn_params(row: sqlite3.Row, thread: int | None, agents: Agents, text: str, run_id: str) -> dict[str, Any]:
     """The agent RPC's call for a turn of a person's message that Core starts itself. The gateway takes the chat an
     answer goes to from the session's last message, and refuses the call when a forget left none, so Core names it."""
     chat = int(row["chat_id"])
     params = {
-        "message": text,
+        "message": NO_COMMAND + text if _COMMAND.match(text) else text,
         "sessionKey": session_key(chat, thread, agents),
         "deliver": True,
         "channel": "telegram",

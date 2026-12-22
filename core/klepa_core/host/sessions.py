@@ -10,20 +10,22 @@ three: delete with the transcript, unlink the archive, reset.
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from . import runtime as rt
 from .reference import HostLayout
-from .runtime import Runner, Runtime
+
+# a gateway method's call, made from a worker thread (host/gatewaycall.py)
+Call = Callable[[str, dict[str, object]], dict[str, Any]]
 
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
@@ -33,38 +35,19 @@ RESTORE_MARK = "restore_forget_sessions"  # set by a restore: people's sessions 
 SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 
 
-def reset(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+def reset(call: Call, layout: HostLayout, key: str) -> bool:
     """Start one session of Core's own gateway afresh, keeping its transcript: OpenClaw gave up resuming its cut turn
     (a tombstone, 1b-2b). True once the gateway reset it."""
     try:
-        answer = rt.openclaw_json(
-            runtime,
-            layout,
-            "gateway",
-            "call",
-            "sessions.reset",
-            "--params",
-            json.dumps({"key": key, "reason": "reset"}),
-            run=run,
-            timeout=30,
-        )
+        answer = call("sessions.reset", {"key": key, "reason": "reset"})
     except (rt.HostRuntimeError, OSError):
         return False
     return answer.get("ok", True) is not False
 
 
-def _delete(runtime: Runtime, layout: HostLayout, key: str, run: Runner) -> bool:
+def _delete(call: Call, layout: HostLayout, key: str) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder."""
-    deleted = rt.openclaw_json(
-        runtime,
-        layout,
-        "gateway",
-        "call",
-        "sessions.delete",
-        "--params",
-        json.dumps({"key": key, "deleteTranscript": True}),
-        run=run,
-    )
+    deleted = call("sessions.delete", {"key": key, "deleteTranscript": True})
     if deleted.get("ok", True) is False:
         return False
     state = (layout.host_dir / "state").resolve()
@@ -85,23 +68,14 @@ def _sweep(layout: HostLayout) -> None:
             path.unlink(missing_ok=True)
 
 
-def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+def forget(call: Call, layout: HostLayout, key: str) -> bool:
     """Forget one session of Core's own gateway: True once it was deleted with its transcript, its archive removed,
     and it was reset. A missing session is reset all the same; anything that fails fails the forget, to be tried
     again."""
     try:
-        if not _delete(runtime, layout, key, run):
+        if not _delete(call, layout, key):
             return False
-        reset = rt.openclaw_json(
-            runtime,
-            layout,
-            "gateway",
-            "call",
-            "sessions.reset",
-            "--params",
-            json.dumps({"key": key, "reason": "reset"}),
-            run=run,
-        )
+        reset = call("sessions.reset", {"key": key, "reason": "reset"})
         if reset.get("ok", True) is False:
             return False
         _sweep(layout)
@@ -110,22 +84,22 @@ def forget(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._
     return True
 
 
-def forget_chat(runtime: Runtime, layout: HostLayout, base: str, *, run: Runner = rt._run) -> bool:
+def forget_chat(call: Call, layout: HostLayout, base: str) -> bool:
     """Channel mode (1b-7a): forget a person's chat in the gateway: its own session (`base`) and the session of each of
     its topics (`<base>:thread:...`), as OpenClaw keys them by the chat's id. With none listed the chat's own is
     reset all the same. True once every one was forgotten."""
     try:
-        listed = listed_keys(runtime, layout, run=run)
+        listed = listed_keys(call, layout)
     except (rt.HostRuntimeError, OSError):
         return False
     keys = [key for key in listed if key == base or key.startswith(base + ":")]
-    return all(forget(runtime, layout, key, run=run) for key in (keys or [base]))
+    return all(forget(call, layout, key) for key in (keys or [base]))
 
 
-def delete_one(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+def delete_one(call: Call, layout: HostLayout, key: str) -> bool:
     """Delete one finished turn's session with its transcript (a reminder message's, 2026-12-18): True once gone."""
     try:
-        if not _delete(runtime, layout, key, run):
+        if not _delete(call, layout, key):
             return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):
@@ -136,10 +110,10 @@ def delete_one(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = 
 JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
 
 
-def delete_jobs(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
+def delete_jobs(call: Call, layout: HostLayout) -> bool:
     """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
     one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
-    return _delete_listed(runtime, layout, JOB_SESSIONS, run)
+    return _delete_listed(call, layout, JOB_SESSIONS)
 
 
 # people's chats before their own agents (#494), and reminder words that ran on main just before the upgrade
@@ -149,18 +123,17 @@ LIST_PAGES_MAX = 1000
 PRUNED_MARK = "main_sessions_pruned"
 
 
-def prune_person_sessions(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
+def prune_person_sessions(call: Call, layout: HostLayout) -> bool:
     """#494: once members have agents of their own, the sessions of their chats left on main are nobody's turn any
     more (Core refuses them); they go with their transcripts, after the pre-upgrade copy. True once none is left."""
-    return _delete_listed(runtime, layout, PERSON_SESSIONS_ON_MAIN, run)
+    return _delete_listed(call, layout, PERSON_SESSIONS_ON_MAIN)
 
 
-def listed_keys(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> list[str]:
+def listed_keys(call: Call, layout: HostLayout) -> list[str]:
     """Every session the gateway lists, each agent's (the RPC's combined view), page by page."""
     keys: list[str] = []
     for page in range(LIST_PAGES_MAX):
-        params = json.dumps({"limit": LIST_PAGE, "offset": page * LIST_PAGE})
-        listed = rt.openclaw_json(runtime, layout, "gateway", "call", "sessions.list", "--params", params, run=run)
+        listed = call("sessions.list", {"limit": LIST_PAGE, "offset": page * LIST_PAGE})
         found = listed.get("sessions")
         rows = [item for item in (found if isinstance(found, list) else []) if isinstance(item, dict)]
         keys += [str(item.get("key", "")) for item in rows]
@@ -169,11 +142,11 @@ def listed_keys(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) 
     return keys
 
 
-def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str | tuple[str, ...], run: Runner) -> bool:
+def _delete_listed(call: Call, layout: HostLayout, prefix: str | tuple[str, ...]) -> bool:
     try:
-        keys = [key for key in listed_keys(runtime, layout, run=run) if key.startswith(prefix)]
+        keys = [key for key in listed_keys(call, layout) if key.startswith(prefix)]
         for key in keys:
-            if not _delete(runtime, layout, key, run):
+            if not _delete(call, layout, key):
                 return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):

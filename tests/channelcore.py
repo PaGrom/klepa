@@ -97,7 +97,7 @@ class ChannelCore:
         mp = self.monkeypatch
         mp.setattr(app, "_gateway", self._gateway)
         mp.setattr(app, "_channel", self._channel)
-        mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))
+        mp.setattr(app, "_agent_probes", lambda cfg, events: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
         mp.setattr(app, "_raw_updates", lambda cfg: self._raw)
         mp.setattr(app, "_raw_album", lambda cfg: self._raw_album)
@@ -108,7 +108,8 @@ class ChannelCore:
         mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
         mp.setattr(app.sessions, "reset", lambda *args: True)  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
-        mp.setattr(rt, "gateway_call", self._refused)
+        mp.setattr(app.gatewaycall, "call", self._refused)
+        mp.setattr(app.gatewaycall, "call_blocking", self._refused)
 
     def _gateway(self, cfg: Any, *, indexes: Any = None) -> tuple[Expectations, FakeControl]:
         """The gate holds the plugin to the reference table, as in production (#564); launchd is faked."""

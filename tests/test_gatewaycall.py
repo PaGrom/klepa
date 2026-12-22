@@ -2,14 +2,19 @@
 
 import asyncio
 import logging
+import re
 
 import pytest
 
 from fakegateway import STARTING, TOKEN, FakeGateway, refusal
-from helpers import free_port
-from klepa_core.host import gatewaycall
+from helpers import BASE_CONFIG, MEMBER, free_port, with_host
+from klepa_core import app
+from klepa_core.host import gatewaycall, reference
 from klepa_core.host import runtime as rt
+from klepa_core.host.agents import Agents
 from klepa_core.host.gatewaycall import Gateway, GatewayCallError, call
+from klepa_core.host.replay import turn_params
+from klepa_core.host.supervisor import NOT_ADMITTED
 
 SECRET_WORDS = "the person's private words"
 
@@ -241,3 +246,70 @@ def test_a_missing_token_file_is_a_failed_call(tmp_path):
     with pytest.raises(GatewayCallError) as failed:
         gatewaycall.call_blocking(Gateway(1, tmp_path / "none"), "sessions.list", {}, seconds=1)
     assert (failed.value.code, failed.value.sent) == ("NO_TOKEN", False)
+
+
+# ---- Core's own calls (app.py) ----
+@pytest.fixture
+def core_cfg(make_config, short_dir, tmp_path, fake):
+    text = with_host(BASE_CONFIG, short_dir / "run" / "adapter.sock", free_port(), model="anthropic/claude-x-1")
+    text += f'runtime_dir = "{tmp_path / "runtime"}"\ngateway_port = {fake.port}\n'
+    cfg = make_config(text=text)
+    token = reference.layout_of(cfg).gateway_token
+    token.parent.mkdir(parents=True)
+    token.write_text(TOKEN)
+    return cfg
+
+
+class Events(list):
+    def log(self, kind, data=None):
+        self.append((kind, data))
+
+
+async def test_the_channel_the_launches_and_the_forgets_go_to_cores_own_gateway(core_cfg, fake):
+    async def running(ws, frame):
+        payload = {"channelAccounts": {"telegram": [{"running": True}]}, "ok": True, "archived": []}
+        await fake.say(ws, frame, payload=payload)
+
+    fake.answer = running
+    assert await app._channel(core_cfg, Events()).running() is True
+    assert (await app._agent_rpc(core_cfg)({"message": "hi"}))["ok"] is True
+    assert await app._forget_chat(core_cfg)("agent:m1:telegram:direct:1") is True
+    methods = ["channels.status", "agent", "sessions.list", "sessions.delete", "sessions.reset"]
+    assert [method for method, _ in fake.asked] == methods
+
+
+async def test_a_probe_waits_for_the_runs_end_and_keeps_the_gateways_words(core_cfg, fake):
+    events = Events()
+    probe, _ = app._agent_probes(core_cfg, events)
+
+    async def run(ws, frame):
+        await fake.say(ws, frame, payload={"status": "accepted"})
+        await fake.say(ws, frame, error=refusal("UNAVAILABLE", "agent turn was not durably admitted"))
+
+    fake.answer = run
+    with pytest.raises(rt.HostRuntimeError, match=NOT_ADMITTED):
+        await probe("agent:main:klepa-probe:ab12", 5.0)
+    [(_, params)] = fake.asked
+    assert (params["idempotencyKey"], params["deliver"]) == ("ab12", False)
+    assert events == []  # the gateway took the call: the gate says how the run went
+
+
+async def test_a_gateway_that_does_not_let_core_in_says_why_in_the_log_of_events(core_cfg, fake):
+    """Else the owner reads only that the gate's probe failed."""
+    events = Events()
+    probe, _ = app._agent_probes(core_cfg, events)
+    fake.connects = [refusal("INVALID_REQUEST", "no", details={"code": "PROTOCOL_MISMATCH"})]
+    with pytest.raises(GatewayCallError):
+        await probe("agent:main:klepa-probe:ab12", 5.0)
+    assert events == [("gateway_refused_core", {"code": "PROTOCOL_MISMATCH"})]
+
+
+@pytest.mark.parametrize("words", ["/new passport", "/reset", " /NEW\nphoto"])
+def test_a_turn_core_starts_never_begins_with_openclaws_command(words):
+    """#756: a file's turn begins with its caption, and OpenClaw would reset the person's conversation."""
+    row = {"chat_id": MEMBER}
+    said = turn_params(row, None, Agents(), words, "replay-1")["message"]
+    assert not re.match(r"\s*/(new|reset)", said, re.IGNORECASE)
+    assert said.endswith(words)
+    for plain in ("/newspaper", "a /new one", "the lease"):
+        assert turn_params(row, None, Agents(), plain, "replay-1")["message"] == plain

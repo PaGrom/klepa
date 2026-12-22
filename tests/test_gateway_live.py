@@ -282,7 +282,7 @@ async def test_the_model_has_only_cores_tools(stand_args):
         from klepa_core.host import sessions
 
         # review of #513: the forgets find a member's sessions through the gateway's list, so it lists every agent's
-        assert session in sessions.listed_keys(runtime, layout)
+        assert session in await asyncio.to_thread(sessions.listed_keys, core_app._session_call(cfg), layout)
         params = json.dumps({"sessionKey": session})
         answer = rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", params)
         assert answer["profile"] == "minimal"
@@ -1592,8 +1592,8 @@ async def test_channel_a_question_soon_after_a_document_names_it_to_the_model(st
         live.telegram.add_document(MEMBER, "policy.txt", b"The policy has the number 4512.", mime="text/plain")
         await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
         [base] = talks(live)
-        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
-        assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+        layout = reference.layout_of(live.cfg)
+        assert await asyncio.to_thread(sessions.forget_chat, core_app._session_call(live.cfg), layout, base)
         live.telegram.add_text(MEMBER, "what is the number?")
         await wait_until(lambda: "ANSWER to it" in live.sent(), timeout=90)
         [record] = query(live.cfg, "SELECT id FROM evidence")
@@ -1617,8 +1617,8 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
         await wait_until(lambda: answers_to(live, "said before"), timeout=90)
         [base] = talks(live)
         if after == "the weekly forget":
-            runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
-            assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+            layout = reference.layout_of(live.cfg)
+            assert await asyncio.to_thread(sessions.forget_chat, core_app._session_call(live.cfg), layout, base)
         else:
             opened = events(live.cfg).count("channel_opened")
             os.kill(live.agent().process.pid, signal.SIGKILL)
@@ -1984,10 +1984,10 @@ async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_a
         await wait_until(lambda: live.telegram.unbuttoned, timeout=90)
         question = next(item for item in live.telegram.sent if "QUESTION:" in item["params"].get("text", ""))
         button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
-        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
-        listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
+        layout = reference.layout_of(live.cfg)
+        listed = await asyncio.to_thread(sessions.listed_keys, core_app._session_call(live.cfg), layout)
         base = next(key for key in listed if f":direct:{MEMBER}" in key).split(":thread:")[0]
-        assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+        assert await asyncio.to_thread(sessions.forget_chat, core_app._session_call(live.cfg), layout, base)
         live.telegram.press(MEMBER, {**question["message"], **topic}, button["callback_data"])
         await wait_until(lambda: answers_to(live, "Tonight"), timeout=90)
         answer = next(
