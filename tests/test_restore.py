@@ -1150,3 +1150,64 @@ def test_a_line_that_cannot_go_back_into_its_note_is_counted(scene):
     conn, report = restore(scene, folder)
     assert (rows(conn, f"fact:{key}"), report.notes.failed) == ({"m1": "undone"}, 1)
     assert memory(scene).read_bytes() == b"\xff\xfe not text"
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_showing_a_newer_habit_again_takes_no_forget_of_the_older_one_back(scene, when):
+    """The person forgot the older one by itself, and never asked for it again."""
+    old = habit(scene.conn, "language", "answer in English")
+    noted(scene, 1)
+    memory(scene).write_text("wants to answer in English\nthe plumber comes on Friday\n")
+    folder = snapshot(scene)
+    scene.knowledge.forgetting = Forgetting(scene.conn, scene.cfg.host_dir, ["owner", "member"], clock=lambda: T0)
+    scene.knowledge.forget(["personal:owner"], "owner", f"habit:{old}")
+    look(scene.conn, scene.knowledge.forgetting, "English")
+    if when == "before":
+        scene.conn.execute("UPDATE note_forget SET state = 'done', reset_at = ?", (T0,))
+        folder = snapshot(scene)
+    new = habit(scene.conn, "language", "answer in Serbian")
+    scene.conn.execute("UPDATE habit SET superseded_by = ? WHERE id = ?", (new, old))
+    scene.knowledge.forget(["personal:owner"], "owner", f"habit:{new}")
+    scene.knowledge.restore(["personal:owner"], "owner", f"habit:{new}")
+    if when == "after":
+        shutil.rmtree(scene.cfg.host_dir)  # a new Mac: the note comes back from the snapshot, with the line
+    conn, _ = restore(scene, folder)
+    assert rows(conn, f"habit:{old}") == {"m1": "done" if when == "before" else "waiting"}
+    assert ("English" in memory(scene).read_text()) == (when == "after")
+    assert forgetting_of(scene, conn).notes_off("m1") == (when == "after")
+
+
+def test_one_bad_note_keeps_no_other_line_out(scene):
+    """A shared thing is in the notes of several members, and in several files of each."""
+    key = fact(scene, "ev1", "07.11.2026")
+    noted(scene, 1, 2)
+    day = memory(scene).parent / "memory" / "2026-10-04.md"
+    for path in (memory(scene), day, memory(scene, 2)):
+        path.write_text("valid until 07.11.2026\n")
+    scene.knowledge.forgetting = Forgetting(scene.conn, scene.cfg.host_dir, ["owner", "member"], clock=lambda: T0)
+    scene.knowledge.forget(["shared"], "owner", f"fact:{key}")
+    for _ in range(2):
+        look(scene.conn, scene.knowledge.forgetting, "07.11.2026")
+    folder = snapshot(scene)
+    scene.knowledge.forgetting = None
+    scene.knowledge.restore(["shared"], "owner", f"fact:{key}")
+    memory(scene).write_bytes(b"\xff\xfe not text")
+    day_text, other_text = day.read_text(), memory(scene, 2).read_text()
+    assert (day_text, other_text) == ("", "")
+    conn, report = restore(scene, folder)
+    assert day.read_text() == memory(scene, 2).read_text() == "valid until 07.11.2026\n"
+    assert report.notes.failed == 1
+    back = conn.execute("SELECT path, returned_at IS NOT NULL FROM note_line ORDER BY id").fetchall()
+    assert sorted(tuple(row) for row in back) == [("MEMORY.md", 0), ("MEMORY.md", 1), ("memory/2026-10-04.md", 1)]
+
+
+def test_a_db_error_while_a_line_goes_back_does_not_fail_the_restore(scene, monkeypatch):
+    """core.db is restored by then: the report says it, and Core can start."""
+    _, folder = shown_again(scene)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Forgetting, "undo", broken)
+    _, report = restore(scene, folder)
+    assert (report.notes.failed, report.notes.why) == (1, "OperationalError")

@@ -523,13 +523,16 @@ def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:
     """#627: the notes' lines about things that were forgotten and then, after the snapshot, wanted back."""
     with contextlib.closing(connect(cfg.core_db_path)) as conn:
         forgetting = Forgetting(conn, cfg.host_dir, [member.person_id for member in cfg.members])
+        lost: list[str] = []
         for item in shown:
             try:
                 with transaction(conn):
-                    forgetting.undo(item, sure=True)
-            except (OSError, sqlite3.Error) as exc:
-                why = report.notes.why or type(exc).__name__
-                report.notes = replace(report.notes, failed=report.notes.failed + 1, why=why)
+                    forgetting.undo(item, lost=lost)
+            except sqlite3.Error as exc:
+                lost.append(type(exc).__name__)
+    if lost:
+        failed, why = report.notes.failed + len(lost), report.notes.why or lost[0]
+        report.notes = replace(report.notes, failed=failed, why=why)
 
 
 def _restore_db(

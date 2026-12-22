@@ -1011,3 +1011,22 @@ def test_no_look_starts_before_the_restore_began_the_talks_anew(stand):
     assert stand.begin() is None
     held[0] = False
     assert stand.begin() is not None
+
+
+def test_an_undo_whose_note_cannot_be_written_fails_as_a_whole(stand, monkeypatch):
+    """The person hears that it did not work, and can ask again: nothing is closed."""
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.look("tea")
+
+    def full(*args, **kwargs):
+        raise OSError("no space")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("klepa_core.forgetting.replace_atomically", full)
+        with pytest.raises(OSError, match="no space"):
+            stand.undo(item)
+    states = [row[0] for row in stand.conn.execute("SELECT state FROM note_forget WHERE item = ?", (item,))]
+    assert states == ["cleaned"]
+    stand.undo(item)
+    assert "likes tea" in path.read_text()
