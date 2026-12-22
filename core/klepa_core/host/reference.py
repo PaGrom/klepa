@@ -32,6 +32,7 @@ from .supervisor import (
     STRIP_REGISTRATION,
     Expectations,
 )
+from .websearch import MAX_RESULTS, WEB_SEARCH
 
 PLUGIN_ID = "klepa-adapter"
 MODEL_PROFILE = "anthropic:klepa"  # the gateway's auth profile for the model: `host login` stores the token there
@@ -45,6 +46,8 @@ def model_profile(provider: str) -> str:
 
 RUNTIME_ID = "openclaw"  # OpenClaw's built-in runtime; never claude-cli, which leaves the proxy (spec 7.1)
 GATEWAY_TOKEN_PROVIDER = "klepa-gateway-token"
+BRAVE_KEY_PROVIDER = "klepa-brave-key"
+BRAVE_PLUGIN = "brave"
 
 FIXED: dict[str, Any] = {
     # The gateway: loopback only, no browser surfaces, no live reload, nothing paired silently.
@@ -132,6 +135,7 @@ FIXED: dict[str, Any] = {
         "klepa__workflows",
         "klepa__write_nudge",
         "klepa__write_week",
+        WEB_SEARCH,
     ],
     # OpenClaw 2026.12's minimal profile holds session_status and gateway, and a channel turn adds message and
     # presence. gateway updates, restarts and cleans up OpenClaw itself, and Core owns the pinned version, its restarts
@@ -141,8 +145,6 @@ FIXED: dict[str, Any] = {
     "tools.sessions.visibility": "self",
     "tools.agentToAgent.enabled": False,  # #494: a member's agent never reaches another's sessions
     "tools.fs.workspaceOnly": True,
-    # a provider's own hosted search runs at the provider, past every hook of ours (#617); on again with #63
-    "tools.web.search.enabled": False,
     "tools.media.image.enabled": False,
     "tools.media.audio.enabled": False,
     "tools.media.video.enabled": False,
@@ -232,7 +234,13 @@ FIXED: dict[str, Any] = {
 # config out of the configuration it shows plugins. The adapter's config proves itself: its heartbeat reaches the
 # socket, signed with the key.
 UNREPORTED = frozenset(
-    {"gateway.auth.token", f"secrets.providers.{GATEWAY_TOKEN_PROVIDER}", f"plugins.entries.{PLUGIN_ID}.config"}
+    {
+        "gateway.auth.token",
+        f"secrets.providers.{GATEWAY_TOKEN_PROVIDER}",
+        f"plugins.entries.{PLUGIN_ID}.config",
+        f"plugins.entries.{BRAVE_PLUGIN}.config.webSearch.apiKey",
+        f"secrets.providers.{BRAVE_KEY_PROVIDER}",
+    }
 )
 
 
@@ -311,6 +319,9 @@ class HostSettings:
     member_agents: tuple[tuple[int, str], ...] = ()
     # #494 part C: llama-server and the embedding model, when both check out (host/memoryassets.py)
     memory_assets: MemoryAssets | None = None
+    # #63: the agents of the members who may search the web, and the provider's key; none: search is off
+    search_agents: tuple[str, ...] = ()
+    brave_key_path: Path | None = None
 
 
 def placeless_zone(zone: str, now: datetime | None = None) -> str:
@@ -363,6 +374,8 @@ def settings_of(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> Hos
             if member.person_id in indexes
         ),
         memory_assets=memoryassets.ready(cfg.host.runtime_dir),
+        search_agents=tuple(standins.agent_id(indexes[person]) for person in cfg.searchers if person in indexes),
+        brave_key_path=cfg.brave_key_path,
     )
 
 
@@ -416,6 +429,31 @@ def _memory(settings: HostSettings) -> dict[str, Any]:
         },
     }  # fmt: skip
     return values
+
+
+def _web_search(settings: HostSettings) -> dict[str, Any]:
+    """OpenClaw's own web search (#63), for the members it is on for. One provider, pinned: with none set, a model's
+    provider would run its own hosted search, past every hook of ours (#617). The gate checks it either way."""
+    if not settings.search_agents:
+        return {"tools.web.search.enabled": False}
+    return {
+        "tools.web.search.enabled": True,
+        "tools.web.search.provider": BRAVE_PLUGIN,
+        "tools.web.search.maxResults": MAX_RESULTS,
+        "tools.web.search.cacheTtlMinutes": 0,  # what was found is not kept, in memory either
+        f"plugins.entries.{BRAVE_PLUGIN}.enabled": True,
+        f"plugins.entries.{BRAVE_PLUGIN}.config.webSearch.mode": "web",
+        f"plugins.entries.{BRAVE_PLUGIN}.config.webSearch.apiKey": {
+            "source": "file",
+            "provider": BRAVE_KEY_PROVIDER,
+            "id": "value",
+        },
+        f"secrets.providers.{BRAVE_KEY_PROVIDER}": {
+            "source": "file",
+            "path": str(settings.brave_key_path),
+            "mode": "singleValue",
+        },
+    }
 
 
 def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
@@ -475,7 +513,13 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
             **{
                 agent: {
                     "workspace": str(agent_workspace(layout, agent)),
-                    "tools": {"alsoAllow": [*shown_tools(agent), *MEMBER_TOOLS]},
+                    "tools": {
+                        "alsoAllow": [
+                            *shown_tools(agent),
+                            *MEMBER_TOOLS,
+                            *([WEB_SEARCH] if agent in settings.search_agents else []),
+                        ]
+                    },
                 }
                 for _, agent in settings.member_agents
             },
@@ -496,6 +540,10 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         ],
     }
     values |= _memory(settings)
+    values |= _web_search(settings)
+    if settings.search_agents:
+        values["plugins.allow"] = [*values["plugins.allow"], BRAVE_PLUGIN]
+        values["plugins.load.paths"] = [*values["plugins.load.paths"], str(_brave_dir(layout))]
     if settings.memory_assets is not None:
         values["plugins.allow"] = [*values["plugins.allow"], LLAMA_PLUGIN]
     if model is not None:
@@ -520,6 +568,12 @@ def _node(layout: HostLayout) -> Path:
     from .runtime import Runtime  # runtime imports this module
 
     return Runtime(layout.runtime_dir).node
+
+
+def _brave_dir(layout: HostLayout) -> Path:
+    from .runtime import Runtime  # runtime imports this module
+
+    return Runtime(layout.runtime_dir).brave_dir
 
 
 def provider_of(reference: Mapping[str, Any]) -> str:

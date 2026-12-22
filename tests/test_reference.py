@@ -127,6 +127,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__workflows",
                 "klepa__write_nudge",
                 "klepa__write_week",
+                "web_search",
             ],
         ),
         ("tools.sessions.visibility", "self"),
@@ -261,7 +262,8 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     assert sorted(table["tools.alsoAllow"]) == sorted(
         {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS}
     )  # exact names (spec 4.3)
-    assert table["gateway.tools.deny"] == table["tools.alsoAllow"]  # never through /tools/invoke
+    # never through /tools/invoke, web search too: such a call has no turn (#63)
+    assert table["gateway.tools.deny"] == [*table["tools.alsoAllow"], "web_search"]
     assert "mcp.servers.klepa" in ref.policy(table)  # every heartbeat proves the gateway runs this server
 
 
@@ -299,7 +301,7 @@ def test_the_gateway_allows_and_hides_every_one_of_cores_tools():
     names = sorted(f"klepa__{tool.name}" for tool in TOOLS)
     found = ref.table(SETTINGS, LAYOUT)
     assert found["tools.alsoAllow"] == names
-    assert found["gateway.tools.deny"] == names
+    assert found["gateway.tools.deny"] == [*names, "web_search"]
 
 
 OPENAI = dataclasses.replace(SETTINGS, model="openai/gpt-5.6-terra", provider="openai")
@@ -325,6 +327,54 @@ def test_no_provider_searches_the_web_by_itself():
     table = ref.table(SETTINGS, LAYOUT)
     assert table["tools.web.search.enabled"] is False
     assert "tools.web.search.enabled" in table["plugins.entries.klepa-adapter.config"]["policy"]
+    assert [key for key in table if key.startswith("tools.web.search.")] == ["tools.web.search.enabled"]
+    assert "brave" not in table["plugins.allow"]
+    assert not [key for key in table if "brave" in key]
+
+
+def test_search_is_on_for_the_member_named_alone():
+    """#63: one provider, pinned, so no model's own hosted search takes over; its key by reference, never reported."""
+    from klepa_core.host.runtime import Runtime
+
+    settings = dataclasses.replace(AGENTS, search_agents=("m2",), brave_key_path=Path("/data/keys/brave.key"))
+    table = ref.table(settings, LAYOUT)
+    ref.check_table(table)
+    assert table["tools.web.search.enabled"] is True
+    assert table["tools.web.search.provider"] == "brave"
+    assert table["tools.web.search.maxResults"] == 5
+    assert table["tools.web.search.cacheTtlMinutes"] == 0
+    assert table["plugins.entries.brave.enabled"] is True
+    assert table["plugins.entries.brave.config.webSearch.mode"] == "web"
+    key = "plugins.entries.brave.config.webSearch.apiKey"
+    assert table[key] == {"source": "file", "provider": "klepa-brave-key", "id": "value"}
+    assert table["secrets.providers.klepa-brave-key"] == {
+        "source": "file",
+        "path": "/data/keys/brave.key",
+        "mode": "singleValue",
+    }
+    assert "brave" in table["plugins.allow"]
+    assert table["plugins.load.paths"] == ["/runtime/adapter", str(Runtime(LAYOUT.runtime_dir).brave_dir)]
+    agents = table["agents.entries"]
+    assert "web_search" in agents["m2"]["tools"]["alsoAllow"]
+    assert "web_search" not in agents["m1"]["tools"]["alsoAllow"] + agents["main"]["tools"]["alsoAllow"]
+    assert "web_search" not in table["tools.alsoAllow"]
+    reported = ref.policy(table)
+    assert "tools.web.search.provider" in reported
+    assert not {key, "secrets.providers.klepa-brave-key"} & set(reported)
+    assert not {key, "secrets.providers.klepa-brave-key"} & set(table["plugins.entries.klepa-adapter.config"]["policy"])
+
+
+def test_the_searchers_agents_come_from_the_config(make_config, short_dir):
+    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
+    text = channel_host(BASE_CONFIG + section) + '\n[web_search]\npeople = ["member"]\n'
+    cfg = make_config(text=text)
+    cfg.keys_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    assert ref.settings_of(cfg, indexes={"owner": 1, "member": 2}).search_agents == ()  # no key yet
+    cfg.brave_key_path.write_text("not-a-key")
+    cfg = make_config(text=text)
+    settings = ref.settings_of(cfg, indexes={"owner": 1, "member": 2})
+    assert (settings.search_agents, settings.brave_key_path) == (("m2",), cfg.brave_key_path)
+    assert ref.settings_of(cfg, indexes={"owner": 1}).search_agents == ()  # not numbered yet: no agent
 
 
 def test_anthropic_render_is_unchanged():

@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 from helpers import BASE_CONFIG, channel_host
 from klepa_core import app
@@ -730,6 +731,25 @@ def test_core_says_once_at_start_when_a_members_search_is_keyword_only(make_conf
     alerts.raised.clear()
     assert app._memory_search(cfg, alerts) is True
     assert alerts.raised == []
+
+
+def test_search_with_no_key_is_told_to_the_owner(make_config, short_dir):
+    """#63: people are named for web search and there is no key: Core starts without it, and the owner hears."""
+    raised = []
+    alerts = SimpleNamespace(raise_=lambda name, **fields: raised.append((name, fields)))
+    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
+    text = channel_host(BASE_CONFIG + section)
+    app._web_search(make_config(text=text), alerts)
+    assert raised == []  # nobody is named
+    text += '\n[web_search]\npeople = ["member"]\n'
+    cfg = make_config(text=text)
+    app._web_search(cfg, alerts)
+    assert raised == [("web_search_no_key", {"command": cfg.locale.command, "config": str(cfg.locale.config_path)})]
+    cfg.keys_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg.brave_key_path.write_text("not-a-key")
+    raised.clear()
+    app._web_search(make_config(text=text), alerts)
+    assert raised == []
 
 
 def test_a_sent_answers_follow_ups_run_in_order_and_one_failing_holds_no_other():

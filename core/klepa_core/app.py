@@ -547,6 +547,7 @@ def _host(
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, indexes=indexes)
     _memory_search(cfg, alerts)
+    _web_search(cfg, alerts)
     supervisor = Supervisor(
         conn,
         queue,
@@ -590,7 +591,7 @@ def _host(
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
     # #494 part C: each member's own memory after Core's instruction
     adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
-    egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, events, alerts=alerts)
+    egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
         ("adapter", adapter.serve_forever),
         ("egress", egress.serve_forever),
@@ -857,6 +858,12 @@ def _memory_search(cfg: Config, alerts: Any) -> bool:
         return True
     alerts.raise_("memory_search_degraded", command=cfg.locale.command, config=str(cfg.locale.config_path))
     return False
+
+
+def _web_search(cfg: Config, alerts: Any) -> None:
+    """#63: people are named for web search and there is no key: Core runs without it, and the owner is told."""
+    if cfg.web_search and not cfg.searchers:
+        alerts.raise_("web_search_no_key", command=cfg.locale.command, config=str(cfg.locale.config_path))
 
 
 def _gateway(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> tuple[Expectations, GatewayControl]:
