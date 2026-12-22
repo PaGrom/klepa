@@ -127,6 +127,7 @@ class Reminders:
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
         # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
+        self._night_about: dict[tuple[str, int, str], str] = {}  # what a night question was about (#409)
         self._unsaid: dict[tuple[int, int], list[tuple[float, str, str, dict[str, Any] | None]]] = {}
 
     # ---- setting --------------------------------------------------------------------------------------------------
@@ -758,11 +759,14 @@ class Reminders:
     def names(self, recipients: Sequence[str]) -> list[str]:
         return [self._name(person) for person in dict.fromkeys(recipients)]
 
-    def night_question(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> None:
+    def night_question(
+        self, person: str, chat_id: int, moment: datetime, message_id: int | None, about: str | None = None
+    ) -> None:
         """The model was told to ask the person about a time in their quiet hours, in the turn for this message. Every
         moment asked is kept, since one question may be about several (#571), and in the database, so a restart
         between the question and the yes forgets nothing (#576); one asked again keeps only the newer question, and
-        moments already past are dropped once no answer can use them."""
+        moments already past are dropped once no answer can use them. `about`: the thing's text, for a slow yes; kept
+        in memory only, so after a restart that is asked again."""
         if message_id is None:
             return
         now = datetime.fromtimestamp(self.clock(), moment.tzinfo)
@@ -781,6 +785,7 @@ class Reminders:
             "asked_at = excluded.asked_at",
             (person, chat_id, moment.isoformat(), message_id, self.clock()),
         )
+        self._night_about[(person, chat_id, moment.isoformat())] = matters.gist(about or "")
 
     def _night_asked(self, person: str, chat_id: int) -> dict[str, tuple[int, float]]:
         """The moments asked about: the message each question was for, and when it was asked."""
@@ -791,28 +796,52 @@ class Reminders:
         ).fetchall()
         return {str(row["moment"]): (int(row["message_id"]), float(row["asked_at"])) for row in rows}
 
-    def night_match(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> str | None:
+    def night_match(
+        self, person: str, chat_id: int, moment: datetime, message_id: int | None, about: str | None = None
+    ) -> str | None:
         """The asked moment the person's own later message answers for this moment: the latest asked up to a few
         minutes before it, so the same one when it was asked (the model counts "in a minute" again in each turn). An
-        answer that came after that moment, within the hour of the question, covers one as near to now (#409).
+        answer that came after that moment, within the hour of the question, covers one as near to now (#409), for the
+        same thing only and in the person's first message since: a "no" is never seen.
         Nothing is used up here: `night_use` does that once the whole call stands."""
         if message_id is None:
             return None
         now = self.clock()
 
-        def near(when: str, asked_at: float) -> bool:
+        def near(when: str, question: int, asked_at: float) -> bool:
             asked = datetime.fromisoformat(when)
             if 0 <= (moment - asked).total_seconds() <= NIGHT_DRIFT_SECONDS:
                 return True
             passed = asked.timestamp() <= now <= asked_at + NIGHT_SLOW_SECONDS
-            return passed and 0 <= moment.timestamp() - now <= NIGHT_DRIFT_SECONDS
+            if not passed or not 0 <= moment.timestamp() - now <= NIGHT_DRIFT_SECONDS:
+                return False
+            same = matters.gist(about or "") == self._night_about.get((person, chat_id, when)) != ""
+            return same and self._next_message(chat_id, question, message_id)
 
         fits = [
             when
             for when, (question, asked_at) in self._night_asked(person, chat_id).items()
-            if question < message_id and near(when, asked_at)
+            if question < message_id and near(when, question, asked_at)
         ]
         return max(fits, key=datetime.fromisoformat, default=None)  # the same moment, when asked
+
+    def _next_message(self, chat_id: int, question: int, message_id: int) -> bool:
+        """Whether this message is the person's first since the one a question was asked for."""
+        return not self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND message_id > ? AND message_id < ? "
+            "AND kind NOT IN ('probe', 'model_probe', 'reading') LIMIT 1",
+            (chat_id, question, message_id),
+        ).fetchone()
+
+    def night_just_asked(self, person: str, chat_id: int, message_id: int | None) -> list[int]:
+        """The messages whose night question this one answers, being the first since: with a yes, or another time."""
+        if message_id is None:
+            return []
+        return [
+            question
+            for question, _ in self._night_asked(person, chat_id).values()
+            if question < message_id and self._next_message(chat_id, question, message_id)
+        ]
 
     def night_message(self, person: str, chat_id: int, when: str) -> int | None:
         """The person's message that an asked moment was about."""
@@ -824,6 +853,7 @@ class Reminders:
         self.conn.execute(
             "DELETE FROM night_question WHERE person_id = ? AND chat_id = ? AND moment = ?", (person, chat_id, when)
         )
+        self._night_about.pop((person, chat_id, when), None)
 
     def tell(
         self,
