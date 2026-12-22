@@ -111,6 +111,22 @@ def restore_agents(kept: KeptGateway, core_db: Path) -> None:
     """The members keep their agents: numbered anew, they would come after the folders on the disk (standins.py)."""
     with closing(sqlite3.connect(core_db)) as conn, conn:
         conn.executemany("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, ?)", kept.masks)
+        # a job's and a replay's run are named by their message's number, and OpenClaw runs a name once
+        conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('host_message', ?)", (kept.tests * 10_000,))
+
+
+def tell(live: Any, lines: int = 60) -> None:
+    """What Core and its gateway did, into the failed test's captured output."""
+    for row in query(live.cfg, "SELECT at, kind, data FROM event_log ORDER BY id DESC LIMIT ?", lines)[::-1]:
+        print(row["at"], row["kind"], row["data"][:200])
+    log_path = reference.layout_of(live.cfg).gateway_log
+    for line in (
+        log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:] if log_path.exists() else []
+    ):
+        with contextlib.suppress(ValueError):
+            record = json.loads(line)
+            said = " ".join(str(value) for name, value in record.items() if name.isdigit())
+            print(record.get("_meta", {}).get("date"), said[:300])
 
 
 async def settled(live: Any, model: Any) -> bool:
@@ -129,6 +145,8 @@ async def settled(live: Any, model: Any) -> bool:
             quiet_since = loop.time()
         await asyncio.sleep(0.1)
     runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+    if os.environ.get("KLEPA_TRIAL_NO_WIPE"):
+        return True
     argv = [str(runtime.node), str(FORGET), str(runtime.openclaw_entry.parent)]
     env = rt.gateway_env(runtime, layout) | {"OPENCLAW_PROFILE": rt.PROFILE}
     result = await asyncio.to_thread(rt._run, argv, env=env, timeout=60)

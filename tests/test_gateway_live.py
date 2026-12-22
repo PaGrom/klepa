@@ -118,7 +118,9 @@ def prepare_gateway(cfg, keep: Path) -> None:
     shutil.copy2(_PREPARED[0] / rt.STATE_VERSION, layout.host_dir)
 
     def answered(argv, **kwargs):
-        """What OpenClaw said to the install the state is of."""
+        """What OpenClaw said to the install the state is of; what asks no gateway state is asked again."""
+        if argv[-1] == "--version":
+            return rt._run(argv, **kwargs)
         if "validate" in argv:
             said = {"valid": True}
         elif argv[-3:] == ["ownership", "status", "--json"]:
@@ -212,6 +214,9 @@ async def live_stand(
     try:
         yield current
         keep = kept and await keptgateway.settled(current, model)
+    except BaseException:
+        keptgateway.tell(current)
+        raise
     finally:
         current.stop.set()  # a test may have started Core again
         await asyncio.wait_for(current.core, 30)
