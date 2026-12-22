@@ -160,6 +160,8 @@ async def live_stand(
         await keptgateway.drop()
     if old is not None:
         await keptgateway.move_in(old, install, fake_tg, service_tg, model)
+    if callable(base):  # it names the fake Telegram's port, which is a kept gateway's now
+        base = base()
     label = f"klepa.gateway.test-{secrets.token_hex(4)}" if old is None else old.label
     plain = instance.label  # every other agent keeps its name; this stand's gateway gets one of its own
     monkeypatch.setattr(instance, "label", lambda name, part: label if part == "gateway" else plain(name, part))
@@ -258,7 +260,12 @@ def stand(stand_args, model, *, base=None, extra="", before_start=None, **kw):
             before_start(cfg)
 
     return live_stand(
-        *stand_args, model=model, base=channel_base(fake_tg, base), extra=CHANNEL + extra, before_start=both, **kw
+        *stand_args,
+        model=model,
+        base=lambda: channel_base(fake_tg, base),
+        extra=CHANNEL + extra,
+        before_start=both,
+        **kw,
     )
 
 
@@ -1446,7 +1453,11 @@ def own_server(fake_tg):
 
 
 def channel_stand(stand_args, fake_model, *, one_bot=False, kept=False):
-    base, own = channel_base(stand_args[2]), own_server(stand_args[2])
+    own = own_server(stand_args[2])
+
+    def base():
+        return channel_base(stand_args[2])
+
     return live_stand(
         *stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=own, one_bot=one_bot, kept=kept
     )
@@ -1937,9 +1948,12 @@ async def test_channel_a_press_during_a_slow_turn_is_answered_at_once(stand_args
 # ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
 def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3, kept=False):
     readers = processing_section(processing_config(tmp_path / "readers"))
-    base = channel_base(stand_args[2])
-    assert "album_quiet_seconds = 0.3" in base
-    base = base.replace("album_quiet_seconds = 0.3", f"album_quiet_seconds = {album_quiet}")
+    assert "album_quiet_seconds = 0.3" in BASE_CONFIG
+
+    def base():
+        text = BASE_CONFIG.replace("album_quiet_seconds = 0.3", f"album_quiet_seconds = {album_quiet}")
+        return channel_base(stand_args[2], text)
+
     own, extra = own_server(stand_args[2]), CHANNEL + readers + more
     return live_stand(*stand_args, model=fake_model, extra=extra, base=base, before_start=own, kept=kept)
 
