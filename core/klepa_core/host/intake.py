@@ -206,10 +206,14 @@ class ChannelIntake:
                 words = raw.get("text")
                 if sent is None and isinstance(words, str) and words.strip():  # a text: OpenClaw's turn would show
                     return await self._quoting(update_id, chat, sender, message_id, text, facts, raw)  # the quote
+        large = {int(part["message_id"]) for part in parts if _oversize(part) is not None}
+        kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
+        answers = any(key in part for part in parts for key in ("reply_to_message", "external_reply"))
+        if isinstance(files, list) and answers and len(files) > len(kept):  # #552: an album in reply to a photo: the
+            self._drop_quoted(files[len(kept) :], first=self.journal.get(update_id) is None)  # quote's file comes last
+            files = files[: len(kept)]
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
             known_parts = [raw] if raw is not None and len(files) == 1 else parts
-            large = {int(part["message_id"]) for part in parts if _oversize(part) is not None}
-            kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
             if message_id in large and kept:
                 # an album comes under its last part's id. That part is told too large under it, so the files that were
                 # saved go under the last of theirs before it: under one id the two would be one record, a file lost.

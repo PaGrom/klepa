@@ -15,7 +15,7 @@ from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
-from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.gatekeeper.service import MAX_FILE_ATTEMPTS, Gatekeeper
 from klepa_core.host.intake import PART_STRIDE, ChannelIntake, synthetic_update_id
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
@@ -535,6 +535,38 @@ async def test_a_later_part_of_an_album_joins_it(ch):
         f"personal:{intake.gatekeeper.members[MEMBER].person_id}"
     }
     assert {row["media_group_id"] for row in evidence(conn)} == {"77001"}
+
+
+async def test_an_album_in_reply_to_a_photo_keeps_only_its_own_files(ch):
+    """#552: OpenClaw appends the quoted photo's copy to the album's files too."""
+    intake, conn, _, inbound, _ = ch
+    reply = {"photo": [], "reply_to_message": QUOTED}
+    raw_album(intake, (5001, 5, reply), (5002, 6, reply))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    await intake.dispatch(facts([*pair, quoted_photo(inbound)], message_id=6, update_id="5002"))
+    await settled(intake)
+    assert len(evidence(conn)) == 2
+    assert not any(inbound.iterdir())  # the copy is removed, and no model sees it
+
+
+async def test_a_file_given_up_leaves_no_copy_and_its_note_answers_a_real_message(ch, monkeypatch):
+    """#344: a later file of an album is known by an id of Core's own, which no reply may name."""
+    intake, conn, _, inbound, kept = ch
+    raw_album(intake, (5001, 5, {"photo": []}), (5002, 6, {"photo": []}))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    failing_store(intake, monkeypatch, MAX_FILE_ATTEMPTS * 2)
+    await intake.dispatch(facts(pair, message_id=6, update_id="5002"))
+    for _ in range(MAX_FILE_ATTEMPTS * 2 + 2):  # the second waits behind the first
+        await settled(intake)
+    notes = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound")]
+    assert [note["reply_to"] for note in notes] == [6, 6]
+    assert not any(kept.iterdir())
 
 
 async def test_an_album_whose_raw_updates_cannot_be_read_is_still_one(ch):
