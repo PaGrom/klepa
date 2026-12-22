@@ -32,6 +32,7 @@ from ..alerts import Alerts
 from ..events import EventLog
 from ..signing import canonical_json
 from .agents import MAIN
+from .ledger import after_pause
 from .queue import HostQueue
 
 REQUIRED_HOOKS = frozenset(
@@ -389,12 +390,17 @@ class Supervisor:
 
     def pause(self) -> None:
         """The owner's Pause (spec 9.5): HOLD until Resume, across restarts too."""
+        if not self.paused:
+            self._save("paused_at", str(time.time()))
         self._save("paused", "1")
         self.paused = True
         self._set(GatewayState.HOLD, "paused")
 
     def resume(self) -> None:
         """Resume always passes the start gate again, and gives a boot that failed it another try."""
+        paused_at = self.conn.execute("SELECT value FROM host_setting WHERE key = 'paused_at'").fetchone()
+        if self.paused and paused_at is not None:  # #345: what the pause blocked gets the time it took back
+            after_pause(self.conn, float(paused_at[0]), time.time())
         self._save("paused", "0")
         self.paused = False
         self.failed_boot = None

@@ -174,6 +174,25 @@ def test_the_word_cancels_the_one_file_being_read_and_core_answers_it(setup):
     )
 
 
+def test_a_cancel_word_right_after_a_file_that_is_read_already_is_the_persons(setup):
+    """#201: the batch still waits a moment for words sent after the file, but nothing of it is being read."""
+    attachments, queue, conn, _, _ = setup
+    queue.burst_seconds = 1.0
+    row_id = batch(queue, conn, state="done")
+    assert attachments.pending(OWNER) == []
+    assert attachments.cancel_word(OWNER, 11, "Cancel!") is False
+    assert conn.execute("SELECT cancelled_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is None
+
+
+def test_the_word_cancels_the_file_being_read_though_another_was_just_read(setup):
+    attachments, queue, conn, _, stopped = setup
+    queue.burst_seconds = 1.0
+    batch(queue, conn, "ev1", state="done")
+    batch(queue, conn, "ev2", message_id=12)
+    assert attachments.cancel_word(OWNER, 13, "Cancel!") is True  # never "which one?"
+    assert len(stopped) == 1
+
+
 def test_the_word_is_the_persons_when_nothing_is_read_or_it_says_more(setup):
     attachments, queue, conn, *_ = setup
     assert attachments.cancel_word(OWNER, 11, "cancel") is False
