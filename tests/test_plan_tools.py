@@ -914,6 +914,80 @@ def test_one_yes_sets_every_night_time_asked_in_one_question(box):
     assert [tuple(row) for row in rows] == [("06:00", 1), ("23:00", 1), ("23:30", 1)]
 
 
+def test_one_yes_sets_the_same_thing_at_two_night_times_asked_together(box):
+    """#578, the acceptance on a real chat (2026-12-22): one thing at two night times, planned in two calls. The first
+    call made it; the second met "already there", which asked about the night anew and so undid the yes given."""
+    turn(box, OWNER, "run-1", "check the oven every day at 06:30 and at 23:30", 10)
+    times = ("06:30", "23:30")
+    for at in times:
+        answer = remind(box, {"text": "check the oven", "date": "2027-01-16", "time": at})
+        assert answer["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes, both", 11)
+    first, second = ({"text": "check the oven", "date": "2027-01-16", "time": at, "night": True} for at in times)
+    assert remind(box, first, run_id="run-2")["status"] == "set"
+    assert remind(box, second, run_id="run-2")["status"] == "set"  # answered for both: nothing more to ask
+    answer = remind(box, second, run_id="run-2")  # the same call again: its yes is used up, nothing made twice
+    assert answer["status"] == "already there"
+    rows = box[0].conn.execute("SELECT at_time, night_ok FROM reminder ORDER BY at_time").fetchall()
+    assert [tuple(row) for row in rows] == [("06:30", 1), ("23:30", 1)]
+
+
+def test_a_yes_to_moving_a_thing_into_the_night_is_kept_and_makes_no_second_one(box):
+    """The thing was there before this turn: their yes was to a change. A call with no id makes no second one and does
+    not undo the yes."""
+    turn(box, OWNER, "run-1", "check the oven at 22:30", 10)
+    first = remind(box, {"text": "check the oven", "date": "2027-01-16", "time": "22:30"})
+    night = {"text": "check the oven", "date": "2027-01-16", "time": "23:30"}
+    turn(box, OWNER, "run-2", "check the oven at 23:30", 11)
+    assert remind(box, night, run_id="run-2")["quiet_hours"] is True
+    turn(box, OWNER, "run-3", "yes, move it", 12)
+    answer = remind(box, night | {"night": True}, run_id="run-3")
+    assert answer["status"] == "already there"
+    assert "quiet_hours" not in answer
+    assert "plan with its id" in answer["say"]
+    moved = call(box, "plan", {"id": first["id"], "time": "23:30", "night": True}, run_id="run-3")
+    assert moved["reminders"][0]["status"] == "moved"
+    rows = box[0].conn.execute("SELECT at_time, night_ok FROM reminder WHERE state = 'active'").fetchall()
+    assert [tuple(row) for row in rows] == [("23:30", 1)]
+
+
+def test_one_call_with_an_answered_and_an_unasked_night_time_asks_about_the_other(box):
+    turn(box, OWNER, "run-1", "check the oven at 23:30", 10)
+    remind(box, {"text": "check the oven", "date": "2027-01-16", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    both = {"text": "check the oven", "date": "2027-01-16",
+            "remind": [{"time": "23:30", "night": True}, {"time": "06:30", "night": True}]}  # fmt: skip
+    with pytest.raises(ToolRefused, match="ask the person"):
+        call(box, "plan", both, run_id="run-2")
+    turn(box, OWNER, "run-3", "yes, that too", 12)
+    assert call(box, "plan", both, run_id="run-3")["status"] == "planned"  # the first yes stands
+
+
+def test_a_reminder_is_offered_but_not_for_what_a_filing_adds(box):
+    """#641: a bill just sent was asked about, then filed all the same. A filing adds bills and what is due within a
+    year; anything further off is still offered."""
+    from klepa_core.host.instruction import filing_instruction
+    from klepa_core.host.matter_tools import PLAN_TOOL
+
+    assert "if a bill or due within a year: Klepa files it" in PLAN_TOOL.description
+    assert "a permit a month before" in PLAN_TOOL.description
+    assert "within a year" in filing_instruction("English")
+
+
+def test_the_same_thing_at_a_night_time_not_asked_about_is_still_asked(box):
+    """A yes to one night time stands for that one only; night: true on another one does not allow it."""
+    turn(box, OWNER, "run-1", "check the oven at 23:30", 10)
+    asked = {"text": "check the oven", "date": "2027-01-16", "time": "23:30"}
+    remind(box, asked)
+    turn(box, OWNER, "run-2", "yes", 11)
+    assert remind(box, asked | {"night": True}, run_id="run-2")["status"] == "set"
+    other = asked | {"time": "06:30", "night": True}
+    answer = remind(box, other, run_id="run-2")
+    assert (answer["status"], answer["quiet_hours"]) == ("already there", True)
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, other | {"again": True}, run_id="run-2")
+
+
 def test_a_yes_allows_each_night_time_once(box):
     turn(box, OWNER, "run-1", "remind me at 23:30", 10)
     remind(box, {"text": "tea", "date": "2027-01-15", "time": "23:30"})

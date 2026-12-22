@@ -17,7 +17,7 @@ from datetime import time as time_of_day
 
 from . import matters
 from .aio import sleep_or_stop
-from .buttons import callback_data
+from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
@@ -34,7 +34,6 @@ BUTTON_SECONDS = 24 * 3600.0  # the next morning brings a new message
 NUDGE_ACTION = "nudge_paid:"
 TEXT_CHARS = 1000
 TEMPLATE_CHARS = 4000  # inside Telegram's 4096 for one message
-BUTTON_TEXT = 40  # a bill's name on its button
 TICK_SECONDS = 30.0
 KEPT = (  # a bill still nudged and kept: open, its thing open, the period within its end (queue and send alike)
     "r.state = 'open' AND i.state = 'open' AND i.nudge = 1 AND i.kind = 'due' "
@@ -247,6 +246,7 @@ class Nudges:
         live = {int(line["id"]): self._live(line) for line in lines}
         kept = [line for line in lines if live[int(line["id"])]]
         whole = all(live[int(line["id"])] == [int(i) for i in json.loads(line["row_ids"])] for line in lines)
+        bills: list[str] = []  # Core's own lines, when they go in place of the written text
         if nudge["state"] == "written" and whole:
             text = str(nudge["text"])
         else:
@@ -257,15 +257,25 @@ class Nudges:
                 ]
                 for line in kept
             }
-            text = self._fitted([self.line(str(line["text"]), rows[int(line["id"])]) for line in kept])
+            bills = [self.line(str(line["text"]), rows[int(line["id"])]) for line in kept]
+            text = self._fitted(bills)
         key = f"nudge:{nudge['person_id']}:{nudge['day']}"
         sent = 0
         with transaction(self.conn):
             if kept and member is not None:
                 markup, buttons = [], []
-                for line in kept:
+                labels, numbered = named_labels(
+                    self.locale.text("nudge_paid_button"),
+                    self.locale.text("nudge_paid_alone"),
+                    [str(line["text"]) for line in kept],
+                    TEMPLATE_CHARS - len(text) - 2,
+                )
+                if numbered and bills:  # each bill once: its line takes the number
+                    text = self._fitted([f"{n}. {bill.removeprefix('• ')}" for n, bill in enumerate(bills, 1)])
+                elif numbered:
+                    text = "\n".join([text, "", *numbered])
+                for line, label in zip(kept, labels, strict=True):
                     token = secrets.token_hex(16)
-                    label = self.locale.text("nudge_paid_button").format(text=_short(str(line["text"])))
                     markup.append([{"text": label, "callback_data": callback_data(token)}])
                     buttons.append((token, f"{NUDGE_ACTION}{line['id']}"))
                     self.conn.execute(  # a press closes these, no more (R4.5)
@@ -362,7 +372,3 @@ class Nudges:
         while not stop.is_set():
             self.tick()
             await sleep_or_stop(stop, TICK_SECONDS)
-
-
-def _short(text: str) -> str:
-    return text if len(text) <= BUTTON_TEXT else text[: BUTTON_TEXT - 1].rstrip() + "…"

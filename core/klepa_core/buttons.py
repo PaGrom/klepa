@@ -5,12 +5,14 @@ message, the expiry and `used_at` kept in the row. Under OpenClaw's Telegram cha
 by this namespace. Bare ids, sent before the change, are still read.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Final
 
 PREFIX: Final = "klepa:"
 # #377: a second tap this soon after a button was used is the same press, told nothing (one tap often lands twice)
 DOUBLE_TAP_SECONDS: Final = 3.0
+LABEL_ROOM: Final = 34  # what a phone shows of a button as wide as its message; past it the label is cut
 
 
 def callback_data(action_id: str) -> str:
@@ -37,3 +39,20 @@ def used_lately(used_at: object, now: float, seconds: float = DOUBLE_TAP_SECONDS
         except ValueError:
             return False
     return 0 <= now - at <= seconds
+
+
+def named_labels(template: str, alone: str | None, names: Sequence[str], room: int) -> tuple[list[str], list[str]]:
+    """The labels of a message's buttons, one per thing named, and the lines to add to its text. A label is never cut
+    in the middle (the owner, 2026-12-22): names that all fit are on the buttons; the only one that does not needs no
+    name (`alone`, None when the message names other things too), the message says it; several are numbered in the
+    text, and the buttons carry the numbers. Only when the text has no `room` (characters) for that list are the names
+    cut."""
+    labels = [template.format(text=name) for name in names]
+    if all(len(label) <= LABEL_ROOM for label in labels):
+        return labels, []
+    if alone is not None and len(names) == 1:
+        return [alone], []
+    numbered = [f"{n}. {name}" for n, name in enumerate(names, 1)]
+    if sum(len(line) + 1 for line in numbered) > room:
+        return [label if len(label) <= LABEL_ROOM else label[: LABEL_ROOM - 1].rstrip() + "…" for label in labels], []
+    return [template.format(text=n) for n in range(1, len(names) + 1)], numbered

@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 
 from . import matters
 from .aio import sleep_or_stop
-from .buttons import callback_data
+from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
@@ -42,7 +42,6 @@ MESSAGE_CHARS = 4000  # under Telegram's 4096
 MORE_ROOM = 40  # kept for the "and N more" line
 TOLD = ("added", "period", "closed")
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
-BUTTON_TEXT = 40
 LOOP_SECONDS = 30.0
 
 
@@ -190,9 +189,21 @@ class Notices:
         with transaction(self.conn):
             if lines:
                 rows, buttons = [], []
-                for item in added[:NO_BUTTONS]:
+                shown = added[:NO_BUTTONS]
+                labels, numbered = named_labels(
+                    self.locale.text("filed_no_button"),
+                    self.locale.text("filed_no_alone") if sum(row["kind"] in TOLD for row in effects) == 1 else None,
+                    [str(item["text"]) for item in shown],
+                    MESSAGE_CHARS - MORE_ROOM - len("\n".join(lines)),
+                )
+                for item, line in zip(shown, numbered, strict=False):  # Core's own line takes the number
+                    plain = str(self.locale.text("filed_added").format(text=item["text"]))
+                    if plain in lines:
+                        lines[lines.index(plain)] = f"{line.split(' ', 1)[0]} {plain}"
+                    else:
+                        lines.append(line)
+                for item, label in zip(shown, labels, strict=True):
                     token = secrets.token_hex(16)
-                    label = self.locale.text("filed_no_button").format(text=_short(str(item["text"])))
                     rows.append([{"text": label, "callback_data": callback_data(token)}])
                     buttons.append((token, f"{NO_ACTION}{item['id']}"))
                 if len(added) > NO_BUTTONS:
@@ -489,7 +500,3 @@ class Notices:
             if question["outbound_key"] is not None and member is not None:
                 self.outbox.retire_buttons(str(question["outbound_key"]), member.telegram_id)
         return len(old)
-
-
-def _short(text: str) -> str:
-    return text if len(text) <= BUTTON_TEXT else text[: BUTTON_TEXT - 1].rstrip() + "…"
