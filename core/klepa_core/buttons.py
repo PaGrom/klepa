@@ -41,14 +41,16 @@ def used_lately(used_at: object, now: float, seconds: float = DOUBLE_TAP_SECONDS
     return 0 <= now - at <= seconds
 
 
-def named_labels(template: str, alone: str | None, names: Sequence[str], room: int) -> tuple[list[str], list[str]]:
+def named_labels(
+    template: str, alone: str | None, names: Sequence[str], room: int, *, numbers: bool = False
+) -> tuple[list[str], list[str]]:
     """The labels of a message's buttons, one per thing named, and the lines to add to its text. A label is never cut
     in the middle (the owner, 2026-12-22): names that all fit are on the buttons; the only one that does not needs no
     name (`alone`, None when the message names other things too), the message says it; several are numbered in the
     text, and the buttons carry the numbers. Only when the text has no `room` (characters) for that list are the names
-    cut."""
+    cut. `numbers`: never the names, which read as what a press does ("Pay the tax", the owner, 2026-12-22)."""
     labels = [template.format(text=name) for name in names]
-    if all(len(label) <= LABEL_ROOM for label in labels):
+    if not numbers and all(len(label) <= LABEL_ROOM for label in labels):
         return labels, []
     if alone is not None and len(names) == 1:
         return [alone], []
