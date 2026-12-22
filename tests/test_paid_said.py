@@ -378,6 +378,14 @@ def test_a_long_span_is_named_in_the_week_it_was_done_and_not_in_every_later_one
     assert "done" not in call(scene, "week", {})
 
 
+def test_a_bill_paid_a_week_before_its_day_is_named_in_the_week_of_its_day(scene):
+    conn = scene[0].conn
+    item, row = bill(conn)
+    pay(scene, item, row)
+    conn.execute("UPDATE item_done SET done_at = ?", (NOW - 7 * 86400,))
+    assert call(scene, "week", {})["paid"] == [PAID[0] | {"paid_on": "2027-01-08"}]
+
+
 def test_each_paid_period_has_the_day_it_was_paid_itself(scene):
     conn = scene[0].conn
     item, first = bill(conn, day="2027-01-11")
