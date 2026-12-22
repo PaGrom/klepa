@@ -399,14 +399,22 @@ class Replay:
             self.turns.prune()
         await self.drain()
         for row in self._retries():
+            if self._waits(row):
+                continue
             if not await self._replay(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
         for row in self.due():
             if any(self._chat_of(row_id) == row["chat_id"] for row_id in self._again):
                 continue  # an earlier message of the chat goes first
+            if self._waits(row):
+                continue
             still = self.due(int(row["id"]))  # an earlier replay's RPC was awaited: a run may have taken it (#313)
             if still and not await self._replay(still[0]):
                 return
+
+    def _waits(self, row: sqlite3.Row) -> bool:
+        """The row's talk begins anew just now (#627): a later tick runs it."""
+        return self.intake.queue.held(int(row["chat_id"]))
 
     def _chat_of(self, row_id: int) -> int | None:
         row = self.conn.execute("SELECT chat_id FROM host_message WHERE id = ?", (row_id,)).fetchone()
@@ -425,6 +433,8 @@ class Replay:
         ).fetchone()
         if row is None:
             return True
+        if self._waits(row):
+            return False
         try:
             return await self._replay(row)
         except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time

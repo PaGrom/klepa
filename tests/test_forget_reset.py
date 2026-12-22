@@ -1,0 +1,559 @@
+"""After a forget the talk begins anew at the chat's next quiet hour (#627; host/forgetreset.py): what counts as quiet,
+who waits meanwhile, and what a member who was away finds. The gateway is a list of sessions and of the resets asked."""
+
+import asyncio
+
+import pytest
+
+import test_file_turns
+import test_replay
+from helpers import MEMBER, OWNER, Clock, topic_table
+from klepa_core.db import transaction
+from klepa_core.events import EventLog
+from klepa_core.forgetting import Forgetting
+from klepa_core.host.forgetreset import ALERT_AFTER, HOLD_SECONDS, QUIET_SECONDS, ForgetReset
+from klepa_core.host.replay import SPOOL_GRACE_SECONDS
+
+NOW = 1_800_000_000.0
+MINE, OWNERS = f"agent:m2:telegram:direct:{MEMBER}", f"agent:m1:telegram:direct:{OWNER}"
+CHATS = {"m1": (OWNER, OWNERS), "m2": (MEMBER, MINE)}
+PEOPLE = {"p-owner": 1, "p-member": 2, "p-gone": 7}
+
+
+class Raised:
+    def __init__(self):
+        self.names = []
+
+    def raise_(self, name, **fields):
+        self.names.append(name)
+        return True
+
+
+class Stand:
+    """Two members, `m1` and `m2`, and one who left, `m7`."""
+
+    def __init__(self, conn, host_dir, clock, mono, chats=CHATS):
+        self.conn, self.host_dir, self.clock, self.mono = conn, host_dir, clock, mono
+        self.sessions = [OWNERS, MINE, "agent:main:klepa-job:1"]
+        self.resets: list[str] = []
+        self.broken: set[str] = set()
+        self.unlisted = self.pausing = False
+        self.asked, self.go_on = asyncio.Event(), asyncio.Event()
+        self.flushing: set[str] = set()
+        self.ready, self.alerts, self.woken = True, Raised(), 0
+        for person, k in PEOPLE.items():
+            conn.execute("INSERT OR IGNORE INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k))
+        self.start(chats)
+
+    def start(self, chats=CHATS):
+        """A start of Core, with these agents' people in the config."""
+        here = [person for person, k in PEOPLE.items() if f"m{k}" in chats]
+        self.forgetting = Forgetting(self.conn, self.host_dir, here, clock=self.clock)
+        self.forgetting.recover()
+        self.reset = ForgetReset(
+            self.forgetting, chats, self.listed, self.one, EventLog(self.conn), ready=lambda: self.ready,
+            busy=self.flushing.__contains__, alerts=self.alerts, wake=self.wake, clock=self.clock, mono=self.mono,
+        )  # fmt: skip
+
+    def wake(self):
+        self.woken += 1
+
+    async def listed(self):
+        return None if self.unlisted else list(self.sessions)
+
+    async def one(self, key):
+        self.resets.append(key)
+        if self.pausing:
+            self.asked.set()
+            await self.go_on.wait()
+        return key not in self.broken
+
+    def later(self, seconds):
+        self.clock.advance(seconds)
+        self.mono.advance(seconds)
+
+    def forget(self, item="words:tea", *, person="p-member", space=None):
+        with transaction(self.conn):
+            self.forgetting.open(item, person, space or f"personal:{person}", words=item)
+        return item
+
+    def cleaned(self, item="words:tea", *, state="done", **kwargs):
+        """A forget whose first look is over."""
+        self.forget(item, **kwargs)
+        self.look(state)
+        return item
+
+    def look(self, state="done"):
+        for path in ("m1", "m2", "m7"):
+            note = self.host_dir / f"workspace-{path}" / "MEMORY.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text("- a line\n")
+        while (look := self.forgetting.next_look()) is not None:
+            self.conn.execute("UPDATE note_look SET state = ? WHERE id = ?", (state, look))
+            self.forgetting.ended(look)
+
+    def message(self, *, chat=MEMBER, ago=0.0, kind="text", **marks):
+        """A message of the chat; answered unless `marks` says otherwise."""
+        number = self.conn.execute("SELECT COALESCE(MAX(id), 0) + 100 FROM host_message").fetchone()[0]
+        at = self.clock() - ago
+        columns = {"answered_at": at} | marks
+        self.conn.execute(
+            f"INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at, {', '.join(columns)}) "
+            f"VALUES (?, ?, ?, ?, ?, ?, {', '.join('?' * len(columns))})",
+            (kind, chat, number, chat, int(at), at, *columns.values()),
+        )
+
+    def run(self, *, chat=MEMBER, ended=False):
+        self.conn.execute(
+            "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, registered_at, expires_at, ended_at) "
+            "VALUES ('r', 'b', ?, ?, ?, ?, ?)",
+            (chat, chat, self.clock(), self.clock() + 600, self.clock() if ended else None),
+        )
+
+    def rows(self, item="words:tea"):
+        found = self.conn.execute("SELECT agent, state, reset_at FROM note_forget WHERE item = ? ORDER BY id", (item,))
+        return {row["agent"]: (row["state"], row["reset_at"] is not None) for row in found}
+
+
+@pytest.fixture
+def stand(core_db, tmp_path):
+    return Stand(core_db[1], tmp_path / "host", Clock(NOW), Clock(5_000.0))
+
+
+# ---- when ------------------------------------------------------------------------------------------------------------
+async def test_the_reset_waits_for_a_quiet_hour(stand):
+    topic = f"{MINE}:thread:{MEMBER}:9"
+    stand.sessions.append(topic)
+    stand.message()
+    stand.cleaned()
+    stand.later(QUIET_SECONDS - 60)
+    await stand.reset.tick()
+    assert stand.resets == []
+    stand.later(120)
+    await stand.reset.tick()
+    assert stand.resets == [MINE, topic]  # nobody else's
+    assert stand.rows() == {"m2": ("reset", True)}
+    assert stand.woken == 1  # the reader looks through the notes once more
+    await stand.reset.tick()
+    assert len(stand.resets) == 2
+
+
+async def test_a_chat_that_is_not_listed_is_reset_all_the_same(stand):
+    stand.sessions.clear()
+    stand.cleaned()
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+
+
+async def test_with_nothing_forgotten_or_the_notes_not_looked_through_nothing_is_reset(stand):
+    await stand.reset.tick()
+    stand.forget()
+    await stand.reset.tick()
+    assert stand.resets == []
+
+
+@pytest.mark.parametrize("what", ["run", "message", "file", "flush"])
+async def test_nothing_resets_while_a_turn_a_message_or_a_flush_is_open(stand, what):
+    stand.cleaned()
+    if what == "run":
+        stand.run()
+    elif what == "flush":
+        stand.flushing.add("m2")
+    else:
+        kind = "text" if what == "message" else "attachment"
+        stand.message(ago=2 * QUIET_SECONDS, kind=kind, answered_at=None)
+    await stand.reset.tick()
+    assert stand.resets == []
+
+
+async def test_an_old_missed_message_does_not_block_the_reset(stand):
+    stand.message(ago=2 * QUIET_SECONDS, answered_at=None, missed_at=NOW)
+    stand.message(ago=2 * QUIET_SECONDS, answered_at=None, cancelled_at=NOW)
+    stand.message(ago=5 * 86_400, answered_at=None)  # of days ago: nothing answers it any more
+    stand.message(chat=OWNER)  # another person writes
+    stand.run(ended=True)
+    stand.cleaned()
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+
+
+async def test_while_the_gateway_is_away_nothing_is_tried(stand):
+    stand.cleaned()
+    stand.ready = False
+    await stand.reset.tick()
+    assert stand.resets == []
+
+
+async def test_a_failed_reset_waits_an_hour(stand):
+    stand.cleaned()
+    stand.broken.add(MINE)
+    await stand.reset.tick()
+    stand.later(QUIET_SECONDS - 60)
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+    assert stand.rows() == {"m2": ("cleaned", False)}
+    stand.broken.clear()
+    stand.later(120)
+    await stand.reset.tick()
+    assert stand.rows() == {"m2": ("reset", True)}
+
+
+async def test_one_topic_that_fails_leaves_the_row_for_the_next_hour(stand):
+    topic = f"{MINE}:thread:{MEMBER}:9"
+    stand.sessions.append(topic)
+    stand.broken.add(topic)
+    stand.cleaned()
+    await stand.reset.tick()
+    assert stand.rows() == {"m2": ("cleaned", False)}
+
+
+async def test_a_list_that_cannot_be_had_resets_nothing(stand):
+    stand.unlisted = True
+    stand.cleaned()
+    await stand.reset.tick()
+    assert (stand.resets, stand.rows()) == ([], {"m2": ("cleaned", False)})
+
+
+# ---- the hold --------------------------------------------------------------------------------------------------------
+async def test_only_that_chat_waits_and_only_while_the_reset_runs(stand):
+    stand.cleaned()
+    stand.pausing = True
+    assert not stand.reset.holds(MEMBER)
+    task = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    assert stand.reset.holds(MEMBER)
+    assert not stand.reset.holds(OWNER)
+    stand.go_on.set()
+    await task
+    assert not stand.reset.holds(MEMBER)
+
+
+async def test_the_hold_ends_when_the_reset_fails(stand):
+    stand.cleaned()
+    stand.broken.add(MINE)
+    await stand.reset.tick()
+    assert not stand.reset.holds(MEMBER)
+    assert stand.rows() == {"m2": ("cleaned", False)}
+
+
+async def test_the_hold_ends_after_a_minute_whatever_the_gateway_does(stand):
+    stand.cleaned()
+    stand.pausing = True
+    task = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    stand.mono.advance(HOLD_SECONDS + 1)
+    assert not stand.reset.holds(MEMBER)
+    stand.go_on.set()
+    await task
+
+
+async def test_a_message_between_two_topics_stops_the_reset(stand):
+    """It waits for one session's reset, not for every topic's, and the talk it opens is reset at its own quiet hour."""
+    stand.sessions.append(f"{MINE}:thread:{MEMBER}:9")
+    stand.cleaned()
+    stand.pausing = True
+    task = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    stand.message(answered_at=None)
+    stand.go_on.set()
+    await task
+    assert stand.resets == [MINE]
+    assert stand.rows() == {"m2": ("cleaned", False)}
+    assert not stand.reset.holds(MEMBER)
+
+
+async def test_a_message_that_came_while_the_sessions_were_listed_stops_the_reset(stand):
+    stand.cleaned()
+
+    async def listed():
+        stand.message()
+        return [MINE]
+
+    stand.reset.listed = listed
+    await stand.reset.tick()
+    assert stand.resets == []
+
+
+# ---- which rows ------------------------------------------------------------------------------------------------------
+async def test_one_reset_serves_every_row_of_that_member_but_a_waiting_one(stand):
+    stand.cleaned("words:tea")
+    stand.cleaned("words:dog", state="failed")
+    stand.forget("words:cat")
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+    assert stand.rows("words:tea") == {"m2": ("reset", True)}
+    assert stand.rows("words:dog") == {"m2": ("failed", True)}
+    assert stand.rows("words:cat") == {"m2": ("waiting", False)}
+
+
+async def test_after_the_reset_the_second_look_ends_the_forget(stand):
+    stand.cleaned()
+    await stand.reset.tick()
+    stand.look()
+    assert stand.rows() == {"m2": ("done", True)}
+
+
+@pytest.mark.parametrize("state", ["done", "failed"])
+async def test_a_restart_after_the_reset_does_not_reset_again(stand, state):
+    stand.cleaned(state=state)
+    await stand.reset.tick()
+    stand.start()
+    stand.later(2 * QUIET_SECONDS)
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+
+
+async def test_a_thing_forgotten_again_before_the_second_look_gets_its_own_reset(stand):
+    """The person named it once more, so the new talk holds it too."""
+    stand.cleaned()
+    await stand.reset.tick()
+    stand.forget()
+    assert stand.rows() == {"m2": ("waiting", False)}
+
+
+async def test_undo_before_the_quiet_hour_drops_the_reset(stand):
+    item = stand.cleaned()
+    with transaction(stand.conn):
+        stand.forgetting.undo(item)
+    await stand.reset.tick()
+    assert stand.resets == []
+
+
+async def test_undo_leaves_the_reset_another_thing_needs(stand):
+    item = stand.cleaned()
+    stand.cleaned("words:dog")
+    with transaction(stand.conn):
+        stand.forgetting.undo(item)
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+
+
+async def test_an_undo_during_the_reset_stays_an_undo(stand):
+    item = stand.cleaned()
+    stand.pausing = True
+    task = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    with transaction(stand.conn):
+        stand.forgetting.undo(item)
+    stand.go_on.set()
+    await task
+    assert stand.rows() == {"m2": ("undone", False)}
+
+
+# ---- somebody who was away -------------------------------------------------------------------------------------------
+GONE = 1007
+BACK = CHATS | {"m7": (GONE, f"agent:m7:telegram:direct:{GONE}")}
+
+
+async def test_a_returned_member_is_held_until_the_reset_worked(stand):
+    stand.cleaned(space="shared")
+    await stand.reset.tick()
+    assert stand.rows()["m7"] == ("cleaned", False)
+    stand.start(BACK)
+    assert stand.reset.holds(GONE)  # from the first moment
+    assert not stand.reset.holds(MEMBER)
+    stand.resets.clear()
+    stand.broken.add(BACK["m7"][1])
+    stand.message(chat=GONE, answered_at=None)  # their own message does not put it off
+    await stand.reset.tick()
+    stand.later(HOLD_SECONDS + 1)
+    assert stand.reset.holds(GONE)
+    stand.start(BACK)
+    assert stand.reset.holds(GONE)
+    stand.broken.clear()
+    await stand.reset.tick()  # no hour between: they wait
+    assert stand.resets == [BACK["m7"][1]] * 2
+    assert not stand.reset.holds(GONE)
+    assert stand.rows()["m7"] == ("reset", True)
+
+
+async def test_a_thing_forgotten_before_a_member_left_holds_their_return(stand):
+    """Forgotten while they were there, their talk not begun anew yet."""
+    stand.start(BACK)
+    stand.message(chat=GONE)
+    stand.cleaned(space="shared")
+    assert not stand.reset.holds(GONE)
+    stand.start(CHATS)
+    stand.start(BACK)
+    assert stand.reset.holds(GONE)
+
+
+async def test_a_return_before_the_first_look_is_let_go_after_the_reset_and_gets_another(stand):
+    """Their notes may still say it, and the new talk with them."""
+    stand.forget(space="shared")
+    stand.start(BACK)
+    assert stand.reset.holds(GONE)
+    await stand.reset.tick()
+    assert stand.resets == [BACK["m7"][1]]
+    assert not stand.reset.holds(GONE)
+    assert stand.rows()["m7"] == ("waiting", False)
+
+
+async def test_the_owner_hears_that_a_returned_member_waits(stand):
+    stand.cleaned(space="shared")
+    stand.start(BACK)
+    stand.unlisted = True
+    for _ in range(ALERT_AFTER - 1):
+        await stand.reset.tick()
+    assert stand.alerts.names == []
+    await stand.reset.tick()
+    assert stand.alerts.names == ["talk_reset_failed"]
+
+
+# ---- beside the other resets -----------------------------------------------------------------------------------------
+async def test_the_weekly_forget_counts_as_the_reset(stand):
+    stand.cleaned()
+
+    async def forget(key):
+        assert key == MINE
+        return True
+
+    assert await stand.reset.put_away(forget)(MINE) is True
+    assert stand.rows() == {"m2": ("reset", True)}
+    await stand.reset.tick()
+    assert stand.resets == []
+
+
+async def test_a_weekly_forget_that_failed_does_not_count(stand):
+    stand.cleaned()
+
+    async def forget(key):
+        return False
+
+    assert await stand.reset.put_away(forget)(MINE) is False
+    assert stand.rows() == {"m2": ("cleaned", False)}
+
+
+async def test_the_weekly_forget_still_comes_after_a_reset(stand):
+    stand.cleaned()
+    await stand.reset.tick()
+    assert stand.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'session_forgotten:%'").fetchone() is None
+
+
+async def test_no_two_resets_run_at_once_and_none_under_a_turn_that_began_meanwhile(stand):
+    stand.cleaned()
+    stand.pausing = True
+    first = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    done = []
+
+    async def other(key):
+        done.append(key)
+        return True
+
+    weekly = asyncio.create_task(stand.reset.put_away(other)(OWNERS))
+    ledgers = asyncio.create_task(stand.reset.alone(other)(f"{OWNERS}:thread:{OWNER}:5"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert done == []
+    stand.run(chat=OWNER)
+    stand.go_on.set()
+    await first
+    assert (await weekly, await ledgers, done) == (False, False, [])
+
+
+# ---- messages, through the intake, the replay and the file turns -----------------------------------------------------
+@pytest.fixture
+def talk(core_db, tmp_path):
+    """The replay's stand with a reset beside it."""
+    spool = tmp_path / "spool"
+    spool.mkdir(mode=0o700)
+    made = test_replay.Stand(core_db, spool)
+    return made, joined(made, tmp_path)
+
+
+def joined(made, tmp_path):
+    stand = Stand(made.conn, tmp_path / "host", made.clock, made.mono)
+    made.queue.held = lambda chat: chat is not None and stand.reset.holds(chat)
+    return stand
+
+
+async def held(stand):
+    stand.cleaned()
+    stand.pausing = True
+    task = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    return task
+
+
+async def test_a_message_during_the_reset_waits_and_is_answered_once(talk):
+    made, stand = talk
+    task = await held(stand)
+    assert await made.intake.dispatch(test_replay.facts()) is True  # OpenClaw runs no turn on it
+    made.later(SPOOL_GRACE_SECONDS + 1)
+    await made.replay.tick()
+    assert made.calls == []
+    assert made.replay.owes(made.row())  # nobody is told that it was lost
+    stand.go_on.set()
+    await task
+    await made.replay.tick()
+    await made.replay.tick()
+    assert [call["message"].splitlines()[-1] for call in made.calls] == ["hello"]
+
+
+async def test_a_message_in_the_tab_during_the_reset_is_answered_once_in_the_tab(talk):
+    """#718: the reset drops the tab's binding, so OpenClaw hands the message over on a session of the tab's own."""
+    made, stand = talk
+    topic_table(made.journal.conn, (MEMBER, "chat", 77))
+    made.turns.agents.tab_of = lambda chat: 77
+    task = await held(stand)
+    assert await made.intake.dispatch(test_replay.facts(thread_id="77")) is True
+    stand.go_on.set()
+    await task
+    made.later(SPOOL_GRACE_SECONDS + 1)
+    await made.replay.tick()
+    await made.replay.tick()
+    (call,) = made.calls
+    assert (call["message"].splitlines()[-1], call["threadId"]) == ("hello", "77")
+    assert call["sessionKey"] == test_replay.SESSION  # the chat's, not one of the tab's own
+
+
+async def test_another_persons_message_does_not_wait(talk):
+    made, stand = talk
+    task = await held(stand)
+    other = test_replay.facts() | {"sender_id": str(OWNER), "chat_id": str(OWNER)}
+    assert await made.intake.dispatch(other) is False
+    stand.go_on.set()
+    await task
+
+
+async def test_a_press_during_the_reset_is_left_to_the_ticks(talk):
+    made, stand = talk
+    row = await made.message()
+    made.later(2 * QUIET_SECONDS)
+    made.conn.execute("UPDATE host_message SET missed_at = 1")
+    task = await held(stand)
+    made.conn.execute("UPDATE host_message SET missed_at = NULL")
+    assert await made.replay.press(5010) is False
+    asked = made.conn.execute("SELECT replayed_at FROM host_message WHERE id = ?", (row,)).fetchone()[0]
+    assert (asked, made.calls) == (None, [])
+    stand.go_on.set()
+    await task
+    assert await made.replay.press(5010) is True
+    assert len(made.calls) == 1
+
+
+async def test_a_file_and_the_questions_behind_it_wait_and_go_in_order(core_db, tmp_path):
+    made = test_file_turns.Stand(core_db, tmp_path)
+    stand = joined(made, tmp_path)
+    topic_table(made.journal.conn, (MEMBER, "chat", 77))
+    replay = test_file_turns.Replay(
+        made.conn, made.intake, made.turns, made.journal, made.rpc, made.events, lambda: True, lambda: made.boot,
+        clock=made.clock, mono=made.mono,
+    )  # fmt: skip
+    made.files.release = replay.press
+    task = await held(stand)
+    await made.photo()
+    await made.text("first", message_id=11, thread_id="77")
+    await made.text("second", message_id=12, thread_id="77")
+    await made.files.tick()
+    assert made.calls == []
+    stand.go_on.set()
+    await task
+    for _ in range(3):
+        await made.files.tick()
+        await replay.tick()
+        made.later(SPOOL_GRACE_SECONDS + 1)
+    assert len(made.calls) == 3
+    assert "the gas meter" in made.calls[0]["message"]
+    assert ["first" in made.calls[1]["message"], "second" in made.calls[2]["message"]] == [True, True]

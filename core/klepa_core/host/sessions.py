@@ -13,7 +13,7 @@ import asyncio
 import json
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
@@ -118,8 +118,12 @@ def forget_chat(runtime: Runtime, layout: HostLayout, base: str, *, run: Runner 
         listed = listed_keys(runtime, layout, run=run)
     except (rt.HostRuntimeError, OSError):
         return False
-    keys = [key for key in listed if key == base or key.startswith(base + ":")]
-    return all(forget(runtime, layout, key, run=run) for key in (keys or [base]))
+    return all(forget(runtime, layout, key, run=run) for key in chat_keys(listed, base))
+
+
+def chat_keys(listed: Iterable[str], base: str) -> list[str]:
+    """The sessions of one chat among those the gateway lists: its own and each topic's. Its own alone when none is."""
+    return [key for key in listed if key == base or key.startswith(base + ":")] or [base]
 
 
 def delete_one(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:

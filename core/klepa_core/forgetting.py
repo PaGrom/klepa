@@ -82,7 +82,7 @@ class Forgetting:
             again = self.conn.execute(
                 "UPDATE note_forget SET state = 'waiting', reason = NULL, told_at = NULL, reset_at = NULL, "
                 "not_before = 0, asker = ?, changed_at = ? "
-                "WHERE item = ? AND agent = ? AND state IN ('failed', 'cleaned')",
+                "WHERE item = ? AND agent = ? AND state IN ('failed', 'cleaned', 'reset')",
                 (asker, now, item, agent),
             )
             if again.rowcount:
@@ -185,6 +185,12 @@ class Forgetting:
             self.conn.execute("UPDATE note_look SET given = NULL WHERE given IS NOT NULL")
             self.conn.execute("UPDATE note_forget SET look_no = NULL, look_n = NULL WHERE look_no IS NOT NULL")
             self.conn.execute("DELETE FROM note_line WHERE removed_at IS NULL")
+            here = ", ".join("?" * len(self.members))
+            self.conn.execute(  # somebody who left: their old talk waits for them, and is reset before it goes on
+                f"UPDATE note_forget SET away = 1 WHERE state IN {IN_FORCE} AND reset_at IS NULL AND agent IN "
+                f"(SELECT 'm' || k FROM member_mask WHERE person_id NOT IN ({here}))",
+                tuple(self.members),
+            )
 
     def next_look(self) -> int | None:
         """The next part to show the model, its lines read now; None when nothing is due. Notes with no line need no
@@ -453,6 +459,38 @@ class Forgetting:
                 for item, asker in self.untold():
                     self.unsure(item, asker)
                     self.told(item)
+
+    # ---- the talk begun anew (host/forgetreset.py) -------------------------------------------------------------------
+    def owes_reset(self, agent: str) -> list[int]:
+        """The rows whose thing may still be in the agent's talk, the notes looked through already: also when the look
+        failed, since the talk is then clean at least."""
+        rows = self.conn.execute(
+            "SELECT id FROM note_forget WHERE agent = ? AND state IN ('cleaned', 'failed') AND reset_at IS NULL",
+            (agent,),
+        )
+        return [int(row["id"]) for row in rows]
+
+    def away(self, agent: str) -> bool:
+        """Something was forgotten that the talk of this agent's member, who was away, may still hold."""
+        row = self.conn.execute(
+            f"SELECT 1 FROM note_forget WHERE agent = ? AND away = 1 AND reset_at IS NULL AND state IN {IN_FORCE} "
+            "LIMIT 1",
+            (agent,),
+        ).fetchone()
+        return row is not None
+
+    def begun_anew(self, agent: str, rows: Sequence[int]) -> None:
+        """The agent's talk was reset. These rows had it: a cleaned one is looked at once more, a failed one keeps its
+        state. A row whose notes were not looked through yet has its own later."""
+        now = self.clock()
+        with transaction(self.conn):
+            self.conn.executemany(
+                "UPDATE note_forget SET reset_at = ?, changed_at = ?, "
+                "state = CASE state WHEN 'cleaned' THEN 'reset' ELSE state END "
+                "WHERE id = ? AND state IN ('cleaned', 'failed') AND reset_at IS NULL",
+                [(now, now, row) for row in rows],
+            )
+            self.conn.execute("UPDATE note_forget SET away = 0 WHERE agent = ? AND away = 1", (agent,))
 
     # ---- what is told ------------------------------------------------------------------------------------------------
     def untold(self) -> list[tuple[str, str]]:

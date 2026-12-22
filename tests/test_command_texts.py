@@ -39,6 +39,7 @@ def test_service_texts_name_the_installs_command_and_config(make_config, install
 def test_every_command_text_takes_klepa_and_config():
     for key in ("model_gone_unlisted", "model_switch_failed", "upgrade_not_started", "upgrade_stuck",
                 "alert_host_turn_failed", "alert_host_model_auth", "alert_reader_reset_failed",
+                "alert_talk_reset_failed",
                 "alert_jobs_not_starting"):  # fmt: skip
         assert {"klepa", "config"} <= set(SERVICE_FIELDS[key]), key
 

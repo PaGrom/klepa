@@ -388,13 +388,20 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     monkeypatch.setattr(app, "_forget_chat", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     mark(conn)
-    queue = SimpleNamespace(held=lambda: False)
+    queue = SimpleNamespace(held=lambda chat: False)
     host = SimpleNamespace(queue=queue, adapter=SimpleNamespace(turns=SimpleNamespace(agents=Agents())),
-                           supervisor=SimpleNamespace(may_release=bool))  # fmt: skip
-    forget = app._restore_forget(cfg, host, conn, EventLog(conn))
+                           supervisor=SimpleNamespace(may_release=lambda: True))  # fmt: skip
+    waiting = []
+    reset = SimpleNamespace(put_away=lambda forget: forget, holds=waiting.__contains__)
+    forget = app._restore_forget(cfg, host, conn, EventLog(conn), reset)
     keys = [key for _, key in forget.members.values()]
     assert keys == [f"agent:main:telegram:direct:{m.telegram_id}" for m in cfg.members]
-    assert queue.held() is True
+    assert (queue.held(None), queue.held(1001)) == (True, True)
+    assert reset.ready() is False  # the talks begin anew with the restore's own forget
+    conn.execute("DELETE FROM host_setting")
+    waiting.append(1001)  # #627: one chat's talk begins anew
+    assert (queue.held(None), queue.held(1001), queue.held(1002)) == (False, True, False)
+    assert reset.ready() is True
 
 
 PAGE = {"limit": 100, "offset": 0}  # sessions.list is bounded (100 newest by default): Core pages through it
@@ -498,7 +505,7 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     cfg, conn, _ = core_db
     mark(conn)
     peers = host_peers()
-    queue = SimpleNamespace(peers=peers, held=lambda: False)
+    queue = SimpleNamespace(peers=peers, held=lambda chat: False)
     first, *rest = cfg.members
     agents = Agents({first.telegram_id: "m1"})  # #494: a member with an agent of their own, the rest still on main
     turns = SimpleNamespace(agents=agents)
@@ -506,15 +513,24 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
         queue=queue, supervisor=SimpleNamespace(may_release=bool), adapter=SimpleNamespace(turns=turns)
     )
     channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel"))
-    forget = app._restore_forget(channel, host, conn, EventLog(conn))
+    wrapped = []
+
+    def put_away(forget):  # never beside another reset, and it counts as one (#627)
+        wrapped.append(forget)
+        return forget
+
+    reset = SimpleNamespace(put_away=put_away, holds=lambda chat: False)
+    forget = app._restore_forget(channel, host, conn, EventLog(conn), reset)
     expected = [f"agent:m1:telegram:direct:{first.telegram_id}"]
     expected += [f"agent:main:telegram:direct:{m.telegram_id}" for m in rest]
     assert [key for _, key in forget.members.values()] == expected
     assert forget.forget is forgets
-    jobs = {job.name: job for job in app._daily_jobs(channel, SimpleNamespace(daily=None), None, host, conn)}
+    daily = app._daily_jobs(channel, SimpleNamespace(daily=None), None, host, conn, forget_reset=reset)
+    jobs = {job.name: job for job in daily}
     pruner = jobs["forget_sessions"].run.__self__
     assert [key for _, key in pruner.members.values()] == expected
     assert pruner.forget is forgets
+    assert wrapped == [forgets, forgets]
 
 
 # ---- #494: after the upgrade into members' agents, people's sessions left on main go once ----------------------------

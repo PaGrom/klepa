@@ -143,7 +143,9 @@ class HostQueue:
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
-        self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: no turn starts
+        # whether a turn must wait: everybody's (None) while a restore's session forget does, or one chat's, whose
+        # talk begins anew just now (host/forgetreset.py)
+        self.held: Callable[[int | None], bool] = lambda chat: False
 
     def enqueue(
         self, update_id: int, chat_id: int, message_id: int, sender_id: int, date: int, *, forwarded: bool = False

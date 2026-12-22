@@ -46,6 +46,7 @@ from .host.channel import ChannelGate
 from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
+from .host.forgetreset import ForgetReset
 from .host.gateway import LaunchdGateway
 from .host.ingress import IngressWatch, read_album, read_update
 from .host.instruction import instruction
@@ -781,7 +782,7 @@ def _replay(
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
         open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
-        return open_ and not host.queue.held()
+        return open_ and not host.queue.held(None)
 
     return Replay(
         conn, adapter.intake, adapter.turns, journal, rpc, events, ready, lambda: adapter.boots.boot_id,
@@ -815,7 +816,7 @@ def _voice(
     def ready() -> bool:
         gate = supervisor.channel
         open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
-        return open_ and not host.queue.held()
+        return open_ and not host.queue.held(None)
 
     async def delete(key: str) -> bool:
         return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
@@ -1109,13 +1110,45 @@ def _member_sessions(cfg: Config, host: HostParts) -> dict[str, tuple[int, str]]
     return {m.person_id: (m.telegram_id, agents.person_key(m.telegram_id)) for m in cfg.members}
 
 
-def _restore_forget(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.RestoreForget:
-    """After a restore, Core's own gateway forgets people's sessions before any of their messages is served."""
+def _restore_forget(
+    cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog, reset: ForgetReset
+) -> sessions.RestoreForget:
+    """After a restore, Core's own gateway forgets people's sessions before any of their messages is served. One chat
+    alone waits while its talk begins anew after a forget (#627)."""
     forget = sessions.RestoreForget(
-        conn, _member_sessions(cfg, host), _forget_chat(cfg), events, ready=host.supervisor.may_release
+        conn, _member_sessions(cfg, host), reset.put_away(_forget_chat(cfg)), events, ready=host.supervisor.may_release
     )
-    host.queue.held = forget.pending
+    reset.ready = lambda: host.supervisor.may_release() and not forget.pending()
+    host.queue.held = lambda chat: forget.pending() or (chat is not None and reset.holds(chat))
     return forget
+
+
+def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts) -> ForgetReset:
+    """#627: after a forget each member's talk begins anew in Core's own gateway, at its next quiet hour."""
+    assert cfg.host is not None
+    assert host.tools.forgetting is not None
+    runtime, layout, agents = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter.turns.agents
+
+    async def listed() -> list[str] | None:
+        try:
+            return await asyncio.to_thread(sessions.listed_keys, runtime, layout)
+        except (rt.HostRuntimeError, OSError):
+            return None
+
+    async def reset(key: str) -> bool:
+        return await asyncio.to_thread(sessions.reset, runtime, layout, key)
+
+    return ForgetReset(
+        host.tools.forgetting,
+        {agent: (chat, agents.person_key(chat)) for chat, agent in agents.by_chat.items()},
+        listed,
+        reset,
+        events,
+        ready=host.supervisor.may_release,
+        busy=host.adapter.notes_busy,
+        alerts=alerts,
+        wake=(lambda: None) if host.reader is None else host.reader.wake.set,
+    )
 
 
 def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.MainPrune | None:
@@ -1164,6 +1197,7 @@ def _daily_jobs(
     conn: sqlite3.Connection | None = None,
     *,
     full_path: FullPath | None = None,
+    forget_reset: ForgetReset | None = None,
 ) -> list[DailyJob]:
     jobs: list[DailyJob] = []
     if cfg.snapshot_at is not None:
@@ -1173,8 +1207,10 @@ def _daily_jobs(
     if cfg.release_check_at is not None and service_bot is not None:
         jobs.append(DailyJob("release_check", cfg.release_check_at, service_bot.check_releases))
     if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
+        forget = _forget_chat(cfg)
         pruner = sessions.SessionPruner(
-            conn, _member_sessions(cfg, host), _forget_chat(cfg), cfg.timezone, EventLog(conn),
+            conn, _member_sessions(cfg, host), forget if forget_reset is None else forget_reset.put_away(forget),
+            cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
@@ -1332,9 +1368,11 @@ async def run_service(
                     full_path = FullPath(
                         conn, processing.jobs, cfg.incoming_dir, events, alerts, owner, locale=cfg.locale
                     )
-                scheduler = Scheduler(
-                    conn, cfg.timezone, _daily_jobs(cfg, backups, service_bot, host, conn, full_path=full_path), events
+                forget_reset = None if host is None else _forget_reset(cfg, host, events, alerts)
+                daily = _daily_jobs(
+                    cfg, backups, service_bot, host, conn, full_path=full_path, forget_reset=forget_reset
                 )
+                scheduler = Scheduler(conn, cfg.timezone, daily, events)
                 scheduler.jobs.append(  # #392: a voice note's audio goes after its days; its transcript stays
                     DailyJob("voice_retention", RETENTION_AT, functools.partial(_voice_retention, cfg, store, alerts))
                 )
@@ -1444,7 +1482,9 @@ async def run_service(
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
-                    restore_forget = _restore_forget(cfg, host, conn, events)
+                    assert forget_reset is not None
+                    restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)
+                    side_loops.append(("forget_reset", forget_reset.run))
                     if restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))
                     main_prune = _main_prune(cfg, host, conn, events)
@@ -1454,6 +1494,8 @@ async def run_service(
                     adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    if reset_session is not None and forget_reset is not None:
+                        reset_session = forget_reset.alone(reset_session)
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes,

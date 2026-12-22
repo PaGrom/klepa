@@ -86,11 +86,11 @@ class FileTurns:
             return
         if self._ready_since is None or self._ready_since[0] != boot:
             self._ready_since = (boot, self.mono())
-        if self.holding() or self.queue.held():
+        if self.holding() or self.queue.held(None):
             return
         for row in self._waiting():
-            if self._gone(row):
-                continue  # cancelled while the one before it was started
+            if self._gone(row) or self.queue.held(int(row["chat_id"])):
+                continue  # cancelled while the one before it was started, or its talk begins anew just now (#627)
             with self._starting(row):
                 self._join_held(row)
                 message = self.queue.issue(row)
@@ -100,6 +100,8 @@ class FileTurns:
                     await self._release_held(row)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
+            if self.queue.held(int(row["chat_id"])):
+                continue
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
             run_id = f"{first}{AGAIN}"
             if first in self._refused:  # its start's call failed: the gateway may have taken it all the same

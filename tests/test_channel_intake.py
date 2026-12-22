@@ -473,7 +473,7 @@ async def test_while_a_restores_forget_waits_a_members_text_is_kept_and_starts_n
     cfg, conn, journal = core_db
     events = EventLog(conn)
     queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
-    queue.held = lambda: True
+    queue.held = lambda chat: True
     outbox = Outbox(conn, None, events)
     batcher = ReceiptBatcher(journal, 0.0, host=queue)
     gatekeeper = Gatekeeper(cfg, None, journal, None, outbox, batcher, events, host=queue)
