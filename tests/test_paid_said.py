@@ -339,6 +339,45 @@ def test_a_period_moved_by_a_later_paper_is_still_the_first_papers(scene):
     assert (paid["due_on"], paid["text"].startswith("heating (January")) == ("2027-01-19", True)
 
 
+def test_an_extra_bill_in_the_next_months_place_does_not_make_that_month_paid(scene):
+    """A second January bill takes February's cycle (`place_period`): February's own paper is not paid by it."""
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "extra.pdf")
+    store(conn, "next", "owner", "february.pdf")
+    fact(conn, "next", day="2027-02-16")
+    item, _ = bill(conn)
+    extra = conn.execute("SELECT id FROM due_period WHERE cycle = '2027-02-16'").fetchone()[0]
+    conn.execute("UPDATE due_period SET due_on = '2027-01-18' WHERE id = ?", (extra,))
+    filed(conn, "bill", (item, extra))
+    filed(conn, "next", (item, None))
+    pay(scene, item, extra)
+    assert "paid" not in recalled(scene)
+    assert "paid" not in call(scene, "get", {"id": "next"})
+
+
+def test_a_bill_that_names_the_next_payment_day_too_is_paid(scene):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn, key="k1", day="2027-02-16")
+    fact(conn, key="k2", kind="amount", day="120 EUR")
+    item, row = bill(conn)
+    periods.add_row(conn, item, date(2027, 2, 16), date(2027, 2, 16), None, "rule", NOW)
+    filed(conn, "bill", (item, row))
+    pay(scene, item, row)
+    assert call(scene, "get", {"id": "bill"})["paid"] == PAID
+    assert [each.get("paid") for each in call(scene, "recall", {"about": "heating"})["items"]] == [PAID, None]
+
+
+def test_a_long_span_is_named_in_the_week_it_was_done_and_not_in_every_later_one(scene):
+    conn = scene[0].conn
+    item = one_off(conn, "use the voucher", day="2027-01-02")
+    matters.update_item(conn, item, NOW, end_date="2027-12-31")
+    call(scene, "done", {"id": f"i{item}"})
+    assert len(call(scene, "week", {})["done"]) == 1
+    conn.execute("UPDATE item_done SET done_at = ?", (NOW - 7 * 86400,))
+    assert "done" not in call(scene, "week", {})
+
+
 def test_each_paid_period_has_the_day_it_was_paid_itself(scene):
     conn = scene[0].conn
     item, first = bill(conn, day="2027-01-11")

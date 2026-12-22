@@ -340,23 +340,30 @@ def _all_settled(
 
 def settled_between(conn: sqlite3.Connection, person: str, start: date, end: date, zone: tzinfo) -> Settled:
     """The deadlines from `start` to `end` that are met, of what the summaries tell; not a thing that comes several
-    times in them."""
+    times in them, nor a long span outside the week it was done or ends in."""
     rows = conn.execute(
         _DEADLINES + "WHERE d.in_summary = 1 AND d.due_on >= :start "
         "AND CASE WHEN d.period IS NULL THEN d.on_date ELSE d.due_on END <= :end ORDER BY d.due_on, d.id",
         {"start": start.isoformat(), "end": end.isoformat()},
     ).fetchall()
     often = Counter(int(row["id"]) for row in rows if not row["nudge"])
-    return _settled(conn, person, [row for row in rows if often[int(row["id"])] < 2], zone)
+    found = _settled(conn, person, [row for row in rows if often[int(row["id"])] < 2], zone)
+    first, last = start.isoformat(), end.isoformat()
+    here = {
+        word: [one for one in told if one["due_on"] <= last or first <= one.get(f"{word}_on", "") <= last]
+        for word, told in found.items()
+    }
+    return {word: told for word, told in here.items() if told}
 
 
 def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today: date, zone: tzinfo) -> Settled:
-    """What a document asks for, once all of it is met: the periods and one-offs its filing touched, and what of its
-    things is due on a day the document itself gives."""
+    """What a document asks for, once all of it is met: the periods and one-offs its filing touched, and, for an
+    item it named no period of, what is due on a day the document itself gives."""
     rows = conn.execute(
         _DEADLINES + f"WHERE d.period IN (SELECT e.row_id {_FILED}) "
         f"OR (d.period IS NULL AND d.id IN (SELECT e.item_id {_FILED})) "
-        f"OR ({_OF_RECORD} AND d.due_on IN (SELECT field_value FROM fact WHERE source_evidence_id = :record "
+        f"OR ({_OF_RECORD} AND d.id NOT IN (SELECT e.item_id {_FILED} AND e.row_id IS NOT NULL) AND d.due_on IN "
+        "(SELECT field_value FROM fact WHERE source_evidence_id = :record "
         "AND superseded_by IS NULL AND status != 'hidden' AND field_kind LIKE 'date%')) ORDER BY d.due_on, d.id",
         {"record": record},
     ).fetchall()
@@ -364,9 +371,10 @@ def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today:
 
 
 def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, today: date, zone: tzinfo) -> Settled:
-    """The same for a fact. A date is about the deadlines of that very day (or the period of that day, moved since), of
-    the item it is linked to or of its document's, so the next period's date is not called paid; any other fact is as
-    its document."""
+    """The same for a fact. A date is about the deadlines of that very day, of the item it is linked to or of its
+    document's, so the next period's date is not called paid; or about the period of that day its document's filing
+    named, moved since (another document's extra bill may stand in a later month's place). Any other fact is as its
+    document."""
     fact = conn.execute(
         "SELECT source_evidence_id, field_kind, field_value FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)
     ).fetchone()
@@ -376,7 +384,8 @@ def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, today: date
     if not str(fact["field_kind"] or "").startswith("date"):
         return {} if record is None else settled_of_record(conn, person, str(record), today, zone)
     rows = conn.execute(
-        _DEADLINES + f"WHERE :day IN (d.due_on, d.occurrence) AND (d.fact_key = :key OR {_OF_RECORD}) "
+        _DEADLINES + f"WHERE (d.due_on = :day AND (d.fact_key = :key OR {_OF_RECORD})) "
+        f"OR (d.occurrence = :day AND d.period IN (SELECT e.row_id {_FILED})) "
         "ORDER BY d.due_on, d.id",
         {"day": fact["field_value"], "key": key, "record": record},
     ).fetchall()
