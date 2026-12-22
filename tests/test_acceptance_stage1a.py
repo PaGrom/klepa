@@ -4,8 +4,6 @@ import errno
 import random
 import unicodedata
 
-import pytest
-
 from channelcore import channel_kill_at, channel_run_until, file_turn_sizes, file_turns, model_turns
 from helpers import MEMBER, OWNER, STRANGER, copied_count, evidence_rows, pdf, query
 from klepa_core import evidence as evidence_module
