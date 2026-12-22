@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import time
 from collections import deque
@@ -223,6 +224,7 @@ class AdapterServer:
         self._rejected_at: dict[str, float] = {}
         self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
         self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
+        self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
         ensure_private_dir(self.path.parent)
@@ -244,12 +246,16 @@ class AdapterServer:
         finally:
             await runner.cleanup()
 
-    def _rejected(self, reason: str) -> None:
+    def _rejected(self, reason: str) -> bool:
+        """Logged once a minute for each reason; whether it was now."""
         now = self.mono()
-        if now - self._rejected_at.get(reason, float("-inf")) >= REJECTED_LOG_SECONDS:
-            self._rejected_at[reason] = now
+        if now - self._rejected_at.get(reason, float("-inf")) < REJECTED_LOG_SECONDS:
+            return False
+        self._rejected_at[reason] = now
+        with contextlib.suppress(sqlite3.Error):  # the database may be what failed
             self.events.log("adapter_rejected", {"reason": reason})
-            log.warning("adapter message rejected: %s", reason)
+        log.warning("adapter message rejected: %s", reason)
+        return True
 
     def _reply(self, status: int, body: dict[str, Any]) -> web.Response:
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True).encode()
@@ -305,8 +311,9 @@ class AdapterServer:
             answer = handler(boot_id, message)
             if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
                 answer = await answer
-        except Exception:  # the plugin sends a run's reply and end again, and spools a message
-            log.exception("handling the adapter's %s failed", kind)
+        except Exception as exc:  # the plugin sends a run's reply and end again, and spools a message
+            if self._rejected(f"failed:{kind}"):  # a resend every 2 s must not fill the log with it
+                log.warning("handling the adapter's %s failed: %s", kind, type(exc).__name__, exc_info=True)
             self.boots.forget(boot_id, seq)
             return self._reply(500, {"ok": False, "error": "failed", "boot_id": boot_id, "seq": seq})
         return self._reply(200, {**answer, "boot_id": boot_id, "seq": seq})
@@ -417,6 +424,12 @@ class AdapterServer:
             return {"ok": False}
         self._search_runs.pop(run_id, None)
         self._between.pop(run_id, None)  # the run goes on with another attempt
+        attempt = message.get("attempt")
+        if isinstance(attempt, int):
+            self._attempts.pop(run_id, None)
+            self._attempts[run_id] = attempt
+            while len(self._attempts) > INTERNAL_KEEP:
+                self._attempts.pop(next(iter(self._attempts)))
         if self._gate_probe(message) is not None:  # the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         run = self._kind(run_id, message)
@@ -542,8 +555,10 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        failed, attempt = message.get("success") is not True, message.get("attempt")
+        if failed and isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
+            return {"ok": True}  # sent again late: the run is on with a later attempt
         self._between.pop(run_id, None)
-        failed = message.get("success") is not True
         if failed and run_id in self._admitted and _reason(message) not in FINAL_KINDS:
             self._between[run_id] = (self.mono(), message)
             if message.get("forwarded") is True:
@@ -695,6 +710,9 @@ class AdapterServer:
         if not turn.registered or self.supervisor.turns_blocked():
             self._admitted.pop(str(run_id), None)  # blocked: no attempt follows, and its message is recovery's at once
         late = turn.reason == "answered" and (resumed or str(run_id).startswith(REPLAY_PREFIX))
+        answers = as_id(message.get("answers"))
+        if not turn.registered and chat_id is not None and answers is not None:
+            late = late or self.turns.settled(chat_id, answers)  # the replay was before the message's own turn
         if late or (turn.reason == "resume_unmatched" and not self.turns.owed(chat_id)):
             # its message has its answer, or the person was told it was lost: any word now contradicts that (#302).
             # "internal" makes the plugin let out no text of the run
@@ -720,12 +738,15 @@ class AdapterServer:
         return {"outcome": "block", "message": text}
 
     def _spool_mends(self, message: dict[str, Any], turn: Turn, chat_id: int | None) -> bool:
-        """Whether the replay will answer the refused turn's message: the plugin spooled it, and Core has not settled it
-        since. A mark may be an earlier message's, one that got no turn of its own (#373)."""
+        """Whether the replay will answer the refused turn's message: the plugin spooled messages of its session, and
+        one of them still waits, in the spool or as an open row. A mark alone says nothing: it may be left of a message
+        that got no turn of its own, answered since or never to be answered (#373)."""
         if message.get("spooled") is not True or turn.reason not in SPOOL_MENDS:
             return False
-        spooled = as_id(message.get("spooled_message"))
-        return spooled is None or chat_id is None or not self.turns.settled(chat_id, spooled)
+        marks = message.get("spooled_messages")
+        if message.get("in_spool") is True or not isinstance(marks, list) or chat_id is None:
+            return True
+        return self.turns.waits(chat_id, [mark for mark in map(as_id, marks) if mark is not None])
 
     def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
         """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;
