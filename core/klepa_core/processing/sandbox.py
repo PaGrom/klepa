@@ -328,10 +328,10 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
 
 
 async def start_module(
-    argv: Sequence[str], profile: str, *, cwd: Path, env: Mapping[str, str]
+    argv: Sequence[str], profile: str, *, cwd: Path, env: Mapping[str, str], limit: int = 1 << 16
 ) -> asyncio.subprocess.Process:
     """A program that stays open and talks over its stdin and stdout. What it says on stderr is outside text nobody
-    asked for, and goes nowhere."""
+    asked for, and goes nowhere. `limit` is the longest line Core reads of it."""
     return await asyncio.create_subprocess_exec(
         *_limited(MAX_FILE_BYTES, profile, argv),
         cwd=cwd,
@@ -340,6 +340,7 @@ async def start_module(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         start_new_session=True,
+        limit=limit,
     )
 
 

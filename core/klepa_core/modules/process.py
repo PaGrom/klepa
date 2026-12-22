@@ -1,0 +1,264 @@
+"""One module's process for one person (#635): an MCP server that talks to Core over its stdin and stdout, in a sandbox
+of its own, with a way out to its own hosts only.
+
+Whatever it writes is outside text. What it answers goes back to the caller; nothing of it is ever in an exception, a
+log or an alert. A process that breaks the protocol, is late or whose caller gave up is ended: its next answer could be
+taken for another call's.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import stat
+import subprocess
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .. import __version__
+from ..host.egress import EgressProxy
+from ..processing.sandbox import module_profile, start_module, stop_module
+from .bundle import Bundle
+
+START_SECONDS = 5.0
+CALL_SECONDS = 20.0
+MAX_LINE = 1024 * 1024
+PROTOCOL = "2025-06-18"
+BREATH_LINES = 100  # a module that writes without end must not hold Core's loop
+
+
+class ModuleFailed(Exception):
+    """The process is gone. `kind`: start, timeout, died or protocol."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Answer:
+    text: str
+    error: bool
+
+
+class ModuleProcess:
+    def __init__(
+        self,
+        bundle: Bundle,
+        data_dir: Path,
+        *,
+        python: Path,
+        running: Path,
+        proxy: Callable[[], EgressProxy] | None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.bundle = bundle
+        self.data_dir = data_dir
+        self.python = python
+        self.running = running
+        self.env = dict(env or {})
+        self._new_proxy = proxy
+        self._proxy: EgressProxy | None = None
+        self._process: asyncio.subprocess.Process | None = None
+        self._note: Path | None = None
+        self._last_id = 0
+
+    @property
+    def alive(self) -> bool:
+        return self._process is not None and self._process.returncode is None
+
+    async def start(self) -> list[dict[str, Any]]:
+        """Starts it and gives the tools it lists."""
+        try:
+            async with asyncio.timeout(START_SECONDS):
+                await self._launch()
+                hello = {"protocolVersion": PROTOCOL, "capabilities": {}}
+                await self._request("initialize", {**hello, "clientInfo": {"name": "klepa", "version": __version__}})
+                await self._send({"method": "notifications/initialized"})
+                tools = (await self._request("tools/list", {})).get("result", {}).get("tools")
+                if not isinstance(tools, list):
+                    raise ModuleFailed("protocol")
+                return tools
+        except (ModuleFailed, OSError, ValueError):  # TimeoutError is an OSError
+            await asyncio.shield(self.stop())
+            raise ModuleFailed("start") from None
+        except BaseException:
+            await asyncio.shield(self.stop())
+            raise
+
+    async def call(self, tool: str, args: dict[str, Any]) -> Answer:
+        """One call at a time: the hub sees to that."""
+        try:
+            async with asyncio.timeout(CALL_SECONDS):
+                message = await self._request("tools/call", {"name": tool, "arguments": args})
+        except TimeoutError:
+            await asyncio.shield(self.stop())
+            raise ModuleFailed("timeout") from None
+        except BaseException:  # broken, or its caller gave up
+            await asyncio.shield(self.stop())
+            raise
+        if "error" in message:
+            error = message["error"]
+            text = error.get("message") if isinstance(error, dict) else None
+            return Answer(text if isinstance(text, str) else "", error=True)
+        content = message["result"].get("content")
+        parts = [_text(part) for part in content] if isinstance(content, list) else []
+        text = "\n".join(part for part in parts if part is not None)
+        return Answer(text, error=message["result"].get("isError") is True)
+
+    async def stop(self) -> None:
+        """The process first, then its way out."""
+        process, self._process = self._process, None
+        if process is not None:
+            await stop_module(process)
+        proxy, self._proxy = self._proxy, None
+        if proxy is not None:
+            await proxy.stop()
+        note, self._note = self._note, None
+        if note is not None:
+            note.unlink(missing_ok=True)
+
+    async def _launch(self) -> None:
+        root, data = Path(os.path.realpath(self.bundle.root)), self._folders()
+        ports = []
+        if self._new_proxy is not None:
+            self._proxy = self._new_proxy()
+            await self._proxy.start()
+            ports = [self._proxy.port]
+        way_out = {name: f"http://127.0.0.1:{port}" for port in ports for name in ("HTTPS_PROXY", "HTTP_PROXY")}
+
+        def expand(text: str) -> str:
+            # in one pass: what a placeholder became is not looked at again
+            head, *rest = text.split("${PLUGIN_ROOT}")
+            return str(root).join(part.replace("${PLUGIN_DATA}", str(data)) for part in (head, *rest))
+
+        env = {name: expand(value) for name, value in self.bundle.env.items()} | self.env
+        env |= {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(data),
+            "TMPDIR": str(data / "tmp"),
+            "LANG": "en_US.UTF-8",
+            "PLUGIN_ROOT": str(root),
+            "PLUGIN_DATA": str(data),
+            **way_out,
+        }
+        python = Path(os.path.realpath(self.python))
+        self._process = await start_module(
+            [str(python), "-I", "-B", *(expand(arg) for arg in self.bundle.args)],
+            module_profile(python, root, data, ports),
+            cwd=Path(expand(self.bundle.cwd)),
+            env=env,
+            limit=MAX_LINE,
+        )
+        pid = self._process.pid
+        if since := await asyncio.to_thread(_started_at, pid):
+            self._note = self.running / str(pid)
+            self._note.write_text(since)
+
+    def _folders(self) -> Path:
+        """Its own folder, with what it needs in there. A link the module left there is taken away, not followed."""
+        self.data_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        data = Path(os.path.realpath(self.data_dir.parent)) / self.data_dir.name
+        _own_folder(data)
+        _own_folder(data / "tmp")
+        base, *parts = self.bundle.cwd.split("/")
+        if base == "${PLUGIN_DATA}":
+            folder = data
+            for part in parts:
+                folder = folder / part
+                _own_folder(folder)
+        return data
+
+    async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Sends one request and reads up to its answer; what comes before that is not for Core."""
+        self._last_id += 1
+        await self._send({"id": self._last_id, "method": method, "params": params})
+        lines = 0
+        while True:
+            lines += 1
+            if lines % BREATH_LINES == 0:
+                await asyncio.sleep(0)
+            message = _message(await self._line())
+            if message is None:
+                continue
+            if "method" in message:
+                if "id" in message:  # it asks Core for something: Core offers nothing
+                    error = {"code": -32601, "message": "Method not found"}
+                    await self._send({"id": message["id"], "error": error})
+                continue
+            if message.get("id") != self._last_id or isinstance(message["id"], bool):
+                continue
+            if "error" not in message and not isinstance(message.get("result"), dict):
+                raise ModuleFailed("protocol")
+            return message
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        if self._process is None or self._process.stdin is None:
+            raise ModuleFailed("died")
+        line = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False)
+        try:
+            self._process.stdin.write(line.encode("utf-8", "replace") + b"\n")
+            await self._process.stdin.drain()
+        except ConnectionError:
+            raise ModuleFailed("died") from None
+
+    async def _line(self) -> bytes:
+        if self._process is None or self._process.stdout is None:
+            raise ModuleFailed("died")
+        try:
+            return await self._process.stdout.readuntil(b"\n")
+        except asyncio.IncompleteReadError:
+            raise ModuleFailed("died") from None
+        except asyncio.LimitOverrunError:
+            raise ModuleFailed("protocol") from None
+
+
+def _message(line: bytes) -> dict[str, Any] | None:
+    try:
+        message = json.loads(line)
+    except (ValueError, RecursionError):  # a library's greeting on stdout, say
+        return None
+    return message if isinstance(message, dict) else None
+
+
+def _text(part: object) -> str | None:
+    text = part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+    return text if isinstance(text, str) else None
+
+
+def _own_folder(folder: Path) -> None:
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            folder.unlink()
+            folder.mkdir(mode=0o700)
+
+
+def _started_at(pid: int) -> str:
+    """When a process started, as ps says it, always in one language and time zone; empty if there is none."""
+    ps = ["/bin/ps", "-o", "lstart=", "-p", str(pid)]
+    try:
+        answer = subprocess.run(ps, env={"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return answer.stdout.strip()
+
+
+def end_leftovers(running: Path) -> int:
+    """At Core's start: ends the modules a killed Core left running. A number that another program has got since then is
+    left alone: its start time is another."""
+    ended = 0
+    for note in running.iterdir() if running.is_dir() else ():
+        with contextlib.suppress(OSError):
+            pid = int(note.name) if note.name.isdecimal() else 0
+            if pid > 1 and _started_at(pid) == note.read_text().strip() != "":
+                os.killpg(pid, signal.SIGKILL)
+                ended += 1
+        note.unlink(missing_ok=True)
+    return ended

@@ -1,6 +1,7 @@
 """A valid module bundle for the tests (#635), and ways to spoil it."""
 
 import json
+import textwrap
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -54,3 +55,39 @@ def write_bundle(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body if isinstance(body, bytes) else body.encode())
     return root
+
+
+_SERVER = """\
+import json, os, sys, time
+
+def send(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+def text(*parts, **more):
+    return {"content": [{"type": "text", "text": part} for part in parts], **more}
+
+TOOLS = [{"name": "look", "description": "Looks.", "inputSchema": {
+    "type": "object", "properties": {"place": {"type": "string"}}, "required": ["place"]}}]
+
+def call(name, args, id):
+    return text("seen " + args["place"])
+
+#BODY#
+for line in sys.stdin:
+    message = json.loads(line)
+    method, id = message.get("method"), message.get("id")
+    if method == "initialize":
+        send(id=id, result={"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "demo", "version": "1"}})
+    elif method == "tools/list":
+        send(id=id, result={"tools": TOOLS})
+    elif method == "tools/call":
+        result = call(message["params"]["name"], message["params"]["arguments"], id)
+        if result is not None:
+            send(id=id, result=result)
+"""
+
+
+def serving(body: str = "") -> str:
+    """An MCP server's code. `body` may define `call(name, args, id)` or `TOOLS` anew."""
+    return _SERVER.replace("#BODY#", textwrap.dedent(body))

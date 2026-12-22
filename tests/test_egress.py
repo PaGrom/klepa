@@ -180,6 +180,22 @@ async def test_a_refusal_is_logged_once_per_ten_minutes(proxy):
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind='egress_denied'").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("quiet", [False, True])
+async def test_a_quiet_proxy_logs_a_digest_only(core_db, caplog, quiet):
+    """A module's host name may be one a stranger chose."""
+    _, conn, _ = core_db
+    caplog.set_level("DEBUG")
+    egress = EgressProxy(0, ALLOW, EventLog(conn), quiet=quiet)
+    await egress.start()
+    try:
+        await tunnel_get(egress.port, "chosen.example:443")
+    finally:
+        await egress.stop()
+    [row] = conn.execute("SELECT data FROM event_log WHERE kind='egress_denied'").fetchall()
+    assert json.loads(row[0])["host_sha256"] in caplog.text
+    assert ("chosen.example" in caplog.text) is not quiet
+
+
 async def test_a_proxy_that_cannot_listen_raises_an_alert(core_db):
     _, conn, _ = core_db
     port = free_port()
