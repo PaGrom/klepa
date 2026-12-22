@@ -2227,7 +2227,8 @@ it:
   #657), and Core does not guess which: a private caption on any of them makes them all private, whichever dispatch
   came first. It counts on a part that was lost or could not be taken too: the journal keeps its words. Files already copied to the
   documents folder, or merged into a document the family has, stay shared: the person is told how many
-  (`album_left_shared`). A message whose files
+  (`album_left_shared`). Not covered: a private word that comes in the very moment a part is being copied there. The
+  record goes private, the copy stays, and nobody is told. A message whose files
   were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one
   over the server's limit, it is told under that id and the saved files go under the last part that was saved.
 - **A restart in the middle (#559).** A part whose file the store took before Core stopped is still journaled `new`.
