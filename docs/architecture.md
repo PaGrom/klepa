@@ -734,7 +734,7 @@ flowchart TD
 **A dead service bot (#228).** With two bots each tells of the other. The service bot cannot report itself, so the
 family bot writes to the owner in their own chat: a fixed text, no model, once a day per reason
 (`servicebot.tell_dead`, `alert_state` class `service_bot_dead:<reason>`). The watchdog sends with the service
-bot's token too, so the text says that its word is lost as well. With one bot there is no other bot to say it.
+bot's token too, so when Telegram refuses it the text says that its word is lost as well. With one bot there is no other bot to say it.
 
 ```mermaid
 flowchart LR
