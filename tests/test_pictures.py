@@ -28,8 +28,9 @@ def box(core_db, tmp_path):
 class StubReaders:
     """Readers.picture and Readers.sheet, drawing nothing: tests/test_readers.py draws for real."""
 
-    def __init__(self, size=1000, delay=0.0, during=None):
-        self.calls, self.size, self.delay, self.during = [], size, delay, during
+    def __init__(self, size=1000, during=None, until=None):
+        """`until`: an event a drawing waits for."""
+        self.calls, self.size, self.during, self.until = [], size, during, until
         self.active = self.peak = 0
 
     async def picture(self, kind, original, page, folder, *, side, max_bytes, deadline=None):
@@ -37,7 +38,8 @@ class StubReaders:
         self.active += 1
         self.peak = max(self.peak, self.active)
         try:
-            await asyncio.sleep(self.delay)
+            if self.until is not None:
+                await self.until.wait()
             if self.during:
                 self.during()
             if kind == "pdf" and page > 2:
@@ -152,11 +154,18 @@ def test_two_are_drawn_at_once_and_one_that_cannot_wait_is_told_so(box, monkeypa
     monkeypatch.setattr(pictures_module, "VIEW_SECONDS", 0.3)
     issue(box.conn, OWNER, "run-1")
     photo(box.conn, "p1", "owner")
-    readers = StubReaders(delay=0.5)  # longer than a call may wait for a slot
+    drawn = asyncio.Event()
+    readers = StubReaders(until=drawn)
     shown(box, readers)
 
     async def three():
-        calls = [box.call("view_page", signed("view_page", {"id": "p1"}, "run-1", f"c{n}")) for n in range(3)]
+        calls = [
+            asyncio.create_task(box.call("view_page", signed("view_page", {"id": "p1"}, "run-1", f"c{n}")))
+            for n in range(3)
+        ]
+        # the two drawings end only once a call gave up: timed ones ended first on a slow runner, and none did (#443)
+        await asyncio.wait(calls, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+        drawn.set()
         return await asyncio.gather(*calls, return_exceptions=True)
 
     results = asyncio.run(three())
