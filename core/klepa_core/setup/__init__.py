@@ -8,6 +8,7 @@ stopped goes on where it was; `--from STEP` does a step again.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -35,11 +36,15 @@ def choose_instance(ask: Asker, texts: Texts, agents_dir: Path, programs_home: P
     candidates = ("family", *(f"family{n}" for n in range(2, 100)))
     # a Klepa this Mac already set up comes first: running setup again goes on with it, never starts another
     default = started[0] if started else next(name for name in candidates if name not in used)
+    typed = os.environ.get("KLEPA_INSTANCE")  # set up by its own command: this one, whatever others are here (#464)
+    default = typed or default
     name = ask.text("instance", default).strip()
     try:
         validate(name)
     except ValueError as exc:
         raise StepFailed(texts.get("bad_instance", name=name, why=exc)) from None
+    if typed is not None and name != typed:  # its agents would run this install's Python, which an upgrade removes
+        raise StepFailed(texts.get("instance_not_mine", name=name))
     if name in used and not (programs_home / name / "setup.json").exists():
         raise StepFailed(texts.get("instance_taken", name=name))
     return name

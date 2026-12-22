@@ -112,10 +112,10 @@ _TEMPLATE_LOCK = threading.Lock()
 
 def _migration_steps() -> dict[str, object]:
     """Everything db.migrate runs: a test that holds a step back (an old schema's fixture) patches one of these."""
-    import klepa_core.matters as matters  # here, not at import: matters' own imports form a cycle from conftest
+    from klepa_core.migrations import v31
 
     steps = {name: getattr(db, name) for name in dir(db) if name.startswith(("SCHEMA_V", "_v"))}
-    steps["matters.migrate_reminders"] = matters.migrate_reminders
+    steps["v31.migrate_reminders"] = v31.migrate_reminders
     import klepa_core.merge as merge
 
     steps["latin_copy"], steps["merge.merge_all"] = db.latin_copy, merge.merge_all  # what V11 and V12 call
@@ -196,6 +196,19 @@ def pytest_configure(config):
         raise pytest.UsageError(refusal)
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    import os
+
+    from helpers import silent_hang
+
+    report = yield
+    why = silent_hang(os.environ, call.duration) if report.passed else None
+    if why:
+        report.outcome, report.longrepr = "failed", f"{item.nodeid} ({call.when}): {why}"
+    return report
+
+
 def pytest_sessionfinish(session, exitstatus):
     """After a live gateway run, once every worker is done: no test's gateway agent may stay loaded."""
     import os
@@ -210,15 +223,6 @@ def pytest_sessionfinish(session, exitstatus):
     if left:
         session.config.get_terminal_writer().line(f"live tests left these agents loaded: {', '.join(left)}", red=True)
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
-
-@pytest.fixture
-def channel_feed(core_db, tmp_path, fake_tg, api):
-    """#442 PR 2: a channel intake fed the plugin's facts (tests/channelfeed.py)."""
-    from channelfeed import build_feed
-
-    cfg, conn, journal = core_db
-    return build_feed(cfg, conn, journal, tmp_path, fake_tg, api)
 
 
 @pytest.fixture

@@ -292,6 +292,16 @@ def live_suite_refusal(environ, numprocesses) -> str | None:
     return f"{', '.join(live)} runs the live suite, which runs alone: add -n 0"
 
 
+PLAIN_TEST_SECONDS = 150  # the slowest plain test takes some 10 s; four workers on a busy Mac make that 40
+
+
+def silent_hang(environ, seconds) -> str | None:
+    """Why a test that passed fails all the same, or None (#566): it sat out some 300 s timeout nobody meant."""
+    if seconds < PLAIN_TEST_SECONDS or any(environ.get(name) for name in LIVE_SUITES):
+        return None
+    return f"passed, but after {seconds:.0f} s: something waited for a timeout that no test means to reach"
+
+
 def agents_left_behind(launchctl_list: str) -> list[str]:
     """The live tests' gateway agents still loaded, from `launchctl list`."""
     return [line.split("\t")[-1] for line in launchctl_list.splitlines() if "\tklepa.gateway.test-" in line]
@@ -310,7 +320,7 @@ def at_schema_30(path):
         setattr(module, name, ())
     try:
         with (
-            mock.patch("klepa_core.matters.migrate_reminders", return_value=None),
+            mock.patch("klepa_core.migrations.v31.migrate_reminders", return_value=None),
             mock.patch("klepa_core.db._v46_data", return_value=None),
         ):
             module.migrate(conn)

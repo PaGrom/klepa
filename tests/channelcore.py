@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from channelfeed import album_facts, facts_of, press_of
-from fakeadapter import FakeAdapter
+from channelfeed import session_key as main_session_key
+from fakeadapter import CHANNEL_REGISTRATIONS, HOOKS, FakeAdapter
 from faketg import FakeTelegram
 from gatefakes import FakeControl
 from helpers import query, wait_until
@@ -29,7 +30,7 @@ from klepa_core.host import runtime as rt
 from klepa_core.host import standins
 from klepa_core.host.agents import Agents
 from klepa_core.host.channel import ChannelGate
-from klepa_core.host.supervisor import HostTiming
+from klepa_core.host.supervisor import Expectations, HostTiming
 
 CHANNEL_SECTION = (
     '\n[host]\nmode = "channel"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
@@ -41,6 +42,9 @@ def channel_telegram(text: str, fake_tg: FakeTelegram) -> str:
     """Config text whose family bot is on the own Bot API server, which is the fake Telegram (config.py:528)."""
     port = fake_tg.url.rsplit(":", 1)[1]
     return text.replace("[telegram]\n", f'[telegram]\nbot_api = "local"\nbot_api_port = {port}\n', 1)
+
+
+_real_gateway = app._gateway
 
 
 class ChannelCore:
@@ -57,6 +61,8 @@ class ChannelCore:
         start_running: bool = True,
         agent: Any = None,
         relay: bool = True,
+        lacks: tuple[str, ...] = (),
+        open_door: bool = False,
     ) -> None:
         self.cfg, self.monkeypatch, self.tg = cfg, monkeypatch, fake_tg
         if cfg.host is None:
@@ -75,7 +81,11 @@ class ChannelCore:
         self._beat: asyncio.Task[None] | None = None
         self._beat_stop = asyncio.Event()
         self.relay = relay  # OpenClaw's poll: what the fake Telegram holds goes to Core through the plugin
+        self.lacks = lacks  # registrations the scripted plugin's heartbeat leaves out
+        self.open_door = open_door  # OpenClaw's allowlist and group policy drop nothing: Core's own refusal is left
+        self.expect: Expectations | None = None
         self.relayed: list[dict[str, Any]] = []
+        self.failed: list[str] = []  # what the plugin handed a running Core that got no 200, and why
         self._relay: asyncio.Task[None] | None = None
         self._attaching: asyncio.Task[None] | None = None
         self._dispatched: set[tuple[Any, Any]] = set()
@@ -83,8 +93,7 @@ class ChannelCore:
     # ---- the stubs ----------------------------------------------------------------------------------------------
     def _patch(self) -> None:
         mp = self.monkeypatch
-        # no expectations: the gate holds the plugin's basic hooks only, not the reference table (#564)
-        mp.setattr(app, "_gateway", lambda cfg, indexes=None: (None, self.control))
+        mp.setattr(app, "_gateway", self._gateway)
         mp.setattr(app, "_channel", self._channel)
         mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
@@ -94,8 +103,15 @@ class ChannelCore:
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
         mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
+        mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
+        mp.setattr(app.sessions, "reset", lambda *args: True)  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
         mp.setattr(rt, "gateway_call", self._refused)
+
+    def _gateway(self, cfg: Any, *, indexes: Any = None) -> tuple[Expectations, FakeControl]:
+        """The gate holds the plugin to the reference table, as in production (#564); launchd is faked."""
+        self.expect, _ = _real_gateway(cfg, indexes=indexes)
+        return self.expect, self.control
 
     def _refused(self, *args: Any, **kw: Any) -> Any:
         self.unexpected.append(tuple(str(a) for a in args[2:5]))
@@ -121,11 +137,15 @@ class ChannelCore:
         self.calls.append((kind, key))
         assert self.plugin is not None
         run_id = f"run-{secrets.token_hex(6)}"
-        await self.plugin.send("turn_start", run_id=run_id, session_key=key)
+        self._took("turn_start", *await self.plugin.send("turn_start", run_id=run_id, session_key=key))
         if kind == "model_probe":
-            await self.plugin.turn_reply(run_id)
+            self._took("turn_reply", *await self.plugin.turn_reply(run_id))
             return {"status": "ok", "result": {"payloads": [{"text": "ok"}]}}
         return {"status": "ok"}
+
+    def _took(self, what: str, status: int, answer: dict[str, Any]) -> None:
+        if status != 200:
+            self.failed.append(f"{what}: {status} {answer}")
 
     async def _forget(self, key: str) -> bool:
         self.calls.append(("forget", key))
@@ -180,10 +200,21 @@ class ChannelCore:
             self._relay.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._relay
-        if self._beat is not None:
-            await self._beat
-        if self.core is not None and not self.core.done():
-            await asyncio.wait_for(self.core, 30)
+        try:
+            if self.core is not None and not self.core.done():
+                await asyncio.wait_for(self.core, 30)
+        finally:
+            if self._beat is not None:
+                # Core is gone, and nobody answers a heartbeat its closing socket took (#566)
+                await asyncio.wait({self._beat}, timeout=0.2)
+                self._beat.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._beat
+        if exc[0] is None:  # else the test's own failure is the one to read
+            if self.core is not None and self.core.done() and not self.core.cancelled():
+                self.core.result()  # a Core that broke down during the test, which nobody looked at
+            assert self.failed == [], self.failed  # Core took every hand-over (#565)
+            assert self.unexpected == [], self.unexpected  # and nothing reached for OpenClaw's command line
 
     async def _attach(self) -> None:
         """The plugin connects once Core's socket is up: at once, or after a restore's hold, which runs first."""
@@ -192,14 +223,25 @@ class ChannelCore:
         while not (key_path.exists() and socket.exists()):
             await asyncio.sleep(0.02)
         self.plugin = FakeAdapter(socket, key_path.read_bytes())
-        self.plugin.heartbeat_fields["channel"] = True
+        assert self.expect is not None
+        self.plugin.heartbeat_fields = {
+            "registrations": [name for name in [*HOOKS, *CHANNEL_REGISTRATIONS] if name not in self.lacks],
+            "plugin_sha256": rt.adapter_sha256(),
+            "policy": dict(self.expect.policy),  # the plugin reads it from the config Core wrote
+            "model": self.cfg.host.model,
+            "runtime": self.expect.runtime,
+            "version": rt.OPENCLAW_VERSION,
+        }
         self._beat = asyncio.create_task(self.plugin.beat(self._beat_stop))
         if self.relay:
             self._relay = asyncio.create_task(self._poll())
 
     async def _poll(self) -> None:
         """OpenClaw's poll of the family bot, while it holds the token Core gave it: each update the fake Telegram
-        holds goes to Core once, through the plugin, in order; a redelivery (faketg's `forced`) goes again."""
+        holds goes to Core once, through the plugin, in order; a redelivery (faketg's `forced`) goes again.
+
+        Harder than production after a restart (#565): a new ChannelCore hands over again all the fake Telegram holds.
+        The real OpenClaw keeps its offset, and what Core did not take comes back through the plugin's spool."""
         seen: set[int] = set()
         while True:
             if self.channel_running and self.cfg.channel_token_path.exists():
@@ -210,14 +252,19 @@ class ChannelCore:
                 for parts in self._dispatches([*forced, *fresh]):
                     self.relayed.extend(parts)
                     try:
-                        await (self.send(parts[0]) if len(parts) == 1 else self.send_album(parts))
-                    except Exception:  # Core refused or died mid-dispatch: OpenClaw goes on with the next
+                        status, answer = await (self.send(parts[0]) if len(parts) == 1 else self.send_album(parts))
+                    except Exception as exc:  # OpenClaw goes on with the next; a Core that is gone fails nothing
                         logging.getLogger(__name__).debug("dispatch failed", exc_info=True)
+                        if not self.stop.is_set() and self.core is not None and not self.core.done():
+                            self.failed.append(f"dispatch: {exc!r}")
+                    else:
+                        self._took("dispatch", status, answer)
             await asyncio.sleep(0.02)
 
     def _dispatches(self, updates: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
         """What of a poll OpenClaw hands the plugin: a member's private message or press (dmPolicy allowlist,
-        groupPolicy disabled; nothing else reaches the plugin), an album's parts in a row as one dispatch."""
+        groupPolicy disabled; nothing else reaches the plugin, but with `open_door`), an album's parts in a row as one
+        dispatch."""
         members = {member.telegram_id for member in self.cfg.members}
         out: list[list[dict[str, Any]]] = []
         for update in updates:
@@ -232,9 +279,10 @@ class ChannelCore:
                     out.append([update])
                 continue
             message = update.get("message")
-            if not isinstance(message, dict) or message.get("chat", {}).get("type") != "private":
+            if not isinstance(message, dict):
                 continue
-            if (message.get("from") or {}).get("id") not in members:
+            private = message.get("chat", {}).get("type") == "private"
+            if not self.open_door and not (private and (message.get("from") or {}).get("id") in members):
                 continue
             group = message.get("media_group_id")
             last = out[-1][-1].get("message") if out else None
@@ -267,10 +315,12 @@ class ChannelCore:
         return [row["kind"] for row in query(self.cfg, "SELECT kind FROM event_log ORDER BY id")]
 
     def sent(self) -> list[str]:
-        return [message.get("text", "") for message in self.tg.sent]
+        return [item["params"].get("text", "") for item in self.tg.sent]
 
     def session_key(self, chat: int, thread: int | None = None) -> str:
-        """OpenClaw's session of a member's chat: on the member's own agent (#494)."""
+        """OpenClaw's session of a member's chat: on the member's own agent (#494); any other chat's is main's."""
+        if chat not in {member.telegram_id for member in self.cfg.members}:
+            return main_session_key(chat, thread)
         agents = Agents.of_members(self.cfg.members, standins.stored(self.cfg.core_db_path))
         return agents.person_key(chat, thread)
 
@@ -352,6 +402,7 @@ async def channel_kill_at(
         core.core.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await core.core
+        core.failed.clear()  # the point it died at may be in a hand-over: that failure is the test's own
 
 
 def file_turn_sizes(cfg: Any) -> list[int]:

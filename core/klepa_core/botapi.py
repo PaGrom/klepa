@@ -153,7 +153,7 @@ def read_keys(cfg: Config) -> tuple[str, str]:
             raise BotApiError(f"{path} must be readable by its owner only (chmod 600)")
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
-        raise BotApiError("no Bot API keys: run klepa botapi keys first") from None
+        raise BotApiError(f"no Bot API keys; first run:\n{cfg.locale.run('botapi keys')}") from None
     return str(data.get("api_id", "")), str(data.get("api_hash", ""))
 
 
@@ -168,7 +168,7 @@ def serve(
     api_id, api_hash = read_keys(cfg)
     program = binary(build_root or server_root(cfg))
     if not program.exists():
-        raise BotApiError("the server is not built: run klepa botapi install first")
+        raise BotApiError(f"the server is not built; first run:\n{cfg.locale.run('botapi install')}")
     ensure_private_dir(cfg.botapi_dir)
     ensure_private_dir(cfg.botapi_dir / "tmp")
     argv = [
