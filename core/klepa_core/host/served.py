@@ -13,6 +13,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from ..filing import DOCUMENTS
 from ..names import sanitize_original_name
 
 OPEN, CLOSE = "⟦", "⟧"
@@ -29,7 +30,6 @@ VIEW_PAGE = "klepa__view_page"
 VIEW_DRAFT = "klepa__view_draft"
 MAKE_PDF = "klepa__make_pdf"
 RECORDINGS = frozenset({"voice", "video"})  # readers whose text is a transcript, kept in parts
-DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers whose record a filing takes
 FILED = (  # #641: said with the file, for the same words in a tool's description were not followed
     "bills and dates · a bill, or a date within a year, in what was just sent: Klepa files it by itself in some "
     "minutes and tells the person then. Offer no reminder for it, in words or as answers to press, even if you did "

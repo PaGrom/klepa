@@ -20,14 +20,15 @@ import logging
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, tzinfo
 from typing import Any
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
-from ..journal import InboundJournal
-from .ledger import MISS_SECONDS
-from .queue import PART_STRIDE, HostQueue
-from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, session_key, thread_of
+from ..journal import InboundJournal, message_of, thread_of
+from .ledger import LOOKBACK_SECONDS
+from .queue import PART_STRIDE, HostQueue, late
+from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
 from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class FileTurns:
         holding: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.time,
         mono: Callable[[], float] = time.monotonic,
+        zone: tzinfo = UTC,
     ) -> None:
         self.conn = conn
         self.queue = queue
@@ -65,7 +67,9 @@ class FileTurns:
         self.holding = holding  # the owner paused Klepa: the files are kept, and their turn waits for Resume
         self.clock = clock
         self.mono = mono
+        self.zone = zone
         self._ready_since: tuple[str, float] | None = None  # the boot, and when it became ready (monotonic)
+        self._started = clock()
         self._refused: set[str] = set()  # runs whose start's call failed, though the gateway may have taken them
 
     async def tick(self) -> None:
@@ -140,15 +144,16 @@ class FileTurns:
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 
     def intake_thread(self, row: sqlite3.Row) -> int | None:
-        return thread_of((self.journal.get(int(row["source_update_id"])) or {}).get("message") or {})
+        return thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
 
     def _unanswered(self, boot: str, window_over: bool) -> list[sqlite3.Row]:
-        """The batches whose turn the person got no answer from, to start once more within their ten minutes."""
+        """The batches whose turn the person got no answer from, to start once more until the ledger told them lost."""
         now = self.clock()
         return self.conn.execute(
             "SELECT m.* FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
             "WHERE m.kind = 'attachment' AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
             "AND m.joined_to IS NULL AND m.replayed_at IS NULL AND u.issued_at > ? "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1) "
             # no live run of this gateway holds it
             "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
             "AND r.expires_at > ? AND r.boot_id = ?) AND ("
@@ -156,24 +161,20 @@ class FileTurns:
             "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at <= ?) "
             # its run died with the gateway, and OpenClaw did not resume it in time
             "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
-            "AND r.boot_id != ?)) "
+            "AND r.boot_id != ? AND r.registered_at > ?)) "
             # Core stopped between its issue and its start
             "OR (u.issued_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id))) "
             "ORDER BY m.id",
-            (now - MISS_SECONDS, now, boot, now - ENDED_GRACE_SECONDS, int(window_over), boot,
-             now - ENDED_GRACE_SECONDS),
+            (now - LOOKBACK_SECONDS, now, boot, now - ENDED_GRACE_SECONDS, int(window_over), boot,
+             self._started - REPORT_SECONDS, now - ENDED_GRACE_SECONDS),
         ).fetchall()  # fmt: skip
 
     async def _start(self, row: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> None:
         row_id = int(row["id"])
         source = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         self.turns.preregister(run_id, boot, row_id)
-        params = {
-            "message": str(message.get("text", "")),
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(source), self.turns.agents),
-            "deliver": True,
-            "idempotencyKey": run_id,  # a retry after a lost answer runs it once
-        }
+        text = late(str(message.get("text", "")), int(row["date"]), self.clock(), self.zone)
+        params = turn_params(row, thread_of(source), self.turns.agents, text, run_id)
         try:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's

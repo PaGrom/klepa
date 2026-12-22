@@ -6,6 +6,7 @@ start = "Zdravo! Za sada primam samo fajlove: dokumente, fotografije i glasovne 
 no_commands = "Nemam komande — piši mi rečima."
 unsupported = "Ovo za sada ne čuvam. Pošalji, molim te, fajl, fotografiju ili glasovnu poruku."
 too_large = "Ovaj fajl je veći od 20 MB, a takve fajlove Telegram ne daje botovima. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
+album_left_shared = "🔒 Deo onoga što je stiglo zajedno sa ovim i dalje vidi cela porodica (fajlova: {count}), i to ne mogu sama da ispravim."
 big_file_downloading = "Dobila sam veliki fajl, preuzimam ga: to će potrajati nekoliko minuta. Na ostalo odgovaram odmah posle."
 too_large_local = "Ovaj fajl je veći od 2 GB, a takve fajlove Telegram ne daje ni mom sopstvenom serveru. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
 failed = "Nisam uspela da preuzmem ovaj fajl iz Telegrama. Pošalji ga, molim te, ponovo."
@@ -79,17 +80,29 @@ filed_no_button = "Ne treba — {text}"
 filed_no_alone = "Ne treba"
 filed_dropped_by = "{name} je uklonio/la"
 filed_already = "Već je uklonjeno."
+unfiled = "Nisam uspela do kraja da obradim ovo što si poslao/la. Ako tu ima nešto da se plati ili važan datum, napiši mi i podsetiću te."
+unfiled_named = "Nisam uspela do kraja da obradim {files}. Ako tu ima nešto da se plati ili važan datum, napiši mi i podsetiću te."
 pay_yes_button = "Da"
 pay_no_button = "Ne"
-catchup_header = "Pregledala sam dokumente: šta sam dodala i šta zatvorila"
-catchup_doubles = "Liči na duplikate: {pairs}"
+month_names = "januar, februar, mart, april, maj, jun, jul, avgust, septembar, oktobar, novembar, decembar"
+catchup_header = "Pregledala sam stare dokumente: {n}."
+catchup_paid_one = ", već je plaćen{month}"
+catchup_paid_all = ", svi su već plaćeni{month}"
+catchup_month = " za {month}"
+catchup_waiting = "Čeka na plaćanje: {items}."
+catchup_period = "{text}, {period}"
+catchup_alone = "Bez podsetnika: {items}."
+catchup_closed = "Označila sam kao plaćeno: {items}."
+catchup_added = "Dodala sam {items}."
+catchup_added_too = "Dodala sam i {items}."
+catchup_ask = "Reci „pokaži šta si dodala“ ako želiš da proveriš."
 cancel_button = "Otkaži"
 cancel_which = "Šta da otkažem?"
 cancel_all = "Sve"
 button_expired = "Ovo dugme više ne radi."
 topic_chat = "Klepa"
 topic_service = "Sistem"
-topic_unknown = "Ova kartica se više ne koristi — piši u kartici «Klepa»."
+topic_unknown = "Ova kartica se više ne koristi — piši u kartici «{tab}»."
 label_voice = "glasovna poruka"
 label_photo = "fotografija"
 label_video = "video"
@@ -142,6 +155,17 @@ workflow_kind_send = "proslediti"
 workflow_kind_remind = "podsetnik"
 workflow_kind_pack = "dokumenti"
 workflow_kind_summary = "pregled"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "Podsećaću na {n} račun", few = "Podsećaću na {n} računa", other = "Podsećaću na {n} računa" }
+paid = { one = ", {n} od njih je već plaćen{month}", few = ", {n} od njih su već plaćena{month}", other = ", {n} od njih je već plaćeno{month}" }
+dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
+birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
+
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["rođen", "rodjen", "рођен"]
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
@@ -263,8 +287,8 @@ alert_processing_unavailable = "⚠️ Prilozi se čuvaju, ali se ne čitaju ({m
 alert_memory_search_degraded = "⚠️ Pretraga memorije radi samo po ključnim rečima: fajlovi lokalne pretrage nedostaju ili su izmenjeni. Beleške se i dalje čuvaju. Da ponovo preuzmete fajlove: {command} host install --config {config}"
 alert_web_search_no_key = "⚠️ Pretraga interneta ne radi: nema Brave ključa. Da sačuvate ključ: {command} web-search key --config {config}"
 alert_reading_stuck = "⚠️ Gateway pet puta nije preuzeo čitanje fotografije ili skenirane strane. Čitanje čeka ponovno pokretanje jezgra; do tada pretraga ne nalazi tu stranu."
-alert_reader_reset_failed = "⚠️ Jezgro ne može da poništi sesiju pozadinskog čitača u gateway-u, pa se fotografije i skenovi za sada ne čitaju. Proveri gateway\n{klepa} host status --config {config}"
-alert_jobs_not_starting = "⚠️ Gateway odbija da pokrene Klepin rad u pozadini: čitanje fotografija i skenova, traženje činjenica i rokova u dokumentima, pregled nedelje. Pokušaću ponovo kasnije; proveri gateway\n{klepa} host status --config {config}"
+alert_reader_reset_failed = "⚠️ Jezgro ne može da poništi sesiju pozadinskog čitača u gateway-u, pa se fotografije i skenovi za sada ne čitaju. Proveri gateway:\n{klepa} host status --config {config}"
+alert_jobs_not_starting = "⚠️ Gateway odbija da pokrene Klepin rad u pozadini: čitanje fotografija i skenova, traženje činjenica i rokova u dokumentima, pregled nedelje. Pokušaću ponovo kasnije; proveri gateway:\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepin sopstveni Telegram server ne odgovara: poruke porodičnom botu čekaju u Telegramu, najviše jedan dan. macOS ponovo pokreće server. Ako se sam ne podigne, restartuj Mac."
 alert_topics_unavailable = "⚠️ Kartice u četovima sa Klepom nisu uključene: poruke idu bez kartica."
 service_bot_refused = "⚠️ Servisni bot ne radi: Telegram ne prihvata njegov token. Upozorenja o Klepi ne stižu do tebe, kao ni poruka Stražara ako Klepa stane. Uzmi važeći token bota od @BotFather, upiši ga u\n{path}\ni pokreni\n{klepa} service restart --config {config}"

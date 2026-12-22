@@ -25,6 +25,21 @@ HOOKS = [
     "reply_payload_sending",
     "message_sending",
 ]
+# what else the real plugin lists once OpenClaw took it all (adapter/index.ts, `register`)
+CHANNEL_REGISTRATIONS = [
+    "message_received",
+    "llm_input",
+    "agent_end",
+    "message_sent",
+    "tool_result_persist",
+    "before_message_write",
+    "interactive:klepa",
+    "render:telegram",
+    "transforms:files",
+]
+
+
+HEARTBEAT_SECONDS = 5.0  # REQUEST_TIMEOUT_MS of the real plugin; aiohttp alone would wait 300 s (#566)
 
 
 def session_key(peer: int) -> str:
@@ -51,25 +66,32 @@ class FakeAdapter:
         self.boot_id = secrets.token_hex(8)
         self.seq = 0
 
-    async def post(self, body: bytes, signature: str | None) -> tuple[int, dict[str, Any]]:
+    async def post(
+        self, body: bytes, signature: str | None, seconds: float | None = None
+    ) -> tuple[int, dict[str, Any]]:
         headers = {"Content-Type": "application/json"}
         if signature is not None:
             headers[SIGNATURE_HEADER] = signature
         async with (
             aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=self.socket_path)) as session,
-            session.post("http://adapter/v1/message", data=body, headers=headers) as resp,
+            session.post(
+                "http://adapter/v1/message",
+                data=body,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=seconds) if seconds is not None else session.timeout,
+            ) as resp,
         ):
             raw = await resp.read()
-            assert resp.headers[SIGNATURE_HEADER] == sign_body(self.key, raw)  # every answer of Core is signed
+            assert resp.headers[SIGNATURE_HEADER] == sign_body(self.key, raw)  # each answer, a failure's too
             return resp.status, json.loads(raw)
 
-    async def send(self, kind: str, **fields: Any) -> tuple[int, dict[str, Any]]:
+    async def send(self, kind: str, *, seconds: float | None = None, **fields: Any) -> tuple[int, dict[str, Any]]:
         self.seq += 1
         body = json.dumps({"type": kind, "boot_id": self.boot_id, "seq": self.seq, **fields}).encode()
-        return await self.post(body, sign_body(self.key, body))
+        return await self.post(body, sign_body(self.key, body), seconds)
 
     async def heartbeat(self, **overrides: Any) -> tuple[int, dict[str, Any]]:
-        return await self.send("heartbeat", **(self.heartbeat_fields | overrides))
+        return await self.send("heartbeat", seconds=HEARTBEAT_SECONDS, **(self.heartbeat_fields | overrides))
 
     async def dispatch(self, peer: int, message_id: int) -> tuple[int, dict[str, Any]]:
         # The host's hook context carries ids as strings (spike report, point 14).
@@ -111,6 +133,7 @@ class FakeAdapter:
         while not stop.is_set():
             if self.beating:
                 with contextlib.suppress(OSError, aiohttp.ClientError):
-                    await self.heartbeat()
+                    status, _ = await self.heartbeat()
+                    assert status != 500, "Core failed on a heartbeat"
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), every)

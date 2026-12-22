@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import time
 from collections import deque
@@ -32,6 +33,7 @@ from typing import Any
 
 from aiohttp import web
 
+from ..aio import sleep_or_stop
 from ..alerts import Alerts
 from ..events import EventLog
 from ..keys import ensure_private_dir
@@ -77,6 +79,12 @@ _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
+# An attempt of a run failed: OpenClaw may make another, under the same run id. It waits up to a minute before it asks a
+# busy provider again (longer only when the provider names a time), and compacts a conversation in between; past this
+# the run is taken as over
+ATTEMPT_SECONDS = 120.0
+ATTEMPT_CHECK_SECONDS = 5.0
+FINAL_KINDS = frozenset({"billing", "model"})  # and never after one of these; a refused sign-in may be renewed
 CALL_ID_MAX = 256
 # #577: Core's runs of a person's message (a quick answer pressed, a message no run answered, a file batch, a quoted
 # text) go through the gateway's agent RPC, which shows its operator as the sender and drops any prompt it is given;
@@ -133,6 +141,11 @@ class BootSequence:
         self._top = -1
         self._seen: set[int] = set()
         self._retired: deque[str] = deque(maxlen=keep)
+
+    def forget(self, boot_id: str, seq: int) -> None:
+        """Core failed on the message: sent again, it is no repeat (#312)."""
+        if boot_id == self.boot_id:
+            self._seen.discard(seq)
 
     def accept(self, boot_id: str, seq: int) -> bool:
         return self.refusal(boot_id, seq) is None
@@ -209,6 +222,10 @@ class AdapterServer:
         self.mono = mono
         self.boots = BootSequence()
         self._rejected_at: dict[str, float] = {}
+        self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
+        self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
+        self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
+        self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
         ensure_private_dir(self.path.parent)
@@ -224,16 +241,22 @@ class AdapterServer:
         try:
             await web.UnixSite(runner, str(self.path)).start()
             os.chmod(self.path, 0o600)
-            await stop.wait()
+            while not stop.is_set():
+                self.settle_attempts()
+                await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
             await runner.cleanup()
 
-    def _rejected(self, reason: str) -> None:
+    def _rejected(self, reason: str) -> bool:
+        """Logged once a minute for each reason; whether it was now."""
         now = self.mono()
-        if now - self._rejected_at.get(reason, float("-inf")) >= REJECTED_LOG_SECONDS:
-            self._rejected_at[reason] = now
+        if now - self._rejected_at.get(reason, float("-inf")) < REJECTED_LOG_SECONDS:
+            return False
+        self._rejected_at[reason] = now
+        with contextlib.suppress(sqlite3.Error):  # the database may be what failed
             self.events.log("adapter_rejected", {"reason": reason})
-            log.warning("adapter message rejected: %s", reason)
+        log.warning("adapter message rejected: %s", reason)
+        return True
 
     def _reply(self, status: int, body: dict[str, Any]) -> web.Response:
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True).encode()
@@ -285,9 +308,15 @@ class AdapterServer:
         if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
-        answer = handler(boot_id, message)
-        if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
-            answer = await answer
+        try:
+            answer = handler(boot_id, message)
+            if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
+                answer = await answer
+        except Exception as exc:  # the plugin sends a run's reply and end again, and spools a message
+            if self._rejected(f"failed:{kind}"):  # a resend every 2 s must not fill the log with it
+                log.warning("handling the adapter's %s failed: %s", kind, type(exc).__name__, exc_info=True)
+            self.boots.forget(boot_id, seq)
+            return self._reply(500, {"ok": False, "error": "failed", "boot_id": boot_id, "seq": seq})
         return self._reply(200, {**answer, "boot_id": boot_id, "seq": seq})
 
     async def _tool_list(self, request: web.Request) -> web.Response:
@@ -395,6 +424,13 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         self._search_runs.pop(run_id, None)
+        self._between.pop(run_id, None)  # the run goes on with another attempt
+        attempt = message.get("attempt")
+        if isinstance(attempt, int):
+            self._attempts.pop(run_id, None)
+            self._attempts[run_id] = attempt
+            while len(self._attempts) > INTERNAL_KEEP:
+                self._attempts.pop(next(iter(self._attempts)))
         if self._gate_probe(message) is not None:  # the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         run = self._kind(run_id, message)
@@ -406,14 +442,15 @@ class AdapterServer:
             return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
                     "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
-        resumed = message.get("resumed") is True
+        if message.get("resumed") is True:  # refused at its start
+            return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         if sender_id is None or chat_id is None:  # Core's own replay: the agent RPC's hooks name no sender (nor chat)
             person = self.turns.replay_person(run_id, chat_id, sender_id)
             if person is None and sender_id is None and chat_id is None:  # or Core's background job (1b-4)
                 person = self.turns.job_person(run_id, message.get("session_key"))
             if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
                 chat_id, sender_id = person
-        self.turns.prompt_built(run_id, boot_id, chat_id, sender_id, resumed=resumed)
+        self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
         extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
         memory = self._memory(run, message)
@@ -484,6 +521,7 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         reason = _reason(message)
+        self._between.pop(run_id, None)
         if message.get("forwarded") is True:  # signed by the plugin, as every message here
             self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
@@ -512,13 +550,47 @@ class AdapterServer:
         return {"ok": True}
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """A run is over. One that reached the model and sent nothing (its answer was no reply) closes
-        its row; a run that failed or was blocked does not end with success, and its row waits for recovery. What
-        waited for the answer of one that ended well goes soon (`run_ended`, #548)."""
+        """An attempt of a run is over, and with it the run, unless it failed and OpenClaw makes another
+        (ATTEMPT_SECONDS). Not a reminder's words, which have no time to wait: the template goes. A run that reached the
+        model and sent nothing (its answer was no reply) closes its row; a run that failed or was blocked does not end
+        with success, and its row waits for recovery. What waited for the answer of one that ended well goes soon
+        (`run_ended`, #548)."""
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        failed, attempt = message.get("success") is not True, message.get("attempt")
+        if isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
+            return {"ok": True}  # sent again late: the run is on with a later attempt
+        self._between.pop(run_id, None)
+        if failed and run_id in self._admitted and _reason(message) not in FINAL_KINDS and not self._words_turn(run_id):
+            self._between[run_id] = (self.mono(), message)
+            if run_id.startswith(JOB_PREFIX):
+                self._job_failures[run_id] = _reason(message)
+                while len(self._job_failures) > INTERNAL_KEEP:
+                    self._job_failures.pop(next(iter(self._job_failures)))
+            if message.get("forwarded") is True:
+                self.turns.mark_forwarded(run_id)
+            return {"ok": True}
+        return self._run_over(run_id, message)
+
+    def failing(self, host_message_id: int) -> str | None:
+        """How the last attempt of a background unit's job failed, while OpenClaw may make another, or makes it."""
+        return self._job_failures.get(f"{JOB_PREFIX}{host_message_id}")
+
+    def settle_attempts(self) -> None:
+        """A failed attempt nothing followed was the run's last."""
+        due = [run_id for run_id, (at, _) in self._between.items() if self.mono() - at >= ATTEMPT_SECONDS]
+        for run_id in due:
+            _, message = self._between.pop(run_id)
+            try:
+                self._run_over(run_id, message)
+            except Exception:  # one run's trouble must not end the link
+                log.exception("settling a run's end failed")
+
+    def _run_over(self, run_id: str, message: dict[str, Any]) -> dict[str, Any]:
         self._search_runs.pop(run_id, None)
+        self._admitted.pop(run_id, None)
+        self._job_failures.pop(run_id, None)
         internal = self._internal_runs.pop(run_id, None)
         if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
             kind, agent = internal
@@ -553,8 +625,12 @@ class AdapterServer:
             return {"ok": True}
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
+        self._between.pop(run_id, None)
+        if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
+            return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)
+            self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             if asked is not None and self.answer_sent is not None:
                 # 1b-8 (#350): the quick answers on it, when its id is known; #541: Core's lines
@@ -576,7 +652,7 @@ class AdapterServer:
         reply in either order, and both close it. An end cannot know whether a reply follows: its outcome is
         "ended"; a failed reply is turn_failed's to tell."""
         first = not self.turns.answered(run_id)
-        if self.turns.close(run_id, outcome != "error") is not None and first:
+        if self.turns.close(run_id, outcome != "error", quiet=outcome == "ended") is not None and first:
             self.events.log("turn_closed", {"outcome": outcome})
 
     def _memory(self, run: RunKind, message: dict[str, Any]) -> str:
@@ -627,26 +703,49 @@ class AdapterServer:
             run = self._kind(run_id, message)
             if run in INTERNAL_KINDS:
                 return self._internal_start(run_id, run, message)
+        if message.get("resumed") is True:
+            # OpenClaw goes on with a turn a gateway's death cut, in a run that names neither person nor chat, with a
+            # prompt of its own. Core's replay answers the cut message, once (a cut replay's is told lost, as it had
+            # its replay): nothing of this run reaches anybody
+            self.events.log("turn_resume_refused", None)
+            return {"outcome": "block", "message": "", "internal": True}
         chat_id, sender_id = self._member(message.get("chat_id")), self._member(message.get("sender_id"))
+        answers = as_id(message.get("answers"))
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             turn = Turn(False, "no_run_id")
         else:
-            resumed = message.get("resumed") is True  # OpenClaw's resume after a restart (1b-2b)
             turn = self.turns.start(
-                run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), resumed=resumed
+                run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), answers=answers
             )
+            # Core's own replay, whose hooks name nobody: its failure is told in that person's words (#372)
+            chat_id, sender_id = self.turns.replay_person(run_id, chat_id, sender_id) or (chat_id, sender_id)
         self.events.log(
             "turn_registered" if turn.registered else "turn_refused",
             {"reason": turn.reason, "chat_id": chat_id},
         )
-        if self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
-            text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
+        if not turn.registered or self.supervisor.turns_blocked():
+            self._admitted.pop(str(run_id), None)  # blocked: no attempt follows, and its message is recovery's at once
+        late = turn.reason == "answered" and str(run_id).startswith(REPLAY_PREFIX)
+        if not turn.registered and chat_id is not None and answers is not None:
+            late = late or self.turns.settled(chat_id, answers)  # the replay was before the message's own turn
+        if late:
+            # its message has its answer, or the person was told it was lost: any word now contradicts that (#302).
+            # "internal" makes the plugin let out no text of the run
+            return {"outcome": "block", "message": "", "internal": True}
+        if self.supervisor.turns_blocked():
+            text = self.locale.text("hold")
+            if turn.registered:
+                self.turns.ended(str(run_id))  # over, and no answer: its text's own send closes nothing
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
+            self._admitted.pop(str(run_id), None)
+            self._admitted[str(run_id)] = None
+            while len(self._admitted) > INTERNAL_KEEP:
+                self._admitted.pop(next(iter(self._admitted)))
             target = self.turns.telegram_message(turn.host_message_id)
             # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
             # session's first
             return {"outcome": "pass"} if target is None else {"outcome": "pass", "reply_to": target}
-        elif message.get("spooled") is True and turn.reason in SPOOL_MENDS:
+        elif self._spool_mends(message, turn, chat_id):
             # #293: Core missed the dispatch and the plugin spooled the message: Core's replay answers it
             text = self.locale.text("spooled")
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
@@ -654,6 +753,17 @@ class AdapterServer:
             if chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
                 self.alerts.raise_("host_turn_refused", reason=turn.reason)
         return {"outcome": "block", "message": text}
+
+    def _spool_mends(self, message: dict[str, Any], turn: Turn, chat_id: int | None) -> bool:
+        """Whether the replay will answer the refused turn's message: the plugin spooled messages of its session, and
+        one of them still waits, in the spool or as an open row. A mark alone says nothing: it may be left of a message
+        that got no turn of its own, answered since or never to be answered (#373)."""
+        if message.get("spooled") is not True or turn.reason not in SPOOL_MENDS:
+            return False
+        marks = message.get("spooled_messages")
+        if message.get("in_spool") is True or not isinstance(marks, list) or chat_id is None:
+            return True
+        return self.turns.waits(chat_id, [mark for mark in map(as_id, marks) if mark is not None])
 
     def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
         """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;

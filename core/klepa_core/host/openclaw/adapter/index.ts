@@ -55,7 +55,6 @@ export const CHANNEL_HOOKS = [
   "before_message_write", // #494 part C: what OpenClaw stores holds stand-ins (spec 6.4)
   "tool_result_persist",
 ] as const;
-const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 // 1b-6: every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
 // cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
 // (OpenClaw 2026.12.16: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
@@ -64,6 +63,7 @@ export const NOTICES: readonly RegExp[] = [
   /^I couldn't deliver my reply/,
   /^I couldn\u2019t deliver my reply/,
   /^Follow-up completed, but OpenClaw could not deliver it/,
+  /^Resumed after gateway restart/,
 ];
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
@@ -76,13 +76,17 @@ const WARN_EVERY_MS = 60_000;
 export const RETRY_EVERY_MS = 2_000;
 export const RETRY_KEEP = 100;
 export const RETRY_FOR_MS = 600_000;
+const STALE_TRIES = 3; // new seqs for one message: Core may fail on it for long enough that its seq grows old again
 export const SPOOL_PUSH = 10; // spooled messages pushed after each call that went through
+export const SPOOL_TRIES = 50; // and those Core refuses among them
 // A failed send that names no run (OpenClaw's Telegram reply path) is matched to the run whose reply held its text:
 // the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
 export const REPLIES_KEEP = 50;
 export const REPLIES_FOR_MS = 600_000;
-// OpenClaw's own run after a gateway restart, which resumes an interrupted turn (the phase-1b-2b live capture)
-const RESTART_RECOVERY = "main_session_restart_recovery";
+const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py)
+// OpenClaw's own run after a gateway restart, which resumes an interrupted turn: the source its provenance names
+// (2026.12.16: session-restart-resume-*.mjs; a live test holds the shipped code to it)
+export const RESTART_SOURCE = "restart";
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
 export const UNREACHABLE = "Klepa Core did not answer. Please try again in a few minutes.";
 
@@ -389,6 +393,16 @@ export function processBoot(): Boot {
   return store[BOOT];
 }
 
+/** Core's signed refusal of a message: it answered, so the message is at fault, or its handling, not the link. */
+export class Refused extends Error {
+  readonly error: string;
+
+  constructor(status: number, error: unknown) {
+    super(`Core refused the message (${status})`);
+    this.error = typeof error === "string" ? error : "";
+  }
+}
+
 export class CoreLink {
   private key: Buffer | undefined;
   private readonly config: AdapterConfig;
@@ -443,7 +457,7 @@ export class CoreLink {
       throw new Error("Core's answer belongs to another message");
     }
     if (again && reply.status === 409 && answer.error === "repeat") return answer; // Core has it; "stale" it never took
-    if (reply.status !== 200) throw new Error(`Core refused the message (${reply.status})`);
+    if (reply.status !== 200) throw new Refused(reply.status, answer.error);
     return answer;
   }
 }
@@ -456,14 +470,19 @@ export interface Signed {
 
 interface Pending {
   link: CoreLink;
+  type: string;
+  fields: Record<string, Json | undefined>;
   message: Signed;
+  over?: () => boolean; // it is no longer true, and is not sent again
   since: number;
+  again?: number; // times it was signed anew, as Core called its seq stale (#303)
 }
 
 /**
  * The messages Core must hear of a run, resent until it has them (#287): its reply, its end, a failed send. Each is
- * signed once, so a resend is the same message and Core acts on it once. The oldest go first beyond RETRY_KEEP, and
- * none is kept past RETRY_FOR_MS: Core's ledger then tells the person their message was lost.
+ * signed once, so a resend is the same message and Core acts on it once; one Core calls stale it never took, so it goes
+ * once more under a new seq. The oldest go first beyond RETRY_KEEP, and none is kept past RETRY_FOR_MS: Core's ledger
+ * then tells the person their message was lost. Drops are warned of, with their number (#296).
  */
 export class Retries {
   private pending: Pending[] = [];
@@ -472,6 +491,8 @@ export class Retries {
   private readonly warn: (reason: string) => void;
   private readonly now: () => number;
   private readonly timed: boolean;
+  private readonly drops = new Map<string, number>(); // by kind
+  private readonly droppedAt = new Map<string, number>(); // when a kind's drops were last told
 
   constructor(warn: (reason: string) => void, now: () => number = Date.now, timed = true) {
     this.warn = warn;
@@ -483,15 +504,16 @@ export class Retries {
     return this.pending.length;
   }
 
-  /** Send once now; a message Core did not take waits for the next try. */
-  async send(link: CoreLink, type: string, fields: Record<string, Json | undefined>): Promise<void> {
+  /** Send once now; a message Core did not take waits for the next try, unless it is `stale`: no longer true. */
+  async send(link: CoreLink, type: string, fields: Record<string, Json | undefined>, stale?: () => boolean): Promise<void> {
     const message = link.prepare(type, fields);
     try {
       await link.deliver(message);
     } catch (error) {
       this.warn(`${type}: ${why(error)}, sent again later`);
-      this.pending.push({ link, message, since: this.now() });
-      if (this.pending.length > RETRY_KEEP) this.pending.splice(0, this.pending.length - RETRY_KEEP);
+      this.pending.push({ link, type, fields, message, over: stale, since: this.now() });
+      const over = this.pending.splice(0, Math.max(0, this.pending.length - RETRY_KEEP));
+      this.dropped(over, `over ${RETRY_KEEP} messages wait for Core`);
       this.arm();
     }
   }
@@ -506,16 +528,43 @@ export class Retries {
 
   private async resend(): Promise<void> {
     const kept: Pending[] = [];
+    const late: Pending[] = [];
     for (const item of this.pending.splice(0)) {
-      if (this.now() - item.since > RETRY_FOR_MS) continue;
-      try {
-        await item.link.deliver(item.message, true);
-      } catch {
-        kept.push(item);
-      }
+      if (item.over?.() === true) continue;
+      if (this.now() - item.since > RETRY_FOR_MS) late.push(item);
+      else if (!(await this.taken(item))) kept.push(item);
     }
+    this.dropped(late, `Core did not take it for ${RETRY_FOR_MS / 60_000} minutes`);
     this.pending.unshift(...kept); // before any that came while these were tried
     this.arm();
+  }
+
+  /** Told with their number since the gateway's start: the log takes one line a minute of each kind. */
+  private dropped(items: Pending[], reason: string): void {
+    for (const { type } of items) this.drops.set(type, (this.drops.get(type) ?? 0) + 1);
+    for (const type of new Set(items.map((item) => item.type))) {
+      const now = this.now();
+      if (now - (this.droppedAt.get(type) ?? -Infinity) < WARN_EVERY_MS) continue;
+      this.droppedAt.set(type, now);
+      this.warn(`${type}: dropped, ${reason} (${this.drops.get(type)} since the start)`);
+    }
+  }
+
+  /** Whether the item is done with: Core has it, or it is stale for good. */
+  private async taken(item: Pending): Promise<boolean> {
+    try {
+      await item.link.deliver(item.message, true);
+      return true;
+    } catch (error) {
+      if (!(error instanceof Refused) || error.error !== "stale") return false;
+      item.again = (item.again ?? 0) + 1;
+      if (item.again > STALE_TRIES) {
+        this.dropped([item], "Core calls it stale"); // its boot was replaced: no seq of it passes
+        return true;
+      }
+      item.message = item.link.prepare(item.type, item.fields);
+      return this.taken(item);
+    }
   }
 
   private arm(): void {
@@ -538,6 +587,13 @@ export function processRetries(warn: (reason: string) => void): Retries {
 }
 
 const SPOOL_NAME = /^[0-9-]{1,40}$/;
+
+/** Spool names (`<chat>-<message id>.json`) by their numbers, so message 9 goes before message 10 (#308). */
+function byMessage(a: string, b: string): number {
+  const [one, two] = [a, b].map((name) => /^(-?\d+)-(\d+)\.json$/.exec(name));
+  if (!one || !two) return Number(!one) - Number(!two); // a name not of the plugin's last
+  return Number(one[1]) - Number(two[1]) || Number(one[2]) - Number(two[2]);
+}
 
 /**
  * The messages Core did not take at before_dispatch, one file each in Core's folder (spec 7, "service
@@ -565,7 +621,9 @@ export class Spool {
     return true;
   }
 
-  /** Push up to SPOOL_PUSH spooled messages; each Core took is deleted. One push at a time. */
+  /** Push up to SPOOL_PUSH spooled messages, in the order they came; each Core took is deleted. One push at a time.
+   * One Core refuses stays for Core's own reading and holds no other (#447); the push then fails, once the others went.
+   * SPOOL_TRIES bounds one push whatever is refused: Core reads the folder itself. */
   push(link: CoreLink): Promise<number> {
     this.pushing ??= this.send(link).finally(() => {
       this.pushing = undefined;
@@ -580,9 +638,11 @@ export class Spool {
 
   private async send(link: CoreLink): Promise<number> {
     if (this.dir === undefined) return 0;
-    let taken = 0;
-    const names = readdirSync(this.dir).filter((name) => name.endsWith(".json")).sort();
-    for (const name of names.slice(0, SPOOL_PUSH)) {
+    let [taken, tried] = [0, 0];
+    let refused: Refused | undefined;
+    const names = readdirSync(this.dir).filter((name) => name.endsWith(".json")).sort(byMessage);
+    for (const name of names) {
+      if (taken >= SPOOL_PUSH || tried >= SPOOL_TRIES) break;
       const path = join(this.dir, name);
       let facts: unknown;
       try {
@@ -591,7 +651,15 @@ export class Spool {
         continue; // Core took it meanwhile, or it is not whole: Core's own reading decides
       }
       if (!isRecord(facts)) continue;
-      const answer = await link.send("spooled", { facts: facts as Json });
+      let answer: Answer;
+      tried += 1;
+      try {
+        answer = await link.send("spooled", { facts: facts as Json });
+      } catch (error) {
+        if (!(error instanceof Refused)) throw error; // Core is away: the rest waits too
+        refused ??= error;
+        continue;
+      }
       if (answer.ok === true) {
         try {
           unlinkSync(path);
@@ -599,7 +667,14 @@ export class Spool {
         taken += 1;
       }
     }
+    if (refused !== undefined) throw refused;
     return taken;
+  }
+
+  /** Whether the message still waits here for Core. */
+  has(chat: unknown, messageId: unknown): boolean {
+    const name = this.name(chat, messageId);
+    return this.dir !== undefined && name !== undefined && existsSync(join(this.dir, `${name}.json`));
   }
 
   private name(chat: unknown, messageId: unknown): string | undefined {
@@ -641,7 +716,7 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
 /** OpenClaw's own run that resumes a turn a gateway restart cut (the phase-1b-2b live capture). */
 function resumedRun(facts: HookFacts | undefined): boolean {
   const provenance = facts?.inputProvenance;
-  return isRecord(provenance) && provenance.sourceTool === RESTART_RECOVERY;
+  return isRecord(provenance) && provenance.sourceTool === RESTART_SOURCE;
 }
 
 /** What Core learns of a run's prompt, the text of the message it answers: its digest and its length, never the
@@ -652,11 +727,85 @@ function promptFacts(event: HookFacts | undefined): Record<string, Json | undefi
   return { prompt_sha256: createHash("sha256").update(prompt, "utf8").digest("hex"), prompt_units: prompt.length };
 }
 
+// ---- which message a run answers: its prompt is not always the message's text (a forward's header, a mention) ----
+const DISPATCHED = Symbol.for("klepa-adapter.dispatched");
+const ATTEMPTS = Symbol.for("klepa-adapter.attempts");
+const KEEP_DISPATCHED = 50; // per session; a run may wait long behind another
+const DISPATCHED_MS = 3_600_000;
+const ANSWERS = Symbol.for("klepa-adapter.answers");
+const FORWARD_LINE = /^\[Forwarded from [^\n]*\]$/gm;
+
+/** How many attempts OpenClaw made of each run: a prompt is built for each. */
+function runAttempts(): Map<string, number> {
+  const store = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+  store[ATTEMPTS] ??= new Map();
+  return store[ATTEMPTS];
+}
+
+function nextAttempt(runId: string): number {
+  const attempts = runAttempts();
+  const attempt = (attempts.get(runId) ?? 0) + 1;
+  attempts.delete(runId);
+  attempts.set(runId, attempt);
+  if (attempts.size > KEEP_RUNS) attempts.delete(attempts.keys().next().value as string);
+  return attempt;
+}
+
+interface Dispatched {
+  id: string;
+  content: string;
+  at: number;
+}
+
+/** Per session, the messages that went on to a run of OpenClaw's, oldest first, until their runs. */
+function dispatchedMessages(): Map<string, Dispatched[]> {
+  const store = globalThis as unknown as Record<symbol, Map<string, Dispatched[]> | undefined>;
+  store[DISPATCHED] ??= new Map();
+  return store[DISPATCHED];
+}
+
+function noteDispatched(sessionKey: unknown, id: unknown, content: unknown): void {
+  if (typeof sessionKey !== "string" || typeof id !== "string" || typeof content !== "string") return;
+  const sessions = dispatchedMessages();
+  const kept = (sessions.get(sessionKey) ?? []).filter((message) => message.id !== id);
+  sessions.delete(sessionKey);
+  sessions.set(sessionKey, [...kept, { id, content, at: Date.now() }].slice(-KEEP_DISPATCHED));
+  if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
+}
+
+/** A text as before_dispatch and a run's prompt both hold it: OpenClaw puts spaces for a mention in the first only. */
+function plainWords(value: string): string {
+  return value.replace(/(?<![\p{L}\p{N}_])@[a-z0-9_]+/giu, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The message a run's prompt is of, if it is one this session dispatched: the prompt is its text, without OpenClaw's
+ * headers of forwards, or ends with it on a line of its own. The oldest of one text, the longest of several that fit. It
+ * is that run's from then on: a later attempt's prompt may be OpenClaw's own words. */
+function takeDispatched(runId: string, sessionKey: unknown, prompt: unknown): string | undefined {
+  const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  const answers = (store[ANSWERS] ??= new Map());
+  const known = answers.get(runId);
+  if (known !== undefined || typeof sessionKey !== "string" || typeof prompt !== "string") return known;
+  const since = Date.now() - DISPATCHED_MS;
+  const waiting = (dispatchedMessages().get(sessionKey) ?? []).filter((message) => message.at > since);
+  const own = prompt.replace(FORWARD_LINE, "");
+  const words = plainWords(own);
+  const last = (message: Dispatched) => message.content.trim() !== "" && own.trimEnd().endsWith(`\n${message.content.trim()}`);
+  const longest = (one: Dispatched | undefined, two: Dispatched) => (one !== undefined && one.content.length >= two.content.length ? one : two);
+  const found = waiting.find((message) => plainWords(message.content) === words) ?? waiting.filter(last).reduce<Dispatched | undefined>(longest, undefined);
+  if (runId.startsWith(REPLAY_PREFIX)) return found?.id; // Core knows its message, and this one may be another's
+  dispatchedMessages().set(sessionKey, waiting.filter((message) => message !== found));
+  if (found === undefined) return undefined;
+  answers.set(runId, found.id);
+  if (answers.size > KEEP_RUNS) answers.delete(answers.keys().next().value as string);
+  return found.id;
+}
+
 const FAILURE = Symbol.for("klepa-adapter.failure");
 const SPOOLED = Symbol.for("klepa-adapter.spooled");
 const SPOOLED_TEXT = Symbol.for("klepa-adapter.spooled-text");
 const RUN_FAILURES = Symbol.for("klepa-adapter.run-failures");
-// a spooled message's turn may wait behind its session's running turn; past the replay's ten minutes it is no promise
+// a spooled message's turn may wait behind its session's running turn; past the ledger's ten minutes it is no promise
 const SPOOLED_MS = 600_000;
 
 /** #293: per session, the messages of it this plugin spooled (by message id: when), until their turns. */
@@ -677,22 +826,20 @@ function noteSpooled(sessionKey: unknown, messageId: unknown): void {
   if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
 }
 
-/** Whether this session's turn is of a message the plugin spooled: each turn takes one mark, the oldest still due. */
-function takeSpooled(sessionKey: unknown): boolean {
-  if (typeof sessionKey !== "string") return false;
+/** The messages the plugin spooled in this session, still due, when a turn of it starts. The turn takes the mark of its own
+ * message (`answers`), and hears of no other's; when its message is not known, it takes the oldest, and Core hears of
+ * them all and tells which still wait for an answer (#373): a message that got no turn of its own (two joined into one
+ * run) leaves its mark behind. */
+function takeSpooled(sessionKey: unknown, answers: string | undefined, take = true): string[] {
+  if (typeof sessionKey !== "string") return [];
   const sessions = spooledSessions();
   const marks = sessions.get(sessionKey);
-  if (marks === undefined) return false;
-  let taken = false;
-  for (const [message, at] of marks) {
-    marks.delete(message);
-    if (Date.now() - at < SPOOLED_MS) {
-      taken = true;
-      break;
-    }
-  }
+  if (marks === undefined) return [];
+  for (const [message, at] of marks) if (Date.now() - at >= SPOOLED_MS) marks.delete(message);
+  const due = answers === undefined ? [...marks.keys()] : [...marks.keys()].filter((message) => message === answers);
+  if (take && due[0] !== undefined) marks.delete(due[0]);
   if (marks.size === 0) sessions.delete(sessionKey);
-  return taken;
+  return due;
 }
 
 /** #334: the failure text Core gave each run, by run id: the owner's differs from a member's. */
@@ -723,6 +870,7 @@ function failureStore(): Record<symbol, string | undefined> {
 }
 
 const PASSED = Symbol.for("klepa-adapter.passed");
+const HELD_RUNS = Symbol.for("klepa-adapter.held-runs");
 const INSTRUCTED = Symbol.for("klepa-adapter.instructed");
 const KEEP_RUNS = 1000;
 
@@ -744,6 +892,11 @@ function replyTargets(): Map<string, string> {
 /** The runs this process let through to the model: only their errors are the model's. */
 function passedRuns(): Set<string> {
   return runSet(PASSED);
+}
+
+/** The runs whose last attempt never reached the model: what they send is Core's or this plugin's word, no answer. */
+function heldRuns(): Set<string> {
+  return runSet(HELD_RUNS);
 }
 
 /** The runs whose prompt carries Core's instruction: only they may reach the model (spec 10). */
@@ -922,9 +1075,11 @@ const BLOCK_WRAPPER = /^Your message could not be sent: ([\s\S]*?)(?: \(blocked 
  * copy), and the real gateway's tests check those sentences at every OpenClaw release. */
 /** The error of a run's last assistant message, when the provider's call failed; undefined otherwise. */
 export function assistantError(messages: unknown): string | undefined {
+  // the hook hands over the whole session: an attempt that added no answer must not read an earlier turn's error
   if (!Array.isArray(messages)) return undefined;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message: unknown = messages[i];
+    if (isRecord(message) && message.role === "user") return undefined;
     if (!isRecord(message) || message.role !== "assistant") continue;
     if (message.stopReason !== "error") return undefined;
     return typeof message.errorMessage === "string" ? message.errorMessage : "";
@@ -1934,16 +2089,28 @@ export function hookHandlers(
           answer = await link.send("dispatch", facts);
         } catch (error) {
           // Core replays it once back, and its turn says so (#293): only when the spool kept it
-          const kept = (typeof facts.text === "string" || files) && spool.write(facts);
+          let kept = false;
+          try {
+            kept = (typeof facts.text === "string" || files) && spool.write(facts);
+          } catch (unwritten) {
+            warn(`spool: ${why(unwritten)}`); // beside why Core missed it, which is warned of below (#300)
+          }
+          // whatever becomes of it: a turn of a message Core does not know takes no other message's place
+          noteDispatched(facts.session_key, facts.message_id, facts.text);
           if (kept && !files) noteSpooled(facts.session_key, facts.message_id);
-          if (!files) throw error;
+          // not kept, files or none: nobody will answer it, so the turn goes on to the gate, which refuses it and
+          // tells the person (a full disk fails Core and the spool alike)
+          if (!files || !kept) throw error;
           // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
           // file itself. Core takes the files from the spool, as they still wait in OpenClaw's folder.
           warn(`dispatch: ${why(error)}`);
           return { handled: true };
         }
         pushSpool();
-        if (answer.handled !== true) return undefined;
+        if (answer.handled !== true) {
+          noteDispatched(facts.session_key, facts.message_id, facts.text);
+          return undefined;
+        }
         return typeof answer.text === "string" ? { handled: true, text: answer.text } : { handled: true };
       } catch (error) {
         warn(`dispatch: ${why(error)}`);
@@ -1953,7 +2120,9 @@ export function hookHandlers(
     async before_prompt_build(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const facts = turnFacts(event, ctx);
-        const answer = await link.send("prompt_built", facts);
+        if (typeof facts.run_id === "string") instructedRuns().delete(facts.run_id); // each attempt needs its own
+        const attempt = typeof facts.run_id === "string" ? nextAttempt(facts.run_id) : undefined;
+        const answer = await link.send("prompt_built", { ...facts, attempt });
         if (typeof answer.instruction !== "string") return undefined;
         if (typeof answer.failure === "string") {
           failureStore()[FAILURE] = answer.failure;
@@ -1976,9 +2145,17 @@ export function hookHandlers(
       }
     },
     async before_agent_run(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const spooled = takeSpooled(text(ctx?.sessionKey ?? event?.sessionKey));
+      const run = text(ctx?.runId ?? event?.runId);
+      const session = text(ctx?.sessionKey ?? event?.sessionKey);
+      if (run !== undefined) {
+        passedRuns().delete(run); // an attempt Core blocks is no turn of the model's, whatever went before
+        remember(heldRuns(), run); // until Core passes it
+      }
+      const resumed = resumedRun(ctx) || resumedRun(event); // OpenClaw's own, of no message dispatched here
+      const answers = resumed || run === undefined ? undefined : takeDispatched(run, session, event?.prompt);
+      const spooled = resumed ? [] : takeSpooled(session, answers, run?.startsWith(REPLAY_PREFIX) !== true); // a replay takes none
       // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
-      const unreachable = (spooled && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
+      const unreachable = (spooled.length > 0 && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       try {
         const facts = turnFacts(event, ctx);
         // Core may have answered prompt_built after this plugin gave up waiting: then the prompt lacks Core's
@@ -1992,7 +2169,10 @@ export function hookHandlers(
           warn("turn_start: no mask table from Core yet");
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
-        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), spooled: spooled ? true : undefined });
+        // a message no longer in the spool is Core's: it knows whether an answer is still to come
+        const waits = spooled.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
+        const mark = spooled.length === 0 ? {} : { spooled: true, spooled_messages: spooled, in_spool: waits };
+        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark, answers });
         if (answer.outcome === "pass" && answer.internal === true) {
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
           return { outcome: "pass" };
@@ -2003,12 +2183,14 @@ export function hookHandlers(
           remember(internalRuns(), facts.run_id);
           return { outcome: "block" as const, reason: "klepa-internal", message: "" };
         }
+        internalRuns().delete(facts.run_id);
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
+          heldRuns().delete(facts.run_id);
           approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;
           const targets = replyTargets();
-          targets.delete(facts.run_id); // a run id named again (a resumed run) keeps no earlier target
+          targets.delete(facts.run_id); // a run id named again keeps no earlier target
           if ((typeof target === "number" || typeof target === "string") && /^\d{1,12}$/.test(String(target))) {
             targets.set(facts.run_id, String(target));
             if (targets.size > KEEP_RUNS) targets.delete(targets.keys().next().value as string);
@@ -2229,20 +2411,22 @@ export function hookHandlers(
       try {
         const runId = text(ctx?.runId ?? event?.runId);
         approvals.end(runId); // agent_end comes before the run's reply payload (1b-6 live capture)
-        // OpenClaw says success for a run whose provider call failed: that error is the last assistant message's
-        // (1b-4 review C1). A job sends nothing (deliver: false), so no reply hook tells Core; its end does, by the
-        // error's kind only, as the error's text may carry what the model read.
-        // only a job's: a person's failed turn ends with its reply, which closes its row (re-review R1)
-        const lastError = runId?.startsWith(JOB_RUN) ? assistantError(event?.messages) : undefined;
+        // OpenClaw runs this hook at the end of each attempt of a run, and says success for one whose provider call
+        // failed: that error is the last assistant message's (1b-4 review C1). It then asks a busy provider again, as
+        // the same run, so Core hears of the failure and waits for what follows: another attempt, or the failure's
+        // reply. The error's kind only, as its text may carry what the model read.
+        const lastError = assistantError(event?.messages);
+        const attempt = runId === undefined ? undefined : runAttempts().get(runId); // sent again late, it ends no later one
         const success = event?.success === true && lastError === undefined;
         await retries.send(link, "turn_end", {
           run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
+          attempt,
           success,
           error_kind: success ? undefined : failureKind(lastError ?? event?.error),
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
-        });
+        }, () => attempt !== undefined && runId !== undefined && (runAttempts().get(runId) ?? 0) > attempt);
       } catch (error) {
         warn(`turn_end: ${why(error)}`);
       }
@@ -2255,7 +2439,7 @@ export function hookHandlers(
         // 1b-7a, F3: Telegram took a run's reply: what waits for the answer (a draft's PDF) may go
         const content = typeof event.content === "string" && event.content.length > 0 ? event.content : undefined;
         const runId = text(event.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event.to), content);
-        if (runId !== undefined) {
+        if (runId !== undefined && !heldRuns().has(runId)) {
           // 1b-8 (#350): the answer's Telegram message, which Core puts the model's quick answers on
           const sent = { run_id: runId, success: true, message_id: text(event.messageId) };
           retries.send(link, "turn_sent", sent).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
@@ -2264,10 +2448,10 @@ export function hookHandlers(
       }
       if (event?.success !== false) return undefined;
       // OpenClaw's Telegram reply path names no run: the run whose reply held the text (1b-2b review I4). A send
-      // that was no run's reply (a hold notice) is told to no one, so no answered message comes back.
+      // that was no run's reply (a hold's text) is told to no one, so no answered message comes back.
       const content = typeof event?.content === "string" && event.content.length > 0 ? event.content : undefined;
       const runId = text(event?.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event?.to), content);
-      if (runId === undefined) return undefined;
+      if (runId === undefined || heldRuns().has(runId)) return undefined;
       try {
         await retries.send(link, "turn_sent", { run_id: runId, success: false });
       } catch (error) {

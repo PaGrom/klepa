@@ -376,6 +376,18 @@ async def test_an_upload_remembers_its_file_id(fake_tg, api, outbox_factory, tmp
     assert outbox.conn.execute("SELECT sent_file_id FROM evidence WHERE id = 'ev-1'").fetchone()[0] == sent_id
 
 
+async def test_a_by_id_send_refused_for_its_tab_uploads_nothing(fake_tg, api, outbox_factory, tmp_path):
+    """#229: the id is good, the tab is not; an upload would go into the same tab, with two more sends."""
+    original = tmp_path / "x.pdf"
+    original.write_bytes(b"%PDF original")
+    outbox = outbox_factory(api)
+    outbox.enqueue_document("original:r:1", OWNER, document(original, b"%PDF original") | {"by_id": BY_ID})
+    fake_tg.fail("sendDocument", status=400, description="Bad Request: message thread not found")
+    await outbox.send_due()
+    assert fake_tg.documents == []
+    assert state(outbox, "original:r:1")["state"] == "FAILED"
+
+
 @pytest.mark.parametrize(
     ("failure", "expected"),
     [

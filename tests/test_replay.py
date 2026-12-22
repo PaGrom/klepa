@@ -6,7 +6,10 @@ reply was never sent, or whose run died with the gateway is replayed once throug
 
 import asyncio
 import json
+import os
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -16,8 +19,20 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
+from klepa_core.host.ledger import Ledger
 from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
-from klepa_core.host.replay import HOLD_AFTER_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.replay import (
+    HELD_SECONDS,
+    HOLD_AFTER_SECONDS,
+    PRUNE_SECONDS,
+    REPLAY_TRIES,
+    RESUME_WINDOW_SECONDS,
+    RETRY_SECONDS,
+    SPOOL_GRACE_SECONDS,
+    TEMPORARY_KEEP_SECONDS,
+    TEMPORARY_SECONDS,
+    Replay,
+)
 from klepa_core.host.replies import CLOSING, OPENING, ReplyChain
 from klepa_core.host.turns import TurnRegistry
 
@@ -90,7 +105,7 @@ def facts(text="hello", *, message_id=10, thread_id=None):
         "message_id": str(message_id),
         "session_key": SESSION,
         "text": text,
-        "date": 1797320655000,
+        "date": int(NOW * 1000),
         "update_id": str(5000 + message_id),
         "thread_id": thread_id,
     }
@@ -121,6 +136,8 @@ async def test_a_spooled_message_becomes_one_row_and_one_replay_however_often_it
             "message": f"{UNSURE_MARK}\nhello",
             "sessionKey": SESSION,
             "deliver": True,
+            "channel": "telegram",  # the gateway knows no chat of a session it forgot
+            "to": str(MEMBER),
             "idempotencyKey": f"replay-{row_id}",
         }
     ]
@@ -148,6 +165,69 @@ async def test_a_spool_entry_that_is_not_a_message_is_put_aside(stand):
         ".partial.tmp",
         f"{MEMBER}-11.held",
     ]  # .partial: still being written
+
+
+def written(path, text, age):
+    path.write_text(text)
+    os.utime(path, (NOW - age, NOW - age))
+
+
+async def test_a_message_whose_writing_was_cut_before_its_rename_is_taken(stand):
+    """#311: the plugin writes an entry under a temporary name first. One left there whole, by a gateway that died, is
+    a person's message nobody else keeps; one cut short is no message, and its text does not stay."""
+    stem = f".{MEMBER}-"
+    written(stand.spool / f"{stem}10.aaaaaaaaaaaa.tmp", json.dumps(facts("kept")), TEMPORARY_SECONDS + 1)
+    written(stand.spool / f"{stem}11.bbbbbbbbbbbb.tmp", '{"text": "cut sh', TEMPORARY_SECONDS + 1)
+    written(stand.spool / f"{stem}12.cccccccccccc.tmp", json.dumps(facts("now", message_id=12)), 1)  # being written
+    assert await stand.replay.drain() == 1
+    assert [path.name for path in stand.spool.iterdir()] == [f"{stem}12.cccccccccccc.tmp"]
+    assert stand.row(10) is not None
+    assert stand.row(12) is None
+
+
+async def test_a_temporary_copy_never_replaces_the_entry_itself(stand):
+    written(stand.spool / f".{MEMBER}-10.aaaaaaaaaaaa.tmp", json.dumps(facts("older")), TEMPORARY_SECONDS + 1)
+    written(stand.spool / f"{MEMBER}-10.json", json.dumps(facts("newer")), 5)
+    assert await stand.replay.drain() == 1
+    assert list(stand.spool.iterdir()) == []
+    assert stand.journal.get(5010)["message"]["text"] == "newer"
+
+
+async def test_a_temporary_copy_of_another_day_is_no_message_to_answer_now(stand):
+    written(stand.spool / f".{MEMBER}-10.aaaaaaaaaaaa.tmp", json.dumps(facts("old")), TEMPORARY_KEEP_SECONDS + 1)
+    assert await stand.replay.drain() == 0
+    assert list(stand.spool.iterdir()) == []
+    assert "spool_copy_removed" in stand.events.kinds()
+
+
+async def test_a_copy_that_cannot_be_read_now_is_looked_at_again(stand, monkeypatch):
+    path = stand.spool / f".{MEMBER}-10.aaaaaaaaaaaa.tmp"
+    written(path, json.dumps(facts("kept")), TEMPORARY_SECONDS + 1)
+
+    def busy(self, encoding=None):
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(type(path), "read_text", busy)
+        assert await stand.replay.drain() == 0
+    assert path.exists()
+    assert await stand.replay.drain() == 1
+
+
+async def test_an_old_entry_put_aside_is_kept_its_month_from_then(stand):
+    written(stand.spool / f"{MEMBER}-10.json", "{not json", HELD_SECONDS + 1)
+    await stand.replay.drain()
+    await stand.replay.drain()
+    assert [path.name for path in stand.spool.iterdir()] == [f"{MEMBER}-10.held"]
+
+
+async def test_an_entry_put_aside_goes_after_a_month(stand):
+    """#447: it holds a person's words, kept only for a look."""
+    written(stand.spool / f"{MEMBER}-10.held", "{}", HELD_SECONDS + 1)
+    written(stand.spool / f"{MEMBER}-11.held", "{}", HELD_SECONDS - 60)
+    await stand.replay.drain()
+    assert [path.name for path in stand.spool.iterdir()] == [f"{MEMBER}-11.held"]
+    assert "spool_held_removed" in stand.events.kinds()
 
 
 async def test_a_row_whose_run_was_blocked_is_replayed_once_the_gateway_runs(stand):
@@ -202,12 +282,29 @@ async def test_a_live_run_keeps_its_row_from_the_replay(stand):
     assert stand.calls == []
 
 
-async def test_a_row_ten_minutes_old_is_the_ledgers(stand):
+@pytest.mark.parametrize("away", ["the gateway", "the Mac"])
+async def test_a_message_is_answered_however_long_the_gateway_was_away(stand, away):
+    """The ledger counts only the gateway's running time, so nobody was told: the message is still owed its answer."""
     row_id = await stand.message()
     stand.run("run-1", row_id, ended=True)
-    stand.ready = False
-    stand.later(600)
+    if away == "the gateway":
+        stand.ready = False
+        await stand.replay.tick()
+    stand.later(8 * 3600)
     stand.ready = True
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+@pytest.mark.parametrize("why", ["told lost", "a day old", "a run of it ended well"])
+async def test_what_is_no_longer_owed_is_not_replayed(stand, why):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    if why == "told lost":
+        stand.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (stand.clock(), row_id))
+    elif why == "a run of it ended well":
+        stand.conn.execute("UPDATE host_run SET succeeded = 1")
+    stand.later(24 * 3600 + 1 if why == "a day old" else 60)
     await stand.replay.tick()
     assert stand.calls == []
 
@@ -219,21 +316,211 @@ async def test_a_replay_in_a_topic_runs_on_the_topics_session(stand):
     stand.later(10)
     await stand.replay.tick()
     assert stand.calls[0]["sessionKey"] == f"{SESSION}:thread:{MEMBER}:77"
+    assert (stand.calls[0]["to"], stand.calls[0]["threadId"]) == (str(MEMBER), "77")
 
 
-async def test_a_replay_the_gateway_refused_ends_its_run_and_is_not_tried_again(stand):
+async def test_a_replay_whose_call_failed_is_asked_for_again_under_the_same_key(stand):
+    """#309: one blip of the gateway lost the message. The gateway runs a key once, so a call it took though the answer
+    never came gives no second answer."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+    stand.fail = True
+    await stand.replay.tick()
+    logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
+    assert "hello" not in (logged[0] or "")
+    stand.fail = False
+    stand.later(RETRY_SECONDS[0] - 1)
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.later(1)
+    await stand.replay.tick()
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+async def test_a_run_that_comes_though_its_call_failed_is_admitted_and_the_one_replay(stand):
     row_id = await stand.message()
     stand.run("run-1", row_id, ended=True)
     stand.later(10)
     stand.fail = True
     await stand.replay.tick()
     stand.fail = False
+    run_id = f"replay-{row_id}"
+    stand.turns.prompt_built(run_id, BOOT, MEMBER, MEMBER)  # the gateway took it
+    assert stand.turns.start(run_id, BOOT, MEMBER, MEMBER, SESSION).registered
+    stand.later(RETRY_SECONDS[0])
     await stand.replay.tick()
     assert stand.calls == []
-    run = stand.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (f"replay-{row_id}",)).fetchone()
-    assert run["ended_at"] is not None  # the ledger tells it lost in its time
-    logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
-    assert "hello" not in (logged[0] or "")
+
+
+async def test_a_replay_core_was_stopped_in_is_asked_for_again_and_its_run_stays_known(stand):
+    """The gateway may have taken the call and queued the run: refused as unknown, that costs the person an answer."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+
+    async def stopped(params):
+        raise asyncio.CancelledError
+
+    stand.replay.rpc = stopped
+    with pytest.raises(asyncio.CancelledError):
+        await stand.replay.tick()
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: BOOT, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    assert stand.turns.replay_person(f"replay-{row_id}", None) == (MEMBER, MEMBER)
+    await again.tick()
+    assert stand.calls == []
+    stand.later(RETRY_SECONDS[0])
+    await again.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+async def test_a_replay_is_not_asked_for_again_beside_openclaws_own_resume(stand):
+    """The gateway died during the call, and the new one resumed the cut turn: that run has the message."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+    stand.fail = True
+    await stand.replay.tick()
+    stand.fail = False
+    stand.boot = "boot-newer-2"
+    stand.run("resumed", row_id, boot=stand.boot)
+    stand.later(RETRY_SECONDS[0])
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.turns.ended("resumed")  # its reply never left
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+async def test_a_later_message_waits_for_the_one_before_it_to_be_asked_for_again(stand):
+    for message_id in (10, 11):
+        stand.run(f"run-{message_id}", await stand.message(message_id=message_id), ended=True)
+    stand.later(10)
+    stand.fail = True
+    await stand.replay.tick()
+    stand.fail = False
+    stand.later(10)
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.later(RETRY_SECONDS[0])
+    await stand.replay.tick()
+    await stand.replay.tick()
+    first, second = (int(stand.row(message_id)["id"]) for message_id in (10, 11))
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{first}", f"replay-{second}"]
+
+
+# ---- the ledger and a replay together: nobody waits without end, or hears "lost" of an answer on its way ----
+def ledger_of(stand, cfg):
+    return Ledger(
+        stand.conn, stand.journal, Outbox(stand.conn, None, stand.events), cfg.locale, stand.events,
+        lambda: stand.ready, clock=stand.clock, mono=stand.mono, boot=lambda: stand.boot,
+        waits=stand.intake.waits_for_files, owes=stand.replay.owes,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("call_seconds", [0, 2, 5, 30, 45])
+async def test_a_gateway_that_takes_no_replay_costs_the_person_ten_minutes_not_the_day(stand, core_db, call_seconds):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    ledger = ledger_of(stand, core_db[0])
+    calls = []
+
+    async def refused(params):
+        calls.append(params)
+        for _ in range(call_seconds):  # the ledger's loop goes on meanwhile
+            stand.later(1)
+            if stand.mono() % 30 == 0:
+                ledger.sweep()
+        raise RuntimeError("no gateway")
+
+    stand.replay.rpc = refused
+    for _ in range(3600 // 5):
+        await stand.replay.tick()
+        ledger.sweep()
+        if stand.row()["missed_at"] is not None:
+            break
+        stand.later(5)
+    waited = stand.row()["missed_at"] - NOW
+    assert 600 <= waited <= 700
+    assert len(calls) == REPLAY_TRIES
+
+
+async def test_nobody_hears_lost_while_their_replay_is_asked_for(stand, core_db):
+    """The message waited ten minutes behind a long turn; the gateway takes its replay, and Core's call times out."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.sweep()
+    stand.later(599)
+    stand.turns.ended("run-1")
+    stand.later(6)
+    assert ledger.sweep() == 0  # its replay is due
+    stand.fail = True
+    await stand.replay.tick()
+    assert ledger.sweep() == 0
+    stand.later(RETRY_SECONDS[0])
+    assert ledger.sweep() == 0
+
+
+async def test_a_text_behind_its_chats_long_turn_is_not_told_lost(stand, core_db):
+    await stand.replay.take(facts("later", message_id=11))
+    stand.run("run-long", await stand.message(message_id=10))
+    ledger = ledger_of(stand, core_db[0])
+    ledger.sweep()
+    stand.later(300)
+    stand.conn.execute("UPDATE host_run SET expires_at = ?", (stand.clock() + 600,))  # still at work
+    stand.later(301)
+    assert ledger.sweep() == 0
+    stand.turns.replied("run-long", True)
+    stand.turns.close("run-long")
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{int(stand.row(11)['id'])}"]
+
+
+@pytest.mark.parametrize("away", [300, 3600])
+async def test_a_run_that_may_have_answered_while_core_was_away_is_not_run_again(stand, away):
+    """The plugin repeats what Core must hear for ten minutes: past them Core cannot know what the person was told."""
+    row_id = await stand.message()
+    stand.run("run-old", row_id, boot="boot-dead-0")
+    stand.later(away)
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: BOOT, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    await again.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await again.tick()
+    assert len(stand.calls) == (1 if away == 300 else 0)
+
+
+async def test_a_message_brought_back_late_says_when_it_was_written(stand):
+    """Its "tomorrow" counts from then; the gateway dates the turn by its own start."""
+    row_id = await stand.message("remind me tomorrow at 9")
+    stand.run("run-1", row_id, ended=True)
+    stand.replay.zone = ZoneInfo("Europe/Belgrade")
+    stand.later(9 * 3600)
+    await stand.replay.tick()
+    written = datetime.fromtimestamp(NOW, ZoneInfo("Europe/Belgrade")).strftime("%Y-%m-%d %H:%M")
+    now = datetime.fromtimestamp(stand.clock(), ZoneInfo("Europe/Belgrade")).strftime("%Y-%m-%d %H:%M")
+    assert stand.calls[0]["message"].startswith(f"[written {written}, received only now, {now}: ")
+    assert "remind me tomorrow at 9" in stand.calls[0]["message"]
+
+
+async def test_a_core_that_runs_for_weeks_prunes_what_old_runs_wrote(stand):
+    """#299: a write's answer may name what a person keeps."""
+    old = stand.clock()
+    stand.conn.execute(
+        "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
+        "VALUES (?, 'plan', 'x', '{}', 'r', ?)",
+        (await stand.message(), old),
+    )
+    stand.later(PRUNE_SECONDS)
+    await stand.replay.tick()
+    assert stand.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 1
+    stand.later(8 * 86_400)
+    await stand.replay.tick()
+    assert stand.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 0
 
 
 async def test_a_replayed_message_no_run_saw_is_never_taken_for_the_persons_own_words(stand):
@@ -322,15 +609,17 @@ async def test_a_spooled_message_waits_while_a_run_of_that_chat_is_live(stand):
 
 
 async def test_a_message_held_by_a_long_pause_is_replayed_after_resume(stand):
-    """Review of 1b-3, N1: paused, the intake marks the row spooled; Resume stamps it again, and the replay's ten
-    minutes run from then, not from the message."""
+    """Review of 1b-3, N1: paused, the intake marks the row spooled, and Resume stamps it again. The model hears when it
+    was written."""
     row_id = await stand.message()
     stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))
     stand.later(3600)  # an hour's pause
     stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))  # Resume
     stand.later(SPOOL_GRACE_SECONDS)
     await stand.replay.tick()
-    assert [call["message"] for call in stand.calls] == [f"{UNSURE_MARK}\nhello"]
+    [call] = stand.calls
+    assert call["message"].startswith("[written ")
+    assert call["message"].endswith(f"{UNSURE_MARK}\nhello")
 
 
 @pytest.mark.parametrize("thread", [None, 77])

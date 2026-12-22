@@ -29,7 +29,7 @@ class Texts:
         self.klepa, self.instance = command(name), name
 
     def get(self, key: str, **values: Any) -> str:
-        if "config" in values:  # a path to paste into a command line
+        if "--config {config}" in self.raw[key]:  # a path to paste into a command line, not one named in a sentence
             values["config"] = shlex.quote(str(values["config"]))
         return self.raw[key].format(**({"klepa": self.klepa, "instance": self.instance} | values))
 

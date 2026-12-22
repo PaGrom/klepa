@@ -21,6 +21,7 @@ spooled = "t"
 message_lost = "lost"
 conversation_reset = "reset"
 original_failed = "not sent: {name}"
+album_left_shared = "album_left_shared {count}"
 interim_listening = "interim_listening text"
 interim_reading = "interim_reading text"
 interim_listened = "interim_listened text"
@@ -83,17 +84,29 @@ filed_no_button = "{text}"
 filed_no_alone = "no"
 filed_dropped_by = "{name}"
 filed_already = "already"
+unfiled = "unfiled"
+unfiled_named = "unfiled {files}"
 pay_yes_button = "yes"
 pay_no_button = "no"
-catchup_header = "header"
-catchup_doubles = "{pairs}"
+month_names = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12"
+catchup_header = "{n}"
+catchup_paid_one = "{month}"
+catchup_paid_all = "{month}"
+catchup_month = "{month}"
+catchup_waiting = "{items}"
+catchup_period = "{text} {period}"
+catchup_alone = "{items}"
+catchup_closed = "{items}"
+catchup_added = "{items}"
+catchup_added_too = "{items}"
+catchup_ask = "ask"
 cancel_button = "cancel_button text"
 cancel_which = "cancel_which text"
 cancel_all = "cancel_all text"
 button_expired = "button_expired text"
 topic_chat = "topic_chat text"
 topic_service = "topic_service text"
-topic_unknown = "topic_unknown text"
+topic_unknown = "topic_unknown {tab}"
 label_voice = "label_voice text"
 label_photo = "label_photo text"
 label_video = "label_video text"
@@ -149,6 +162,12 @@ workflow_kind_summary = "workflow_kind_summary"
 
 [cancel]
 words = ["Cancel", "stop"]
+
+[counts]
+bills = { one = "{n} bill", other = "{n} bills" }
+paid = { one = "{n} {month}", other = "{n} {month}" }
+dates = { one = "{n}", other = "{n}" }
+birthdays = { one = "{n}", other = "{n}" }
 
 [progress]
 reading = "reading {done} of {total} {of_units}"

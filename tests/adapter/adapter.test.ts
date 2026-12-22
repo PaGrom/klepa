@@ -9,10 +9,12 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   Approvals,
+  assistantError,
   defuse,
   lazyRenderer,
   loadRenderer,
   RENDER_REGISTRATION,
+  RESTART_SOURCE,
   type Render,
   Masker,
   CHANNEL_HOOKS,
@@ -906,14 +908,14 @@ test("a job whose provider call failed ends as a failure of its kind, whatever a
     await hooks.agent_end(failed("529 busy"), { runId: "job-3" });
     const answered = { success: true, messages: [{ role: "assistant", content: "ok", stopReason: "stop" }] };
     await hooks.agent_end(answered, { runId: "job-4" });
-    // a person's run keeps OpenClaw's word: its failure comes with its reply, which closes its row (re-review R1)
+    // a person's run too: OpenClaw may ask again as the same run, so its message is not answered yet
     await hooks.agent_end(failed("429 slow down"), { runId: "77", sessionKey: MEMBER_SESSION });
     assert.deepEqual(core.seen.map((m) => [m.run_id, m.success, m.error_kind]), [
       ["job-1", false, "auth"],
       ["job-2", false, "rate_limit"],
       ["job-3", false, "provider"],
       ["job-4", true, undefined],
-      ["77", true, undefined],
+      ["77", false, "rate_limit"],
     ]);
     assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
   } finally {
@@ -1008,7 +1010,7 @@ test("a run OpenClaw resumes after a restart says so when its prompt is built an
     masker.setTable([]); // Core's heartbeat answer came (1b-6)
     const hooks = hookHandlers(one, () => {}, { masker });
     const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
-      inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
+      inputProvenance: { kind: "internal_system", sourceTool: RESTART_SOURCE, runId: "run-cut" } };
     const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
     for (const ctx of [resumed, own]) {
       await hooks.before_prompt_build({}, ctx);
@@ -1026,6 +1028,160 @@ test("a run OpenClaw resumes after a restart says so when its prompt is built an
   } finally {
     cleanup();
   }
+});
+
+test("a run says which dispatched message its prompt is of, whatever OpenClaw put before it", async () => {
+  const core = fakeCore((m) =>
+    m.type === "dispatch" ? { handled: m.text === "/start" } : m.type === "prompt_built" ? { ok: true, instruction: "I" } : { outcome: "pass" },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:61";
+    const texts: [string, string][] = [
+      ["7001", "/start"],
+      ["7002", "the plumber comes on Friday"],
+      ["7003", "is   that right,"],
+      ["7004", "ok"],
+      ["7005", "ok"],
+      ["7006", "one\ntwo"],
+    ];
+    for (const [id, content] of texts) {
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content, timestamp: 5 }, { conversationId: "222222" });
+    }
+    const prompts: [string, string | undefined][] = [
+      ["[Forwarded from Other Person at 2026-12-22T10:00:00Z]\nthe plumber comes on Friday", "7002"],
+      ["is @someone that right,", "7003"], // before_dispatch had spaces for the mention
+      ["ok", "7004"],
+      ["an unanswered text before it\nok", "7005"],
+      ["[Forwarded from A]\none\n[Forwarded from B]\ntwo", "7006"],
+      ["ok", undefined], // each is one run's
+      ["/start", undefined], // Core answered it: no run is of it
+    ];
+    // a later attempt of a run is of its message, whatever OpenClaw asks then, and takes no other's
+    const again = { runId: "answers-2", chatId: "222222", senderId: "222222", sessionKey: session };
+    for (const [index, [prompt]] of prompts.entries()) {
+      const ctx = { runId: `answers-${index}`, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt }, ctx);
+    }
+    assert.deepEqual(core.seen.filter((m) => m.type === "turn_start").map((m) => m.answers), prompts.map(([, id]) => id));
+    await hooks.before_prompt_build({}, again);
+    await hooks.before_agent_run({ prompt: "Continue the current task" }, again);
+    assert.equal(core.seen.at(-1)?.answers, "7004");
+  } finally {
+    cleanup();
+  }
+});
+
+test("of two waiting texts that end a prompt the longer is its message", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : m.type === "prompt_built" ? { ok: true, instruction: "I" } : { outcome: "pass" }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:62";
+    for (const [id, content] of [["7101", "ok"], ["7102", "Buy milk\nok"]] as const) {
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content, timestamp: 5 }, { conversationId: "222222" });
+    }
+    const ctx = { runId: "longer-1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "a note\nBuy milk\nok" }, ctx);
+    assert.equal(core.seen.at(-1)?.answers, "7102");
+  } finally {
+    cleanup();
+  }
+});
+
+test("each attempt of a run needs Core's instruction and Core's pass of its own", async () => {
+  let [away, held] = [false, false];
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [], failure: "BROKE" } : held ? { outcome: "block", message: "HELD" } : { outcome: "pass" },
+  );
+  const post: Post = async (socket, body, signature) => {
+    if (away) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker, approvals: new Approvals() });
+    const ctx = { runId: "attempts-1", chatId: "333081", senderId: "333081", sessionKey: "agent:main:telegram:direct:333081" };
+    const start = async () => (await hooks.before_agent_run({ prompt: "p" }, ctx)).outcome;
+    await hooks.before_prompt_build({}, ctx);
+    assert.equal(await start(), "pass");
+    away = true; // Core is slow or away while the second attempt's prompt is built
+    assert.equal(await hooks.before_prompt_build({}, ctx), undefined);
+    away = false;
+    assert.equal(await start(), "block");
+    held = true; // the owner paused Klepa between two attempts: the person reads that, and no failure closes the message
+    await hooks.before_prompt_build({}, ctx);
+    assert.equal(await start(), "block");
+    const wrapped = { text: "Your message could not be sent: HELD (blocked by klepa-adapter)", isError: true };
+    const sent = hooks.reply_payload_sending({ payload: wrapped, runId: "attempts-1" }, { conversationId: "telegram:333081" });
+    assert.equal((sent as { payload?: { text?: string } }).payload?.text, "HELD");
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_reply"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("the text of a hold is no answer: its send is told to nobody, whether OpenClaw names its run or not", async () => {
+  const { core, hooks, admit, cleanup } = sending("SAVED, answer later");
+  try {
+    for (const [runId, named] of [["held-1", undefined], ["replay-9", "replay-9"]] as const) {
+      assert.equal((await admit(runId, "333082"))?.outcome, "block");
+      const wrapped = { text: "Your message could not be sent: SAVED, answer later (blocked by klepa-adapter)", isError: true };
+      hooks.reply_payload_sending({ payload: wrapped, runId }, { conversationId: "telegram:333082" });
+      for (const success of [true, false]) {
+        await hooks.message_sent({ success, content: "SAVED, answer later", to: "333082", runId: named }, { conversationId: "333082" });
+      }
+    }
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("an attempt's end Core missed is not told once the run's next attempt began", async () => {
+  let down = false;
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { ok: true, outcome: "pass" }));
+  const post: Post = async (socket, body, signature) => {
+    if (down) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    const hooks = hookHandlers(one, () => {}, { retries, masker: tableMasker() });
+    const ctx = { runId: "late-end", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    await hooks.before_prompt_build({}, ctx);
+    down = true;
+    await hooks.agent_end({ success: true }, ctx);
+    down = false;
+    assert.equal(retries.size, 1);
+    await hooks.before_prompt_build({}, ctx);
+    await retries.flush();
+    assert.equal(retries.size, 0);
+    assert.ok(!core.seen.some((m) => m.type === "turn_end"));
+    await hooks.agent_end({ success: true }, ctx);
+    assert.equal(core.seen.at(-1)?.type, "turn_end");
+  } finally {
+    cleanup();
+  }
+});
+
+test("an error of an earlier turn in the session is not this attempt's", () => {
+  const old = { role: "assistant", content: [], stopReason: "error", errorMessage: "401 refused" };
+  const question = { role: "user", content: "and now?" };
+  assert.equal(assistantError([question, old, question]), undefined);
+  assert.equal(assistantError([question, old]), "401 refused");
 });
 
 test("a turn's end Core missed is resent as the same message until Core has it, then dropped", async () => {
@@ -1186,31 +1342,231 @@ test("a spool without a folder, or a message without a chat or an id, writes not
   }
 });
 
-test("a resend Core calls stale was never taken: it is not delivered", async () => {
-  let calls = 0;
-  const post: Post = async (_socket, body) => {
-    calls += 1;
-    if (calls === 1) throw new Error("timed out");
-    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-    const reply = Buffer.from(JSON.stringify({ ok: false, error: "stale", boot_id: message.boot_id, seq: message.seq }));
-    return { status: 409, body: reply, signature: sign(KEY, reply) };
+/** Core's signed refusal of one message. */
+function refusal(body: Buffer, status: number, error: string): Reply {
+  const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+  const reply = Buffer.from(JSON.stringify({ ok: false, error, boot_id: message.boot_id, seq: message.seq }));
+  return { status, body: reply, signature: sign(KEY, reply) };
+}
+
+test("a message Core calls stale goes again under a new seq; stale still, it is dropped with a warning (#303)", async () => {
+  for (const again of ["taken", "stale"]) {
+    const seqs: number[] = [];
+    const warned: string[] = [];
+    const core = fakeCore(() => ({ ok: true }));
+    const post: Post = async (socket, body, signature) => {
+      const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+      seqs.push(message.seq as number);
+      if (seqs.length === 1) throw new Error("timed out");
+      if (seqs.length === 2 || again === "stale") return refusal(body, 409, "stale");
+      return core.post(socket, body, signature);
+    };
+    const { link: one, cleanup } = link(post);
+    try {
+      const retries = new Retries((reason) => warned.push(reason), Date.now, false);
+      await retries.send(one, "turn_end", { run_id: "r1", success: true });
+      await retries.flush();
+      assert.equal(retries.size, 0);
+      assert.deepEqual(seqs, again === "taken" ? [1, 1, 2] : [1, 1, 2, 3, 4]);
+      assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), again === "taken" ? [["turn_end", "r1"]] : []);
+      assert.equal(warned.some((w) => w.startsWith("turn_end: dropped")), again === "stale");
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test("a message the resend queue drops is warned of (#296)", async () => {
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
   };
-  const { link: one, cleanup } = link(post);
+  const { link: one, cleanup } = link(down);
   try {
-    const retries = new Retries(() => {}, Date.now, false);
-    await retries.send(one, "turn_reply", { run_id: "r1", error: false });
+    let now = 1_000_000;
+    const warned: string[] = [];
+    const retries = new Retries((reason) => warned.push(reason), () => now, false);
+    for (let i = 0; i < 101; i += 1) await retries.send(one, i === 0 ? "turn_reply" : "turn_end", { run_id: `r${i}` });
+    assert.deepEqual(warned.filter((w) => w.includes("dropped")), ["turn_reply: dropped, over 100 messages wait for Core (1 since the start)"]);
+    now += 600_001;
     await retries.flush();
-    assert.equal(retries.size, 1);
+    // one line for them all: the log takes one line a minute of each reason
+    assert.deepEqual(warned.filter((w) => w.includes("10 minutes")), ["turn_end: dropped, Core did not take it for 10 minutes (100 since the start)"]);
   } finally {
     cleanup();
   }
 });
 
-test("a failed send with no run is told by the run whose reply it was, else not at all", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+test("the spool is pushed in the order the messages came (#308)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
+    const spool = new Spool(dir);
+    for (const id of ["10", "9", "100"]) spool.write({ chat_id: "222222", message_id: id, text: id });
+    await spool.push(one);
+    assert.deepEqual(core.seen.map((m) => (m.facts as Record<string, unknown>).message_id), ["9", "10", "100"]);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a spooled message Core refuses stays, and the push goes on with the others (#447)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore(() => ({ ok: true }));
+  const post: Post = async (socket, body, signature) => {
+    const facts = (JSON.parse(body.toString("utf8")) as { facts?: Record<string, unknown> }).facts;
+    return facts?.message_id === "9" ? refusal(body, 500, "failed") : core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const spool = new Spool(dir);
+    for (const id of ["9", "10"]) spool.write({ chat_id: "222222", message_id: id, text: id });
+    await assert.rejects(spool.push(one), /500/); // told, once the others went
+    assert.deepEqual(readdirSync(dir), ["222222-9.json"]);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("entries Core refuses do not keep the push from those behind them (#447)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore(() => ({ ok: true }));
+  const post: Post = async (socket, body, signature) => {
+    const facts = (JSON.parse(body.toString("utf8")) as { facts: { message_id: string } }).facts;
+    return Number(facts.message_id) < 20 ? refusal(body, 500, "failed") : core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const spool = new Spool(dir);
+    for (let id = 1; id < 40; id += 1) spool.write({ chat_id: "222222", message_id: String(id), text: "x" });
+    await assert.rejects(spool.push(one), /500/);
+    assert.equal(core.seen.length, 10); // what Core takes is bounded as before
+    assert.equal((core.seen[0]?.facts as { message_id: string }).message_id, "20");
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a turn whose message is known is promised nothing by another's mark", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir), masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:9";
+    const say = (id: string, conversationId = "222222") =>
+      hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: `text ${id}`, timestamp: 5 }, { conversationId });
+    await say("5601");
+    await say("5602", "not-a-chat"); // the spool could not keep it
+    const ctx = { runId: "k1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "text 5602" }, ctx);
+    const start = core.seen.find((m) => m.type === "turn_start");
+    assert.deepEqual([start?.answers, start?.spooled], ["5602", undefined]);
+    // nor does the plugin itself promise it with Core away; and the first message's own turn still finds its mark
+    const away = hookHandlers(link(async () => { throw new Error("connect ENOENT"); }).link, () => {}, { spool: new Spool(dir), masker });
+    setSpooledText("SAVED, answer soon");
+    await say("5603", "not-a-chat");
+    const lost = { ...ctx, runId: "k2" };
+    assert.equal(((await away.before_agent_run({ prompt: "text 5603" }, lost)) as { message: string }).message, UNREACHABLE);
+    const kept = { ...ctx, runId: "k3" };
+    assert.equal(((await away.before_agent_run({ prompt: "text 5601" }, kept)) as { message: string }).message, "SAVED, answer soon");
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a turn tells Core of every message its session spooled that is still due (#373)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) =>
+    m.type === "spooled" ? { ok: true } : m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" },
+  );
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const spool = new Spool(dir);
+    const hooks = hookHandlers(one, () => {}, { spool, masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:8";
+    const turn = async (runId: string) => {
+      const ctx = { runId, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt: "p" }, ctx);
+    };
+    const say = (id: string) =>
+      hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: id, timestamp: 5 }, { conversationId: "222222" });
+    await say("5501");
+    await say("5502");
+    await turn("j1"); // OpenClaw joined the two into one run
+    await spool.push(one); // Core has them now
+    await say("5503");
+    await turn("j2"); // the third message's own turn finds the second's mark, and its own
+    await turn("j3");
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.spooled_messages, m.in_spool]),
+      [[["5501", "5502"], true], [["5502", "5503"], true], [["5503"], true]],
+    );
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a push stops at a Core that does not answer", async () => {
+  const dir = spoolDir();
+  let calls = 0;
+  const down: Post = async () => {
+    calls += 1;
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    const spool = new Spool(dir);
+    for (const id of ["9", "10"]) spool.write({ chat_id: "222222", message_id: id, text: id });
+    await assert.rejects(spool.push(one), /ENOENT/);
+    assert.equal(calls, 1);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a message that could not be spooled is warned of beside why Core missed it (#300)", async () => {
+  const dir = spoolDir();
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    const warned: string[] = [];
+    const spool = new Spool(join(dir, "gone")); // no such folder: the write fails
+    const hooks = hookHandlers(one, (reason) => warned.push(reason), { spool });
+    const event = { messageId: "6301", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello", timestamp: 5 };
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    assert.ok(warned.some((w) => w.startsWith("spool: ENOENT")), warned.join());
+    assert.ok(warned.includes("dispatch: connect ENOENT"), warned.join());
+    // one with files too: claimed with nothing kept, it would be lost and nobody told. Its turn goes to the gate, which
+    // lets no run of a message Core does not know reach the model
+    hooks.message_received({ messageId: "6302", media: [{ path: "/in/a.pdf" }] }, { conversationId: "222222" });
+    assert.equal(await hooks.before_dispatch({ ...event, messageId: "6302" }, { conversationId: "222222" }), undefined);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a failed send with no run is told by the run whose reply it was, else not at all", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false), masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     hooks.reply_payload_sending(
       { payload: { text: "the first part. the second part." } },
@@ -1659,6 +2015,27 @@ test("an internal run Core refuses is blocked with no text let out for its chat 
     assert.deepEqual(hooks.message_sending({ content: "", to: "telegram:333011" }, {}), { cancel: true });
     const payload = { payload: { text: "anything" }, runId: "run-7" };
     assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333011" }), { cancel: true });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a run blocked in silence leaves its id free: the next one of that id says Core's words", async () => {
+  const answers = [{ outcome: "block", message: "", internal: true }, { outcome: "block", message: "SAVED" }];
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : m.type === "turn_start" ? answers.shift()! : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker, approvals: new Approvals() });
+    for (const chat of ["333071", "333072"]) {
+      const ctx = { runId: "silent-10", chatId: chat, senderId: chat, sessionKey: `agent:main:telegram:direct:${chat}` };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({}, ctx);
+    }
+    const wrapped = { text: "Your message could not be sent: SAVED (blocked by klepa-adapter)", isError: true };
+    const sent = hooks.reply_payload_sending({ payload: wrapped, runId: "silent-10" }, { conversationId: "telegram:333072" });
+    assert.equal((sent as { payload?: { text?: string } }).payload?.text, "SAVED");
   } finally {
     cleanup();
   }
@@ -2572,8 +2949,8 @@ test("the turn of a message the plugin spooled tells Core so, and only that turn
       assert.deepEqual(await hooks.before_agent_run({ prompt: "p" }, ctx), { outcome: "block", reason: "klepa", message: "held" });
     }
     assert.deepEqual(
-      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.run_id, m.spooled]),
-      [["run-1", true], ["run-2", undefined]],
+      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.run_id, m.spooled, m.spooled_messages, m.in_spool]),
+      [["run-1", true, ["4242"], true], ["run-2", undefined, undefined, undefined]],
     );
   } finally {
     cleanup();
