@@ -47,14 +47,13 @@ async def test_stranger_is_ignored_silently(fake_tg, channel_config, monkeypatch
     cfg = channel_config()
     fake_tg.add_document(STRANGER, "x.pdf", b"x")
     fake_tg.add_text(OWNER, "ping")
-    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    # OpenClaw's allowlist drops a stranger before the plugin; `open_door`: Core refuses one that got past it too
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)), open_door=True)
     assert model_turns(cfg) == [(OWNER, None)]  # channel mode: the owner's ping is the model's
     assert sent_texts(fake_tg) == []
     assert "getFile" not in fake_tg.calls
     assert evidence_rows(cfg) == []
-    # channel mode: OpenClaw's allowlist drops a stranger before the plugin; Core's own refusal of one that got past
-    # is test_channel_intake's test_a_strangers_message_is_handled_and_makes_no_row
-    assert not query(cfg, "SELECT kind FROM event_log WHERE kind='update_rejected'")
+    assert len(query(cfg, "SELECT kind FROM event_log WHERE kind='update_rejected'")) == 1
 
 
 async def test_second_instance_refuses_to_start(fake_tg, channel_config, monkeypatch):
