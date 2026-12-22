@@ -363,6 +363,15 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
 
+    def settled(self, chat_id: int, message_id: int) -> bool:
+        """The person's message has its answer, or they were told it was lost: no run and no replay brings it one."""
+        row = self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND message_id = ? "
+            "AND (answered_at IS NOT NULL OR missed_at IS NOT NULL)",
+            (chat_id, message_id),
+        ).fetchone()
+        return row is not None
+
     def answered(self, run_id: str) -> bool:
         """The message the run claimed is answered already."""
         row = self.conn.execute(

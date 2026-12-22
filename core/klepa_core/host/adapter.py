@@ -134,6 +134,11 @@ class BootSequence:
         self._seen: set[int] = set()
         self._retired: deque[str] = deque(maxlen=keep)
 
+    def forget(self, boot_id: str, seq: int) -> None:
+        """Core failed on the message: sent again, it is no repeat (#312)."""
+        if boot_id == self.boot_id:
+            self._seen.discard(seq)
+
     def accept(self, boot_id: str, seq: int) -> bool:
         return self.refusal(boot_id, seq) is None
 
@@ -285,9 +290,14 @@ class AdapterServer:
         if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
-        answer = handler(boot_id, message)
-        if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
-            answer = await answer
+        try:
+            answer = handler(boot_id, message)
+            if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
+                answer = await answer
+        except Exception:  # the plugin sends a run's reply and end again, and spools a message
+            log.exception("handling the adapter's %s failed", kind)
+            self.boots.forget(boot_id, seq)
+            return self._reply(500, {"ok": False, "error": "failed", "boot_id": boot_id, "seq": seq})
         return self._reply(200, {**answer, "boot_id": boot_id, "seq": seq})
 
     async def _tool_list(self, request: web.Request) -> web.Response:
@@ -646,7 +656,7 @@ class AdapterServer:
             # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
             # session's first
             return {"outcome": "pass"} if target is None else {"outcome": "pass", "reply_to": target}
-        elif message.get("spooled") is True and turn.reason in SPOOL_MENDS:
+        elif self._spool_mends(message, turn, chat_id):
             # #293: Core missed the dispatch and the plugin spooled the message: Core's replay answers it
             text = self.locale.text("spooled")
         else:  # nothing will answer it later: not the hold text, which promises that (the final review of 2a)
@@ -654,6 +664,14 @@ class AdapterServer:
             if chat_id is not None and self.alerts is not None:  # #334: the text says the owner knows
                 self.alerts.raise_("host_turn_refused", reason=turn.reason)
         return {"outcome": "block", "message": text}
+
+    def _spool_mends(self, message: dict[str, Any], turn: Turn, chat_id: int | None) -> bool:
+        """Whether the replay will answer the refused turn's message: the plugin spooled it, and Core has not settled it
+        since. A mark may be an earlier message's, one that got no turn of its own (#373)."""
+        if message.get("spooled") is not True or turn.reason not in SPOOL_MENDS:
+            return False
+        spooled = as_id(message.get("spooled_message"))
+        return spooled is None or chat_id is None or not self.turns.settled(chat_id, spooled)
 
     def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
         """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;

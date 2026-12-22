@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
 import stat
 import types
 from types import SimpleNamespace
@@ -999,6 +1000,28 @@ async def test_only_a_message_core_already_took_is_called_a_repeat(server):
     assert (await adapter.post(*signed(5)))[1]["error"] == "stale"  # never taken: not delivered
 
 
+async def test_a_message_core_failed_on_is_taken_when_it_comes_again(channel, monkeypatch):
+    """#312: the plugin sends a run's end again as the same message; one whose handling failed is no repeat."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    body = json.dumps(
+        {"type": "turn_end", "boot_id": adapter.boot_id, "seq": 90, "run_id": "run-1", "success": True}
+    ).encode()
+
+    def busy(run_id, ok=True):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(adapter_server.turns, "close", busy)
+        status, answer = await adapter.post(body, sign_body(KEY, body))  # signed, as every answer
+        assert (status, answer["ok"], answer["seq"]) == (500, False, 90)
+    assert not answered(conn, row)
+    assert (await adapter.post(body, sign_body(KEY, body)))[0] == 200
+    assert answered(conn, row)
+    assert (await adapter.post(body, sign_body(KEY, body)))[1]["error"] == "repeat"
+
+
 async def test_a_failed_send_reported_before_the_reply_keeps_the_row_open(channel):
     adapter_server, adapter, conn, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "hi")
@@ -1183,6 +1206,28 @@ async def test_a_channel_turn_whose_dispatch_was_spooled_is_held_with_the_spoole
     _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, spooled=True)
     assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("spooled"))
     assert adapter_server.alerts.raised == []
+
+
+@pytest.mark.parametrize("over", ["answered_at", "missed_at"])
+async def test_a_mark_of_a_message_already_settled_promises_nothing(channel, over):
+    """#373: a mark no turn took (OpenClaw joined two spooled messages into one run) meets a later turn refused for a
+    reason of its own: nothing will answer that one, so the person reads that it failed, and the owner hears."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    conn.execute(f"UPDATE host_message SET {over} = 5 WHERE id = ?", (row,))
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, spooled=True, spooled_message="10")
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed"))
+    assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
+
+
+async def test_a_mark_of_a_message_core_still_owes_an_answer_promises_it(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    conn.execute("DELETE FROM host_update WHERE host_message_id = ?", (row,))  # back from the spool, not handed over
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS, spooled=True, spooled_message="10")
+    assert turn["message"] == adapter_server.locale.text("spooled")
 
 
 async def test_a_spooled_turn_refused_for_a_reason_no_replay_mends_gets_the_failure_text(channel):

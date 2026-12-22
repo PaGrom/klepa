@@ -6,6 +6,7 @@ reply was never sent, or whose run died with the gateway is replayed once throug
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,14 @@ from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
 from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
-from klepa_core.host.replay import HOLD_AFTER_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.replay import (
+    HELD_SECONDS,
+    HOLD_AFTER_SECONDS,
+    RESUME_WINDOW_SECONDS,
+    SPOOL_GRACE_SECONDS,
+    TEMPORARY_SECONDS,
+    Replay,
+)
 from klepa_core.host.replies import CLOSING, OPENING, ReplyChain
 from klepa_core.host.turns import TurnRegistry
 
@@ -148,6 +156,41 @@ async def test_a_spool_entry_that_is_not_a_message_is_put_aside(stand):
         ".partial.tmp",
         f"{MEMBER}-11.held",
     ]  # .partial: still being written
+
+
+def written(path, text, age):
+    path.write_text(text)
+    os.utime(path, (NOW - age, NOW - age))
+
+
+async def test_a_message_whose_writing_was_cut_before_its_rename_is_taken(stand):
+    """#311: the plugin writes an entry under a temporary name first. One left there whole, by a gateway that died, is
+    a person's message nobody else keeps; one cut short is no message, and its text does not stay."""
+    stem = f".{MEMBER}-"
+    written(stand.spool / f"{stem}10.aaaaaaaaaaaa.tmp", json.dumps(facts("kept")), TEMPORARY_SECONDS + 1)
+    written(stand.spool / f"{stem}11.bbbbbbbbbbbb.tmp", '{"text": "cut sh', TEMPORARY_SECONDS + 1)
+    written(stand.spool / f"{stem}12.cccccccccccc.tmp", json.dumps(facts("now", message_id=12)), 1)  # being written
+    assert await stand.replay.drain() == 1
+    assert [path.name for path in stand.spool.iterdir()] == [f"{stem}12.cccccccccccc.tmp"]
+    assert stand.row(10) is not None
+    assert stand.row(12) is None
+
+
+async def test_a_temporary_copy_never_replaces_the_entry_itself(stand):
+    written(stand.spool / f".{MEMBER}-10.aaaaaaaaaaaa.tmp", json.dumps(facts("older")), TEMPORARY_SECONDS + 1)
+    written(stand.spool / f"{MEMBER}-10.json", json.dumps(facts("newer")), 5)
+    assert await stand.replay.drain() == 1
+    assert list(stand.spool.iterdir()) == []
+    assert stand.journal.get(5010)["message"]["text"] == "newer"
+
+
+async def test_an_entry_put_aside_goes_after_a_month(stand):
+    """#447: it holds a person's words, kept only for a look."""
+    written(stand.spool / f"{MEMBER}-10.held", "{}", HELD_SECONDS + 1)
+    written(stand.spool / f"{MEMBER}-11.held", "{}", HELD_SECONDS - 60)
+    await stand.replay.drain()
+    assert [path.name for path in stand.spool.iterdir()] == [f"{MEMBER}-11.held"]
+    assert "spool_held_removed" in stand.events.kinds()
 
 
 async def test_a_row_whose_run_was_blocked_is_replayed_once_the_gateway_runs(stand):

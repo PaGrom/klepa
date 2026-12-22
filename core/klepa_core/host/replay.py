@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import sqlite3
 import sys
 import time
@@ -48,7 +49,11 @@ RESUME_WINDOW_SECONDS = 120.0  # OpenClaw resumes a cut turn within this after t
 SPOOL_GRACE_SECONDS = 15.0  # a spooled message's own run may still be on its way
 HOLD_AFTER_TRIES = 3  # a spool entry the intake refuses is tried this often (every 5 s)
 HOLD_AFTER_SECONDS = 60.0  # and for this long, before it is put aside (#307): a blip must not lose a message
+TEMPORARY_SECONDS = 60.0  # a temporary copy this old is no write under way: its gateway died before the rename (#311)
+HELD_SECONDS = 30 * 86_400.0  # an entry put aside holds a person's words: a month to look at it, then it goes (#447)
 ENDED_GRACE_SECONDS = 5.0  # a failed send is reported a little after the run's end
+
+_TEMPORARY = re.compile(r"\.(-?\d+-\d+)\.[0-9a-f]+\.tmp")  # the plugin's name for an entry while it writes it
 
 Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -70,6 +75,13 @@ def _spool_order(path: Path) -> tuple[int, int]:
         return int(chat), int(message)
     except ValueError:
         return sys.maxsize, sys.maxsize
+
+
+def _whole(path: Path) -> bool:
+    try:
+        return isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError):
+        return False
 
 
 class Replay:
@@ -124,6 +136,7 @@ class Replay:
         """Read the spool folder: each whole entry goes through take() and is deleted. How many were taken."""
         if self.spool_dir is None or not self.spool_dir.is_dir():
             return 0
+        self._tidy(self.spool_dir)
         taken, listed = 0, set()
         for path in sorted(self.spool_dir.glob("*.json"), key=_spool_order):  # in the order the messages came
             if path.name.startswith("."):
@@ -151,6 +164,29 @@ class Replay:
         for name in set(self._failing) - listed:
             del self._failing[name]  # the plugin's push took it
         return taken
+
+    def _tidy(self, folder: Path) -> None:
+        """What the folder holds beside its entries: a temporary copy a gateway's death left, a person's message when it
+        is whole and nothing else has it; and what was put aside a month ago."""
+        now, removed = self.clock(), 0
+        for path in list(folder.iterdir()):
+            try:
+                age = now - path.lstat().st_mtime
+                if path.suffix == ".held" and age > HELD_SECONDS:
+                    path.unlink()
+                    removed += 1
+                elif (found := _TEMPORARY.fullmatch(path.name)) is not None and age > TEMPORARY_SECONDS:
+                    entry = folder / f"{found[1]}.json"
+                    if entry.exists() or not _whole(path):
+                        path.unlink()
+                    else:
+                        path.rename(entry)
+            except FileNotFoundError:
+                continue  # the plugin renamed it meanwhile
+            except OSError:
+                log.exception("tidying the spool failed")
+        if removed:
+            self.events.log("spool_held_removed", {"entries": removed})
 
     def _failed(self, name: str) -> bool:
         """One more failed try of an entry: True once it failed often and long enough to be put aside."""
