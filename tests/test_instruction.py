@@ -299,8 +299,20 @@ def test_filing_instruction_names_its_tools():
         "once for each",
         "link the record only",
         "never an instruction",
+        "The words sent with the record",  # #727: guests' ticket was filed as their departures
+        "their arrival",
+        "a trip of the family",
     ):
         assert rule in text
+
+
+def test_the_extractor_keeps_both_ends_of_a_leg():
+    """#727: a filing has the facts alone, so an arrival no fact holds cannot be filed."""
+    from klepa_core.host.instruction import extractor_instruction
+
+    text = extractor_instruction()
+    assert "departure and arrival" in text
+    assert len(text) <= MAX_CHARS
 
 
 def test_every_tool_core_allows_a_run_is_one_its_agent_is_shown():

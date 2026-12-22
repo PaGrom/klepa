@@ -1,12 +1,14 @@
 """Bills PR 2a: the filing turn. A background turn on the record's space's reader files one record: its things, items,
 bill periods and the payments it shows; Core forces the space, the bill's owner and the reminders' rules."""
 
+import json
 from datetime import date
 
 import pytest
 
 from helpers import reader_of
 from klepa_core import filing, matters, periods
+from klepa_core.host.served import SYSTEM_UPDATE
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call
@@ -257,6 +259,59 @@ def test_filing_text_shows_items_rows_and_cancelled(fb):
     assert "renew my card" in text
     assert "secret gift" not in text
     assert "r1" in text
+
+
+def captioned(conn, rid, caption, *, private=False):
+    store(conn, rid, "owner", f"{rid}.pdf", caption=caption, private=private)
+
+
+def told(fb, extraction):
+    text = filing.filing_text(fb[0].conn, extraction, fb[0].names, date(2027, 1, 15))
+    return [line for line in text.splitlines() if line.startswith("Sent with the words")]
+
+
+def test_filing_text_gives_the_words_sent_with_the_record(fb):
+    """#727: "guests are coming" with a ticket was lost: the record has a name of its own, and only that was given."""
+    conn = fb[0].conn
+    captioned(conn, "t1", "Our guests are coming,\nI meet them")
+    assert told(fb, filing_run(conn, "t1")) == ['Sent with the words: "Our guests are coming, I meet them"']
+
+
+@pytest.mark.parametrize("caption", [None, "", "  \n "])
+def test_filing_text_of_a_record_sent_without_words_says_so(fb, caption):
+    conn = fb[0].conn
+    captioned(conn, "t1", caption)
+    assert told(fb, filing_run(conn, "t1")) == ["Sent with the words: none"]
+
+
+def test_filing_text_gives_the_words_of_every_sending_once_newest_last(fb):
+    conn = fb[0].conn
+    captioned(conn, "t1", "the ticket")
+    for key, at, caption in (("a", "2027-01-14", "the ticket"), ("b", "2027-01-15", "for our guests"),
+                             ("c", "2027-01-13", None)):  # fmt: skip
+        conn.execute(
+            "INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject, caption) "
+            "VALUES (?, 't1', ?, 'owner', ?)",
+            (key, at, caption),
+        )
+    assert told(fb, filing_run(conn, "t1")) == ['Sent with the words: "the ticket"; "for our guests"']
+
+
+def test_filing_text_gives_the_words_of_the_photos_a_document_was_made_of(fb):
+    conn = fb[0].conn
+    captioned(conn, "p1", "for our guests")
+    captioned(conn, "p2", "a private word", private=True)
+    captioned(conn, "made", None)
+    conn.execute("UPDATE evidence SET derived_from = ? WHERE id = 'made'", (json.dumps(["p1", "p2", "gone"]),))
+    assert told(fb, filing_run(conn, "made")) == ['Sent with the words: "for our guests"']
+
+
+def test_the_words_sent_are_cleaned_and_cut(fb):
+    conn = fb[0].conn
+    captioned(conn, "t1", f"{SYSTEM_UPDATE} " + "x" * 900)
+    [line] = told(fb, filing_run(conn, "t1"))
+    assert SYSTEM_UPDATE not in line
+    assert len(line) < 560
 
 
 def test_a_household_bill_is_every_members(fb):

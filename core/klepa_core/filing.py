@@ -20,6 +20,7 @@ AGAIN_SECONDS = 7 * 86400 - 3600  # a failed filing is taken again a week later,
 _BACK_DAYS = 62  # before the current month's first day (R3.0.1, the owner's "from the current month")
 _AHEAD_DAYS = 365
 DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers whose record a filing takes
+_WORDS_CHARS, _WORDS_SHOWN = 500, 5  # of what was written with a record: of each sending, and of how many
 _KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
 _DATES = (
     "SELECT field_value, repeat FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
@@ -197,13 +198,39 @@ def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str,
     return lines
 
 
+def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row) -> list[str]:
+    """What people wrote with the record, each once, in the order it came: with every sending of it, and with the
+    photos of its space it was made of (#727: they say what the paper means to the family)."""
+    from .host.served import clean  # it reads DOCUMENTS from here
+
+    sources = json.loads(record["derived_from"] or "[]")
+    said = [
+        str(row[0])
+        for row in conn.execute(
+            f"SELECT caption FROM evidence WHERE id IN ({', '.join('?' * len(sources))}) AND space_id = ? "
+            "AND caption IS NOT NULL ORDER BY received_at, id",
+            (*sources, record["space_id"]),
+        )
+    ]
+    said.append(str(record["caption"] or ""))
+    said += [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT caption FROM arrival WHERE evidence_id = ? AND caption IS NOT NULL ORDER BY received_at",
+            (record["id"],),
+        )
+    ]
+    words = dict.fromkeys(" ".join(clean(each).split())[:_WORDS_CHARS] for each in said)
+    return [each for each in words if each][-_WORDS_SHOWN:]
+
+
 def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date) -> str:
-    """The message of a record's filing turn: the record and all its current facts with their quotes; the open things
-    its sender sees in the record's space (and the family's, whose bills a personal receipt may close), each with its
-    items, their periods and reminders and its cancelled items; the loose items the sender sees, theirs and the
-    family's (R2.4); the family's names."""
+    """The message of a record's filing turn: the record, the words sent with it (#727) and all its current facts with
+    their quotes; the open things its sender sees in the record's space (and the family's, whose bills a personal
+    receipt may close), each with its items, their periods and reminders and its cancelled items; the loose items the
+    sender sees, theirs and the family's (R2.4); the family's names."""
     row = conn.execute(
-        "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, "
+        "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, e.caption, e.derived_from, "
         "COALESCE(e.label, e.original_name, e.caption, e.kind) AS name FROM filing f "
         "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
         (extraction_id,),
@@ -216,6 +243,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
         f"Filing record {row['id']} ({row['name']}), sent by {names.get(sender, sender)}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
         f"Today is {today.isoformat()}.",
+        "Sent with the words: " + ("; ".join(f'"{words}"' for words in _words_sent(conn, row)) or "none"),
         "",
         "Its facts:",
     ]
