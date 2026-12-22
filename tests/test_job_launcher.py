@@ -94,3 +94,11 @@ def test_no_launch_of_an_empty_units_text(unit, monkeypatch):
     monkeypatch.setattr(queue, "background_text", lambda host_message_id: "")
     assert asyncio.run(launcher(unit, rpc)(message)) is False
     assert calls == []
+
+
+def test_a_reading_is_not_admitted_on_a_reminders_session(unit):
+    """#440: each kind of job on its own session only."""
+    _, _, turns, message, peer = unit
+    turns.preregister(f"job-{message}", "boot-1", message)
+    assert turns.job_person(f"job-{message}", job_key(message)) == (peer, peer)
+    assert turns.job_person(f"job-{message}", turns.say_key(message)) is None

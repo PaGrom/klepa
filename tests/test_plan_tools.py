@@ -11,6 +11,7 @@ from helpers import MEMBER, OWNER, item_for
 from klepa_core import matters
 from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
+from klepa_core.periods import Keeper
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders, skip_through
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
@@ -2546,3 +2547,95 @@ def test_an_ended_run_never_makes_a_line_wait_longer(box):
     reminders.run_ended(OWNER, 10)
     reminders.clock = lambda: start + 120
     assert reminders.say_unsaid() == 1
+
+
+# ---- #267: events past their day ------------------------------------------------------------------------------------
+def keep(box, *moment):
+    """The daily keeper's pass at a local moment."""
+    at(box, *moment)
+    Keeper(box[0].conn, ZONE, clock=box[0].reminders.clock).run_now()
+
+
+def state(box):
+    return rows(box[0].conn, "SELECT state FROM item")
+
+
+def test_a_concert_in_the_evening_is_not_over_at_its_morning_reminder(box):
+    """N1: it stays listed until it happens, and the next day's pass closes it."""
+    owner(box)
+    call(box, "plan", {"text": "concert", "date": "2027-01-20", "time": "20:00", "todo": False,
+                       "remind": [{"time": "09:00"}]})  # fmt: skip
+    at(box, 2027, 1, 20, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert state(box) == [("open",)]
+    keep(box, 2027, 1, 20, 23, 0)
+    assert state(box) == [("open",)]
+    keep(box, 2027, 1, 21, 6, 0)
+    assert state(box) == [("done",)]
+
+
+def test_a_trip_is_over_after_its_last_day(box):
+    owner(box)
+    call(box, "plan", {"text": "trip", "date": "2027-01-20", "until": "2027-01-23", "todo": False,
+                       "remind": [{"time": "09:00"}]})  # fmt: skip
+    at(box, 2027, 1, 20, 9, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    keep(box, 2027, 1, 23, 12, 0)
+    assert state(box) == [("open",)]
+    keep(box, 2027, 1, 24, 6, 0)
+    assert state(box) == [("done",)]
+
+
+def test_an_event_reminded_the_day_before_closes_after_its_day(box):
+    owner(box)
+    call(box, "plan", {"text": "dentist", "date": "2027-01-20", "time": "10:00", "todo": False,
+                       "remind": [{"days_before": 1, "part": "evening"}]})  # fmt: skip
+    at(box, 2027, 1, 19, 19, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    keep(box, 2027, 1, 21, 6, 0)
+    assert state(box) == [("done",)]
+
+
+def test_the_pass_leaves_what_someone_must_still_do(box):
+    """A to-do past its day, a bill, a repeat and an event with a reminder still to come stay open."""
+    owner(box)
+    call(box, "plan", {"text": "pay tax", "date": "2027-01-20", "remind": [{}]})
+    call(box, "plan", {"text": "yoga", "date": "2027-01-20", "todo": False, "repeat": {"kind": "days", "every": 7},
+                       "remind": [{}]})  # fmt: skip
+    call(box, "plan", {"text": "interview", "date": "2027-01-20", "todo": False, "remind": [{}]})
+    box[0].conn.execute("UPDATE reminder SET next_due = ?", (NOW + 90 * 86400,))
+    keep(box, 2027, 1, 25, 6, 0)
+    assert state(box) == [("open",), ("open",), ("open",)]
+
+
+def test_a_dropped_event_brought_back_after_its_day_closes(box):
+    """N3."""
+    owner(box)
+    call(box, "plan", {"text": "concert", "date": "2027-01-20", "todo": False, "remind": [{}]})
+    call(box, "drop", {"id": "i1"})
+    at(box, 2027, 1, 22, 9, 0)
+    call(box, "drop", {"id": "i1", "undo": True})
+    keep(box, 2027, 1, 22, 9, 1)
+    assert state(box) == [("done",)]
+
+
+def test_a_dropped_one_off_that_was_done_comes_back_done(box):
+    """M3."""
+    owner(box)
+    call(box, "plan", {"text": "pay tax", "date": "2027-01-20", "remind": [{}]})
+    call(box, "done", {"id": "i1"})
+    call(box, "drop", {"id": "i1"})
+    call(box, "drop", {"id": "i1", "undo": True})
+    assert state(box) == [("done",)]
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_a_done_one_off_dropped_and_brought_back_promises_no_reminder(box, dated):
+    """The review of #267 M3: one with no date came back open, one with a date named a reminder that never comes."""
+    owner(box)
+    call(box, "plan", {"text": "buy milk"} | ({"date": "2027-01-20", "remind": [{}]} if dated else {}))
+    call(box, "done", {"id": "i1"})
+    call(box, "drop", {"id": "i1"})
+    answer = call(box, "drop", {"id": "i1", "undo": True})
+    assert rows(box[0].conn, "SELECT state FROM item") == [("done",)]
+    assert not answer.get("next")

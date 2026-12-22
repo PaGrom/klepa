@@ -12,6 +12,7 @@ from klepa_core.reminders import WORDS_SECONDS, ReminderRefused
 from test_reader import box as box
 from test_reminders import at, make, sent
 from test_reminders import setup as setup
+from test_until_done import delivered, on_message
 
 
 @pytest.fixture
@@ -290,3 +291,24 @@ def test_a_repeat_of_an_older_firing_asked_for_again_still_goes(lively):
     assert (again["firing_id"], again["repeat_n"]) == (first, 1)
     reminders.say(again["id"], "yesterday's, again")
     assert [text for _, text, _ in sent(conn)] == ["yesterday's", "today's", "yesterday's, again"]
+
+
+def test_a_done_while_the_next_repeats_words_are_written_marks_the_message_before(lively):
+    """#440: the repeat's message never goes, so the one on the other's screen says who did it."""
+    reminders, conn, clock, _ = lively
+    make(reminders, recipients=("owner", "member"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    for row in words(conn):
+        reminders.say(row["id"], "the bill")
+    delivered(conn, "reminder:1:owner", 500)
+    delivered(conn, "reminder:1:member", 600)
+    at(clock, 2027, 1, 15, 11, 0, 2)
+    assert reminders.repeat_due() == 1
+    assert on_message(conn, "reminder:1:owner") == ["✅ Done", "⏰ In an hour"]  # greyed: a new one is on its way
+    reminders.done_item("member", 1, None, undo=False)
+    assert on_message(conn, "reminder:1:owner")[0] == "✓ Member"
+    assert on_message(conn, "reminder:1:member")[0] == "✓ Done"
+    clock.now += WORDS_SECONDS
+    reminders.fall_back_due()
+    assert len(sent(conn)) == 2
