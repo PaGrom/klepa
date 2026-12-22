@@ -2425,5 +2425,19 @@ def test_done_after_a_lead_closes_the_day_it_was_about(box):
                        "repeat": {"kind": "monthly", "day": 20}, "remind": [{"days_before": 3}]})  # fmt: skip
     at(box, 2027, 2, 17, 10, 0, 1)
     assert box[0].reminders.fire_due() >= 1
-    assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-02-20"
+    answer = call(box, "done", {"id": "i1"})
+    assert (answer["occurrence"], answer["older_open"]) == ("2027-02-20", "2027-01-20")  # it may have meant that one
     assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-01-20"  # and then the older one
+
+
+def test_a_reminder_set_inside_the_lead_of_the_last_day_comes_and_is_shown(box):
+    """The review's I1: it comes soon today for the last day, two days on; that is not past the end."""
+    owner(box)
+    plan = {"text": "the course", "date": "2027-01-17", "repeat": {"kind": "weekly", "weekdays": ["sun"]},
+            "todo": False, "remind": [{"days_before": 3}]}  # fmt: skip
+    answer = call(box, "plan", plan | {"until": "2027-01-17"})
+    assert answer["reminders"][0]["status"] == "set"
+    assert loose(box)[0]["reminders"][0]["next"]["date"] == "2027-01-15"
+    at(box, 2027, 1, 15, 13, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    assert rows(box[0].conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-17",)]

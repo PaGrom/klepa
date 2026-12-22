@@ -414,7 +414,8 @@ class Notices:
         copies = self.conn.execute("SELECT * FROM button_action WHERE action = ? ORDER BY rowid", (action,)).fetchall()
         if gone:
             for copy in copies:  # the others' too: a stop after the drop left them
-                self.outbox.retire_buttons(str(copy["outbound_key"]), int(copy["chat_id"]), str(copy["id"]))
+                pressed = str(copy["id"]) if copy["id"] == button["id"] else None
+                self.outbox.retire_buttons(str(copy["outbound_key"]), int(copy["chat_id"]), pressed)
             self.outbox.enqueue_text(
                 f"filed_already:{button['id']}", chat, self.locale.text("filed_already"),
                 reply_to=self.outbox.message_id(key),
