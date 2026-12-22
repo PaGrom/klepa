@@ -155,6 +155,36 @@ async def test_a_bot_the_own_server_refused_asks_the_keys_again_and_not_the_clou
     assert takes == [{"left_cloud": False}, {"left_cloud": True}]
     assert asker.said.count(ctx.texts.get("botapi_keys")) == asked + 1  # the keys, asked anew
     assert ctx.answers["botapi_left_cloud"] is None
+    takes.clear()
+    steps.own_botapi(ctx)  # the server took the bot with them: they are not asked again
+    assert asker.said.count(ctx.texts.get("botapi_keys")) == asked + 1
+
+
+async def test_refused_keys_are_asked_anew_even_after_the_cloud_took_the_bot_back(ready, fake_tg) -> None:
+    """Review of #569's fix: the cloud's answer to another step cleared the one mark, so the next botapi step let the
+    bot go again with the same wrong keys."""
+    from klepa_core import botapi
+
+    make, _ = ready
+    ctx, asker = make({}, KEYS | {"bot_token": TEST_TOKEN})
+    family_bot(ctx, fake_tg)
+    ctx.progress.set_answer(LEFT, None)
+    ctx.botapi_install = lambda cfg, path: None
+    takes: list[dict] = []
+
+    def refused(cfg, **kw):
+        takes.append(kw)
+        raise botapi.BotRefused("refused", "refused")
+
+    ctx.botapi_take = refused
+    with pytest.raises(steps.StepFailed):
+        await asyncio.to_thread(steps.own_botapi, ctx)
+    await asyncio.to_thread(steps.bot, ctx)  # ten minutes later: the cloud has the bot
+    ctx.botapi_take = lambda cfg, **kw: takes.append(kw)
+    asker.said.clear()
+    await asyncio.to_thread(steps.own_botapi, ctx)
+    assert takes == [{"left_cloud": False}, {"left_cloud": False}]  # and must let it go again
+    assert ctx.texts.get("botapi_keys") in asker.said
 
 
 async def test_the_botapi_step_writes_channel_mode_for_an_install_set_up_before_it(ready) -> None:
@@ -252,6 +282,33 @@ async def test_a_cloud_that_does_not_have_the_bot_back_yet_is_no_wrong_token(
     assert ctx.answers[LEFT] == bot_id(TEST_TOKEN)
 
 
+async def test_a_cloud_that_answered_once_has_the_bot_even_if_the_step_fails(ready, fake_tg) -> None:
+    """Else the next botapi step skips the cloud's logOut, and both servers think the bot is theirs."""
+    make, _ = ready
+    ctx, _ = make()
+    family_bot(ctx, fake_tg)
+    ctx.progress.set_answer("members", [])
+    ctx.pair_code = lambda: "1111"
+    fake_tg.add_text(42, "/start 1111")
+    fake_tg.fail("sendMessage", status=400, description="Bad Request: no", times=5)
+    with pytest.raises(steps.StepFailed) as failed:
+        await asyncio.to_thread(steps.members, ctx)
+    assert str(failed.value) != ctx.texts.get("botapi_cloud_later")
+    assert ctx.answers[LEFT] is None
+
+
+async def test_a_cloud_nobody_reached_has_not_taken_the_bot_back(ready, fake_tg) -> None:
+    make, _ = ready
+    ctx, _ = make()
+    family_bot(ctx, fake_tg)
+    ctx.api_root, ctx.pairing_seconds = "http://127.0.0.1:9", 0.1  # nothing listens; the pairing rides it out
+    ctx.progress.set_answer("members", [])
+    with pytest.raises(steps.StepFailed) as failed:
+        await asyncio.to_thread(steps.members, ctx)
+    assert str(failed.value) == ctx.texts.get("pairing_expired")
+    assert ctx.answers[LEFT] == bot_id(TEST_TOKEN)
+
+
 def family_bot(ctx, fake_tg):
     """The family bot let go by the cloud (the fake), and refused by the own server."""
     ctx.api_root, ctx.poll_timeout = fake_tg.url, 0
@@ -260,7 +317,7 @@ def family_bot(ctx, fake_tg):
 
 
 WHYS = {
-    "keys_shape": {}, "server_silent": {}, "cloud_kept": {}, "refused": {},
+    "keys_shape": {}, "server_silent": {"logs": "/l"}, "cloud_kept": {}, "refused": {},
     "build_failed": {"step": "cmake", "said": "no"}, "agent_failed": {"said": "no"},
 }  # fmt: skip
 
@@ -297,17 +354,33 @@ async def test_the_botapi_step_says_what_the_server_is_for_before_it_asks(ready)
     ctx, asker = make({}, KEYS)
     ctx.botapi_install = lambda cfg, path: None
     ctx.botapi_take = lambda cfg, **kw: None
+    ctx.botapi_missing = lambda: (["cmake"], False)
     said_when_asked: list[str] = []
     secret = asker.secret
     asker.secret = lambda key: said_when_asked.extend(asker.said) or secret(key)
     steps.own_botapi(channel(ctx))
-    first = said_when_asked[: said_when_asked.index(ctx.texts.get("botapi_keys")) + 1]
-    assert first[-2:] == [ctx.texts.get("botapi_what_for"), ctx.texts.get("botapi_keys")]
-    assert "2 GB" in first[-2]
-    assert "https://my.telegram.org" in first[-1]
+    want = ["botapi_what_for", "botapi_programs", "botapi_keys"]  # what for comes before anything is installed
+    assert said_when_asked[:3] == [ctx.texts.get(key, programs="cmake") for key in want]
+    assert "2 GB" in said_when_asked[0]
+    assert "https://my.telegram.org" in said_when_asked[2]
     asker.said.clear()
     steps.own_botapi(ctx)  # the keys are there: nothing is asked, so nothing is explained
     assert ctx.texts.get("botapi_what_for") not in asker.said
+
+
+async def test_a_server_built_already_needs_no_programs(ready, tmp_path, monkeypatch) -> None:
+    from klepa_core import botapi
+
+    make, _ = ready
+    ctx, asker = make({}, KEYS)
+    monkeypatch.setattr(botapi, "server_root", lambda cfg: tmp_path)
+    botapi.binary(tmp_path).parent.mkdir(parents=True)
+    botapi.binary(tmp_path).touch()
+    ctx.botapi_missing = lambda: pytest.fail("asked what a build needs")
+    ctx.botapi_install = lambda cfg, path: None
+    ctx.botapi_take = lambda cfg, **kw: None
+    steps.own_botapi(channel(ctx))
+    assert ctx.texts.get("botapi_build") not in asker.said
 
 
 async def test_the_builds_programs_come_from_homebrew_as_the_readers_do(ready) -> None:

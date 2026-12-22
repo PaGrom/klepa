@@ -80,7 +80,7 @@ def missing(run: Runner = _run, *, which: Callable[[str], object] = shutil.which
     """What the build needs and this Mac lacks: Homebrew's programs, and whether Xcode's command line tools are."""
     programs = [tool for tool in ("cmake", "gperf") if not which(tool)]
     try:
-        openssl = run(["brew", "--prefix", "openssl@3"]).returncode == 0
+        openssl = run(["brew", "--prefix", "--installed", "openssl@3"]).returncode == 0
     except FileNotFoundError:  # no Homebrew here
         openssl = False
     if not openssl:
@@ -389,7 +389,7 @@ def switch(
         deadline = time.monotonic() + wait
         while not _answers(http, local + "/"):
             if time.monotonic() >= deadline:
-                raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
+                raise _silent(cfg)
             time.sleep(2.0)
         say("klepa: stopping Core; messages sent in the next seconds may be lost")
         run(["launchctl", "bootout", f"{target}/{core}"])
@@ -432,8 +432,12 @@ class BotRefused(BotApiError):
     """The own server would not take the bot after the cloud let it go: most likely its api_id and api_hash."""
 
 
-def _silent() -> BotApiError:
-    return BotApiError("the own Bot API server does not answer: check klepa botapi status and its log", "server_silent")
+def _silent(cfg: Config) -> BotApiError:
+    logs = str(cfg.data_dir / "logs")
+    return BotApiError(
+        f"the own Bot API server does not answer for the bot: see its logs, {logs}/botapi*.log", "server_silent",
+        logs=logs,
+    )  # fmt: skip
 
 
 def on_own_server(cfg: Config) -> bool:
@@ -471,7 +475,7 @@ def take(cfg: Config, *, http: Http = _http, wait: float = LISTEN_SECONDS, left_
     deadline = time.monotonic() + wait
     while not _answers(http, local + "/"):  # setup restarted its agent just before: it may not listen yet
         if time.monotonic() >= deadline:
-            raise _silent()
+            raise _silent(cfg)
         time.sleep(2.0)
     # a bot Core's state puts on the own server is never sent to the cloud's logOut again: within ten minutes it is
     # refused, after them the cloud would take the bot back only to let it go (re-review of #567, N1)
@@ -483,7 +487,7 @@ def take(cfg: Config, *, http: Http = _http, wait: float = LISTEN_SECONDS, left_
         )
     if not _ok(http, f"{local}/bot{token}/getMe"):
         if there:  # it took the bot with these keys before: they are not what is wrong (#569, P2)
-            raise _silent()
+            raise _silent(cfg)
         raise BotRefused(
             "the own Bot API server did not take the bot: its api_id and api_hash are most likely wrong. Run setup "
             "again: it asks for them anew and finishes the move",

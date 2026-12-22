@@ -108,8 +108,12 @@ def test_a_fresh_install_whose_server_refuses_the_bot_stays_off_it(make_config):
             return 401, '{"ok": false}'
         return 200, '{"ok": true, "result": {}}'
 
-    with pytest.raises(botapi.BotRefused, match="api_id and api_hash"):
+    with pytest.raises(botapi.BotRefused, match="api_id and api_hash") as info:
         botapi.take(cfg, http=http, wait=0)
+    assert info.value.why == "refused"
+    with pytest.raises(botapi.BotApiError) as info:
+        botapi.take(cfg, http=lambda url, **kw: (400, '{"ok": false}'), wait=0)
+    assert info.value.why == "cloud_kept"
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
     assert botapi.mode(conn) != "local"
@@ -164,6 +168,7 @@ def test_take_again_writes_nothing_and_never_blames_the_keys(make_config, answer
             botapi.take(cfg, http=http, wait=0)
         assert not isinstance(info.value, botapi.BotRefused)
         assert info.value.why == "server_silent"
+        assert info.value.fields == {"logs": str(cfg.data_dir / "logs")}
     assert conn.execute(events).fetchone()[0] == before
     conn.close()
 
