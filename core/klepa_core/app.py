@@ -642,7 +642,11 @@ def _host(
     # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
     # #494 part C: each member's own memory after Core's instruction
-    adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
+    adapter.memory_part = lambda agent: memorypart.memory_part(
+        reference.agent_workspace(layout, agent), notes_off=forgetting.notes_off(agent)
+    )
+    adapter.notes_off = forgetting.notes_off  # #627: after a restore
+    forgetting.alert = functools.partial(alerts.raise_, "notes_still_off")
     adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone))  # #63
     adapter.searchers = frozenset(cfg.searchers)
     egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
@@ -1129,6 +1133,8 @@ def _restore_forget(
     )
     reset.ready = lambda: host.supervisor.may_release() and not forget.pending()
     host.queue.held = lambda chat: forget.pending() or (chat is not None and reset.holds(chat))
+    assert host.tools.forgetting is not None
+    host.tools.forgetting.held = forget.pending  # what was to be forgotten is looked for once the talks begin anew
     return forget
 
 

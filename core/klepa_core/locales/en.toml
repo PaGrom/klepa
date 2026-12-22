@@ -291,6 +291,7 @@ alert_web_search_no_key = "⚠️ Web search is off: there is no Brave key. To s
 alert_reading_stuck = "⚠️ The gateway did not take up a photo's or a scanned page's reading, five times. It waits until Core restarts; meanwhile search does not find that page."
 alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's session in the gateway, so no photo or scan is read for now. Check the gateway:\n{klepa} host status --config {config}"
 alert_talk_reset_failed = "⚠️ Core cannot begin the talk of a member who came back anew in the gateway, so their messages wait without an answer. It is tried every half a minute; check the gateway:\n{klepa} host status --config {config}"
+alert_notes_still_off = "⚠️ After the restore Core could not look through a member's notes for what was to be forgotten, so Klepa does not use those notes for now. It is tried again every night; check the gateway:\n{klepa} host status --config {config}"
 alert_jobs_not_starting = "⚠️ The gateway refuses to start Klepa's background work: reading photos and scans, finding facts and deadlines in documents, the week's summary. It is tried again later; check the gateway:\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepa's own Telegram server does not answer, so messages to the family bot wait at Telegram, for up to a day. macOS is restarting the server. If it does not come back by itself, restart the Mac."
 alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."

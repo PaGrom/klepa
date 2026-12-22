@@ -389,7 +389,8 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     cfg, conn, _ = core_db
     mark(conn)
     queue = SimpleNamespace(held=lambda chat: False)
-    host = SimpleNamespace(queue=queue, adapter=SimpleNamespace(turns=SimpleNamespace(agents=Agents())),
+    tools = SimpleNamespace(forgetting=SimpleNamespace(held=lambda: False))
+    host = SimpleNamespace(queue=queue, adapter=SimpleNamespace(turns=SimpleNamespace(agents=Agents())), tools=tools,
                            supervisor=SimpleNamespace(may_release=lambda: True))  # fmt: skip
     waiting = []
     reset = SimpleNamespace(put_away=lambda forget: forget, holds=waiting.__contains__)
@@ -398,10 +399,12 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     assert keys == [f"agent:main:telegram:direct:{m.telegram_id}" for m in cfg.members]
     assert (queue.held(None), queue.held(1001)) == (True, True)
     assert reset.ready() is False  # the talks begin anew with the restore's own forget
+    assert tools.forgetting.held() is True  # #627: the notes are looked through after it
     conn.execute("DELETE FROM host_setting")
     waiting.append(1001)  # #627: one chat's talk begins anew
     assert (queue.held(None), queue.held(1001), queue.held(1002)) == (False, True, False)
     assert reset.ready() is True
+    assert tools.forgetting.held() is False
 
 
 PAGE = {"limit": 100, "offset": 0}  # sessions.list is bounded (100 newest by default): Core pages through it
@@ -510,7 +513,10 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     agents = Agents({first.telegram_id: "m1"})  # #494: a member with an agent of their own, the rest still on main
     turns = SimpleNamespace(agents=agents)
     host = SimpleNamespace(
-        queue=queue, supervisor=SimpleNamespace(may_release=bool), adapter=SimpleNamespace(turns=turns)
+        queue=queue,
+        supervisor=SimpleNamespace(may_release=bool),
+        adapter=SimpleNamespace(turns=turns),
+        tools=SimpleNamespace(forgetting=SimpleNamespace()),
     )
     channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel"))
     wrapped = []

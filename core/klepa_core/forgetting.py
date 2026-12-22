@@ -73,6 +73,8 @@ class Forgetting:
         self.busy = busy
         self.unsure = unsure
         self.question = question
+        self.held: Callable[[], bool] = lambda: False  # a restore's reset of the talks is still to come
+        self.alert: Callable[[], object] | None = None  # a member's notes stay off after a restore
         self.clock = clock
 
     # ---- what a person asks for --------------------------------------------------------------------------------------
@@ -233,6 +235,8 @@ class Forgetting:
     def next_look(self) -> int | None:
         """The next part to show the model, its lines read now; None when nothing is due. Notes with no line need no
         model."""
+        if self.held():
+            return None
         self._let_go()
         self._unpressed()
         while True:
@@ -517,7 +521,7 @@ class Forgetting:
         return any(not path.is_symlink() and self._lines(path) is None for path in found)
 
     def _over(self, look_no: int, *, failed: bool = False, many: Mapping[int, int] | None = None) -> None:
-        now, many = self.clock(), many or {}
+        now, many, off = self.clock(), many or {}, False
         with transaction(self.conn):
             for thing in self._things(look_no):
                 night = failed and thing["id"] not in many
@@ -527,10 +531,13 @@ class Forgetting:
                     state, reason = "failed", "tries" if night else "many"
                 else:
                     state, reason = "cleaned" if thing["reset_at"] is None else "done", None
-                self.conn.execute(
-                    "UPDATE note_forget SET state = ?, reason = ?, not_before = ?, changed_at = ? WHERE id = ?",
-                    (state, reason, now + NIGHT_SECONDS if night else 0, now, thing["id"]),
-                )
+                off = off or (night and bool(thing["restored"]))
+                self.conn.execute(  # after a restore, one that was looked for no longer keeps the notes off
+                    "UPDATE note_forget SET state = ?, reason = ?, not_before = ?, restored = ?, changed_at = ? "
+                    "WHERE id = ?",
+                    (state, reason, now + NIGHT_SECONDS if night else 0, thing["restored"] if night else 0, now,
+                     thing["id"]),
+                )  # fmt: skip
             looks = "(SELECT id FROM note_look WHERE look_no = ?)"
             self.conn.execute(
                 f"DELETE FROM note_line WHERE removed_at IS NULL AND look_id IN {looks} "
@@ -540,6 +547,8 @@ class Forgetting:
             self.conn.execute("UPDATE note_look SET given = NULL WHERE look_no = ?", (look_no,))
             self.conn.execute("UPDATE note_forget SET look_no = NULL, look_n = NULL WHERE look_no = ?", (look_no,))
             self._tell()
+        if off and self.alert is not None:
+            self.alert()
 
     def _tell(self) -> None:
         if self.unsure is not None:
@@ -656,6 +665,15 @@ class Forgetting:
             )
             self.conn.execute("UPDATE note_forget SET away = 0 WHERE agent = ? AND away = 1", (agent,))
 
+    # ---- after a restore ---------------------------------------------------------------------------------------------
+    def notes_off(self, agent: str) -> bool:
+        """The agent's notes may hold a thing that was to be forgotten, as a restore put them back: no turn uses them
+        until it was looked for."""
+        row = self.conn.execute(
+            f"SELECT 1 FROM note_forget WHERE agent = ? AND restored = 1 AND state IN {IN_FORCE} LIMIT 1", (agent,)
+        ).fetchone()
+        return row is not None
+
     # ---- what is told ------------------------------------------------------------------------------------------------
     def untold(self) -> list[tuple[str, str]]:
         """The things that may still come up, with who asked, once each, whoever's notes held them. Not while the
@@ -675,6 +693,63 @@ class Forgetting:
     def failed(self) -> int:
         """For the owner's daily line."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
+
+
+def after_restore(
+    conn: sqlite3.Connection,
+    host_dir: Path,
+    members: Collection[str],
+    entries: Sequence[Mapping[str, Any]],
+    now: float,
+) -> list[str]:
+    """In the restore's transaction, once `entries`, the privacy journal's after the snapshot, were applied. What was
+    hidden since is to be forgotten too, and every forget that was not at its end begins anew: the notes may be those of
+    the snapshot. The things shown again, whose lines go back once the notes are there (`Forgetting.undo`)."""
+    at = [now]
+    forgetting = Forgetting(conn, host_dir, members, clock=lambda: at[0])
+    last: dict[str, tuple[bool, Mapping[str, Any]]] = {}
+    for entry in entries:
+        last |= {item: (hidden, entry) for item, hidden in _restored_items(conn, entry)}
+    for item, (hidden, entry) in last.items():
+        if hidden:
+            at[0] = datetime.fromisoformat(str(entry["at"])).timestamp()
+            forgetting.open(item, str(entry["person_id"]), str(entry["space_id"]))
+        else:
+            conn.execute(
+                "UPDATE note_forget SET state = 'undone', changed_at = ? WHERE item = ? AND state != 'undone'",
+                (now, item),
+            )
+    # Core's start cancels the snapshot's looks and drops the lines nobody answered for (`recover`)
+    # more than the cap in the notes: the asker was told, and is asked anew only when they ask for it again
+    conn.execute(
+        "UPDATE note_forget SET state = 'waiting', reason = NULL, not_before = 0, restored = 1, changed_at = ? "
+        "WHERE state IN ('waiting', 'cleaned', 'reset', 'asked') OR (state = 'failed' AND reason = 'tries')",
+        (now,),
+    )
+    # the restore begins the talk of each member anew before the first look; one who was away has a reset of their own
+    here = ", ".join("?" * len(members))
+    conn.execute(
+        f"UPDATE note_forget SET reset_at = ? WHERE state IN {IN_FORCE} AND away = 0 AND agent IN "
+        f"(SELECT 'm' || k FROM member_mask WHERE person_id IN ({here}))",
+        (now, *members),
+    )
+    return [item for item, (hidden, _) in last.items() if not hidden]
+
+
+def _restored_items(conn: sqlite3.Connection, entry: Mapping[str, Any]) -> list[tuple[str, bool]]:
+    """The things of the restored db that a journal entry is about, and whether each is hidden now. None for one newer
+    than the snapshot: nothing there says what it was."""
+    kind, _, ident = str(entry["item"]).partition(":")
+    if kind == "fact":
+        rows = conn.execute("SELECT key, status FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchall()
+    else:
+        rows = conn.execute("SELECT id, status FROM habit WHERE id = ?", (ident,)).fetchall()
+        if not rows and entry.get("detail"):  # #161: the hide was of a newer version
+            rows = conn.execute(
+                "SELECT id, status FROM habit WHERE person_id = ? AND kind = ? AND superseded_by IS NULL",
+                (entry["person_id"], entry["detail"]),
+            ).fetchall()
+    return [(f"{kind}:{row[0]}", row["status"] == "hidden") for row in rows]
 
 
 def _state(path: Path) -> tuple[int, int, int] | None:

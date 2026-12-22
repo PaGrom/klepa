@@ -16,8 +16,8 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
+from .forgetting import Forgetting, after_restore
 from .gatekeeper.outbox import Outbox
 from .host import arrange
 from .host.sessions import RESTORE_MARK
@@ -488,6 +489,7 @@ def prepare(
     _swap_in(cfg.core_db_path, snapshot_dir / "core.db", manifest["sha256"], aside)
     epoch_floor = _last_epoch(aside / cfg.core_db_path.name)
     moves: Moves = []
+    shown: list[str] = []
     try:
         report = _restore_db(
             cfg,
@@ -499,6 +501,7 @@ def prepare(
             now=now,
             stamp=stamp,
             moves=moves,
+            shown=shown,
             epoch_floor=epoch_floor,
         )
     except BaseException:
@@ -512,7 +515,21 @@ def prepare(
         report.notes = notes.bring_back(cfg.host_dir, snapshot_dir / "core.db")
     except (OSError, sqlite3.Error) as exc:
         report.notes = notes.Taken(failed=1, why=type(exc).__name__)
+    _put_back(cfg, shown, report)
     return report
+
+
+def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:
+    """#627: the notes' lines about things that were forgotten and then, after the snapshot, wanted back."""
+    with contextlib.closing(connect(cfg.core_db_path)) as conn:
+        forgetting = Forgetting(conn, cfg.host_dir, [member.person_id for member in cfg.members])
+        for item in shown:
+            try:
+                with transaction(conn):
+                    forgetting.undo(item)
+            except (OSError, sqlite3.Error) as exc:
+                why = report.notes.why or type(exc).__name__
+                report.notes = replace(report.notes, failed=report.notes.failed + 1, why=why)
 
 
 def _restore_db(
@@ -526,6 +543,7 @@ def _restore_db(
     now: float,
     stamp: str,
     moves: Moves,
+    shown: list[str],
     epoch_floor: int = 0,
 ) -> Report:
     """The restored db's own changes, in one transaction; file moves are only collected."""
@@ -574,6 +592,8 @@ def _restore_db(
             restart_repeats(conn, zone, now)
             _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
+            people = [member.person_id for member in cfg.members]
+            shown += after_restore(conn, cfg.host_dir, people, [*chain.apply, *chain.extra_hides], now)
             _recreate(conn, cfg, key, report, quarantine, moves, now)
             # C1: an extraction the snapshot queued would remember again a fact hidden since
             conn.execute(

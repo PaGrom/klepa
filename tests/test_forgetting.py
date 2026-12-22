@@ -956,3 +956,58 @@ def test_the_migration_opens_rows_for_what_people_hid_before(core_db):
         ("fact:private", "m2", "waiting", "p-b", 1),
         ("habit:5", "m2", "waiting", "p-b", 1),
     ]
+
+
+# ---- after a restore (what it makes of the rows: test_restore.py) ----------------------------------------------------
+def restored(stand, *items):
+    for item in items:
+        stand.conn.execute("UPDATE note_forget SET restored = 1, reset_at = 1 WHERE item = ?", (item,))
+
+
+def test_after_a_restore_the_notes_are_off_until_every_thing_was_looked_for(stand):
+    stand.note("m1", "- likes tea\n")
+    items = [stand.words(f"thing {n}") for n in range(THINGS + 1)]
+    restored(stand, *items)
+    assert (stand.forgetting.notes_off("m1"), stand.forgetting.notes_off("m2")) == (True, False)
+    stand.forgetting.name(look := stand.begin(), [])
+    stand.end(look)
+    assert stand.forgetting.notes_off("m1")  # one still waits
+    stand.forgetting.name(look := stand.begin(), [])
+    stand.end(look)
+    assert not stand.forgetting.notes_off("m1")
+    stand.words("thing 0")  # asked for once more: an ordinary forget
+    assert not stand.forgetting.notes_off("m1")
+
+
+def test_a_look_after_a_restore_that_keeps_failing_keeps_the_notes_off_and_alerts(stand):
+    alerts = []
+    stand.forgetting.alert = lambda: alerts.append(stand.conn.in_transaction)
+    stand.note("m1", "- likes tea\n")
+    plain = stand.words("dog")
+    stand.end(stand.begin(), "failed")
+    assert alerts == []
+    stand.undo(plain)
+    restored(stand, stand.words("tea"))
+    stand.end(stand.begin(), "failed")
+    assert (alerts, stand.forgetting.notes_off("m1")) == ([False], True)  # the alert has a transaction of its own
+    stand.clock.now += NIGHT_SECONDS + 1
+    stand.look("tea")
+    assert not stand.forgetting.notes_off("m1")
+
+
+def test_an_undo_ends_it_too(stand):
+    stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    restored(stand, item)
+    stand.undo(item)
+    assert not stand.forgetting.notes_off("m1")
+
+
+def test_no_look_starts_before_the_restore_began_the_talks_anew(stand):
+    stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    held = [True]
+    stand.forgetting.held = lambda: held[0]
+    assert stand.begin() is None
+    held[0] = False
+    assert stand.begin() is not None

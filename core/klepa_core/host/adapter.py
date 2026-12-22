@@ -47,6 +47,7 @@ from .instruction import (
     FLUSH_TOOLS,
     FORGET_TOOLS,
     MEMBER_EXTRA,
+    NOTES_TOOLS,
     NUDGE_TOOLS,
     READER_TOOLS,
     REMINDER_TOOLS,
@@ -214,6 +215,8 @@ class AdapterServer:
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
+        # #627: after a restore, a member's notes that may still hold what was to be forgotten
+        self.notes_off: Callable[[str], bool] = lambda agent: False
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
@@ -480,6 +483,9 @@ class AdapterServer:
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
         extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
+        own = agent_of(message.get("session_key"))
+        if extra and own is not None and self.notes_off(own):
+            extra = [tool for tool in extra if tool not in NOTES_TOOLS]
         memory = self._memory(run, message)
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
