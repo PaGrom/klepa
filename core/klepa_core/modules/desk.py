@@ -32,6 +32,7 @@ from ..servicebot import MODULE_ACTION, ServiceBot
 from ..signing import canonical_json
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
+from .needs import MAX_PLAN, NeedsRefused, needed_by, needs_of, plan
 from .process import ModuleProcess
 from .schema import plain
 from .store import REQUESTS, Installed, ModuleStore, described
@@ -58,8 +59,8 @@ class Request:
     name: str
     folder: Path
     action: str  # install, on, off or remove
-    modules: tuple[str, ...]
-    source: str = ""  # the name of the folder it came from; empty for a module shipped with Klepa
+    modules: tuple[str, ...]  # of an install: the whole plan, the one the owner asked for last
+    sources: tuple[str, ...] = ()  # the name of the folder each came from; empty for a module shipped with Klepa
     person: str = ""
 
 
@@ -115,8 +116,16 @@ def source_name(folder: Path) -> str:
     return name.strip()[:SOURCE_CHARS] or "?"
 
 
-def card_text(locale: Locale, bundle: Bundle, tools: Mapping[str, Any], *, source: str, old: str | None) -> str:
-    """All a module asks for and all Klepa will be told of it. Nothing of it is ever cut."""
+def card_text(
+    locale: Locale,
+    bundle: Bundle,
+    tools: Mapping[str, Any],
+    *,
+    source: str,
+    old: str | None,
+    others: Sequence[Bundle] = (),
+) -> str:
+    """All a module asks for and all Klepa will be told of it. Nothing of it is ever cut. `others` come with it."""
     say = locale.service_text
     head = {
         "title": bundle.title,
@@ -124,7 +133,13 @@ def card_text(locale: Locale, bundle: Bundle, tools: Mapping[str, Any], *, sourc
         "author": bundle.author,
         "source": source or say("module_source_shipped"),
     }
-    lines = [say("module_card", **head) if old is None else say("module_card_update", old=old, **head), ""]
+    lines = [say("module_card", **head) if old is None else say("module_card_update", old=old, **head)]
+    if askers := [other.title for other in others if bundle.id in other.needs]:
+        lines.append(say("module_card_needed_by", modules=", ".join(askers)))
+    if bundle.needs:
+        wanted = ", ".join(f"{one} {versions}" for one, versions in bundle.needs.items())
+        lines.append(say("module_card_needs", modules=wanted))
+    lines.append("")
     if bundle.hosts:
         lines.append(say("module_card_hosts", hosts=", ".join(f"{host}:{port}" for host, port in bundle.hosts)))
         lines.append(say("module_card_tenants"))
@@ -249,37 +264,75 @@ class ModuleDesk:
     async def _offer(self, request: Request) -> str | None:
         """Sends the card. None when the request now waits for the press; else what to tell the owner of it."""
         try:
-            (bundle,) = await asyncio.to_thread(self._bundles, request)
-            tools = pinned(bundle, await self.lister(bundle))
+            bundles = await asyncio.to_thread(self._bundles, request)
+            shown = {one.id: pinned(one, await self.lister(one)) for one in bundles}
         except Exception as exc:  # whatever a module did: its own words are never in what Core says
             self.events.log("module_unusable", {"error": type(exc).__name__})
             return self._say("module_unusable")
+        bundle = bundles[-1]
+        if not self._still(bundles):
+            return self._say("module_needs_changed", title=bundle.title)
         before = self.store.get(bundle.id)
-        if before is not None and before.tools == tools and await asyncio.to_thread(_holds, before.bundle, bundle):
+        if (
+            len(bundles) == 1
+            and before is not None
+            and before.tools == shown[bundle.id]
+            and await asyncio.to_thread(_holds, before.bundle, bundle)
+        ):
+            self.store.asked_for(bundle.id)
             await self._drop(bundle.id, None)  # the hub may have refused it since
             return self._say("module_same", title=bundle.title, version=bundle.version)
-        text = card_text(
-            self.cfg.locale, bundle, tools, source=request.source, old=None if before is None else before.version
-        )
-        choices, over = self._choices(described(bundle, tools), before)
+        cards = [
+            card_text(
+                self.cfg.locale,
+                one,
+                shown[one.id],
+                source=source,
+                old=before.version if one is bundle and before is not None else None,
+                others=bundles,
+            )
+            for one, source in zip(bundles, request.sources, strict=True)
+        ]
+        choices, over = self._choices([described(one, shown[one.id]) for one in bundles], before)
         if over:
-            text += "\n\n" + self._say("module_card_over", limit=TOKEN_BUDGET) + "\n" + self._over_lines(over)
-        if not fits(text):
-            return self._say("module_too_long", title=bundle.title)
-        shown = {bundle.id: tools}
+            cards[-1] += "\n\n" + self._say("module_card_over", limit=TOKEN_BUDGET) + "\n" + self._over_lines(over)
+        for one, text in zip(bundles, cards, strict=True):
+            if not fits(text):
+                return self._say("module_too_long", title=one.title)
         _write(request.folder / _SHOWN, shown)
-        action = f"{MODULE_ACTION}{request.name}:{_hash(request, [bundle], shown)}"
+        asked = _hash(request, bundles, shown)
+        for one, text in zip(bundles[:-1], cards, strict=False):
+            # with the hash: were Core stopped before the last card, and the tools others by then, this is said again
+            self.bot.say(f"module_card:{request.name}:{one.id}:{asked[:16]}", text)
+        action = f"{MODULE_ACTION}{request.name}:{asked}"
         rows = [[(self._say(f"module_{choice}_button"), f"{action}:{choice}")] for choice in choices]
-        self.bot.ask(f"module_card:{request.name}:{bundle.id}", text, rows)
-        self.events.log("module_card_sent", {"module": bundle.id})
+        self.bot.ask(f"module_card:{request.name}:{bundle.id}", cards[-1], rows)
+        self.events.log("module_card_sent", {"modules": list(request.modules)})
         return None
 
-    def _choices(self, new: Installed, before: Installed | None) -> tuple[list[str], dict[str, int]]:
+    def _still(self, bundles: Sequence[Bundle]) -> bool:
+        """These are the whole plan for the last of them, with what is installed now."""
+        try:
+            return plan(bundles[-1], self._there(), {one.id: one for one in bundles}.get) == list(bundles)
+        except NeedsRefused:
+            return False
+
+    def _there(self) -> dict[str, Installed]:
+        return {module.id: module for module in self.store.all()}
+
+    def _needed(self, new: Sequence[Installed]) -> list[Installed]:
+        """What the last of `new` needs and is there already: who gets the one gets the others too."""
+        there = self._there()
+        after = {**there, **{one.id: one for one in new}}
+        return [there[one] for one in needs_of(new[-1].id, after) if one not in {module.id for module in new}]
+
+    def _choices(self, new: Sequence[Installed], before: Installed | None) -> tuple[list[str], dict[str, int]]:
         """The buttons that put nobody over the budget, and who would be over it."""
+        all_of_it = [*new, *self._needed(new)]
         if before is not None:
-            over = self._over([new], self.store.people(new.id))
+            over = self._over(all_of_it, self.store.people(before.id))
             return ["no"] if over else ["update", "no"], over
-        over = self._over([new], list(self.names))
+        over = self._over(all_of_it, list(self.names))
         choices = [] if over else ["all"]
         if self.bot.owner.person_id not in over:
             choices.append("me")
@@ -295,23 +348,31 @@ class ModuleDesk:
             return self._say("module_changed")
         if not secrets.compare_digest(_hash(request, bundles, tools), shown):
             return self._say("module_changed")
-        (bundle,) = bundles
+        bundle = bundles[-1]
+        if not self._still(bundles):
+            return self._say("module_needs_changed", title=bundle.title)
         before = self.store.get(bundle.id)
         if choice == "update" and before is None:
             return self._say("module_gone")
         people = {"all": list(self.names), "me": [self.bot.owner.person_id]}.get(choice, [])
         new = [(one, tools[one.id]) for one in bundles]
-        everyone = {*people, *self.store.people(bundle.id)}
-        if over := self._over([described(one, its) for one, its in new], sorted(everyone)):
+        everyone = sorted({*people, *self.store.people(bundle.id)})
+        modules = [described(one, its) for one, its in new]
+        needed = self._needed(modules)
+        if over := self._over([*modules, *needed], everyone):
             return self._say("module_full", title=bundle.title) + "\n" + self._over_lines(over)
         await asyncio.to_thread(self.store.stage, bundles)
+        needs_before = needs_of(bundle.id, self._there())
         for one in bundles:
             await self._drop(one.id, None)
-        self.store.install(new, people)
-        self.events.log("module_installed", {"module": bundle.id, "version": bundle.version, "people": sorted(people)})
+        self.store.install(new, everyone, needed=[module.id for module in needed])
+        for one in bundles:
+            self.events.log("module_installed", {"module": one.id, "version": one.version, "people": everyone})
         if choice == "update":
-            return self._say("module_updated", title=bundle.title, version=bundle.version)
-        return self._say("module_installed", title=bundle.title, people=self._people(self.store.people(bundle.id)))
+            text = self._say("module_updated", title=bundle.title, version=bundle.version)
+        else:
+            text = self._say("module_installed", title=bundle.title, people=self._people(everyone))
+        return text + self._too([*modules[:-1], *needed]) + self._unneeded(needs_before)
 
     async def _change(self, request: Request) -> str:
         """`on`, `off` and `remove` ask nothing: the owner typed them at the Mac. Each may run twice, after a crash."""
@@ -326,6 +387,13 @@ class ModuleDesk:
         module = self.store.get(module_id)
         if module is None or (request.action != "remove" and request.person not in self.names):
             return self._say("module_unknown")
+        there = self._there()
+        needing = needed_by(module_id, there.values())
+        if request.action == "off":
+            needing = [one for one in needing if request.person in self.store.people(one)]
+        if request.action != "on" and needing:
+            return self._say("module_needed", title=module.title, modules=_named(there[one] for one in needing))
+        needs = needs_of(module_id, there)
         if request.action == "remove":
             for person_id in self.store.people(module_id):  # first, so that no call starts it again
                 self.store.turn_off(module_id, person_id)
@@ -333,18 +401,29 @@ class ModuleDesk:
             await asyncio.to_thread(remove_folder, self.store.root / module_id)  # it may be large
             self.store.remove(module_id)
             self.events.log("module_removed", {"module": module_id})
-            return self._say("module_removed", title=module.title)
-        if request.action == "on" and (over := self._over([module], [request.person])):
+            return self._say("module_removed", title=module.title) + self._unneeded(needs)
+        if request.action == "on" and (over := self._over([module, *(there[one] for one in needs)], [request.person])):
             return self._say("module_full", title=module.title) + "\n" + self._over_lines(over)
         if request.action == "on":
-            self.store.turn_on(module_id, request.person)
+            self.store.turn_on(module_id, request.person, needed=needs)
         else:
             self.store.turn_off(module_id, request.person)
             await self._drop(module_id, request.person)
         self.events.log(f"module_turned_{request.action}", {"module": module_id, "person": request.person})
-        return self._say(f"module_{request.action}", title=module.title, person=self.names[request.person])
+        text = self._say(f"module_{request.action}", title=module.title, person=self.names[request.person])
+        return text + (self._too([there[one] for one in needs]) if request.action == "on" else "")
 
     # --- its parts ---
+
+    def _too(self, modules: Sequence[Installed]) -> str:
+        return "\n" + self._say("module_too", modules=_named(modules)) if modules else ""
+
+    def _unneeded(self, needs: Iterable[str]) -> str:
+        """Of what a module needed before: what only came for others, and none needs now. It is named, not removed."""
+        there = self._there()
+        left = [there[one] for one in needs if one in there and not there[one].by_itself]
+        left = [module for module in left if not needed_by(module.id, there.values())]
+        return "\n" + self._say("module_unneeded", modules=_named(left)) if left else ""
 
     def _bundles(self, request: Request) -> list[Bundle]:
         own = forbidden_hosts(self.cfg)
@@ -387,6 +466,11 @@ class ModuleDesk:
             self.events.log("module_request_stuck", {"error": type(exc).__name__})
 
 
+def _named(modules: Iterable[Installed]) -> str:
+    """Each by its title and by the name the commands take."""
+    return ", ".join(f"{module.title} ({module.id})" for module in modules)
+
+
 def _holds(folder: Path, bundle: Bundle) -> bool:
     """These very files are in `folder`; after a restore they are not."""
     try:
@@ -398,7 +482,7 @@ def _holds(folder: Path, bundle: Bundle) -> bool:
 def _hash(request: Request, bundles: Sequence[Bundle], tools: Any) -> str:
     """Of all the card showed: which files, from where, and the tools as the module listed them then."""
     files = sorted((bundle.id, bundle.sha256) for bundle in bundles)
-    return hashlib.sha256(canonical_json([request.source, files, tools])).hexdigest()
+    return hashlib.sha256(canonical_json([list(request.sources), files, tools])).hexdigest()
 
 
 def _read_request(folder: Path) -> Request:
@@ -408,21 +492,22 @@ def _read_request(folder: Path) -> Request:
     if not isinstance(what, dict) or not all(isinstance(value, (str, list)) for value in what.values()):
         raise RequestRefused("no request")
     action = what.pop("action", None)
-    source, person = what.pop("source", ""), what.pop("person", "")
+    sources, person = what.pop("sources", []), what.pop("person", "")
     modules = what.pop("modules", None) if action == "install" else [what.pop("module", None)]
     if (
         what
         or action not in ("install", "on", "off", "remove")
         or not isinstance(modules, list)
-        or len(modules) != 1
+        or not 1 <= len(modules) <= MAX_PLAN
         or not all(isinstance(one, str) and ID.fullmatch(one) for one in modules)
-        or not isinstance(source, str)
-        or len(source) > SOURCE_CHARS
-        or not plain(source)
+        or len(set(modules)) != len(modules)
+        or not isinstance(sources, list)
+        or len(sources) != (len(modules) if action == "install" else 0)
+        or not all(isinstance(one, str) and len(one) <= SOURCE_CHARS and plain(one) for one in sources)
         or not isinstance(person, str)
     ):
         raise RequestRefused("no request")
-    return Request(folder.name, folder, action, tuple(modules), source, person)
+    return Request(folder.name, folder, action, tuple(modules), tuple(sources), person)
 
 
 def _read_json(path: Path) -> Any:

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from ..config import Config, ConfigError
 from . import desk
-from .bundle import ID, BundleRefused, pinned, read_bundle
+from .bundle import ID, Bundle, BundleRefused, pinned, read_bundle
+from .needs import NeedsRefused, plan
 from .process import ModuleFailed
 from .store import ModuleStore
 
@@ -23,7 +24,7 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
             return _check(cfg, args.module)
         if args.action == "install":
             return _install(cfg, args.module)
-    except BundleRefused as refused:
+    except (BundleRefused, NeedsRefused) as refused:
         raise ConfigError(f"this module cannot be installed: {refused}") from None
     with _store(cfg) as store:
         if args.action == "list":
@@ -42,25 +43,28 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _check(cfg: Config, word: str) -> int:
-    """The card the owner would get, from one start of the module with no network. Nothing is left behind."""
-    folder, source = _find(word)
-    bundle = read_bundle(folder, forbidden_hosts=desk.forbidden_hosts(cfg))
-    try:
-        tools = pinned(bundle, asyncio.run(desk.list_tools(bundle)))
-    except ModuleFailed:
-        raise ConfigError("the module did not start, or did not list its tools in time") from None
-    text = desk.card_text(cfg.locale, bundle, tools, source=source, old=None)
-    print(text)
-    if not desk.fits(text):
-        raise ConfigError("this card does not fit one message, so Core would refuse the module: make it shorter")
+    """The cards the owner would get, from one start of each module with no network. Nothing is left behind."""
+    bundles = _plan(cfg, word)
+    for number, bundle in enumerate(bundles):
+        try:
+            tools = pinned(bundle, asyncio.run(desk.list_tools(bundle)))
+        except ModuleFailed:
+            raise ConfigError(f"the module {bundle.id} did not start, or did not list its tools in time") from None
+        text = desk.card_text(cfg.locale, bundle, tools, source=_source(bundle), old=None, others=bundles)
+        print(text if number == 0 else "\n" + text)
+        if not desk.fits(text):
+            raise ConfigError("this card does not fit one message, so Core would refuse the module: make it shorter")
     return 0
 
 
 def _install(cfg: Config, word: str) -> int:
-    folder, source = _find(word)
-    bundle = read_bundle(folder, forbidden_hosts=desk.forbidden_hosts(cfg))
-    desk.leave_request(cfg.modules_dir, {"action": "install", "modules": [bundle.id], "source": source}, [bundle])
+    bundles = _plan(cfg, word)
+    bundle, others = bundles[-1], ", ".join(one.id for one in bundles[:-1])
+    what = {"action": "install", "modules": [one.id for one in bundles], "sources": [_source(one) for one in bundles]}
+    desk.leave_request(cfg.modules_dir, what, bundles)
     print(f"klepa: {bundle.id} {bundle.version} waits for you: Core sends a card to your service chat while it runs.")
+    if others:
+        print(f"It needs these too, each with a card of its own: {others}.")
     print("Nothing is installed before you press Allow there.")
     return 0
 
@@ -75,14 +79,39 @@ def _list(store: ModuleStore | None) -> int:
     return 0
 
 
-def _find(word: str) -> tuple[Path, str]:
+def _plan(cfg: Config, word: str) -> list[Bundle]:
+    """The module and what it needs: of those that come with Klepa, else from the folder of that name beside it."""
+    own = desk.forbidden_hosts(cfg)
+    first = read_bundle(_find(word), forbidden_hosts=own)
+
+    def find(module_id: str) -> Bundle | None:
+        for folder in (desk.SHIPPED / module_id, first.root.parent / module_id):
+            if folder.is_dir():
+                try:
+                    found = read_bundle(folder, forbidden_hosts=own)
+                except BundleRefused as refused:
+                    raise BundleRefused(f"{module_id}: {refused}") from None
+                if found.id != module_id:
+                    raise BundleRefused(f"the folder {module_id} holds another module, {found.id}")
+                return found
+        return None
+
+    with _store(cfg) as store:
+        return plan(first, {} if store is None else {module.id: module for module in store.all()}, find)
+
+
+def _source(bundle: Bundle) -> str:
+    return "" if bundle.root.parent == desk.SHIPPED else desk.source_name(bundle.root)
+
+
+def _find(word: str) -> Path:
     """A module shipped with Klepa by its name, else a folder; `./name` is always the folder."""
     if ID.fullmatch(word) and (desk.SHIPPED / word).is_dir():
-        return desk.SHIPPED / word, ""
+        return desk.SHIPPED / word
     folder = Path(word).expanduser().resolve()
     if not folder.is_dir():
         raise ConfigError(f"no folder {word!r}, and no module of this name comes with Klepa")
-    return folder, desk.source_name(folder)
+    return folder
 
 
 @contextlib.contextmanager

@@ -76,7 +76,8 @@ class Stand:
 
     def ask(self, folder="b", source="my-folder", **more):
         bundle = read_bundle(write_bundle(self.tmp_path / folder, **more), forbidden_hosts=())
-        return leave_request(self.store.root, {"action": "install", "modules": [bundle.id], "source": source}, [bundle])
+        what = {"action": "install", "modules": [bundle.id], "sources": [source]}
+        return leave_request(self.store.root, what, [bundle])
 
     def do(self, **what):
         return leave_request(self.store.root, what)
@@ -97,6 +98,9 @@ class Stand:
             for row in self.conn.execute("SELECT id, action FROM button_action")
             if f"klepa:{row['id']}" in labels
         }
+
+    def buttons_or_none(self):
+        return self.buttons() if any("reply_markup" in item for _, item in self.sent()) else None
 
     async def press(self, label):
         """As the service bot does it: the message's buttons are spent first."""
@@ -427,7 +431,7 @@ async def test_a_request_that_is_a_link_is_deleted_and_logged(stand, tmp_path):
     (requests / ("b" * 16)).mkdir()
     (requests / ("b" * 16) / "request.json").symlink_to(outside / "kept")
     (requests / ("c" * 16)).mkdir()
-    (requests / ("c" * 16) / "request.json").write_text('{"action": "install", "modules": ["../x"], "source": ""}')
+    (requests / ("c" * 16) / "request.json").write_text('{"action": "install", "modules": ["../x"], "sources": [""]}')
 
     await stand.desk.look()
 

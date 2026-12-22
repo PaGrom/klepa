@@ -72,7 +72,7 @@ def test_module_install_leaves_one_request(run, cfg, folder, capsys):
     assert run("install", folder) == 0
 
     [(path, what)] = requests(cfg)
-    assert what == {"action": "install", "modules": ["demo"], "source": "my-folder"}
+    assert what == {"action": "install", "modules": ["demo"], "sources": ["my-folder"]}
     assert (path / "demo" / "server.py").read_text() == serving()
     assert path.stat().st_mode & 0o777 == 0o700
     assert path.parent.stat().st_mode & 0o777 == 0o700
@@ -86,7 +86,7 @@ def test_a_shipped_module_goes_by_its_name(run, cfg, tmp_path, monkeypatch):
     assert run("install", "demo") == 0
 
     [(_, what)] = requests(cfg)
-    assert what["source"] == ""
+    assert what["sources"] == [""]
 
 
 def test_what_is_no_module_is_refused_here(run, cfg, tmp_path, capsys):

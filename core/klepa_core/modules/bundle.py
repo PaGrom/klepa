@@ -10,7 +10,7 @@ import re
 import stat
 import tomllib
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ MAX_FILES = 200
 MAX_ENTRIES = 1000  # files and folders
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TOOLS = 20
+MAX_NEEDS = 5
 MANIFEST = "io.github.pagrom.klepa/klepa-module.toml"
 MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 LEFT_OUT = {".git", ".DS_Store", "__pycache__"}  # a cloned folder installs; none of it is hashed, copied or run
@@ -28,12 +29,14 @@ LEFT_OUT = {".git", ".DS_Store", "__pycache__"}  # a cloned folder installs; non
 ID = re.compile(r"[a-z][a-z0-9]{1,15}")
 VERSION = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}", re.ASCII)
 API_RANGE = re.compile(r">=(\d{1,6})\.(\d{1,6})(?:,<(\d{1,6})(?:\.(\d{1,6}))?)?", re.ASCII)
+NEED_RANGE = re.compile(r">=(\d{1,6}(?:\.\d{1,6}){0,2})(?:,<(\d{1,6}(?:\.\d{1,6}){0,2}))?", re.ASCII)
+ENDLESS = (10**6, 0, 0)  # above every version
 # a name of the public DNS: its last label starts with a letter, so no address and no bare name passes
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool"}
-LATER = ("feed", "needs", "wake", "prompt", "limits")  # the spec has them, this Core does not
+KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool", "needs"}
+LATER = ("feed", "wake", "prompt", "limits")  # the spec has them, this Core does not
 
 
 class BundleRefused(SchemaRefused):
@@ -62,6 +65,7 @@ class Bundle:
     cwd: str
     has_skills: bool
     sha256: str
+    needs: Mapping[str, str] = field(default_factory=dict)  # ids of other modules, and the versions that will do
 
 
 def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
@@ -86,6 +90,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         cwd=server.get("cwd", "${PLUGIN_ROOT}"),
         has_skills=any(name.startswith("skills/") for name in files),
         sha256=_digest(files),
+        needs=_needs(manifest.get("needs", {})),
     )
 
 
@@ -265,6 +270,41 @@ def _check_api(wanted: object) -> None:
         raise BundleRefused(f"klepa {wanted}: the module needs a newer Klepa")
     if high is not None and high <= MODULE_API:
         raise BundleRefused(f"klepa {wanted}: the module is for an older Klepa")
+
+
+def _needs(value: object) -> dict[str, str]:
+    if not isinstance(value, dict) or len(value) > MAX_NEEDS:
+        raise BundleRefused(f"needs must be a table of at most {MAX_NEEDS} modules")
+    for one, wanted in value.items():
+        if not ID.fullmatch(one):
+            raise BundleRefused("needs: a key must be a module's id")
+        try:
+            read_range(wanted)
+        except ValueError:
+            raise BundleRefused(f'needs: {one} must be a range as ">=0.1,<1"') from None
+    return value
+
+
+def read_range(wanted: object) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """The first version that will do, and the first one after it that will not. ValueError when it does not read, or
+    when no version is in it."""
+    match = NEED_RANGE.fullmatch(wanted) if isinstance(wanted, str) else None
+    if match is None:
+        raise ValueError("no range")
+    low, high = _version(match[1]), _version(match[2]) if match[2] else ENDLESS
+    if low >= high:
+        raise ValueError("an empty range")
+    return low, high
+
+
+def meets(version: str, wanted: str) -> bool:
+    low, high = read_range(wanted)
+    return low <= _version(version) < high
+
+
+def _version(text: str) -> tuple[int, ...]:
+    parts = [int(part) for part in text.split(".")]
+    return tuple(parts + [0] * (3 - len(parts)))
 
 
 def _table(value: object, name: str, keys: Collection[str], later: Mapping[str, str]) -> dict[str, Any]:

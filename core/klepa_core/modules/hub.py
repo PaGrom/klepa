@@ -130,7 +130,11 @@ class ModuleHub:
         modules = self.store.of(person_id)
         if any(not module.bundle.is_dir() for module in modules):
             self._tell_missing()
-        return [module for module in modules if module.bundle.is_dir() and not self._is_changed(module)]
+        works = {module.id: module for module in modules if module.bundle.is_dir() and not self._is_changed(module)}
+        while lame := [module.id for module in works.values() if module.needs.keys() - works.keys()]:
+            for module_id in lame:  # what it needs does not work, so it is not offered either
+                del works[module_id]
+        return list(works.values())
 
     def _is_changed(self, module: Installed) -> bool:
         return self._changed.get(module.id) == module.installed_at

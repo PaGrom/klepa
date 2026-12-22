@@ -73,7 +73,6 @@ def test_what_a_module_may_leave_out(tmp_path):
         ([(KIND, 'kind = "behaviour"')], "", "newer Klepa"),
         ([('scope = "personal"', 'scope = "shared"')], "", "newer Klepa"),
         ([], '[feed]\nevery = "10m"\n', "newer Klepa"),
-        ([], '[needs]\nmail = ">=0.1"\n', "newer Klepa"),
         ([('class = "query"', 'class = "inner"')], "", "newer Klepa"),
         ([('class = "query"', 'class = "outward"')], "", "newer Klepa"),
         ([('class = "query"', 'class = "other"')], "", "class"),

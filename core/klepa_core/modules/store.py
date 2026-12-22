@@ -14,7 +14,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +39,15 @@ class Installed:
     tools: Mapping[str, Mapping[str, Any]]  # as the owner approved them: class, description, schema
     bundle: Path
     installed_at: float = 0.0  # which install of it this is
+    needs: Mapping[str, str] = field(default_factory=dict)
+    by_itself: bool = True  # the owner asked for it by name; else it came because another needs it
 
 
 def described(bundle: Bundle, tools: Mapping[str, Any]) -> Installed:
     """A bundle that is not installed, as it would be."""
-    return Installed(bundle.id, bundle.version, bundle.title, bundle.hint, bundle.sha256, tools, bundle.root)
+    return Installed(
+        bundle.id, bundle.version, bundle.title, bundle.hint, bundle.sha256, tools, bundle.root, needs=bundle.needs
+    )
 
 
 class ModuleStore:
@@ -78,22 +82,35 @@ class ModuleStore:
         return self.root / module_id / "data" / person_id
 
     def stage(self, bundles: Sequence[Bundle]) -> None:
-        """Copies each bundle beside its place, checked against its hash; `install` puts them in. Slow: in a thread."""
-        for bundle in bundles:
-            home = self.root / bundle.id
-            home.mkdir(mode=0o700, exist_ok=True)
-            remove_folder(home / "next")
-            copy_bundle(bundle, home / "next")
+        """Copies each bundle beside its place, checked against its hash; `install` puts them in. Slow: in a thread.
+        When one cannot be copied, none is left."""
+        try:
+            for bundle in bundles:
+                home = self.root / bundle.id
+                home.mkdir(mode=0o700, exist_ok=True)
+                remove_folder(home / "next")
+                copy_bundle(bundle, home / "next")
+        except BaseException:
+            for bundle in bundles:
+                with contextlib.suppress(OSError):
+                    remove_folder(self.root / bundle.id / "next")
+                    (self.root / bundle.id).rmdir()  # only an empty one: of a module that was not there
+            raise
 
-    def install(self, new: Sequence[tuple[Bundle, Mapping[str, Any]]], people: Sequence[str]) -> None:
-        """All of `new`, or none of it. Who has a module already keeps it."""
+    def install(
+        self, new: Sequence[tuple[Bundle, Mapping[str, Any]]], people: Sequence[str], *, needed: Sequence[str] = ()
+    ) -> None:
+        """All of `new`, or none of it, and for `people` also what is `needed` and there already. The last of `new` is
+        the one the owner asked for; the others come because it needs them. Who has a module already keeps it."""
         moved: list[tuple[Path, Path]] = []
         try:
             with transaction(self.conn):
                 for bundle, tools in new:
-                    self._write(bundle, tools)
-                    for person_id in people:
-                        self._give(bundle.id, person_id)
+                    self._write(bundle, tools, by_itself=bundle is new[-1][0])
+                for person_id in people:
+                    for module_id in (*(bundle.id for bundle, _ in new), *needed):
+                        self._give(module_id, person_id)
+                for bundle, _ in new:
                     home = self.root / bundle.id
                     remove_folder(home / "old")
                     if os.path.lexists(home / "bundle"):
@@ -107,9 +124,14 @@ class ModuleStore:
             with contextlib.suppress(OSError):  # it is not used, and the next install removes it
                 remove_folder(self.root / bundle.id / "old")
 
-    def turn_on(self, module_id: str, person_id: str) -> None:
+    def turn_on(self, module_id: str, person_id: str, *, needed: Sequence[str] = ()) -> None:
         with transaction(self.conn):
-            self._give(module_id, person_id)
+            for one in (module_id, *needed):
+                self._give(one, person_id)
+
+    def asked_for(self, module_id: str) -> None:
+        """The owner installed by name what had come because another needs it."""
+        self.conn.execute("UPDATE module SET by_itself = 1 WHERE id = ?", (module_id,))
 
     def turn_off(self, module_id: str, person_id: str) -> None:
         with transaction(self.conn):
@@ -172,15 +194,27 @@ class ModuleStore:
             tools=json.loads(row["tools"]),
             bundle=self.root / str(row["id"]) / "bundle",
             installed_at=float(row["installed_at"]),
+            needs=json.loads(row["needs"]),
+            by_itself=bool(row["by_itself"]),
         )
 
-    def _write(self, bundle: Bundle, tools: Mapping[str, Any]) -> None:
+    def _write(self, bundle: Bundle, tools: Mapping[str, Any], *, by_itself: bool) -> None:
         self.conn.execute(
             "INSERT INTO module(id, version, title, hint, sha256, tools, needs, by_itself, installed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, '{}', 1, ?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, "
             "title=excluded.title, hint=excluded.hint, sha256=excluded.sha256, tools=excluded.tools, "
-            "installed_at=excluded.installed_at",
-            (bundle.id, bundle.version, bundle.title, bundle.hint, bundle.sha256, json.dumps(tools), self.clock()),
+            "needs=excluded.needs, by_itself=MAX(by_itself, excluded.by_itself), installed_at=excluded.installed_at",
+            (
+                bundle.id,
+                bundle.version,
+                bundle.title,
+                bundle.hint,
+                bundle.sha256,
+                json.dumps(tools),
+                json.dumps(bundle.needs),
+                by_itself,
+                self.clock(),
+            ),
         )
 
     def _give(self, module_id: str, person_id: str) -> None:
