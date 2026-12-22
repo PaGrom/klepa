@@ -469,10 +469,26 @@ def test_mains_search_is_off_and_a_members_tools_add_the_memory_ones_to_cores():
     table = ref.table(AGENTS, LAYOUT)
     assert table["agents.entries"]["main"]["memory"] == {"search": {"enabled": False}}
     also = table["agents.entries"]["m1"]["tools"]["alsoAllow"]
-    assert also[: len(table["tools.alsoAllow"])] == table["tools.alsoAllow"]  # Core's tools first, whole
     extra = {"read", "write", "memory_search", "memory_get"}  # the flush's two and the search; the Workshop with PR D
-    assert set(also[len(table["tools.alsoAllow"]) :]) == extra
-    assert "tools" not in table["agents.entries"]["main"]
+    assert {name for name in also if not name.startswith("klepa__")} == extra
+
+
+def test_each_agent_is_shown_only_the_tools_its_turns_call():
+    """#621: OpenClaw shows an agent all its tools in every turn, and each costs its description."""
+    from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
+
+    def shown(agent):
+        return {name for name in agents[agent]["tools"]["alsoAllow"] if name.startswith("klepa__")}
+
+    agents = ref.table(AGENTS, LAYOUT)["agents.entries"]
+    assert shown("m1") == shown("m2") == {*TOOLS, *REMINDER_TOOLS}
+    assert shown("main") == BACKGROUND_TOOLS
+    assert shown("m1") | shown("main") == set(ref.FIXED["tools.alsoAllow"])  # each tool has an agent that calls it
+
+
+def test_with_no_members_agent_main_keeps_every_tool():
+    """People's turns run on main then."""
+    assert "tools" not in ref.table(SETTINGS, LAYOUT)["agents.entries"]["main"]
 
 
 def test_with_its_assets_the_search_is_local_on_a_loopback_llama_server():

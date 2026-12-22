@@ -44,8 +44,11 @@ def test_the_instruction_names_exactly_cores_tools():
 def test_the_instruction_and_the_tools_stay_within_the_token_budget():
     import json
 
-    # a turn gets only its own tools (toolsAllow): a background turn's never reach a person's (2026-12-18)
-    described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in TOOLS])
+    from klepa_core.host.instruction import REMINDER_TOOLS
+
+    # all a person's agent is shown, whatever a turn may call (#485, #621): a background job's tools are main's
+    shown = {*TOOLS, *REMINDER_TOOLS}
+    described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
     assert tokens(instruction("en")) + tokens(described) <= TOKEN_BUDGET
 
 

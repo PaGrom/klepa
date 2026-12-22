@@ -21,6 +21,8 @@ from zoneinfo import ZoneInfo
 from .. import instance
 from ..config import Config
 from . import memoryassets, standins
+from .agents import MAIN
+from .instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
 from .memoryassets import MemoryAssets
 from .supervisor import (
     CHANNEL_HOOKS,
@@ -374,6 +376,14 @@ MEMBER_TOOLS = ("read", "write", "memory_search", "memory_get")  # the flush's t
 LLAMA_PLUGIN = "llama-cpp"
 
 
+def shown_tools(agent: str) -> list[str]:
+    """Core's tools an agent is shown (#621). OpenClaw shows an agent all its tools in every turn, whatever the turn may
+    call, so each has only what its turns use: a member's, a person's turn and a reminder's words; main's, the
+    background jobs."""
+    turns = BACKGROUND_TOOLS if agent == MAIN else (*TOOLS, *REMINDER_TOOLS)
+    return [name for name in FIXED["tools.alsoAllow"] if name in turns]
+
+
 def _memory(settings: HostSettings) -> dict[str, Any]:
     """#494 part C (spec 5.4): memory-core on the members' agents. Its search is local on a loopback llama-server
     when the pinned assets check out, else keyword-only: never unset, which would send notes to OpenAI's
@@ -456,11 +466,16 @@ def table(settings: HostSettings, layout: HostLayout) -> dict[str, Any]:
         "agents.defaults.systemAgent": {"agentId": "main"},
         "agents.defaults.authInheritance": {"agentId": "main"},
         "agents.entries": {
-            "main": {"workspace": str(layout.workspace), "memory": {"search": {"enabled": False}}},
+            "main": {
+                "workspace": str(layout.workspace),
+                "memory": {"search": {"enabled": False}},
+                # with no member's agent yet, people's turns run on main: it keeps all of Core's
+                **({"tools": {"alsoAllow": shown_tools(MAIN)}} if settings.member_agents else {}),
+            },
             **{
                 agent: {
                     "workspace": str(agent_workspace(layout, agent)),
-                    "tools": {"alsoAllow": [*FIXED["tools.alsoAllow"], *MEMBER_TOOLS]},
+                    "tools": {"alsoAllow": [*shown_tools(agent), *MEMBER_TOOLS]},
                 }
                 for _, agent in settings.member_agents
             },

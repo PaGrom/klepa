@@ -50,7 +50,7 @@ from klepa_core.host import install as host
 from klepa_core.host import memoryassets, reference
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
-from klepa_core.host.instruction import TOOLS
+from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 from klepa_core.host.supervisor import HostTiming
 
@@ -390,7 +390,7 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         # list is refused, by OpenClaw and by the plugin. In channel mode the person's turn runs on their own agent
         # (#494), which also has its memory tools and the flush's read and write; the plugin refuses the two in a turn
         offered = set(fake_model.requests[-1].tools)
-        assert set(TOOLS) <= offered
+        assert {name for name in offered if name.startswith("klepa__")} == {*TOOLS, *REMINDER_TOOLS}  # #621: no job's
         # OpenClaw adds apply_patch with write, though no list names it: the plugin refuses it in every run
         own = {*reference.MEMBER_TOOLS, "apply_patch"}
         assert not [name for name in offered if not name.startswith("klepa__") and name not in own]
@@ -1907,6 +1907,8 @@ async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, f
         assert [row["text"] for row in query(live.cfg, saved)] == [f"the words on {first}", f"the words on {second}"]
         later = [request for request in fake_model.requests if f"Read record {second}" in json.dumps(request.messages)]
         assert later
+        shown = {name for name in later[-1].tools if name.startswith("klepa__")}
+        assert shown == BACKGROUND_TOOLS  # #621: main is shown the jobs' tools only
         assert all(first not in json.dumps(request.messages) for request in later)  # its own session, nothing earlier
         assert not [text for text in live.sent() if "words on" in text]  # a job's reply reaches nobody
         runs = [row["run_id"] for row in query(live.cfg, "SELECT run_id FROM host_run WHERE run_id LIKE 'job-%'")]
