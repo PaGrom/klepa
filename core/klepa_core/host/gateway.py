@@ -322,8 +322,10 @@ class LaunchdGateway:
             return f"OpenClaw is not installed: run {self.command} host install --config {self.config}"
         if not rt.state_ready(self.layout):
             return (
-                f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}: run "
-                f"{self.command} service uninstall --config {self.config}, host install, service install"
+                f"the gateway's state predates OpenClaw {rt.OPENCLAW_VERSION}; run these one after another:\n"
+                f"{self.command} service uninstall --config {self.config}\n"
+                f"{self.command} host install --config {self.config}\n"
+                f"{self.command} service install --config {self.config}"
             )
         try:
             await asyncio.to_thread(prepare_host, self.runtime, self.layout, self.reference)
