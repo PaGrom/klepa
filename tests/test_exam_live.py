@@ -13,7 +13,7 @@ import fakemodel
 from exam import dialogue, scripted
 from exam.budget import Budget
 from exam.run import Exam
-from exam.stand import Home
+from exam.stand import DRY, Home
 
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
@@ -26,7 +26,7 @@ async def played(exam, names):
 
 
 async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_nothing(short_dir):
-    home, model = Home(short_dir / "home"), fakemodel.FakeModel()
+    home, model = Home(short_dir / "home", DRY), fakemodel.FakeModel()
     home.make(Path(RUNTIME))
     model.script = scripted.script
     await model.start()

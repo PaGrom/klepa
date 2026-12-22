@@ -13,7 +13,7 @@ import pytest
 from exam import dialogue, judge, papers
 from exam.budget import Budget, Stopped, in_hours, may_go_on, windows
 from exam.checks import Played, after, check
-from exam.stand import Home, config_text, configure, zone_for
+from exam.stand import DRY, Home, config_text, configure, zone_for
 from exam.telegram import Shown
 
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
@@ -251,7 +251,8 @@ def test_the_exam_is_an_install_of_its_own_name(tmp_path, short_dir):  # a socke
     home.make(runtime_folder(tmp_path))
     text = config_text(home, language="en", zone="UTC", model="openai/gpt-5.6-sol", telegram=8081,
                        service="http://127.0.0.1:1", ids=(1, 2), scripted=False)  # fmt: skip
-    assert reference.layout_of(configure(home, text)).label == "klepa.exam.gateway"
+    assert reference.layout_of(configure(home, text)).label == home.label == "klepa.exam.gateway"
+    assert Home(home.root, DRY).label != home.label  # a dry run stops only its own
 
 
 @pytest.mark.parametrize("clock", ["03:00", "12:00", "19:00"])

@@ -23,17 +23,17 @@ from zoneinfo import ZoneInfo
 
 import fakemodel
 from helpers import SERVICE_TOKEN, TEST_TOKEN, free_gateway_port, free_port, wait_until
-from klepa_core import app, botapi, db
+from klepa_core import app, botapi, db, instance
 from klepa_core.config import OPENAI_HOSTS, Config, load_config
 from klepa_core.host import gateway, reference
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 from klepa_core.host.supervisor import Supervisor
 
-from .budget import Stopped
+from .budget import Stopped, windows
 from .telegram import ExamTelegram
 
-INSTANCE = "exam"
+INSTANCE, DRY = "exam", "examdry"  # a dry run never meets the signed-in home's gateway
 MARK = ".klepa-exam"  # only a folder with it is ever wiped
 SCRIPTED_TOKEN = "sk-ant-oat01-TEST-ONLY-NOT-A-TOKEN-" + "x" * 64
 PEOPLE = {"en": ("Nora", "Felix"), "ru": ("Nora", "Felix")}
@@ -64,6 +64,12 @@ def zone_for(clock: str, now: datetime) -> str:
 @dataclass(frozen=True)
 class Home:
     root: Path
+    instance: str = INSTANCE
+
+    @property
+    def label(self) -> str:
+        """Its gateway's launchd agent."""
+        return instance.label(self.instance, "gateway")
 
     @property
     def config(self) -> Path:
@@ -120,7 +126,7 @@ def config_text(home: Home, *, language: str, zone: str, model: str, telegram: i
     allow = "" if scripted else ", ".join(f'"{name}:{port}"' for name, port in OPENAI_HOSTS)
     keys = home.data / "keys"
     return f"""
-instance = "{INSTANCE}"
+instance = "{home.instance}"
 timezone = "{zone}"
 locale = "{language}"
 
@@ -206,13 +212,20 @@ class Stand:
         with self.core() as conn:
             return {row[0] for row in conn.execute("SELECT DISTINCT kind FROM event_log")}
 
-    def usage(self) -> dict[str, Any]:
-        """The plan's own numbers, asked by the gateway with its own sign-in. Empty when it cannot tell."""
+    async def usage(self) -> dict[str, float]:
+        """How much of each of the plan's limits is used, asked by the gateway with its own sign-in: Core's proxy, in
+        this loop, carries the question. Empty when it cannot tell; its first answer may come before it has asked."""
         runtime, layout = rt.Runtime(self.cfg.host.runtime_dir), reference.layout_of(self.cfg)
-        try:
-            return dict(rt.openclaw_json(runtime, layout, "gateway", "call", "usage.status", "--params", "{}"))
-        except rt.HostRuntimeError:
-            return {}
+        argv = ("gateway", "call", "usage.status", "--params", "{}")
+        for _ in range(3):
+            try:
+                found = windows(await asyncio.to_thread(rt.openclaw_json, runtime, layout, *argv))
+            except rt.HostRuntimeError:
+                return {}
+            if found:
+                return found
+            await asyncio.sleep(3.0)
+        return {}
 
 
 def _scripted(cfg: Config, model: fakemodel.FakeModel) -> tuple[Config, list[Any]]:
@@ -246,6 +259,7 @@ async def stand(home: Home, *, language: str, clock: str, tab: bool, model: str 
                 ) -> AsyncIterator[Stand]:  # fmt: skip
     """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one."""
     scripted = isinstance(model, fakemodel.FakeModel)
+    await _down(home)  # one that a killed run left
     home.wipe()
     zone = zone_for(clock, datetime.now().astimezone())
     first = 1_000_000_000 + int(time.time()) % 1_000_000_000  # nobody the gateway has met
@@ -298,17 +312,19 @@ async def stand(home: Home, *, language: str, clock: str, tab: bool, model: str 
                 yield made
             finally:
                 stop.set()
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(core), 60)
-                label = reference.layout_of(cfg).label
-                agent = f"gui/{os.getuid()}/{label}"
-                rt._run(["launchctl", "bootout", agent])
-                await wait_until(
-                    lambda: not gateway.parse_print(rt._run(["launchctl", "print", agent])).loaded, timeout=60
-                )
+                with contextlib.suppress(asyncio.TimeoutError):  # wait_for cancels one that does not end
+                    await asyncio.wait_for(core, 60)
+                await _down(home)
     finally:
         await telegram.stop()
         await service.stop()
+
+
+async def _down(home: Home) -> None:
+    """This home's gateway is stopped, and no other: its launchd label carries the home's own name."""
+    agent = f"gui/{os.getuid()}/{home.label}"
+    rt._run(["launchctl", "bootout", agent])
+    await wait_until(lambda: not gateway.parse_print(rt._run(["launchctl", "print", agent])).loaded, timeout=60)
 
 
 async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None]) -> None:

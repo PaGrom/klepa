@@ -25,7 +25,7 @@ from klepa_core.host import runtime as rt
 from . import dialogue, judge, scripted
 from .budget import Budget, Stopped
 from .run import Exam, report, write
-from .stand import Home, config_text, configure
+from .stand import DRY, Home, config_text, configure
 
 MODEL = "openai/gpt-5.6-sol"  # the family's
 HOME = Path.home() / "KlepaData-exam"
@@ -120,7 +120,7 @@ def main() -> int:
         if args.language != "en":
             raise Stopped("the scripted model knows the English words only")
         with tempfile.TemporaryDirectory(prefix="klepa-exam-", dir="/tmp") as folder:
-            home = Home(Path(folder).resolve() / "home")
+            home = Home(Path(folder).resolve() / "home", DRY)
             home.make(args.runtime)
             return asyncio.run(_played(args, home))
     except (Stopped, dialogue.DialogueError, rt.HostRuntimeError) as exc:

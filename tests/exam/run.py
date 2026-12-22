@@ -10,7 +10,7 @@ from pathlib import Path
 
 import fakemodel
 
-from .budget import Budget, Stopped, in_hours, may_go_on, windows
+from .budget import Budget, Stopped, in_hours, may_go_on
 from .checks import Verdict, check
 from .dialogue import Dialogue
 from .judge import Ask, Judged, judge
@@ -90,7 +90,7 @@ class Exam:
             ) as made:
                 real = isinstance(self.model, str)
                 if real:
-                    self._usage(windows(made.usage()))
+                    self._usage(await made.usage())
                 player = Player(dialogue, made, self.budget)
                 try:
                     played = await player.play()
@@ -102,7 +102,7 @@ class Exam:
                 finally:
                     one.chat = player.chat(PEOPLE.get(self.language, PEOPLE["en"]))
                     if real:
-                        self.used.append(windows(made.usage()))
+                        self.used.append(await made.usage())
         except Stopped as exc:
             one.broke = f"stopped: {exc}"
             raise
@@ -130,6 +130,8 @@ def report(exam: Exam, build: str, model: str) -> str:
     if known:
         change = ", ".join(f"{name} {known[0].get(name, 0):.0f} % → {left:.0f} %" for name, left in known[-1].items())
         lines += ["", f"The account's limits, before and after: {change}."]
+    elif exam.used:
+        lines += ["", "The gateway could not say how much of the account's limits is used."]
     lines += ["", *(f"- {result.line}" for result in exam.results)]
     for result in exam.results:
         lines += ["", f"## {result.dialogue.name} (#{result.dialogue.issue})", "", result.dialogue.title]
