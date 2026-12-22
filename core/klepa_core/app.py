@@ -1300,7 +1300,9 @@ async def run_service(
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
-                    host.adapter.files.waits = host.adapter.intake.waits_for_files
+                    host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    host.adapter.intake.starting = host.adapter.files.starting
+                    host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
                         cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)

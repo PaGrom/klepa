@@ -639,4 +639,7 @@ async def test_a_message_handed_over_again_while_cores_turn_of_it_is_on_is_that_
     [row] = conn.execute("SELECT id FROM host_message").fetchone()
     turns = TurnRegistry(conn, queue, clock=lambda: NOW)
     turns.preregister(f"replay-{row}", "boot-1", row)
+    channel.boot = lambda: "boot-1"
     assert await channel.dispatch(facts(thread_id="77")) is True  # the tab is bound by now
+    channel.boot = lambda: "boot-2"  # that gateway died, and its turn with it: OpenClaw's own answers
+    assert await channel.dispatch(facts(thread_id="77")) is False
