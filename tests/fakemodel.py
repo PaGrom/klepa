@@ -156,6 +156,8 @@ class FakeModel:
         self.prompt_tokens = 10
         self.requests: list[Request] = []
         self.raw: list[bytes] = []  # every request body exactly as it left the gateway
+        self.searched: list[dict[str, str]] = []  # #63: what the web search provider's plugin asked, stood in for here
+        self.found: list[dict[str, Any]] = []  # and what it is answered
         self.url = ""
         self.port = 0
         self._calls = 0
@@ -165,6 +167,7 @@ class FakeModel:
         app = web.Application(client_max_size=64 * 1024 * 1024)  # a request may carry pictures
         app.router.add_get("/v1/models", self._models)
         app.router.add_post("/v1/chat/completions", self._complete)
+        app.router.add_get("/brave/{path:.*}", self._search)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)
@@ -179,6 +182,10 @@ class FakeModel:
 
     async def _models(self, request: web.Request) -> web.Response:
         return web.json_response({"object": "list", "data": [{"id": "scripted", "object": "model", "owned_by": "t"}]})
+
+    async def _search(self, request: web.Request) -> web.Response:
+        self.searched.append(dict(request.query))
+        return web.json_response({"web": {"results": self.found}})
 
     async def _complete(self, http: web.Request) -> web.StreamResponse:
         raw = await http.read()

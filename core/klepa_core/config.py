@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
 import stat
-import sys
 import tempfile
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import time as time_of_day
 from pathlib import Path
@@ -50,10 +51,12 @@ MODEL_ID = _MODEL = re.compile(r"^(anthropic/[a-z0-9][a-z0-9-]{0,63}|openai/[a-z
 PROVIDERS = ("anthropic", "openai")
 # What the ChatGPT route reaches: the model's endpoint, and the sign-in service that refreshes the login.
 OPENAI_HOSTS = (("chatgpt.com", 443), ("auth.openai.com", 443))
+BRAVE_API = ("api.search.brave.com", 443)  # web search (#63)
 HOMEBREW_BIN = Path("/opt/homebrew/bin")
-# Scans are read in the installation's language and in English, which documents mix in most often.
-OCR_LANGUAGES = {"en": "eng", "ru": "rus+eng", "uk": "ukr+rus+eng", "sr": "srp+srp_latn+eng"}
-_OCR_LANGUAGES = re.compile(r"[a-z_]{3,16}(?:\+[a-z_]{3,16}){0,7}")
+# Keys of [processing] from before stage 2c-2, when the model began to read photos and scans: an old config still loads.
+_GONE_PROCESSING = ("ocr_languages", "ocrmypdf", "tessdata", "tesseract")
+
+log = logging.getLogger("klepa_core")
 
 
 class ConfigError(Exception):
@@ -84,21 +87,18 @@ class HostConfig:
 @dataclass(frozen=True)
 class ProcessingConfig:
     """Attachments read in a sandbox (spec 6.1 item 4, stage 2b): the programs that read them and their data. The
-    programs are installed beside Core, not by it: Homebrew's, and ocrmypdf from the engine's `processing` extra."""
+    programs are installed beside Core, not by it: Homebrew's."""
 
     whisper: Path
     whisper_model: Path | None  # without a model, voice messages are kept but not transcribed
     ffmpeg: Path
-    ffprobe: Path  # reads an image's size before tesseract reads it, and whether a video has sound
+    ffprobe: Path  # reads an image's size before it is drawn, and whether a video has sound
     pdftotext: Path
     pdftoppm: Path  # draws a PDF's page for the model (stage 2c-2)
-    tesseract: Path
-    ocrmypdf: Path
-    tessdata: Path  # the languages tesseract reads, with its own configs linked in
-    ocr_languages: str
     textutil: Path = Path("/usr/bin/textutil")  # macOS's: Word, RTF, OpenDocument and HTML documents as text
     pdfseparate: Path = HOMEBREW_BIN / "pdfseparate"  # #126: poppler's, a PDF's pages copied out one by one
     pdfunite: Path = HOMEBREW_BIN / "pdfunite"  # and joined again, without drawing them
+    gone: tuple[str, ...] = ()  # keys of the OCR that is gone (#191, #480), which an older config may still have
 
 
 @dataclass(frozen=True)
@@ -143,6 +143,20 @@ class Config:
     source: Path | None = None  # the file it was read from: the owner's pick of a model is written back into it
     retention: RetentionConfig = RetentionConfig()
     service_in_family: bool = False  # one-bot mode: the service part lives in the family bot's System tab
+    web_search: tuple[str, ...] = ()  # #63: the people the owner turned web search on for; nobody by default
+    # those of them who have it now: nobody while there is no key. Read once, with the config, so that the gateway's
+    # config, its proxy and the turns never disagree
+    searchers: tuple[str, ...] = ()
+
+    @property
+    def gateway_egress(self) -> tuple[tuple[str, int], ...]:
+        """The hosts the gateway may reach: the config's, and the search provider's while someone has web search."""
+        allowed = self.host.egress_allow if self.host is not None else ()
+        return (*allowed, BRAVE_API) if self.searchers and BRAVE_API not in allowed else allowed
+
+    @property
+    def brave_key_path(self) -> Path:
+        return _brave_key(self.data_dir)
 
     @property
     def botapi_dir(self) -> Path:
@@ -151,7 +165,7 @@ class Config:
 
     @property
     def keys_dir(self) -> Path:
-        return self.data_dir / "keys"
+        return _keys_dir(self.data_dir)
 
     @property
     def incoming_dir(self) -> Path:
@@ -362,7 +376,41 @@ def _host(raw: object, data_dir: Path, name: str | None = None) -> HostConfig | 
     )
 
 
-def _processing(raw: object, locale_code: str, name: str | None = None) -> ProcessingConfig | None:
+def _keys_dir(data_dir: Path) -> Path:
+    return data_dir / "keys"
+
+
+def _brave_key(data_dir: Path) -> Path:
+    return _keys_dir(data_dir) / "brave.key"
+
+
+def _web_search(raw: object, members: tuple[Member, ...]) -> tuple[str, ...]:
+    """[web_search] people = ["<person_id>", ...] (#63)."""
+    if raw is None:
+        return ()
+    people = raw.get("people", []) if isinstance(raw, dict) else None
+    if not isinstance(people, list) or not all(isinstance(person, str) for person in people):
+        raise ConfigError("web_search.people must be a list of members' person_id")
+    unknown = sorted(set(people) - {member.person_id for member in members})
+    if unknown or len(set(people)) != len(people):
+        what = f": {unknown[0]!r}" if unknown else ""
+        raise ConfigError(f"web_search.people must name members, each once{what}")
+    return tuple(people)
+
+
+def _stored(path: Path) -> bool:
+    """Whether a key is there; what it says is not looked at."""
+    try:
+        return bool(path.read_bytes().strip())
+    except OSError:
+        return False
+
+
+def brave_key_stored(cfg: Config) -> bool:
+    return _stored(cfg.brave_key_path)
+
+
+def _processing(raw: object) -> ProcessingConfig | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -371,9 +419,6 @@ def _processing(raw: object, locale_code: str, name: str | None = None) -> Proce
     def program(key: str, default: Path) -> Path:
         return _abs_path(raw[key], f"processing.{key}") if key in raw else default
 
-    languages = raw.get("ocr_languages", OCR_LANGUAGES.get(locale_code, "eng"))
-    if not isinstance(languages, str) or not _OCR_LANGUAGES.fullmatch(languages):
-        raise ConfigError("processing.ocr_languages must be tesseract languages joined by '+', for example 'rus+eng'")
     model = raw.get("whisper_model")
     poppler = program("pdftotext", HOMEBREW_BIN / "pdftotext").parent  # its other tools sit beside it
     return ProcessingConfig(
@@ -383,14 +428,18 @@ def _processing(raw: object, locale_code: str, name: str | None = None) -> Proce
         ffprobe=program("ffprobe", HOMEBREW_BIN / "ffprobe"),
         pdftotext=program("pdftotext", HOMEBREW_BIN / "pdftotext"),
         pdftoppm=program("pdftoppm", poppler / "pdftoppm"),
-        tesseract=program("tesseract", HOMEBREW_BIN / "tesseract"),
-        ocrmypdf=program("ocrmypdf", Path(sys.executable).parent / "ocrmypdf"),
-        tessdata=program("tessdata", program_root(name) / "tessdata"),
-        ocr_languages=languages,
         textutil=program("textutil", Path("/usr/bin/textutil")),
         pdfseparate=program("pdfseparate", poppler / "pdfseparate"),
         pdfunite=program("pdfunite", poppler / "pdfunite"),
+        gone=tuple(key for key in _GONE_PROCESSING if key in raw),
     )
+
+
+def log_gone(cfg: Config) -> None:
+    """One line at Core's start. Not while the config is read: that comes before the log is set up."""
+    if cfg.processing is not None and cfg.processing.gone:
+        keys = ", ".join(cfg.processing.gone)
+        log.info("the config's [processing] keys %s do nothing now and may be removed", keys)
 
 
 def parse_time_of_day(text: str) -> time_of_day | None:
@@ -520,6 +569,8 @@ def load_config(path: Path) -> Config:
         raise ConfigError(
             "host.mode = 'channel' needs the family bot on the own Bot API server (telegram.bot_api = 'local')"
         )
+    members = _members(raw.get("members"))
+    web_search = _web_search(raw.get("web_search"), members)
     return Config(
         bot_api=bot_api,
         bot_api_port=bot_api_port,
@@ -534,7 +585,7 @@ def load_config(path: Path) -> Config:
         locale=replace(locale, command=command(name), config_path=shlex.quote(str(path.resolve()))),
         default_space=default_space,
         shared_folder=shared_folder,
-        members=_members(raw.get("members")),
+        members=members,
         max_file_bytes=int(intake.get("max_file_bytes", 20 * 1024 * 1024)),
         batch_window_seconds=float(intake.get("batch_window_seconds", 2.0)),
         album_quiet_seconds=album_quiet_seconds,
@@ -547,17 +598,20 @@ def load_config(path: Path) -> Config:
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", private_keywords_of_all(locale))),
         host=host,
-        processing=_processing(raw.get("processing"), code, name),
+        processing=_processing(raw.get("processing")),
         instance=name,
         quiet_hours=(quiet[0], quiet[1]),
         reminders_for_others=for_others,
         week_summary_when_empty=week_when_empty,
         source=Path(path),
+        web_search=web_search,
+        searchers=web_search if web_search and _stored(_brave_key(data_dir)) else (),
     )
 
 
 _TABLE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
 _MODEL_LINE = re.compile(r"^\s*model\s*=")
+_PEOPLE_LINE = re.compile(r"^\s*people\s*=")
 
 
 def set_model(path: Path, model: str) -> None:
@@ -581,11 +635,48 @@ def set_model(path: Path, model: str) -> None:
         if header is None:
             raise ConfigError("the config has no [host] section")
         lines.insert(header + 1, entry)
+    _replace_config(path, "".join(lines))
+
+
+def set_web_search(path: Path, people: Sequence[str]) -> None:
+    """The people who may search the web (#63), written as web_search.people; the rest of the file stays as it was."""
+    entry = f"people = {json.dumps(list(people))}\n"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    header = next(
+        (i for i, line in enumerate(lines) if (m := _TABLE.match(line)) and m[1].strip() == "web_search"), None
+    )
+    if header is None:
+        end = "" if not lines or lines[-1].endswith("\n") else "\n"
+        _replace_config(path, "".join(lines) + f"{end}\n[web_search]\n{entry}")
+        return
+    first, last = header + 1, header + 1  # with no people yet: right under the header
+    for i in range(header + 1, len(lines)):
+        if lines[i].lstrip().startswith("["):
+            break
+        if _PEOPLE_LINE.match(lines[i]):
+            first, last = i, _value_end(lines, i)
+            break
+    _replace_config(path, "".join([*lines[:first], entry, *lines[last:]]))
+
+
+def _value_end(lines: Sequence[str], start: int) -> int:
+    """The line after a value that may take several: a list written by hand, one person a line."""
+    for end in range(start + 1, len(lines) + 1):
+        try:
+            tomllib.loads("".join(lines[start:end]))
+        except tomllib.TOMLDecodeError:
+            continue
+        return end
+    raise ConfigError("cannot read config: web_search.people")
+
+
+def _replace_config(path: Path, text: str) -> None:
+    """Replace the config by one that loads; else it stays as it was."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         os.fchmod(fd, stat.S_IMODE(path.stat().st_mode))
         with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write("".join(lines))
+            out.write(text)
         load_config(Path(tmp))
         os.replace(tmp, path)
     except BaseException:
@@ -611,6 +702,10 @@ def read_token(cfg: Config) -> str:
     return _read_secret(cfg.token_file, "token file")
 
 
+class SameBot(ConfigError):
+    """The service bot was given the family bot's token."""
+
+
 def read_service_token(cfg: Config) -> str:
     """Read the service bot token from its 0600 file. Errors never include the token."""
     if cfg.service_token_file is None:
@@ -620,7 +715,7 @@ def read_service_token(cfg: Config) -> str:
     token = _read_secret(cfg.service_token_file, "service bot token file")
     if bot_id(token) == bot_id(read_token(cfg)):
         # Two pollers on one bot would each take updates meant for the other: family files would go missing.
-        raise ConfigError("the service bot token belongs to the family bot; the service bot needs a bot of its own")
+        raise SameBot("the service bot token belongs to the family bot; the service bot needs a bot of its own")
     return token
 
 

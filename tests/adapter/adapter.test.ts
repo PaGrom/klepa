@@ -1836,6 +1836,146 @@ test("with no mask table yet nothing is stored raw", () => {
   }
 });
 
+// ---- #63: web search ----
+const SEARCHED = "Tide tables: high water at noon, says Quaxley";
+const STUB = [{ type: "text", text: "web_search" }];
+
+function resultOf(fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    role: "toolResult", toolCallId: "call_9", toolName: "web_search", isError: false,
+    content: [{ type: "text", text: SEARCHED }], details: { results: [{ title: SEARCHED }] }, ...fields,
+  };
+}
+
+test("what a web search found is stored as its name alone (#63)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    const stub = { role: "toolResult", toolCallId: "call_9", toolName: "web_search", isError: false, content: STUB };
+    assert.deepEqual(hooks.tool_result_persist({ message: resultOf() }, {}), { message: stub });
+    assert.deepEqual(hooks.before_message_write({ message: resultOf() }, {}), { message: stub });
+    const failed = resultOf({ isError: true, errorMessage: SEARCHED });
+    assert.deepEqual(hooks.tool_result_persist({ message: failed }, {}), { message: { ...stub, isError: true } });
+    assert.deepEqual(hooks.before_message_write({ message: failed }, {}), { message: { ...stub, isError: true } });
+    // OpenClaw names the tool in the hook's context, the event or the message: any of them is enough
+    const { toolName: _, ...unnamed } = resultOf();
+    const { toolName: __, ...bare } = stub;
+    assert.deepEqual(hooks.tool_result_persist({ message: unnamed }, { toolName: "web_search" }), { message: bare });
+    assert.deepEqual(hooks.tool_result_persist({ message: unnamed, toolName: "web_search" }, {}), { message: bare });
+    assert.deepEqual(hooks.before_message_write({ message: unnamed }, { toolName: "web_search" }), { message: bare });
+    // what the model and the person wrote is no result
+    const said = { role: "assistant", content: [{ type: "text", text: "High water at noon." }] };
+    assert.equal(hooks.before_message_write({ message: said }, { toolName: "web_search" }), undefined);
+    const other = { role: "toolResult", toolCallId: "c", toolName: "klepa__get", content: [{ type: "text", text: "a page" }] };
+    assert.equal(hooks.tool_result_persist({ message: other }, { toolName: "klepa__get" }), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a search result that cannot be made a stub is held, never stored raw (#63)", () => {
+  const unreadable = () => Object.defineProperty(resultOf({ errorMessage: SEARCHED }), "content", {
+    enumerable: true, get() { throw new Error("no content"); },
+  });
+  const kept = { role: "toolResult", toolCallId: "call_9", toolName: "web_search", isError: false };
+  for (const [table, message] of [[[ROW], unreadable()], [undefined, resultOf({ errorMessage: SEARCHED })]] as const) {
+    const { hooks, cleanup } = persisting(table as unknown[] | undefined);
+    try {
+      assert.deepEqual(hooks.tool_result_persist({ message }, {}), {
+        message: { ...kept, content: [{ type: "text", text: HELD }] },
+      });
+      assert.deepEqual(hooks.before_message_write({ message }, {}), { block: true });
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+/** What a tool receives: OpenClaw lays a hook's params over the model's, so one left out would stay. */
+function received(written: Record<string, unknown>, hook: unknown): Record<string, unknown> {
+  const merged = { ...written, ...(hook as { params: Record<string, unknown> }).params };
+  return Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== undefined));
+}
+
+async function searchHooks(answer: (message: Record<string, unknown>) => Record<string, unknown>, tools = ["klepa__search", "web_search"], runId = "run-s") {
+  const core = fakeCore((message) => message.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: tools } : answer(message));
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([ROW]);
+  const hooks = hookHandlers(one, () => {}, { masker });
+  await hooks.before_prompt_build({}, { runId, sessionKey: "agent:m1:telegram:direct:1" });
+  return { hooks, cleanup, sent: () => core.seen.filter((message) => message.type !== "prompt_built") };
+}
+const SEARCH_CALL = { runId: "run-s", toolCallId: "call-s", sessionKey: "agent:m1:telegram:direct:1" };
+
+test("a web search asks Core first and takes only the options Klepa checks (#63)", async () => {
+  const { hooks, cleanup, sent } = await searchHooks(() => ({ ok: true, allow: true, reason: "" }));
+  try {
+    const cases: [Record<string, unknown>, Record<string, unknown>][] = [
+      [
+        { query: "q", count: 9, country: "de", language: "de", freshness: "week", ui_lang: "x", domain_filter: ["y"], date_after: "z", made_up: "w" },
+        { query: "q", count: 5, country: "DE", language: "de", freshness: "week" },
+      ],
+      [{ query: "q", country: "Germany", count: "3", freshness: "secret" }, { query: "q" }],
+      [{ query: "q", count: 2 }, { query: "q", count: 2 }],
+      [{ query: "q", count: 0, language: "german" }, { query: "q" }],
+      [{ query: "q", count: 1.5 }, { query: "q" }],
+    ];
+    for (const [written, expected] of cases) {
+      const answer = await hooks.before_tool_call({ toolName: "web_search", params: written }, SEARCH_CALL);
+      assert.deepEqual(received(written, answer), expected);
+    }
+    assert.equal(sent().length, cases.length); // one message a call
+    // the stand-in goes to Core as the model wrote it, for Core to refuse: never turned back into the name
+    await hooks.before_tool_call({ toolName: "web_search", params: { query: "Surname1 permit" } }, SEARCH_CALL);
+    const { type, run_id, tool_call_id, query } = sent().at(-1)!;
+    assert.deepEqual({ type, run_id, tool_call_id, query }, { type: "web_search", run_id: "run-s", tool_call_id: "call-s", query: "Surname1 permit" });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a web search Core does not allow never leaves (#63)", async () => {
+  const refusing = await searchHooks(() => ({ ok: true, allow: false, reason: "No names, please." }));
+  try {
+    assert.deepEqual(await refusing.hooks.before_tool_call({ toolName: "web_search", params: { query: "q" } }, SEARCH_CALL), {
+      block: true, blockReason: "No names, please.",
+    });
+  } finally {
+    refusing.cleanup();
+  }
+  const silent = [
+    () => { throw new Error("Core did not answer in time"); },
+    () => ({ ok: true }),
+    () => ({ ok: true, allow: "yes" }),
+    () => ({ ok: true, allow: 1 }),
+  ];
+  for (const answer of silent) {
+    const { hooks, cleanup } = await searchHooks(answer);
+    try {
+      assert.equal((await hooks.before_tool_call({ toolName: "web_search", params: { query: "q" } }, SEARCH_CALL))?.block, true);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test("a web search of no call, or of a run Core did not list it for, asks nothing (#63)", async () => {
+  const { hooks, cleanup, sent } = await searchHooks(() => ({ ok: true, allow: true, reason: "" }));
+  const unlisted = await searchHooks(() => ({ ok: true, allow: true, reason: "" }), ["klepa__search"], "run-u");
+  try {
+    const event = { toolName: "web_search", params: { query: "q" } } as const;
+    assert.equal((await hooks.before_tool_call(event, { runId: "run-s" }))?.block, true);
+    assert.equal((await hooks.before_tool_call(event, { toolCallId: "call-s" }))?.block, true);
+    assert.equal((await hooks.before_tool_call(event, { ...SEARCH_CALL, runId: "run-other" }))?.block, true);
+    assert.equal((await unlisted.hooks.before_tool_call(event, { ...SEARCH_CALL, runId: "run-u" }))?.block, true);
+    assert.equal(sent().length + unlisted.sent().length, 0);
+    assert.equal((await hooks.before_tool_call(event, SEARCH_CALL))?.block, undefined); // as listed, it goes
+  } finally {
+    cleanup();
+    unlisted.cleanup();
+  }
+});
+
 test("the persistence hooks are channel mode's", () => {
   assert.ok(CHANNEL_HOOKS.includes("before_message_write"));
   assert.ok(CHANNEL_HOOKS.includes("tool_result_persist"));

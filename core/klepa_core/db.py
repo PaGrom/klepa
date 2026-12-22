@@ -1241,6 +1241,31 @@ def _v50(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (50)")
 
 
+# Web search (#63): every query Core was asked about. A refused one keeps its reason and never its words; a row goes
+# after 30 days (host/websearch.py).
+SCHEMA_V51: tuple[str, ...] = (
+    """CREATE TABLE web_search_log (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        at REAL NOT NULL,
+        day TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        tool_call_id TEXT NOT NULL,
+        query TEXT,
+        refused TEXT,
+        UNIQUE (run_id, tool_call_id)
+    )""",
+    "CREATE INDEX web_search_log_day ON web_search_log(person_id, day)",
+)
+
+
+def _v51(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V51:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (51)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1564,6 +1589,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 50:
         _v50(conn)
         current = 50
+    if current < 51:
+        _v51(conn)
+        current = 51
     return current
 
 
