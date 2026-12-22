@@ -90,6 +90,7 @@ def test_one_that_comes_again_the_next_day_says_it_was_yesterday(box):
     _, (second, core) = fire(box, 2027, 1, 19, 9, 0, 1)
     assert told(second) == "yesterday, Monday 18 January"
     assert core == "Reminder: pay\nWhen: 18.01"
+    assert told(fire(box, 2027, 1, 21, 9, 0, 1)[-1][0]) == "3 days ago, Monday 18 January"
 
 
 def test_several_days_ahead_are_counted(box):
@@ -117,6 +118,17 @@ def test_at_its_own_time_cores_line_stays_short(box):
     assert core == "Reminder: pills"
 
 
+def test_one_that_comes_a_little_before_its_own_time_names_it(box):
+    """Set twenty minutes before a class: it comes soon, and the class is not now."""
+    owner(box)
+    at(box, 2027, 1, 18, 13, 40)
+    call(box, "plan", {"text": "class", "date": "2027-01-18", "time": "14:00", "todo": False, "remind": [{}]})
+    box[0].conn.execute("UPDATE reminder SET next_due = next_due - 900, first_at = next_due - 900")
+    [(text, core)] = fire(box, 2027, 1, 18, 13, 45, 1)
+    assert told(text) == "today, Monday 18 January, at 14:00"
+    assert core == "Reminder: class\nWhen: 18.01 14:00"
+
+
 def test_a_part_of_its_day_names_the_time_still_ahead(box):
     owner(box)
     call(box, "plan", {"text": "visit", "date": "2027-01-18", "time": "15:00", "remind": [{"part": "morning"}]})
@@ -134,6 +146,23 @@ def test_a_span_names_both_ends(box):
     assert core == "Reminder: guests\nWhen: 18.01 - 21.01"
 
 
+def test_a_span_names_its_end_on_its_first_day_too(box):
+    owner(box)
+    call(box, "plan", {"text": "guests", "date": "2027-01-18", "until": "2027-01-21", "todo": False,
+                       "remind": [{}]})  # fmt: skip
+    [(text, core)] = fire(box, 2027, 1, 18, 9, 0, 1)
+    assert told(text) == "from today, Monday 18 January, to Thursday 21 January"
+    assert core == "Reminder: guests\nWhen: 18.01 - 21.01"
+
+
+def test_the_last_day_of_a_repeat_makes_no_span(box):
+    owner(box)
+    call(box, "plan", {"text": "pills", "date": "2027-01-18", "until": "2027-01-27",
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": EVENING_BEFORE})  # fmt: skip
+    [(text, _)] = fire(box, 2027, 1, 17, 19, 0, 1)
+    assert told(text) == "tomorrow, Monday 18 January"
+
+
 def test_a_bill_names_the_due_day_its_document_gave(box):
     owner(box)
     call(box, "plan", {"text": "internet", "date": "2027-01-18", "kind": "due",
@@ -144,6 +173,9 @@ def test_a_bill_names_the_due_day_its_document_gave(box):
                  "VALUES (1, '2027-01-18', '2027-01-20', 'open', 'filing', 0, 0)")  # fmt: skip
     [(text, _)] = fire(box, 2027, 1, 17, 19, 0, 1)
     assert told(text) == "in 3 days, Wednesday 20 January"
+    conn.execute("UPDATE due_period SET state = 'dropped'")  # one no longer kept says nothing
+    row = conn.execute("SELECT * FROM reminder").fetchone()
+    assert box[0].reminders._thing(row, 1) == {"day": "2027-01-18", "last": None, "time": None}
 
 
 def test_a_thing_without_a_day_names_none(box):
