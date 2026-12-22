@@ -3126,7 +3126,7 @@ sequenceDiagram
     end
 ```
 
-- **What counts as the secret** is the manifest's pattern, in the person's own chat, by the time the message was sent. One short line that only looks mistyped is taken out of the chat too. A question, a longer text, a file or a word like "cancel" is what it always was. For a day after the wait a text of that form is still caught and deleted, but not used.
+- **What counts as the secret** is the manifest's pattern, in the person's own chat, by the time the message was sent. One short line that only looks mistyped, and a text that holds the secret among other words ("password: …"), are taken out of the chat too, and the person is asked to send it alone. A question, a longer text, a file or a word like "cancel" is what it always was. For a day after the wait a text of that form is still caught and deleted, but not used.
 - **What is kept:** the file in `keys/modules/`, and in `core.db` (schema 53) that a wait was, with the address, and the numbers of the messages taken, both for a day or two. Never the secret. OpenClaw writes each message to its own database before Core sees it, and clears the row after the dispatch.
 - **How the module gets it:** in its environment at its start (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only.
 - **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there.

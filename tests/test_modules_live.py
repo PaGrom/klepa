@@ -370,8 +370,8 @@ async def test_with_core_down_it_is_not_spooled(stand_args, fake_model, tmp_path
         assert rows_with(live.cfg) == []
 
 
-async def test_an_edited_and_a_joined_message(stand_args, fake_model, tmp_path):  # noqa: F811
-    """A slip put right in place, and a word sent right after: OpenClaw may join what comes within a second."""
+async def test_an_edited_message(stand_args, fake_model, tmp_path):  # noqa: F811
+    """A slip put right in place."""
     fake_model.script = linking
     async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
         await ready(live)
@@ -382,10 +382,19 @@ async def test_an_edited_and_a_joined_message(stand_args, fake_model, tmp_path):
         await asyncio.sleep(10)
         assert never_told(fake_model)
 
-        if not any("the account is linked" in text for text in live.sent()):
-            live.telegram.add_text(MEMBER, PASSWORD)
-            live.telegram.add_text(MEMBER, "done")
-            await told(live, "the account is linked")
+        assert rows_with(live.cfg) == []
+        print("\nwhat the person read:", [text for text in live.sent() if "TOLD" not in text])
+
+
+async def test_a_joined_message(stand_args, fake_model, tmp_path):  # noqa: F811
+    """A word sent right after: OpenClaw may join what comes within a second."""
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        live.telegram.add_text(MEMBER, PASSWORD)
+        live.telegram.add_text(MEMBER, "done")
+        await wait_until(lambda: any("is linked" in one or "does not look" in one for one in live.sent()), timeout=90)
         await asyncio.sleep(10)
         assert never_told(fake_model)
         assert rows_with(live.cfg) == []

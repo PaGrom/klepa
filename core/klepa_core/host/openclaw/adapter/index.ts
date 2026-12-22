@@ -761,16 +761,32 @@ export class Waits {
 
   /** Core's own rule (Linking._kind), but for a cancel word, which is no secret. */
   private static claims(wait: Wait, written: string, date: unknown): boolean {
-    const line = written.replace(/[\u00a0\u202f\u2007]/g, " ").trim(); // as Core's spaced()
+    const plain = written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " "); // as Core's spaced()
+    const line = plain.trim();
     const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
     const ascii = /^[\x20-\x7e]+$/.test(line);
     let whole = true; // a pattern this side cannot read: anything may be it
     try {
       whole = ascii && new RegExp(`^(?:${wait.pattern})$`).test(line);
     } catch {}
-    if (whole) return wait.since <= sent && sent <= wait.late;
+    const now = wait.asked <= sent && sent <= wait.until;
+    if (whole || Waits.among(wait.pattern, plain, now)) return wait.since <= sent && sent <= wait.late;
     const mistyped = ascii && line.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
-    return mistyped && wait.asked <= sent && sent <= wait.until;
+    return mistyped && now;
+  }
+
+  /** Core's Field.among: a secret in a text that is more than that. The pattern is one this side can read. */
+  private static among(pattern: string, plain: string, anywhere: boolean): boolean {
+    const alone = new RegExp(`^(?:${pattern})$`);
+    for (const line of plain.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)) {
+      const own = line.replace(/[^\x00-\x7f]+/g, " ");
+      const colon = own.indexOf(":");
+      for (const part of [own, colon < 0 ? "" : own.slice(colon + 1)]) {
+        const value = part.replace(/^[ \t.,:;!?"'()<>]+|[ \t.,:;!?"'()<>]+$/g, "");
+        if (/^[\x20-\x7e]+$/.test(value) && alone.test(value)) return true;
+      }
+    }
+    return anywhere && !plain.includes("?") && new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`).test(plain);
   }
 }
 

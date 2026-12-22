@@ -15,7 +15,10 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 GMAIL = {"gmail.com", "googlemail.com"}
 YANDEX = {"ya.ru", *(f"yandex.{end}" for end in ("ru", "com", "by", "kz", "uz", "ua", "com.tr"))}
 # what a service says when the password is wrong, or is not an app password. Anything else may pass by itself
-WRONG = re.compile(r"AUTHENTICATIONFAILED|application-specific password|WEBALERT", re.IGNORECASE)
+WRONG = re.compile(
+    r"AUTHENTICATIONFAILED|application-specific password|WEBALERT|via your web browser|web login required",
+    re.IGNORECASE,
+)
 ALL_MAIL = re.compile(rb'\((?=[^)]*\\All\b)[^)]*\) (?:"[^"]*"|NIL) "?(.+?)"?$')
 imaplib._MAXLINE = 10_000_000  # type: ignore[attr-defined]  # a search that finds all of a large mailbox is one line
 

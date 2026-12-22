@@ -81,7 +81,7 @@ class Linking:
             if before["ended_at"] is None and before["module_id"] == module_id:
                 asked = before["asked_at"]
         self.conn.execute(
-            "INSERT OR REPLACE INTO module_link_wait(person_id, chat_id, module_id, plain, secret, since, asked_at, "
+            "INSERT OR REPLACE INTO module_link_wait(person_id, chat_id, module_id, plain, asks_for, since, asked_at, "
             "until, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
             (
                 person_id,
@@ -97,7 +97,8 @@ class Linking:
         self.events.log("module_link_asked", {"module": module_id, "person": person_id})
         return (
             f"What to ask for: {secret.help}. Ask the person to send it here as their next message, alone. "
-            "You will not see it. Klepa's own message then says whether it worked."
+            "You will not see it. Klepa's own message then says whether it worked. They have "
+            f"{WAIT_SECONDS / 60:.0f} minutes; to leave it they write: {self.locale.cancel_words[0]}."
         )
 
     def waiting(self) -> list[dict[str, Any]]:
@@ -159,11 +160,15 @@ class Linking:
 
     def _kind(self, wait: sqlite3.Row, text: str, sent: float) -> str | None:
         """What a message is to this wait: secret, mistyped, stop, late, or None, an ordinary one."""
-        matches = _secret(wait).taken(text) is not None
+        secret = _secret(wait)
+        matches = secret.taken(text) is not None
         if wait["ended_at"] is None and int(wait["asked_at"]) <= sent <= wait["until"]:
             if text.strip().strip(".!?\u2026").strip().casefold() in self.words:
                 return "stop"
-            return "secret" if matches else "mistyped" if looks_mistyped(text) else None
+            if matches:
+                return "secret"
+            return "mistyped" if looks_mistyped(text) or secret.among(text, anywhere=True) else None
+        matches = matches or secret.among(text, anywhere=False)
         return "late" if matches and int(wait["since"]) <= sent <= _end(wait) + LATE_SECONDS else None
 
     def _take(self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int) -> None:
@@ -275,4 +280,4 @@ def _end(wait: sqlite3.Row) -> float:
 
 
 def _secret(wait: sqlite3.Row) -> Field:
-    return Field(**json.loads(wait["secret"]))
+    return Field(**json.loads(wait["asks_for"]))

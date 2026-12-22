@@ -164,7 +164,7 @@ Modules that need each other, a module nobody has, and versions that cannot be m
 | Read | its own folder, `${PLUGIN_DATA}`, Python and macOS's libraries. Nothing of the family's, of Klepa's or of anyone's home |
 | Write | `${PLUGIN_DATA}` only (`HOME` and `TMPDIR` are in it); no extended attributes |
 | Network | the hosts of the manifest, through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
-| Other protocols | `KLEPA_FORWARD` is a JSON object from each host of the manifest to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
+| Other protocols | `KLEPA_FORWARD` is a JSON object from each host of the manifest whose port is not 443 to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
 | Programs | none: it cannot start another process |
 
 Two things it can still learn: that a path exists, with its size and times, and the numbers of the processes that run, but nothing about them.

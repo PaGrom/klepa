@@ -170,6 +170,68 @@ async def test_the_next_text_is_claimed_before_anything_is_written(stand, caplog
     assert "linked" in linked
 
 
+WITH_WORDS = [
+    "\u043f\u0430\u0440\u043e\u043b\u044c: abcd efgh ijkl mnop",
+    "\u0432\u043e\u0442 abcd efgh ijkl mnop, \u0442\u0430\u043a?",
+    "abcd efgh ijkl mnop\n\u0433\u043e\u0442\u043e\u0432\u043e",
+    "password: abcdefghijklmnop",
+    "done\nabcd efgh ijkl mnop",
+]
+
+
+@pytest.mark.parametrize("text", [*WITH_WORDS, "\u0436 it is my abcd efgh ijkl mnop " + "\u0436" * 200])
+async def test_a_password_among_words_is_taken_out_and_not_used(stand, text):
+    """Not sent alone, so what it is cannot be told for sure: they are asked again."""
+    await stand.link()
+    assert await stand.send(text)
+    assert (stand.linked(), stand.model_had(), stand.deleted) == (None, [], [(MEMBER, 10)])
+    [said] = stand.said()
+    assert "alone" in said
+    assert "ijkl" not in stand.written()
+    assert await stand.send(PASSWORD, message_id=11)
+    assert stand.linked() is not None
+
+
+@pytest.mark.parametrize("text", WITH_WORDS)
+async def test_a_late_one_among_words_never_reaches_the_model(stand, text):
+    await stand.link()
+    stand.time = NOW + WAIT_SECONDS + 60
+    assert await stand.send(text)
+    assert (stand.linked(), stand.model_had(), stand.deleted) == (None, [], [(MEMBER, 10)])
+
+
+async def test_ordinary_words_of_four_letters_pass_the_day_after(stand):
+    await stand.link()
+    stand.time = NOW + WAIT_SECONDS + 60
+    assert await stand.send("please send this mail when they come") is False
+
+
+@pytest.mark.parametrize(
+    "sent", ["\ufeffabcd efgh ijkl mnop", "abcd \u200befgh ijkl mnop", "abcd\u2009efgh\u2003ijkl mnop "]
+)
+async def test_what_cannot_be_seen_in_a_password_is_left_out(stand, sent):
+    await stand.link()
+    assert await stand.send(sent)
+    assert stand.linked() is not None
+
+
+async def test_the_model_can_say_how_to_leave_it(stand):
+    said = await stand.link()
+    assert "30 minutes" in said
+    assert "cancel" in said
+
+
+async def test_a_check_that_breaks_is_answered_too(stand):
+    async def check(process):
+        raise RuntimeError("no such thing")
+
+    stand.check = check
+    await stand.link()
+    await stand.send(PASSWORD)
+    assert stand.linked() is None
+    assert "could not check it" in stand.said()[-1]
+
+
 @pytest.mark.parametrize("sent", ["abcd\u00a0efgh\u00a0ijkl\u00a0mnop", "abcd\u00a0efgh\u00a0ijkl\u00a0mno"])
 async def test_hard_spaces_do_not_let_a_password_through(stand, sent):
     await stand.link()

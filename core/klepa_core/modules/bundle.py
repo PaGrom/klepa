@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import tomllib
+import unicodedata
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,8 +49,6 @@ _PIECE = re.compile(
     rf"(?:\[\^?(?:{_ESCAPE}|[^\]\\\[])+\]|{_ESCAPE}|[^()\[\]{{}}*+?^$\\])(\?|\{{(\d{{1,3}})(?:,(\d{{1,3}}))?\}})?"
 )
 MAX_ENDS = 30
-# what a page that shows a secret in groups may put between them, and a person copies with it
-_HARD_SPACES = str.maketrans("\u00a0\u202f\u2007", "   ")
 LATER = ("feed", "wake", "prompt", "limits")  # the spec has them, this Core does not
 
 
@@ -89,10 +88,23 @@ class Field:
             return None
         return value if sound and re.fullmatch(self.pattern, value) else None
 
+    def among(self, text: str, *, anywhere: bool) -> bool:
+        """Whether a secret stands in a text that is more than that: with words that are not Latin around it, after
+        "password:", in a line of its own. `anywhere`: among any words, which four short English ones may be too."""
+        text = spaced(text)
+        for line in text.splitlines():
+            own = re.sub(r"[^\x00-\x7f]+", " ", line)
+            for part in (own, own.partition(":")[2]):
+                if self.taken(part.strip(" \t.,:;!?\"'()<>")) is not None:
+                    return True
+        found = anywhere and "?" not in text and re.search(rf"(?<![A-Za-z0-9])(?:{self.pattern})(?![A-Za-z0-9])", text)
+        return bool(found)
+
 
 def spaced(text: str) -> str:
-    """With plain spaces for the hard ones."""
-    return text.translate(_HARD_SPACES)
+    """With plain spaces for all others, and without what cannot be seen: a person copies both with a secret."""
+    kinds = ((char, unicodedata.category(char)) for char in text)
+    return "".join(" " if kind == "Zs" else char for char, kind in kinds if kind != "Cf")
 
 
 @dataclass(frozen=True)

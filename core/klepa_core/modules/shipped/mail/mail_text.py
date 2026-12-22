@@ -16,7 +16,10 @@ MOST_DEPTH = 50
 MOST_NAMED = 3  # receivers in one line
 WORD = re.compile(r"=\?([^?\s]{1,60})\?([bBqQ])\?([^?\r\n]*)\?=")
 TOKEN = re.compile(rb'\s*(?:(\()|(\))|"((?:[^"\\]|\\.)*)"|([^\s()"\[]+(?:\[[^\]]*\](?:<\d+>)?)?))', re.DOTALL)
-NO_CHARSET = {"punycode", "idna", "unicode_escape", "raw_unicode_escape"}  # Python has them, no mail does
+NO_CHARSET = {"punycode", "idna", "undefined", "unicode_escape", "raw_unicode_escape"}  # Python has them, no mail does
+
+
+LETTER = ("text/plain", "text/html")
 
 
 class Unreadable(Exception):
@@ -35,11 +38,16 @@ def decoded(data: bytes, charset: str | None) -> str:
                 return data.decode(name)
             except ValueError:
                 pass
-    return data.decode(known or "utf-8", "replace")
+    try:
+        return data.decode(known or "utf-8", "replace")
+    except ValueError:  # Python has charsets that replace nothing
+        return data.decode("utf-8", "replace")
 
 
 def _known(charset: str | None) -> str | None:
     name = (charset or "utf-8").strip().lower().replace("-", "_")
+    if not re.fullmatch(r"[a-z0-9_.:]{1,40}", name):
+        return None
     try:
         b"a".decode(name)
     except LookupError:
@@ -110,7 +118,10 @@ def headers(raw: bytes) -> dict[str, str]:
 def people(value: str) -> str:
     """Names with their addresses. A name cannot pass for an address: it has no < or >."""
     found = []
-    everyone = [one for one in getaddresses([value], strict=False) if one[1]]
+    try:
+        everyone = [one for one in getaddresses([value], strict=False) if one[1]]
+    except (RecursionError, ValueError, IndexError):  # a header made to break its reader
+        everyone = []
     for name, address in everyone[:MOST_NAMED]:
         shown = one_line(re.sub("[<>]", "", words(name)), 80)
         address = one_line(address, 100)
@@ -175,7 +186,7 @@ class Part:
     def to_read(self) -> list["Part"]:
         """The parts that are the letter. Of several ways to say the same, the plain one, unless it is empty."""
         if not self.parts:
-            readable = self.kind in ("text/plain", "text/html") and not self.attached and self.size > 2
+            readable = self.kind in LETTER and not self.attached and self.size > 2
             return [self] if readable else []
         ways = [way for part in self.parts if (way := part.to_read())]
         if self.kind != "multipart/alternative":
@@ -195,7 +206,7 @@ def structure(tree: Any, number: str = "") -> Part:
     if len(tree) < 7:
         raise Unreadable
     given = _pairs(tree[2])
-    size = _word(tree[6])
+    kind, size = f"{_word(tree[0])}/{_word(tree[1])}", _word(tree[6])
     where = next(
         (
             one
@@ -209,12 +220,12 @@ def structure(tree: Any, number: str = "") -> Part:
     charset = given.get("charset")
     return Part(
         number.removesuffix(".") or "1",
-        f"{_word(tree[0])}/{_word(tree[1])}",
+        kind,
         charset=None if charset is None else charset.decode("ascii", "replace"),
         encoding=_word(tree[5]),
         size=int(size) if size.isascii() and size.isdigit() else 0,
         name=name,
-        attached=_word(where[0]) == "attachment" or bool(name),
+        attached=_word(where[0]) == "attachment" or bool(name and (where[0] or kind not in LETTER)),
     )
 
 

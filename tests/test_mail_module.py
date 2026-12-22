@@ -246,6 +246,7 @@ def test_html_alone_and_both(server, imap):
 
     assert said(server, "read", id="77.1").endswith(f"\n\n{BILL}\n\ntwo\nthree & four")
     assert said(server, "read", id="77.2").endswith("\n\nthe plain one")
+    assert "ttachment" not in said(server, "read", id="77.2") + said(server, "read", id="77.3")
     assert said(server, "read", id="77.3").endswith("\n\nthe other")
     assert said(server, "read", id="77.4").endswith("\n\nthe letter\n\nthe list's footer")
 
@@ -338,6 +339,26 @@ def test_a_broken_word_breaks_nothing(server, imap, bad):
     assert len(said(server, "search").splitlines()) == 2
 
 
+HOSTILE = ["(" * 5000, "a:" * 5000, "=?undefined?B?/w==?=", "=?a\0b?B?/w==?=", '"' * 5000, "<" * 5000]
+
+
+@pytest.mark.parametrize("bad", HOSTILE)
+def test_one_hostile_header_hides_no_other_mail(server, imap, bad):
+    imap.add(1, mail("the letter", subject=bad, sender=bad))
+    imap.add(2, mail(subject="Good"))
+    lines = said(server, "search").splitlines()
+    assert len(lines) == 4
+    assert lines[1].endswith(": Good")
+    assert said(server, "read", id="77.1").endswith("the letter")
+
+
+def test_a_letter_with_a_name_is_a_letter(server, imap):
+    imap.add(1, mail("the letter", kind='text/plain; charset=utf-8; name="body.txt"'))
+    text = said(server, "read", id="77.1")
+    assert text.endswith("\n\nthe letter")
+    assert "ttachment" not in text
+
+
 def test_a_huge_mail_is_read_to_its_first_megabyte(server, imap):
     imap.add(1, mail(b"0123456789" * 3_000_000))
     text = said(server, "read", id="77.1")
@@ -401,7 +422,12 @@ def test_one_connection_is_kept_and_renewed_once(server, imap):
 
 
 @pytest.mark.parametrize(
-    "refusal", [None, "[ALERT] Application-specific password required: https://support.example (Failure)"]
+    "refusal",
+    [
+        None,
+        "[ALERT] Application-specific password required: https://support.example (Failure)",
+        "[ALERT] Please log in via your web browser: https://support.example (Failure)",
+    ],
 )
 @pytest.mark.parametrize("tool", ["check", "search", "read"])
 def test_a_refused_sign_in(server, imap, monkeypatch, refusal, tool):
@@ -426,10 +452,11 @@ def test_check_signs_in_and_out(server, imap):
     assert imap.asked[-2:] == ["LOGIN", "LOGOUT"]
 
 
-def test_the_password_goes_without_spaces_and_into_nothing_said(server, imap):
-    imap.add(1, mail())
-    every = said(server, "check") + said(server, "search") + said(server, "read", id="77.1")
-    assert PASSWORD not in every
+@pytest.mark.parametrize("code", ["[AUTHENTICATIONFAILED]", "[UNAVAILABLE]"])
+def test_a_service_that_repeats_the_password(server, imap, code):
+    imap.refusal = f"{code} no such password: {PASSWORD}"
+    for tool, args in (("check", {}), ("search", {}), ("read", {"id": "77.1"})):
+        assert PASSWORD not in json.dumps(call(server, tool, **args))
 
 
 # --- as a module ---

@@ -15,7 +15,7 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 
 from mail_box import Box, Failed, SignInRefused
-from mail_text import Part, Unreadable, body, headers, one_line, people, structure, words
+from mail_text import LETTER, Part, Unreadable, body, headers, one_line, people, structure, words
 
 SECONDS = 12  # for all of a call: Klepa waits 20, the start of the process among them
 PART_CHARS = 10_000
@@ -188,7 +188,7 @@ def read(args: dict[str, Any]) -> dict[str, Any]:
     if head.get("cc"):
         lines.append(f"Cc: {people(head['cc'])}")
     lines += [f"Date: {_when(mail)}", f"Subject: {_subject(head)}"]
-    if files := [part for part in whole.leaves() if part not in texts and (part.attached or part.size > 2)]:
+    if files := [part for part in whole.leaves() if part.attached or (part.kind not in LETTER and part.size > 2)]:
         lines.append("Attachments, which you cannot open: " + "; ".join(map(_file, files[:MOST_FILES])))
         if len(files) > MOST_FILES:
             lines[-1] += f"; and {len(files) - MOST_FILES} more"
@@ -245,7 +245,7 @@ def call(params: dict[str, Any]) -> dict[str, Any]:
     except (TookLong, TimeoutError):
         close()
         text = "It took too long: narrow it by sender or date." if name == "search" else "It took too long. Try later."
-    except Unreadable:
+    except (Unreadable, RecursionError):
         close()
         text = "This cannot be read: it is not made as a mail should be."
     except (OSError, imaplib.IMAP4.error, Failed, KeyError, ValueError):

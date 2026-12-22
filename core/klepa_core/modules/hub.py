@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sys
 import time
@@ -42,6 +43,7 @@ LOOK_SECONDS = 2.0  # how often what runs is looked at
 RESULT_CHARS = 12_000  # of one result: OpenClaw writes one over 16,000 to a file of its own
 TURN_BYTES = 45_000  # of outside text one turn may read: 15,000 tokens
 MEMORY_BYTES = 512 << 20
+log = logging.getLogger(__name__)
 # the names of what a result was of, all that a later turn may know of it: numbers, so that nothing else gets in
 ITEM = re.compile(r"[0-9]{1,10}\.[0-9]{1,10}")
 MAX_ITEMS = 20
@@ -309,7 +311,8 @@ class ModuleHub:
         try:
             answer = await self._answer(module, person_id, module.connect.check, {})
             outcome = "refused" if answer.link_refused else "failed" if answer.error else "ok"
-        except (ModuleFailed, ToolRefused):
+        except Exception as exc:  # whatever it was, the person waits for a word; and never its text
+            log.warning("trying a linked account failed: %s", type(exc).__name__)
             outcome = "failed"
         if outcome != "ok":
             await self.drop(module_id, person_id)
