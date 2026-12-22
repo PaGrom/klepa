@@ -6,11 +6,24 @@ It lives in its own SQLite file, so restoring core.db from a snapshot never touc
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from .db import connect, transaction
+
+
+def message_of(update: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The Telegram message of a journaled update: a press's is the one that carries the button (#384)."""
+    known = update or {}
+    message = known.get("message") or (known.get("callback_query") or {}).get("message")
+    return message if isinstance(message, dict) else {}
+
+
+def thread_of(message: Mapping[str, Any]) -> int | None:
+    """The topic a message was written in, None in the chat's root conversation."""
+    thread = message.get("message_thread_id")
+    return thread if message.get("is_topic_message") is True and isinstance(thread, int) else None
 
 
 class InboundJournal:
@@ -24,6 +37,8 @@ class InboundJournal:
                 state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','done','rejected','failed')),
                 note TEXT)"""
         )
+        # what waits is looked for at every text and every tick; the rest is every update of the family's (#366)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS inbound_new ON inbound_update(update_id) WHERE state = 'new'")
 
     def append_batch(self, updates: list[dict[str, Any]], received_at: str) -> list[int]:
         """Store a getUpdates batch in one durable transaction; return the ids that are new."""
@@ -41,6 +56,11 @@ class InboundJournal:
     def pending(self) -> list[tuple[int, dict[str, Any]]]:
         rows = self.conn.execute("SELECT update_id, raw FROM inbound_update WHERE state='new' ORDER BY update_id")
         return [(row["update_id"], json.loads(row["raw"])) for row in rows]
+
+    def received_since(self, cutoff: str) -> list[dict[str, Any]]:
+        """The updates that arrived since `cutoff` (an ISO time like received_at), whatever became of them."""
+        rows = self.conn.execute("SELECT raw FROM inbound_update WHERE received_at >= ?", (cutoff,))
+        return [json.loads(row["raw"]) for row in rows]
 
     def get(self, update_id: int) -> dict[str, Any] | None:
         """One journaled update, whatever its state."""

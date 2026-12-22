@@ -9,6 +9,8 @@ import pytest
 from klepa_core import durable
 from klepa_core.durable import full_fsync, make_dirs_durably, partial_name, write_exclusive, write_new_atomically
 
+pytestmark = pytest.mark.flushes  # the real flushes: tests/conftest.py turns them off elsewhere
+
 
 def test_write_exclusive_creates_private_file(tmp_path):
     path = write_exclusive(tmp_path, "a.bin", b"hello")

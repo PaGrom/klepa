@@ -552,6 +552,188 @@ async def test_an_album_whose_raw_updates_cannot_be_read_is_still_one(ch):
     assert {row["media_group_id"] for row in evidence(conn)} == {f"channel:{MEMBER}:6"}
 
 
+def picture(inbound, n):
+    return saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+
+
+PRIVATE = "just for me"
+SENT = 1797320655  # when every file of `facts` was sent
+
+
+async def sent(intake, inbound, n, message_id, *, group=None, text=ENVELOPE, seconds=0):
+    """A photo in a dispatch of its own: with a group, its raw update is read; without, it is gone."""
+    if group is None:
+        raw_album(intake)
+    else:
+        raw_album(intake, (6000 + n, message_id, {"photo": []}), group=group)
+    fact = facts([picture(inbound, n)], text=text, message_id=message_id, update_id=str(6000 + n))
+    await intake.dispatch(fact | {"date": (SENT + seconds) * 1000})
+    await settled(intake)
+
+
+def spaces(conn):
+    return [row[0].partition(":")[0] for row in conn.execute("SELECT space_id FROM evidence ORDER BY message_id")]
+
+
+def told_left_shared(conn):
+    rows = conn.execute("SELECT payload FROM outbound WHERE idempotency_key LIKE 'left_shared:%'").fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+@pytest.mark.parametrize("read", [(False, False), (False, True), (True, False)])
+@pytest.mark.parametrize("private", [0, 1])
+async def test_a_private_caption_moves_an_album_split_over_dispatches_core_could_not_read(ch, read, private):
+    """#657: Core was down, or the raw update could not be read, for one part or both; the caption is on either."""
+    intake, conn, _, inbound, _ = ch
+    for n in (0, 1):
+        words = PRIVATE if n == private else ENVELOPE
+        await sent(intake, inbound, n, 7 + n, group="77001" if read[n] else None, text=words)
+    assert spaces(conn) == ["personal", "personal"]
+    assert told_left_shared(conn) == []
+
+
+async def test_a_private_photo_sent_at_another_time_moves_nothing_else(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7)
+    await sent(intake, inbound, 2, 8, text=PRIVATE, seconds=5)
+    assert spaces(conn) == ["shared", "personal"]
+    assert told_left_shared(conn) == []
+
+
+async def test_a_photo_read_as_one_alone_is_in_no_album(ch):
+    intake, conn, _, inbound, _ = ch
+    row = {"message_id": 7, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "photo": []}
+
+    async def updates(_):
+        return row
+
+    intake.updates = updates
+    await intake.dispatch(facts([picture(inbound, 1)], message_id=7))
+    await settled(intake)
+    await sent(intake, inbound, 2, 8, text=PRIVATE)
+    assert spaces(conn) == ["shared", "personal"]
+    assert evidence(conn)[0]["media_group_id"] is None
+
+
+async def test_what_stays_shared_of_an_album_is_told_to_the_person(ch):
+    """Its first part is in the documents folder already: Core cannot take it back."""
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
+    await sent(intake, inbound, 2, 8, text=PRIVATE)
+    assert spaces(conn) == ["shared", "personal"]
+    [told] = told_left_shared(conn)
+    assert told["text"] == intake.gatekeeper.cfg.locale.text("album_left_shared").format(count=1)
+    assert told["reply_to"] == 8
+
+
+@pytest.mark.parametrize("order", [(1, 2, 3), (2, 1, 3), (3, 1, 2), (1, 3, 2)])
+async def test_of_two_albums_sent_at_once_neither_stays_shared_for_a_guess(ch, order):
+    """More than ten photos are two albums: which one the unread part is of is not known, so both go private."""
+    intake, conn, _, inbound, _ = ch
+    parts = {1: (10, "77001", ENVELOPE), 2: (11, None, PRIVATE), 3: (15, "77002", ENVELOPE)}
+    for n in order:
+        message_id, group, text = parts[n]
+        await sent(intake, inbound, n, message_id, group=group, text=text)
+    assert spaces(conn) == ["personal"] * 3
+    assert told_left_shared(conn) == []
+
+
+async def test_two_albums_telegram_named_stay_two(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 8, group="77001", text=PRIVATE)
+    await sent(intake, inbound, 2, 10, group="77002")
+    assert spaces(conn) == ["personal", "shared"]
+
+
+async def test_an_unread_part_goes_with_the_private_album_sent_with_it(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 8, group="77009", text=PRIVATE)
+    await sent(intake, inbound, 2, 10, group="77002")
+    await sent(intake, inbound, 3, 9)
+    assert conn.execute("SELECT space_id FROM evidence WHERE message_id = 9").fetchone()[0].startswith("personal:")
+
+
+async def test_a_part_merged_into_a_document_the_family_has_is_told(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 3, group="70000", seconds=-9000)
+    await sent(intake, inbound, 1, 7, group="77001")
+    assert intake.gatekeeper.store.merge_settled(lambda row: True)
+    await sent(intake, inbound, 2, 8, group="77001", text=PRIVATE)
+    [told] = told_left_shared(conn)
+    assert told["text"] == intake.gatekeeper.cfg.locale.text("album_left_shared").format(count=1)
+
+
+async def test_a_private_word_on_a_file_that_could_not_be_taken_still_counts(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7)
+    raw_album(intake)
+    await intake.dispatch(facts([], text=PRIVATE, message_id=8, update_id="6002") | {"date": SENT * 1000})
+    assert spaces(conn) == ["personal"]
+
+
+@pytest.mark.parametrize("group", [None, "77001"])
+@pytest.mark.parametrize("refused_first", [False, True])
+async def test_a_refused_files_private_word_counts_whatever_the_file_loop_has_kept(ch, group, refused_first):
+    """The refused part is answered in its dispatch, and the files wait for the file loop: either may come first."""
+    intake, conn, _, inbound, _ = ch
+    rows = [(6001, 7, {"photo": []}), (6002, 8, {"sticker": {}})] if group is not None else []
+    raw_album(intake, *rows, group=group)
+    plain = facts([picture(inbound, 1)], message_id=7, update_id="6001") | {"date": SENT * 1000}
+    refused = facts([], text=PRIVATE, message_id=8, update_id="6002") | {"date": SENT * 1000}
+    for one in (refused, plain) if refused_first else (plain, refused):
+        await intake.dispatch(one)
+    await settled(intake)
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_private_word_that_comes_while_a_file_is_written_counts(ch, monkeypatch):
+    intake, conn, _, inbound, _ = ch
+    raw_album(intake)
+    store = intake.gatekeeper.store
+    write = store._write_original
+    loop = asyncio.get_running_loop()
+
+    def slowly(*args):
+        refused = facts([], text=PRIVATE, message_id=8, update_id="6002") | {"date": SENT * 1000}
+        asyncio.run_coroutine_threadsafe(intake.dispatch(refused), loop).result(5)
+        write(*args)
+
+    monkeypatch.setattr(store, "_write_original", slowly)
+    await sent(intake, inbound, 1, 7)
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_private_part_that_was_lost_still_keeps_its_album_private(ch):
+    intake, conn, _, inbound, kept = ch
+    raw_album(intake)
+    lost = facts([picture(inbound, 1)], text=PRIVATE, message_id=7, update_id="6001") | {"date": SENT * 1000}
+    await intake.dispatch(lost)
+    for file in kept.iterdir():
+        file.unlink()
+    await settled(intake)
+    await sent(intake, inbound, 2, 8)
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_private_part_merged_into_an_older_copy_keeps_its_album_private(ch):
+    intake, conn, journal, inbound, _ = ch
+    await sent(intake, inbound, 1, 3, group="70000", text=PRIVATE, seconds=-9000)
+    await sent(intake, inbound, 1, 7, group="77001", text=PRIVATE)
+    assert intake.gatekeeper.store.merge_settled(lambda row: True)
+    journal.conn.execute("DELETE FROM inbound_update")  # only the store tells it
+    await sent(intake, inbound, 2, 8, group="77001")
+    assert spaces(conn) == ["personal", "personal"]
+
+
+async def test_a_refused_first_file_leaves_its_private_word_to_the_next(ch):
+    intake, conn, _, inbound, _ = ch
+    gone = {"path": str(inbound / "gone---9a19.jpg"), "content_type": "image/jpeg", "kind": "image"}
+    await intake.dispatch(facts([gone, picture(inbound, 1), picture(inbound, 2)], text=PRIVATE))
+    await settled(intake)
+    assert spaces(conn) == ["personal", "personal"]
+
+
 async def test_an_album_of_files_over_the_servers_limit_is_answered_too_large(ch):
     """#388's comment: two films over 2000 MB sent together were answered "unsupported"."""
     intake, conn, _, _, _ = ch
