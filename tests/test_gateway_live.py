@@ -1587,8 +1587,8 @@ def answers_to(live, text):
 # in a topic Core's replay runs on the topic's session, whose agent-RPC hooks name no chat (the test Klepa, 2026-12-15)
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
 async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model, in_topic):
-    """The gateway dies while the model thinks. OpenClaw resumes the turn under the message's id, but its reply goes
-    out before the channel is open again and is never sent: Core reopens the message and replays it. One answer."""
+    """The gateway dies while the model thinks. OpenClaw resumes the turn in a run of its own, which Core refuses
+    without a word, and Core's replay answers the message. One answer."""
     slow = {"on": True}
 
     def script(request):
@@ -1614,8 +1614,8 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
 
 
 async def test_channel_a_gateway_kill_with_a_second_message_waiting_answers_each_once(stand_args, fake_model):
-    """The person wrote twice, and the gateway dies while the model thinks over the first. OpenClaw resumes that turn
-    under an id and a prompt of its own: it answers the first message, never the one that waits behind it."""
+    """The person wrote twice, and the gateway dies while the model thinks over the first. Whatever OpenClaw resumes
+    or brings again, each message gets its own answer."""
     slow = {"on": True}
 
     def script(request):
