@@ -155,6 +155,16 @@ def test_a_bad_connect_is_refused(tmp_path, old, new, word):
         read(write_bundle(tmp_path / "b", add=CONNECT.replace(old, new)))
 
 
+def test_a_help_may_be_said_in_several_languages(tmp_path):
+    helps = 'help = { en = "16 letters", sr = "16 slova" }'
+    secret = read(write_bundle(tmp_path / "b", add=CONNECT.replace('help = "16 letters"', helps))).connect.secret
+    assert (secret.help, secret.said("sr"), secret.said("uk")) == ("16 letters", "16 slova", "16 letters")
+    for bad in ('{ sr = "x" }', '{ en = "x", english = "y" }', '{ en = "x", sr = 1 }', "{}"):
+        root = write_bundle(tmp_path / bad[2:9], add=CONNECT.replace('help = "16 letters"', f"help = {bad}"))
+        with pytest.raises(BundleRefused, match="help"):
+            read(root)
+
+
 @pytest.mark.parametrize("name", ["link", "unlink"])
 def test_the_names_of_cores_own_tools_are_not_a_modules(tmp_path, name):
     with pytest.raises(BundleRefused, match=name):

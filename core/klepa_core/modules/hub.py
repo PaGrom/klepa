@@ -28,8 +28,10 @@ from ..host.tools import Outside, ToolRefused
 from ..host.websearch import MAX_QUERY, REASONS, problem, unhidden
 from ..processing.jobs import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
-from .budget import modules_part
-from .bundle import Bundle, BundleRefused, pinned, read_bundle
+from .budget import link_line, modules_part, tool_lines, unlink_line
+from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
+from .link import Linking
+from .needs import needs_of
 from .process import CALL_SECONDS, Answer, ModuleFailed, ModuleProcess, memory_of, whole
 from .schema import SchemaRefused, check_args, one_line
 from .store import RUNNING, Installed, ModuleStore
@@ -119,12 +121,33 @@ class ModuleHub:
         self._changed: dict[str, float] = {}  # module -> which install of it is not what was approved
         self._untold: dict[str, set[str]] = {"module_changed": set(), "module_data_emptied": set()}  # alert -> modules
         self._closed = False
+        self.linking: Linking | None = None
 
     # --- what a person has ---
 
     def part(self, person_id: str) -> str:
-        """What this person's turn is told of the modules they can use now."""
-        return modules_part(self._usable(person_id))
+        """What this person's turn is told of the modules they can use now. One that is not linked offers only that, and
+        one that needs it is named there and offers nothing yet."""
+        modules = self._usable(person_id)
+        waits = self._waits(person_id, modules)
+
+        def lines(module: Installed) -> list[str]:
+            first = waits.get(module.id, [])
+            if module.id in first:
+                others = [one.title for one in modules if one is not module and module.id in waits.get(one.id, [])]
+                return [link_line(module, others), clean(module.hint)]
+            if first:
+                return []
+            return [*tool_lines(module), *([unlink_line(module)] if module.connect else []), clean(module.hint)]
+
+        return modules_part(modules, lines)
+
+    def _waits(self, person_id: str, modules: Sequence[Installed]) -> dict[str, list[str]]:
+        """The modules that cannot work yet, each with those the person must link first."""
+        there = {module.id: module for module in modules}
+        unlinked = {one.id for one in modules if one.connect and self.store.linked(one.id, person_id) is None}
+        found = {one: [need for need in (one, *needs_of(one, there)) if need in unlinked] for one in there}
+        return {one: first for one, first in found.items() if first}
 
     def _usable(self, person_id: str) -> list[Installed]:
         if not self.sandboxed or self._closed:
@@ -161,13 +184,17 @@ class ModuleHub:
 
     # --- a call ---
 
-    async def call(self, person_id: str, run_id: str, tool: str, args: str) -> Outside:
-        """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not."""
-        found = {f"{module.id}_{name}": (module, name) for module in self._usable(person_id) for name in module.tools}
+    async def call(self, person_id: str, run_id: str, tool: str, args: str, *, chat_id: int | None = None) -> Outside:
+        """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
+        `chat_id`: the person's private chat, which their turn is in."""
+        modules = self._usable(person_id)
+        waits = self._waits(person_id, modules)
+        found = {f"{one.id}_{its}": (one, its) for one in modules for its in _names(one, waits.get(one.id, []))}
         if tool not in found:
-            names = f"There is no such tool. This person has: {', '.join(found)}." if found else "They have no modules."
-            raise ToolRefused(names, reason="module tool")
+            raise self._no_such(tool, modules, waits, found)
         module, name = found[tool]
+        if name in OWN_TOOLS:
+            return await self._own(module, name, person_id, run_id, args, chat_id)
         cls = str(module.tools[name]["class"])
         given: dict[str, Any] = {}  # of a refused call nothing is kept
 
@@ -175,7 +202,7 @@ class ModuleHub:
             self.store.log(module.id, person_id, run_id, name, cls, given, outcome, size)
 
         try:
-            checked = self._checked(module, name, args)
+            checked = self._checked(tool, module.tools[name], args)
             if cls == "query":
                 self._may_leave(checked)
             if self._left(run_id) <= 0:
@@ -203,18 +230,88 @@ class ModuleHub:
     def _left(self, run_id: str) -> int:
         return TURN_BYTES - self.store.run_bytes(run_id)
 
-    def _checked(self, module: Installed, name: str, args: str) -> dict[str, Any]:
+    @staticmethod
+    def _no_such(
+        tool: str, modules: Sequence[Installed], waits: Mapping[str, Sequence[str]], found: Collection[str]
+    ) -> ToolRefused:
+        module_id, _, name = tool.partition("_")
+        if first := waits.get(module_id):
+            links = ", ".join(f"{one}_link" for one in first)
+            return ToolRefused(f"The account is not linked yet. First: {links}.", reason="module link")
+        if name == "link" and any(one.id == module_id and one.connect for one in modules):
+            text = f"An account is linked already. To link another, first {module_id}_unlink."
+            return ToolRefused(text, reason="module link")
+        names = f"There is no such tool. This person has: {', '.join(found)}." if found else "They have no modules."
+        return ToolRefused(names, reason="module tool")
+
+    async def _own(
+        self, module: Installed, name: str, person_id: str, run_id: str, args: str, chat_id: int | None
+    ) -> Outside:
+        """`link` and `unlink`, which are Core's: the module is not asked, and its answer is no outside text."""
+        tool = f"{module.id}_{name}"
+        plain = module.connect.plain if module.connect is not None and name == "link" else ()
+        given: dict[str, Any] = {}
+
+        def log(outcome: str) -> None:  # as a reading tool's: a digest, never the address
+            self.store.log(module.id, person_id, run_id, name, "read", given, outcome, 0)
+
+        try:
+            if self.linking is None or chat_id is None:
+                raise ToolRefused("That works only in the person's own chat with Klepa.", reason="module link chat")
+            fields = {one.name: {"type": "string"} for one in plain}
+            schema = {"type": "object", "properties": fields, "required": list(fields)}
+            checked = self._checked(tool, {"schema": schema, "description": ""}, args)
+            if name == "unlink":
+                if self.store.run_bytes(run_id):  # a stranger's text may have asked for it
+                    raise ToolRefused(
+                        "This turn has read outside text. Let the person ask for it in a message of its own.",
+                        reason="module unlink",
+                    )
+                self.store.unlink(module.id, person_id)
+                await self.drop(module.id, person_id)
+                self.events.log("module_unlinked", {"module": module.id, "person": person_id})
+                text = "The account is no longer linked: what the person gave is deleted from this Mac."
+            else:
+                values = {}
+                for one in plain:
+                    value = one.taken(checked[one.name])
+                    if value is None:
+                        raise ToolRefused(f"{one.name} is not right. It must be: {one.help}.", reason="module link")
+                    values[one.name] = value
+                text = self.linking.ask(person_id, chat_id, module.id, values)
+        except ToolRefused:
+            log("refused")
+            raise
+        given = checked
+        log("ok")
+        return Outside(f"[klepa module] {tool}", clean(text))
+
+    async def try_link(self, module_id: str, person_id: str) -> str:
+        """Whether what the person linked works: ok, refused by the service, or failed, when that is not known."""
+        await self.drop(module_id, person_id)  # what runs has the old one
+        module = self.store.get(module_id)
+        if module is None or module.connect is None:
+            return "failed"
+        try:
+            answer = await self._answer(module, person_id, module.connect.check, {})
+            outcome = "refused" if answer.link_refused else "failed" if answer.error else "ok"
+        except (ModuleFailed, ToolRefused):
+            outcome = "failed"
+        if outcome != "ok":
+            await self.drop(module_id, person_id)
+        return outcome
+
+    def _checked(self, shown: str, tool: Mapping[str, Any], args: str) -> dict[str, Any]:
         try:
             parsed = json.loads(args, object_pairs_hook=_no_duplicates)
         except (ValueError, RecursionError):
             parsed = None
         if not isinstance(parsed, dict):
             raise ToolRefused("args must be a JSON object, written in a string.", reason="module arguments")
-        tool = module.tools[name]
         try:
             return check_args(tool["schema"], whole(parsed))
         except SchemaRefused as refused:
-            line = clean(one_line(f"{module.id}_{name}", tool["schema"], str(tool["description"])))
+            line = clean(one_line(shown, tool["schema"], str(tool["description"])))
             raise ToolRefused(f"{refused}. The tool is: {line}", reason="module arguments") from None
 
     def _may_leave(self, args: Mapping[str, Any]) -> None:
@@ -279,12 +376,14 @@ class ModuleHub:
             raise self._not_as_approved(module)
         if self._closed:
             raise ModuleFailed("stopped")
+        linked = self.store.linked(module.id, instance.person_id) or {}
         process = instance.process = self.make(
             bundle,
             instance.data_dir,
             python=self.python,
             running=self.store.root / RUNNING,
             proxy=self._way_out(bundle),
+            env={f"KLEPA_{name.upper()}": value for name, value in linked.items()},
         )
         instance.unseen = True
         listed = await process.start()
@@ -385,6 +484,13 @@ class ModuleHub:
         if person_id is None:  # it is installed anew, or removed: what was wrong with it is to be found out again
             self._changed.pop(module_id, None)
             self._untold["module_changed"].discard(module_id)
+
+
+def _names(module: Installed, first: Sequence[str]) -> list[str]:
+    """The tools a person's turn may call now; `first`: what must be linked before it works."""
+    if first:
+        return ["link"] if module.id in first else []
+    return [*module.tools, *(["unlink"] if module.connect is not None else [])]
 
 
 async def _ended(work: asyncio.Task[Any]) -> None:

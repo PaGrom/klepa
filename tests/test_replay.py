@@ -118,6 +118,20 @@ def stand(core_db, tmp_path):
     return Stand(core_db, spool)
 
 
+async def test_a_spooled_secret_is_taken_and_never_replayed(stand):
+    """#635: what the linking claims leaves no row, and its entry goes."""
+    seen = []
+
+    async def claim(facts):
+        seen.append(facts["text"])
+        return True
+
+    stand.intake.claim = claim
+    (stand.spool / f"{MEMBER}-10.json").write_text(json.dumps(facts("abcd")))
+    assert await stand.replay.drain() == 1
+    assert (seen, list(stand.spool.iterdir()), stand.row()) == (["abcd"], [], None)
+
+
 async def test_a_spooled_message_becomes_one_row_and_one_replay_however_often_it_comes(stand):
     assert await stand.replay.take(facts("hello")) is True
     assert await stand.replay.take(facts("hello")) is True  # the plugin's push and Core's own reading

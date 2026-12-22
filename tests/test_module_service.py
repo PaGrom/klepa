@@ -8,12 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from channelcore import ChannelCore
+from helpers import MEMBER, wait_until
 from klepa_core import app, db
 from klepa_core.events import EventLog
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.store import CALL_LOG_SECONDS, RUNNING, ModuleStore
 from klepa_core.processing.sandbox import sandbox_available
-from modules_kit import serving, write_bundle
+from modules_kit import CONNECT, serving, write_bundle
 
 LOOK = {
     "name": "look",
@@ -61,13 +62,69 @@ async def test_core_with_a_module_starts_and_stops_its_processes(fake_tg, channe
         left.kill()
 
 
+@pytest.mark.skipif(not sandbox_available(), reason="sandbox-exec exists on macOS only")
+async def test_a_person_links_an_account_with_core_running(fake_tg, channel_config, monkeypatch, tmp_path, caplog):
+    cfg = channel_config()
+    app.init_layout(cfg)
+    password = "abcd efgh ijkl mnop"
+    code = serving("""
+        TOOLS = [*TOOLS, {"name": "check"}]
+
+        def call(name, args, id):
+            if name == "check":
+                right = os.environ["KLEPA_APP_PASSWORD"][:4] == "abcd"
+                return text("" if right else "no", isError=not right)
+            return text("mail of " + os.environ["KLEPA_ADDRESS"])
+    """)
+    source = write_bundle(
+        tmp_path / "source", change=[('class = "query"', 'class = "read"')], add=CONNECT, files={"server.py": code}
+    )
+    bundle = read_bundle(source, forbidden_hosts=())
+    conn = db.connect(cfg.core_db_path)
+    try:
+        store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
+        store.stage([bundle])
+        store.install([(bundle, pinned(bundle, [LOOK, {"name": "check"}]))], ["member"])
+    finally:
+        conn.close()
+    parts = []
+    real = app._host
+    monkeypatch.setattr(app, "_host", lambda *args: parts.append(real(*args)) or parts[0])
+    async with ChannelCore(cfg, monkeypatch, fake_tg) as core:
+        await wait_until(lambda: parts[0].adapter.intake is not None and parts[0].tools.modules is not None)
+        hub = parts[0].tools.modules
+        await hub.call("member", "run-1", "demo_link", '{"address": "a@example.org"}', chat_id=MEMBER)
+
+        update = fake_tg.add_text(MEMBER, password)
+        status, answer = await core.send(update)
+        assert (status, answer["handled"]) == (200, True)
+
+        await wait_until(lambda: any("linked" in text for text in core.sent()))
+        assert fake_tg.deleted == [(MEMBER, update["message"]["message_id"])]
+        read = await hub.call("member", "run-2", "demo_look", '{"place": "x"}', chat_id=MEMBER)
+        assert read.text.endswith("mail of a@example.org")
+    held = [
+        str(path.relative_to(cfg.data_dir))
+        for path in cfg.data_dir.rglob("*")
+        if path.is_file() and password.encode() in path.read_bytes()
+    ]
+    assert held == ["keys/modules/demo/member.json"]
+    assert "ijkl" not in caplog.text
+
+
 def test_the_parts_of_modules_know_each_other(core_db):
     cfg, conn, _ = core_db
-    host = SimpleNamespace(tools=SimpleNamespace(), adapter=SimpleNamespace(masks=SimpleNamespace(table=lambda: None)))
+    intake = SimpleNamespace(claim=None)
+    host = SimpleNamespace(
+        tools=SimpleNamespace(), adapter=SimpleNamespace(masks=SimpleNamespace(table=lambda: None), intake=intake)
+    )
+    family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
     bot = SimpleNamespace(on_module=None, conn=conn)
-    loops = dict(app._modules(cfg, conn, host, bot, None, EventLog(conn)))
+    loops = dict(app._modules(cfg, conn, host, family, bot, None, EventLog(conn)))
     hub = host.tools.modules
     assert host.adapter.modules is hub
+    assert intake.claim == hub.linking.claim
+    assert hub.linking.attempt == hub.try_link
     assert loops["modules"] == hub.run
     desk = loops["module_desk"].__self__
     assert loops["module_desk"] == desk.run
@@ -75,7 +132,7 @@ def test_the_parts_of_modules_know_each_other(core_db):
     assert desk.on_drop == hub.drop
     assert desk.store is hub.store
     # with no service bot there is nobody to ask, and what is installed runs
-    assert [name for name, _ in app._modules(cfg, conn, host, None, None, EventLog(conn))] == ["modules"]
+    assert [name for name, _ in app._modules(cfg, conn, host, family, None, None, EventLog(conn))] == ["modules"]
 
 
 async def test_old_calls_go_with_the_days_retention(core_db):
@@ -86,6 +143,8 @@ async def test_old_calls_go_with_the_days_retention(core_db):
         store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir, clock=lambda now=clock: now)
         store.log("demo", "member", f"run-{days_ago}", "look", "read", {}, "ok", 1)
     assert CALL_LOG_SECONDS == 30 * 86_400
+    conn.execute("INSERT INTO module_secret_message(chat_id, message_id, at) VALUES (1, 1, 5)")
     with pytest.raises(AttributeError):  # a store without its folder
         await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=EventLog(conn)), None, "2026-01-01")
     assert [row[0] for row in conn.execute("SELECT run_id FROM module_call")] == ["run-1"]
+    assert conn.execute("SELECT COUNT(*) FROM module_secret_message").fetchone()[0] == 0

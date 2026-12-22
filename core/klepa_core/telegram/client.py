@@ -311,6 +311,10 @@ class BotApi:
             params["reply_markup"] = reply_markup
         await self.call("editMessageText", params, timeout=30)
 
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        """In a private chat a bot may delete the person's messages too, for two days after they were sent."""
+        await self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=30)
+
     async def get_me(self) -> dict[str, Any]:
         return await self._call_for_object("getMe", {}, timeout=30)
 

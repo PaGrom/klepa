@@ -50,6 +50,7 @@ class ModuleFailed(Exception):
 class Answer:
     text: str
     error: bool
+    link_refused: bool = False  # the service no longer takes what the person linked
 
 
 class ModuleProcess:
@@ -120,7 +121,9 @@ class ModuleProcess:
         content = message["result"].get("content")
         parts = [_text(part) for part in content] if isinstance(content, list) else []
         text = "\n".join(part for part in parts if part is not None)
-        return Answer(text, error=message["result"].get("isError") is True)
+        more = message["result"].get("structuredContent")
+        refused = isinstance(more, dict) and more.get("link") == "refused"
+        return Answer(text, error=message["result"].get("isError") is True, link_refused=refused)
 
     async def stop(self) -> None:
         """The process first, then its way out."""

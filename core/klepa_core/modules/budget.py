@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, instruction, web_search_part
 from ..host.served import clean
@@ -30,19 +30,39 @@ def tokens(text: str) -> int:
     return math.ceil(len(text.encode()) / 3)
 
 
-def module_lines(module: Installed) -> list[str]:
-    """What the model is told of one module, and what the owner's card shows of it."""
+def link_line(module: Installed, others: Sequence[str] = ()) -> str:
+    """Core's own tool of a module that a person links; `others`: the titles of the modules that wait for it too."""
+    plain = () if module.connect is None else module.connect.plain
+    fields = ", ".join(f"{field.name}: text" for field in plain)
+    helps = "".join(f" {field.name}: {field.help}." for field in plain)
+    names = ", ".join((module.title, *others))
+    return clean(f"{module.id}_link({fields}): Links the person's account, needed first for: {names}.{helps}")
+
+
+def unlink_line(module: Installed) -> str:
+    return clean(f"{module.id}_unlink(): Deletes what the person linked. Only when they ask for it.")
+
+
+def tool_lines(module: Installed) -> list[str]:
     lines = [
         one_line(f"{module.id}_{name}", tool["schema"], str(tool["description"])) for name, tool in module.tools.items()
     ]
-    return [clean(line) for line in (*lines, module.hint)]
+    return [clean(line) for line in lines]
 
 
-def modules_part(modules: Sequence[Installed]) -> str:
+def module_lines(module: Installed) -> list[str]:
+    """All that the model may ever be told of one module: what the owner's card shows, and what the budget counts."""
+    hint = clean(module.hint)
+    if module.connect is None:
+        return [*tool_lines(module), hint]
+    return [link_line(module), *tool_lines(module), unlink_line(module), hint]
+
+
+def modules_part(modules: Sequence[Installed], lines: Callable[[Installed], Sequence[str]] = module_lines) -> str:
     """What a person's turn is told of their modules, after Core's instruction."""
     if not modules:
         return ""
-    return "\n".join([_PART, *(line for module in modules for line in module_lines(module))])
+    return "\n".join([_PART, *(line for module in modules for line in lines(module))])
 
 
 def person_cost(*, search: bool, modules: str) -> int:

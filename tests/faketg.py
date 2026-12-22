@@ -32,6 +32,7 @@ class FakeTelegram:
         self.files: dict[str, dict[str, Any]] = {}
         self.sent: list[dict[str, Any]] = []
         self.edited: list[dict[str, Any]] = []
+        self.deleted: list[tuple[int, int]] = []
         self.documents: list[dict[str, Any]] = []
         # an own Bot API server in --local mode (2026-12-05): getFile puts the file in this folder and gives its path
         self.local_dir: Path | None = None
@@ -240,6 +241,7 @@ class FakeTelegram:
             "editMessageReplyMarkup": self._edit_markup,
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
+            "deleteMessage": self._delete_message,
             "getMe": self._get_me,
             "getChat": self._get_chat,
             "getUserProfilePhotos": self._profile_photos,
@@ -401,6 +403,10 @@ class FakeTelegram:
             message.update(message_thread_id=int(params["message_thread_id"]), is_topic_message=True)
         self.sent.append({"params": params, "message": message})
         return message
+
+    async def _delete_message(self, params: dict[str, Any]) -> bool:
+        self.deleted.append((params["chat_id"], params["message_id"]))
+        return True
 
     async def _edit_message(self, params: dict[str, Any]) -> dict[str, Any]:
         self.edited.append(params)

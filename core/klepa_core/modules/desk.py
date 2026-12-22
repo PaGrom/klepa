@@ -150,7 +150,7 @@ def card_text(
     lines += ["", say("module_card_words"), *module_lines(described(bundle, tools)), "", say("module_card_provider")]
     if bundle.connect is not None:
         lines += ["", say("module_card_connect")]
-        lines += [f"• {one.help}" for one in (*bundle.connect.plain, bundle.connect.secret)]
+        lines += [f"• {one.said(locale.code)}" for one in (*bundle.connect.plain, bundle.connect.secret)]
         lines.append(say("module_card_secret"))
     if bundle.has_skills:
         lines.append(say("module_card_skills"))

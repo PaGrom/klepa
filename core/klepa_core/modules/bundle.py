@@ -38,6 +38,8 @@ HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool", "needs"}
 OWN_TOOLS = {"link", "unlink"}  # Core's, for a module with [connect]
 MAX_PLAIN = 3
+MAX_LANGUAGES = 20
+LANGUAGE = re.compile(r"[a-z]{2}")
 PATTERN_CHARS = 120
 PATTERN_WAYS = 20_000  # in how many ways a pattern may be tried on one text
 _ESCAPE = r"\\[sdw!-/:-@\[-`{-~]"
@@ -66,6 +68,10 @@ class Field:
     kind: str  # "text": the model passes it; "secret": Core takes it from the person's next message
     pattern: str
     help: str
+    helps: Mapping[str, str] = field(default_factory=dict)  # by language, where Core itself says it to a person
+
+    def said(self, language: str) -> str:
+        return self.helps.get(language, self.help)
 
     def taken(self, text: str) -> str | None:
         """The value a text holds, if the whole of it is one."""
@@ -381,10 +387,16 @@ def _connect_field(value: object) -> Field:
             f"connect: {name}: pattern must be at most {PATTERN_CHARS} characters of ASCII, with no group, anchor, "
             "+, * or open repeat, must not match an empty text, and must not have too many ways to match"
         )
+    helps = table.get("help")
+    if not isinstance(helps, dict):
+        helps = {"en": helps}
     try:
-        return Field(name, kind, pattern, _text(table, "help", 200))
+        if "en" not in helps or len(helps) > MAX_LANGUAGES or not all(LANGUAGE.fullmatch(one) for one in helps):
+            raise BundleRefused("it must be a text, or a table of texts by language with en among them")
+        said = {language: _text(helps, language, 200) for language in helps}
+        return Field(name, kind, pattern, said.pop("en"), said)
     except BundleRefused as refused:
-        raise BundleRefused(f"connect: {name}: {refused}") from refused
+        raise BundleRefused(f"connect: {name}: help: {refused}") from refused
 
 
 def _sound(pattern: str) -> bool:

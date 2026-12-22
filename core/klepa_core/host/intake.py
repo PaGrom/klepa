@@ -30,7 +30,7 @@ from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal, message_of, thread_of
 from ..locale import pointing_words
-from ..topics import tab_of, topic_purpose
+from ..topics import CHAT, tab_of, topic_purpose
 from .adapter import as_id
 from .agents import Agents
 from .answers import PRESS_SPOOLED_AGO
@@ -150,6 +150,7 @@ class ChannelIntake:
         self.pointing = pointing_words()
         self.mono: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep
+        self.claim: Callable[[dict[str, Any]], Coroutine[Any, Any, bool]] | None = None  # modules/link.py
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
         handled = await self._dispatch(facts)
@@ -181,8 +182,10 @@ class ChannelIntake:
         thread = as_id(facts.get("thread_id"))
         if thread is None:
             thread = thread_of_session(facts.get("session_key"), chat)
-        known = thread is not None and topic_purpose(self.journal.conn, chat, thread) is not None
-        facts = facts | {"thread_id": thread if known else None}
+        purpose = None if thread is None else topic_purpose(self.journal.conn, chat, thread)
+        if self.claim is not None and purpose in (None, CHAT) and await self.claim(facts):
+            return True  # #635: a secret the person was asked for: nothing of it is read, written or answered here
+        facts = facts | {"thread_id": thread if purpose is not None else None}
         update_id = as_id(facts.get("update_id"))
         synthetic = synthetic_update_id(chat, message_id)
         if update_id is None or not self._same(update_id, chat, message_id) or self.journal.get(synthetic) is not None:

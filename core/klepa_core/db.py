@@ -1330,6 +1330,8 @@ SCHEMA_V56: tuple[str, ...] = (
         chat_id INTEGER NOT NULL,
         module_id TEXT NOT NULL,
         plain TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        since REAL NOT NULL,
         asked_at REAL NOT NULL,
         until REAL NOT NULL,
         ended_at REAL
