@@ -160,10 +160,10 @@ def _beside(rule: Rule, anchor: date, cycle: date, due_on: date, taken: Collecti
 
 def _set_aside(conn: sqlite3.Connection, item: int, rule: Rule, anchor: date, cycle: date, zone: ZoneInfo) -> None:
     """A second bill never holds a day of the rule, or that month's own bill has no row and no reminder (#750). It does
-    when the rule moved onto its day, and when an older Klepa made it: then a filing's row due before its cycle,
-    nearer to an earlier one that has a row. It goes beside the month it is of, its done mark with it."""
+    when the rule moved onto its day, and when an older Klepa made it: then a row due before its cycle, nearer
+    to an earlier one that has a row. It goes beside the month it is of, its done mark with it."""
     row = conn.execute("SELECT * FROM due_period WHERE item_id = ? AND cycle = ?", (item, cycle.isoformat())).fetchone()
-    if row is None or not (row["extra"] or row["made_by"] == "filing"):
+    if row is None:
         return
     due_on = date.fromisoformat(str(row["due_on"]))
     month = cycle_for(rule, anchor, due_on, zone)

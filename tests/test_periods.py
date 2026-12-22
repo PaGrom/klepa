@@ -470,21 +470,62 @@ def test_a_second_bill_an_older_klepa_made_gives_the_next_month_its_place_back(c
     assert matters.done_row(conn, item, "2027-02-10") is None
 
 
+def test_an_older_row_due_before_its_month_with_no_earlier_one_stays(conn):
+    """January has no row this could be second to: it is February's, due early."""
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    periods.add_row(conn, item, date(2027, 2, 10), date(2027, 1, 12), None, "filing", NOW)
+    periods.ensure_rows(conn, date(2027, 1, 13), ZONE, NOW)
+    assert rows(conn, item) == [("2027-02-10", "2027-01-12", "open", "filing")]
+    assert second(conn, item) == []
+
+
 @pytest.mark.parametrize(
-    ("cycle", "due_on", "first"),
+    ("cycle", "due_on"),
     [
-        (date(2027, 2, 10), date(2027, 2, 3), True),  # its own month's
-        (date(2027, 1, 10), date(2027, 2, 9), True),  # moved late: a January bill still
-        (date(2027, 2, 10), date(2027, 1, 12), False),  # January has no row it could be second to
+        (date(2027, 2, 10), date(2027, 2, 3)),  # its own month's
+        (date(2027, 1, 10), date(2027, 2, 9)),  # moved late: a January bill still
     ],
 )
-def test_an_older_row_that_is_no_second_bill_stays(conn, cycle, due_on, first):
+def test_an_older_row_that_is_no_second_bill_stays(conn, cycle, due_on):
     item = monthly_due(conn, day=10, on=date(2027, 1, 10))
-    if first and cycle.month == 2:
-        periods.add_row(conn, item, date(2027, 1, 10), date(2027, 1, 10), None, "rule", NOW)
-    row = periods.add_row(conn, item, cycle, due_on, None, "filing", NOW)
-    if not first:
-        matters.update_item(conn, item, NOW, on_date="2027-02-10")
+    periods.ensure_rows(conn, date(2027, 1, 9), ZONE, NOW, horizon=33)
+    conn.execute(
+        "UPDATE due_period SET due_on = ?, made_by = 'filing' WHERE cycle = ?", (due_on.isoformat(), cycle.isoformat())
+    )
     periods.ensure_rows(conn, date(2027, 1, 9), ZONE, NOW)
     assert second(conn, item) == []
-    assert conn.execute("SELECT cycle FROM due_period WHERE id = ?", (row,)).fetchone()[0] == cycle.isoformat()
+    assert (cycle.isoformat(), due_on.isoformat(), "open", "filing") in rows(conn, item)
+
+
+def test_an_older_second_bill_goes_to_no_day_something_was_done_on(conn):
+    """Its mark could not go there, and the day's own would be taken for it."""
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    periods.ensure_rows(conn, TODAY, ZONE, NOW)
+    periods.add_row(conn, item, date(2027, 2, 10), date(2027, 1, 12), None, "filing", NOW)
+    for day in ("2027-02-10", "2027-01-12"):
+        matters.close(conn, item, day, "owner", NOW)
+    periods.ensure_rows(conn, date(2027, 1, 13), ZONE, NOW)
+    assert second(conn, item) == [("2027-01-11", "2027-01-12", "done")]
+
+
+def test_a_second_bill_far_before_its_month_is_nearer_to_no_other(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    periods.add_row(conn, item, date(2027, 2, 10), date(2027, 2, 10), None, "rule", NOW)
+    periods.place_period(conn, item, date(2027, 1, 24), None, ZONE, NOW, new=True)
+    assert second(conn, item) == [("2027-01-26", "2027-01-24", "open")]
+
+
+def test_a_second_bill_due_on_the_items_last_day_still_waits_after_it(conn):
+    """Its cycle is the day after the end. A bill reminds until paid."""
+    item, _ = with_extra(conn, date(2027, 1, 10), paid=("first",))
+    matters.update_item(conn, item, NOW, end_date="2027-01-10")
+    periods.ensure_rows(conn, date(2027, 1, 12), ZONE, NOW)
+    assert second(conn, item) == [("2027-01-11", "2027-01-10", "open")]
+
+
+def test_a_dropped_row_of_an_old_rule_stays_dropped(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    row = periods.add_row(conn, item, date(2027, 1, 20), date(2027, 1, 20), None, "rule", NOW)
+    conn.execute("UPDATE due_period SET state = 'dropped' WHERE id = ?", (row,))
+    periods.ensure_rows(conn, date(2027, 1, 9), ZONE, NOW)
+    assert ("2027-01-20", "2027-01-20", "dropped", "rule") in rows(conn, item)
