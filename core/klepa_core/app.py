@@ -565,7 +565,9 @@ def _host(
     if cfg.host is None:
         return None
     if botapi.mode(conn) != "local":  # review of 1b-1, I3: a restored core.db may say so
-        raise ConfigError("the family bot is on the cloud: move it onto the own server with klepa botapi use")
+        raise ConfigError(
+            f"the family bot is on the cloud; move it onto the own server:\n{cfg.locale.run('botapi use')}"
+        )
     key = load_or_create_key(cfg.adapter_key_path)
     members = cfg.members_by_telegram_id()
     peers = Peers(key, reference.reader_spaces(cfg))  # each space's reader (stage 2c-2)
@@ -903,7 +905,10 @@ def _gateway(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> tuple[
     indexes Core just stored, for their agents (#494); else the ones stored before, read without writing."""
     assert cfg.host is not None
     if cfg.host.model is None:
-        raise ConfigError("host.model is not chosen: pick one the account offers with klepa setup --from model")
+        if cfg.instance is None:  # setup serves named installs only
+            raise ConfigError(f"host.model is not chosen; the account offers these:\n{cfg.locale.run('host models')}")
+        pick = f"{cfg.locale.command} setup --instance {cfg.instance} --from model"
+        raise ConfigError(f"host.model is not chosen; pick one the account offers:\n{pick}")
     layout = reference.layout_of(cfg)
     if indexes is None:
         indexes = standins.stored(cfg.core_db_path)

@@ -428,6 +428,10 @@ class Locale:
     def service_text(self, key: str, **fields: object) -> str:
         return self.service[key].format(**({"klepa": self.command, "config": self.config_path} | fields))
 
+    def run(self, words: str) -> str:
+        """A command of this install, whole and ready to paste (#466)."""
+        return f"{self.command} {words} --config {self.config_path}"
+
     def progress(self, key: str, *, total: int, done: int = 0, failed: int = 0, photos: bool = False) -> str:
         """A background reading's mark: its pages or photos counted, in the form `total` takes."""
         category = plural_category(self.plural, total)

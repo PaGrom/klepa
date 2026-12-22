@@ -51,8 +51,11 @@ def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
         'provider = "anthropic"\n'
     )
-    with pytest.raises(ConfigError, match="--from model"):
-        app._gateway(make_config(text=channel_host(BASE_CONFIG + section)))
+    text = channel_host(BASE_CONFIG + section)
+    with pytest.raises(ConfigError, match="setup --instance test --from model"):
+        app._gateway(make_config(text='instance = "test"\n' + text))
+    with pytest.raises(ConfigError, match="host models"):  # setup serves named installs only
+        app._gateway(make_config(text=text))
 
 
 def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(make_config, short_dir, tmp_path):
@@ -544,7 +547,7 @@ def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, sho
             app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset)
         said = str(refused.value)  # review of #570, M6: a fresh hand install never fell back, and v2 is gone
         assert "the family bot is on the cloud" in said
-        assert "klepa botapi use" in said
+        assert "/klepa' botapi use --config " in said
         assert "fake_api" not in said
         assert "fallback" not in said
     finally:
