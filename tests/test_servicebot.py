@@ -367,7 +367,7 @@ async def test_a_gone_model_without_the_accounts_list_says_how_to_pick_by_hand(r
 
 # A new release (the installer design, section 6): one offer per version, the press starts the upgrade outside Core.
 
-NEWER = Release("99.0.0", "https://github.com/PaGrom/klepa/releases/tag/v99.0.0", "Faster answers.")
+NEWER = Release("99.0.0", "https://github.com/PaGrom/klepa/releases/tag/v99.0.0")
 
 
 async def test_a_newer_release_is_offered_once_with_two_buttons(running, service_tg):
@@ -376,9 +376,7 @@ async def test_a_newer_release_is_offered_once_with_two_buttons(running, service
     assert not bot.offer_release(NEWER)  # once per version
     await outbox.send_due()
     offer = service_tg.sent[-1]["params"]
-    assert offer["text"] == bot.cfg.locale.service_text(
-        "release_offer", version="99.0.0", notes="Faster answers.\n", url=NEWER.url
-    )
+    assert offer["text"] == bot.cfg.locale.service_text("release_offer", version="99.0.0", url=NEWER.url)
     rows = offer["reply_markup"]["inline_keyboard"]
     loc = bot.cfg.locale
     assert [[b["text"] for b in row] for row in rows] == [
@@ -390,8 +388,8 @@ async def test_a_newer_release_is_offered_once_with_two_buttons(running, service
 
 def test_the_same_or_an_older_release_is_not_offered(running):
     bot, _, _, _ = running
-    assert not bot.offer_release(Release(__version__, "u", ""))
-    assert not bot.offer_release(Release("0.0.1", "u", ""))
+    assert not bot.offer_release(Release(__version__, "u"))
+    assert not bot.offer_release(Release("0.0.1", "u"))
 
 
 async def test_upgrade_press_starts_the_job_and_says_so(running, service_tg, service_api):
@@ -425,7 +423,7 @@ async def test_later_press_waits_for_the_next_release(running, service_tg, servi
     assert started == []
     assert service_tg.sent[-1]["params"]["text"] == bot.cfg.locale.service_text("upgrade_later")
     assert not bot.offer_release(NEWER)
-    assert bot.offer_release(Release("99.0.1", "u", "Fixes."))
+    assert bot.offer_release(Release("99.0.1", "u"))
 
 
 async def test_a_job_that_cannot_start_is_reported(running, service_tg, service_api):
@@ -448,7 +446,7 @@ async def test_an_offer_pressed_after_the_version_is_installed_does_nothing(runn
     bot, outbox, _, _ = running
     started: list[str] = []
     bot.on_upgrade = started.append
-    stale = Release("99.0.0", "u", "")
+    stale = Release("99.0.0", "u")
     bot.offer_release(stale)
     await outbox.send_due()
     offer = service_tg.sent[-1]
@@ -499,7 +497,7 @@ async def test_one_upgrade_press_spends_every_release_offer(running, service_tg,
     bot.offer_release(NEWER)
     await outbox.send_due()
     first = service_tg.sent[-1]
-    bot.offer_release(Release("99.0.1", "u", ""))
+    bot.offer_release(Release("99.0.1", "u"))
     await outbox.send_due()
     second = service_tg.sent[-1]
     service_tg.press(OWNER, first["message"], first["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
@@ -514,13 +512,130 @@ async def test_one_upgrade_press_spends_every_release_offer(running, service_tg,
     assert all("style" not in button and "disabled" in button for button in other["reply_markup"]["inline_keyboard"][0])
 
 
-async def test_a_release_without_notes_reads_well(running, service_tg):
-    bot, outbox, _, _ = running
-    bot.offer_release(Release("99.0.0", "https://x/v99", ""))
+def _unsent(conn):
+    rows = conn.execute("SELECT idempotency_key FROM outbound WHERE state IN ('PENDING', 'RETRY_WAIT')")
+    return [str(row[0]).split(":")[0] for row in rows]
+
+
+async def test_the_upgrading_line_is_queued_before_the_job_starts(running, service_tg, service_api):
+    """#189: the job may stop Core at any moment after its start, so the line must be in the database by then; it
+    leaves only once the job has started, since a job that cannot start gets another answer."""
+    bot, outbox, _, now = running
+    seen: list[list[str]] = []
+    bot.on_upgrade = lambda version: seen.append(_unsent(db.connect(bot.cfg.core_db_path)))
+    bot.offer_release(NEWER)
+    outbox.clock = lambda: now[0]
     await outbox.send_due()
-    text = service_tg.sent[-1]["params"]["text"]
-    assert "\n\n" not in text
-    assert ": \n" not in text
+    offer = service_tg.sent[-1]
+    held = []
+    start = bot.on_upgrade
+
+    async def sending():
+        held.append(await outbox.send_due())
+
+    def starting(version):
+        start(version)
+        asyncio.run_coroutine_threadsafe(sending(), loop).result(5)
+
+    loop = asyncio.get_running_loop()
+    bot.on_upgrade = starting
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    await deliver(service_api, bot)
+    assert "upgrade_starting" in seen[0]
+    text = bot.cfg.locale.service_text("upgrade_starting", version="99.0.0")
+    assert text not in [sent["params"].get("text") for sent in service_tg.sent]  # held while the job was starting
+    await outbox.send_due()
+    assert service_tg.sent[-1]["params"]["text"] == text
+
+
+@pytest.mark.parametrize("error", [upgrade_job.UpgradeRunning(), OSError("launchctl refused")])
+async def test_a_job_that_did_not_start_never_says_upgrading(running, service_tg, service_api, error):
+    bot, outbox, _, now = running
+
+    def broken(version):
+        raise error
+
+    bot.on_upgrade = broken
+    bot.offer_release(NEWER)
+    await outbox.send_due()
+    offer = service_tg.sent[-1]
+    service_tg.press(OWNER, offer["message"], offer["params"]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+    await deliver(service_api, bot)
+    outbox.clock = lambda: now[0] + 3600
+    await outbox.send_due()
+    text = bot.cfg.locale.service_text("upgrade_starting", version="99.0.0")
+    assert text not in [sent["params"].get("text") for sent in service_tg.sent]
+
+
+# ---- a dead service bot is told by the family bot (#228) --------------------------------------------------------
+@pytest.fixture
+def covered(running, fake_tg, api, monkeypatch):
+    """The service bot with the family bot's outbox beside it, polling without its waits."""
+    bot, _, events, now = running
+    waits = []
+
+    async def at_once(stop, seconds):
+        waits.append(seconds)
+        now[0] += seconds
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr("klepa_core.servicebot.sleep_or_stop", at_once)
+    bot.family = Outbox(bot.conn, api, events)
+    return bot, waits, now
+
+
+async def poll_until(bot, done):
+    stop = asyncio.Event()
+    task = asyncio.create_task(bot.poll_forever(stop))
+    try:
+        await wait_until(done)
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, 5)
+
+
+@pytest.mark.parametrize(("status", "description"), [(401, "Unauthorized"), (404, "Not Found")])
+async def test_a_refused_service_token_is_told_by_the_family_bot_once_a_day(
+    covered, fake_tg, service_tg, status, description
+):
+    """401: a revoked token. 404: one of no token's shape, a bad paste."""
+    bot, waits, now = covered
+    service_tg.fail("getUpdates", status=status, description=description, times=1000)
+    await poll_until(bot, lambda: len(waits) > 60)  # an hour of refusals
+    await bot.family.send_due()
+    [notice] = fake_tg.sent
+    assert notice["params"]["chat_id"] == OWNER
+    assert notice["params"]["text"] == bot.cfg.locale.service_text(
+        "service_bot_refused", path=bot.cfg.service_token_file
+    )
+    assert service_tg.sent == []
+    now[0] += 24 * 3600
+    before = len(waits)  # it may have polled past the hour by now
+    await poll_until(bot, lambda: len(waits) > before)
+    await bot.family.send_due()
+    assert len(fake_tg.sent) == 2  # a day later, again
+
+
+async def test_another_program_on_the_service_bot_is_told_when_it_goes_on(covered, fake_tg, service_tg):
+    bot, waits, _ = covered
+    service_tg.fail("getUpdates", status=409, description="Conflict: terminated by other getUpdates", times=3)
+    await poll_until(bot, lambda: len(waits) >= 3)
+    await bot.family.send_due()
+    assert fake_tg.sent == []  # a poll left from before a restart ends by itself
+    service_tg.fail("getUpdates", status=409, description="Conflict: terminated by other getUpdates", times=4)
+    before = len(waits)
+    await poll_until(bot, lambda: len(waits) >= before + 4)
+    await bot.family.send_due()
+    [notice] = fake_tg.sent
+    assert notice["params"]["text"] == bot.cfg.locale.service_text("service_bot_taken")
+
+
+async def test_in_one_bot_mode_there_is_no_other_bot_to_tell(covered, fake_tg, service_tg):
+    bot, waits, _ = covered
+    bot.family = None
+    service_tg.fail("getUpdates", status=401, description="Unauthorized", times=5)
+    await poll_until(bot, lambda: len(waits) >= 5)
+    assert _unsent(bot.conn) == []
 
 
 # ---- after a press: the buttons grey, the choice ticked (#183) ----------------------------------------------------
@@ -859,6 +974,24 @@ async def test_no_set_aside_button_when_the_list_shows_no_unread_file(running, s
     await outbox.send_due()
     _, buttons = _attention_buttons(service_tg)
     assert buttons == []
+
+
+@pytest.mark.parametrize(("sends", "shown"), [(19, ["e2"]), (20, []), (25, [])])
+async def test_the_button_and_its_hint_go_with_the_files_the_list_has_room_for(running, setup, sends, shown):
+    """#456: undelivered messages come first, so a long run of them leaves room for few unread files, or none."""
+    bot, _, _, now = running
+    _, conn = setup
+    now[0] = datetime(2026, 10, 5, 9, 0, tzinfo=UTC).timestamp()
+    bot.health.clock = lambda: now[0]
+    for i in range(sends):
+        _failed_send(conn, f"r{i}", 222222, "NotSent", f"2026-10-05T07:{i:02d}:00.000+00:00")
+    for i in range(3):  # the newest first
+        _failed_reading(conn, f"e{i}", f"scan-{i}.pdf", at=f"2026-10-05T06:{i:02d}:00.000+00:00")
+    assert bot.send_attention()
+    actions = [str(row[0]) for row in conn.execute("SELECT action FROM button_action WHERE action LIKE 'attention%'")]
+    assert actions == ([f"attention_set_aside:{','.join(shown)}"] if shown else [])
+    [text] = _attention_texts(conn)
+    assert (bot.cfg.locale.service_text("attention_unread_hint") in text) is bool(shown)
 
 
 async def test_an_item_leaving_the_list_sends_it_no_sooner(running, setup):

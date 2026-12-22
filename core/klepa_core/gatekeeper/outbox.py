@@ -79,7 +79,9 @@ class Outbox:
         *,
         parse_mode: str | None = None,
         thread: int | None = None,
+        not_before: float | None = None,
     ) -> bool:
+        """With `not_before`, it waits in the outbox until then, or until release()."""
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "reply_to": reply_to}
         if reply_markup is not None:
@@ -90,9 +92,9 @@ class Outbox:
             payload["parse_mode"] = parse_mode
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state,
-                   created_at, updated_at)
-               VALUES (?, 'core', ?, 'sendMessage', ?, ?, 'PENDING', ?, ?)""",
-            (key, self.bot, chat_id, json.dumps(payload, ensure_ascii=False), now, now),
+                   next_attempt_at, created_at, updated_at)
+               VALUES (?, 'core', ?, 'sendMessage', ?, ?, 'PENDING', ?, ?, ?)""",
+            (key, self.bot, chat_id, json.dumps(payload, ensure_ascii=False), not_before, now, now),
         )
         self._wake.set()
         return cursor.rowcount == 1
@@ -132,14 +134,23 @@ class Outbox:
             payload["reply_markup"] = reply_markup
         return self._enqueue(key, "editMessageReplyMarkup", chat_id, payload)
 
-    def retire_buttons(self, key: str, chat_id: int, pressed: str | None = None, mark: str | None = None) -> bool:
+    def retire_buttons(
+        self, key: str, chat_id: int, pressed: str | None = None, mark: str | None = None, *, anew: bool = False
+    ) -> bool:
         """After a press, every kind of Core's buttons the same way (#183): the spent buttons of the message sent under
         `key` stay in sight, greyed, the pressed one ticked; Core's other buttons there stay as they were. False when
-        the message is not known."""
+        the message is not known. `anew`: drawn from the message as it was sent, over an earlier press's ticks, when
+        what they say changed (#257: marked again after an undo, for someone else)."""
         message_id = self.message_id(key)
-        markup = self.retired_markup(key, pressed, mark)
+        markup = self.retired_markup(key, pressed, mark, anew=anew)
         if message_id is None or markup is None:
             return False
+        if anew:
+            edits = self._edits(key)
+            if edits and json.loads(edits[0]["payload"]).get("reply_markup") == markup:
+                return False
+            again = f":{len(edits)}" if edits else ""
+            return self.enqueue_unbutton(f"{_RETIRED}{key}|{pressed}{again}", chat_id, message_id, markup)
         spent = self.conn.execute(
             "SELECT COUNT(*) FROM button_action WHERE outbound_key=? AND used_at IS NOT NULL", (key,)
         ).fetchone()[0]
@@ -154,17 +165,26 @@ class Outbox:
         ).fetchone()
         return None if row is None else str(row[0])
 
-    def retired_markup(self, key: str, pressed: str | None = None, mark: str | None = None) -> dict[str, Any] | None:
-        """The keyboard of the message sent under `key`, as it last stood (an earlier press's ticks stay), with its
-        spent buttons (`button_action` used) greyed and `pressed` ticked: its own label without a leading emoji, or
-        `mark` (who pressed it, on another person's copy)."""
+    def _edits(self, key: str) -> list[sqlite3.Row]:
+        """The edits that greyed the buttons of the message sent under `key`, the last first."""
         prefix = f"{_RETIRED}{key}|"  # no key has "|": one message's edits only (the review of #183, M2)
+        rows: list[sqlite3.Row] = self.conn.execute(
+            "SELECT payload FROM outbound WHERE substr(idempotency_key, 1, ?) = ? ORDER BY id DESC",
+            (len(prefix), prefix),
+        ).fetchall()
+        return rows
+
+    def retired_markup(
+        self, key: str, pressed: str | None = None, mark: str | None = None, *, anew: bool = False
+    ) -> dict[str, Any] | None:
+        """The keyboard of the message sent under `key`, as it last stood (an earlier press's ticks stay), or with
+        `anew` as it was sent, with its spent buttons (`button_action` used) greyed and `pressed` ticked: its own label
+        without a leading emoji, or `mark` (who pressed it, on another person's copy)."""
+        edits = [] if anew else self._edits(key)
         row = (
-            self.conn.execute(
-                "SELECT payload FROM outbound WHERE substr(idempotency_key, 1, ?) = ? ORDER BY id DESC LIMIT 1",
-                (len(prefix), prefix),
-            ).fetchone()
-            or self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
+            edits[0]
+            if edits
+            else self.conn.execute("SELECT payload FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
         )
         keyboard = None if row is None else (json.loads(row[0]).get("reply_markup") or {}).get("inline_keyboard")
         if not keyboard:  # sent before its keyboard was kept, or restored: left as it is rather than emptied
@@ -208,6 +228,14 @@ class Outbox:
     def state(self, key: str) -> str | None:
         row = self.conn.execute("SELECT state FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
         return None if row is None else str(row[0])
+
+    def release(self, key: str) -> None:
+        """A send held with `not_before` may leave now."""
+        self.conn.execute(
+            "UPDATE outbound SET next_attempt_at=NULL, updated_at=? WHERE idempotency_key=? AND state='PENDING'",
+            (utc_now_iso(), key),
+        )
+        self._wake.set()
 
     def withdraw(self, key: str) -> bool:
         """A send that has not left yet and is no longer wanted never leaves."""

@@ -30,10 +30,11 @@ from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
 from .gatekeeper.outbox import Outbox
+from .host import arrange
 from .host.sessions import RESTORE_MARK
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
-from .reminders import skip_through
+from .reminders import restart_repeats, skip_through
 from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
@@ -345,6 +346,7 @@ def _recreate(
     """Originals that came after the snapshot, from their signed cards; anything unsigned or broken is set aside. A
     voice record whose audio went (#392) comes back from its card alone, with its transcript."""
     root = cfg.documents_dir
+    recreated: set[str] = set()
     for path in sorted(root.rglob("*" + cards.card_file_name(""))):
         relative = path.relative_to(root)
         if relative.parts[0] == "_klepa":
@@ -383,10 +385,13 @@ def _recreate(
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(original, target)
         _insert(conn, card, incoming, str(relative.parent / disk_name), now)
+        name = card["original_name"] or (disk_name if expired else None)
+        index_names(conn, evidence_id, name, card["caption"])  # #473: found by its name before it is read again
         if expired:
-            index_names(conn, evidence_id, str(card["original_name"] or disk_name), card["caption"])
             _expire(conn, card)
+        recreated.add(evidence_id)
         report.records_recreated += 1
+    arrange.end_made(conn, recreated, now)
 
 
 def _expire(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
@@ -439,12 +444,13 @@ def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, docum
     conn.execute(
         "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, documents_path, mime, size, "
         "sha256, received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state, "
-        "copy_state, caption, tags, derived_from, imported_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?, ?)",
+        "copy_state, caption, tags, derived_from, imported_at, message_date) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'stored', 'copied', ?, ?, ?, ?, "
+        "CAST(strftime('%s', ?) AS INTEGER))",  # the card has no date of the message but this one
         (card["evidence_id"], card["space_id"], kind, card["original_name"], card["disk_name"], incoming,
          documents, card["mime"], card["size"], card["sha256"], card["received_at"], card["channel"],
          card["chat_id"], card["message_id"], card["authenticated_subject"], key, card["caption"], tags, derived,
-         imported),
+         imported, card["received_at"]),
     )  # fmt: skip
 
     conn.execute(
@@ -557,7 +563,6 @@ def _restore_db(
                 "WHERE state IN ('PENDING', 'SENDING', 'RETRY_WAIT', 'UNKNOWN')",
                 (utc_now_iso(),),
             ).rowcount
-            conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
             # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
             conn.execute(
                 "INSERT INTO host_setting(key, value) VALUES (?, ?) "
@@ -566,6 +571,7 @@ def _restore_db(
             )
             conn.execute("UPDATE reader_peer SET needs_reset = 1")
             report.reminders_skipped = skip_through(conn, zone, now, events)
+            restart_repeats(conn, zone, now)
             _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
             _recreate(conn, cfg, key, report, quarantine, moves, now)

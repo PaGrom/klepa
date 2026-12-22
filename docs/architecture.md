@@ -155,7 +155,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 
 ```
 <data_dir>/
-├─ keys/                      0700: the signing key, the bot tokens and the adapter key, each 0600
+├─ keys/                      0700: the signing key, the bot tokens, the adapter key and Brave's (web search), each 0600
 ├─ incoming/YYYY/MM/          originals, <evidence id>-<name>
 ├─ inbound-journal/inbound.db
 ├─ core.db                    members, spaces, evidence, outbound, event log; jobs, texts, the search index
@@ -184,6 +184,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 2. **The best reading moves to it:** the twin with the most pages of text, then the most processed. A page only another twin's model reading holds is read again (rare: twins are mostly read once).
 3. **Every reference points at it:**
    - arrivals, batch items, draft pages, pictures;
+   - the matters it is in;
    - facts' sources;
    - the disclosure log;
    - Core's records made from it.
@@ -352,13 +353,16 @@ stopped (`service uninstall`).
      mirror files past the break move to `_klepa/quarantine/<stamp>/privacy/`.
    - A hide of a fact the snapshot never had, read from a record, puts that record on `no_extract`: the record comes
      back and is read, but its facts are not taken again. A reading of it that the snapshot had queued is cancelled.
-4. **Originals after the snapshot** come back from their signed cards and are read again. A card without a valid
+4. **Originals after the snapshot** come back from their signed cards, are found by their names at once, and are read again. A card without a valid
    signature, without its original, or whose original changed moves with the original to
    `_klepa/quarantine/<stamp>/cards/`. An expired voice record's card needs no original: it comes back with its
    transcript (#392, under Storage).
 5. **No repeats (D22).**
    - Whatever was waiting to be sent, or whose sending is unknown, is marked failed and never sent.
-   - Reminders due by now move on to their next time unsent, and the repeats of "until done" stop.
+   - Reminders due by now move on to their next time unsent. A repeat counted in times (hourly, three times) stops.
+     One that comes until someone marks it done (a bill every day until paid) would stop for good, so it comes again at
+     its next time (each day at its own hour, or in an hour), unless its reminder's next time is first, or was passed
+     over just now with another after it: a later day ends an older one (#204).
    - A daily job whose time today has passed counts as done today, as it may have run since the snapshot. One due
      later today runs at its time.
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
@@ -403,7 +407,7 @@ flowchart TD
     G --> H[privacy journal applied; chain continues]
     G -. anything breaks .-> Y[restored copy dropped, old core.db back]
     H --> I[originals from signed cards; others to quarantine]
-    I --> J[pending sends failed, due reminders passed over]
+    I --> J[pending sends failed, due reminders passed over,<br/>what comes until done set again at its next time]
     J --> K[report]
     K --> L[service install: Core starts in HOLD of restore]
     L --> M[members get the fixed answer once an hour; updates journalled]
@@ -526,16 +530,16 @@ sequenceDiagram
 **The sandbox** (spec 8). Every reader runs under `sandbox-exec`:
 - no network;
 - it writes only in its job's folder, `<data_dir>/jobs/<job>/`;
-- it reads nothing in the hidden folders but its job's folder and what the readers need. Hidden: the home folder, every home (`/Users`), the other disks (`/Volumes`), the shared temporary folders (`/private/tmp`, `/private/var/tmp`), the logs, the user's own temporary folders in `/private/var/folders/`, and Core's data and documents folders wherever they are. What the readers need: the programs and the speech model (the files, not their folders), the OCR languages, and Core's interpreter and environment. Of the folders above these it sees each folder's own entry, never a listing: a framework build of Python, Homebrew's, resolves its environment's folder when it starts;
-- Core's data and documents folders are hidden again after what readers may read, so no readable folder reopens them, and the job's folder is allowed last. Core refuses to read anything, and tells the owner, when a readable folder is or holds a hidden one, or when the speech model or the OCR languages are kept inside Core's own folders;
+- it reads nothing in the hidden folders but its job's folder and what the readers need. Hidden: the home folder, every home (`/Users`), the other disks (`/Volumes`), the shared temporary folders (`/private/tmp`, `/private/var/tmp`), the logs, the user's own temporary folders in `/private/var/folders/`, and Core's data and documents folders wherever they are. What the readers need: the programs and the speech model (the files, not their folders), and Core's interpreter and environment. Of the folders above these it sees each folder's own entry, never a listing: a framework build of Python, Homebrew's, resolves its environment's folder when it starts;
+- Core's data and documents folders are hidden again after what readers may read, so no readable folder reopens them, and the job's folder is allowed last. Core refuses to read anything, and tells the owner, when a readable folder is or holds a hidden one, or when the speech model is kept inside Core's own folders;
 - it may start only the readers: Homebrew's programs, the configured ones, macOS's `textutil` and Core's interpreter. It may signal no process but its own;
 - it reaches none of macOS's services that open files, apps or addresses (LaunchServices), nor the pasteboard, Apple events, the keychain, the window server or the Dock, and launchd starts no job for it;
-- only whisper's step, on the GPU, may also use Metal's shader cache, which every app of the user shares: whisper starts in under a second with it and compiles its shaders for twenty seconds without, and it reads only the WAV that ffmpeg made. The parsers of what people send (ffmpeg, pdftotext, Ghostscript under ocrmypdf, tesseract) never get it;
-- its job's folder is its home, its working directory and its temporary directory, and its environment is those three, `PATH` and the locale, with what its step adds (tesseract's languages): never Core's own;
+- only whisper's step, on the GPU, may also use Metal's shader cache, which every app of the user shares: whisper starts in under a second with it and compiles its shaders for twenty seconds without, and it reads only the WAV that ffmpeg made. The parsers of what people send (ffmpeg, pdftotext, pdftoppm) never get it;
+- its job's folder is its home, its working directory and its temporary directory, and its environment is those three, `PATH` and the locale, with what its step adds: never Core's own;
 - it gets a copy of the original, never the incoming folder: a reader broken by a planted file must not reach the other originals. The copy keeps the original's suffix only when it is letters and digits;
 - what it prints goes to files in its folder, and Core reads their ends: a reader that floods its output cannot fill Core's memory;
 - `rlimit`: no core dumps, which would hold the file's content, and no file over 1 GiB;
-- each step has a time limit, and a watchdog stops a reader whose folder passes 2 GiB or 10,000 files; a reader stopped either way is killed with every process it started. ocrmypdf runs two workers, not one per core, so that several large pages are not held in memory at once;
+- each step has a time limit, and a watchdog stops a reader whose folder passes 2 GiB or 10,000 files; a reader stopped either way is killed with every process it started;
 - the job's folder goes when the job ends, off the event loop. A reader may have taken the owner's rights on what it wrote or marked it unchangeable: Core gives them back first. At start Core removes whatever a crash left there, and moves aside a jobs folder it cannot remove (`jobs.stale-<time>`) rather than stop.
 
 The profile names real paths: `/var` is `/private/var` on macOS, and a rule for `/var` matches nothing. macOS enforces no memory limit; the limits on pages, pixels, minutes and seconds bound memory instead. Without `sandbox-exec` (anywhere but macOS) nothing is read, and the owner is told.
@@ -731,6 +735,23 @@ flowchart TD
 - the daily full path failed, naming the step (below);
 - a member blocked the family bot (Delivery), once a day at most.
 
+**A dead service bot (#228).** With two bots each tells of the other. The service bot cannot report itself, so the
+family bot writes to the owner in their own chat: a fixed text, no model, once a day per reason
+(`servicebot.tell_dead`, `alert_state` class `service_bot_dead:<reason>`). The watchdog sends with the service
+bot's token too, so when Telegram refuses it the text says that its word is lost as well. With one bot there is no other bot to say it.
+
+```mermaid
+flowchart LR
+    P[the service bot's getUpdates, every minute while it fails] --> E{what does Telegram say?}
+    E -->|Unauthorized or Not Found: a revoked token, or none at all| R[refused: told at once]
+    E -->|Conflict: another program polls it| C{four in a row?}
+    C -->|no: Core's own dropped poll| P
+    C -->|yes| K[taken: only its buttons and /status are dead, alerts still go out]
+    F[at start: no usable token file] --> U[unread, or same: it holds the family bot's token]
+    R & K & U --> D{told in the last day?}
+    D -->|no| O[the family bot, in the owner's own chat]
+```
+
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
   is not cancelled, and has no turn that ended normally. Any answer counts, the interim one included. A turn that
@@ -828,8 +849,8 @@ leaving it (a send aging out of its 48 hours, one file read again) tells nothing
 was last told (`attention`) and each item told (`attention_item:<digest of the item>`). At most 20 items, the rest
 counted; nothing sent or marked while the owner's service chat is not bound. A time not as Core writes it shows as "?",
 never stopping the list. Sending a file again reads it again, which takes it off the list. A file that can never be
-read (damaged, password-protected) is taken off by the list's button "Stop listing these files", shown when the list
-shows an unread original. The button carries the records the list showed, and only those get
+read (damaged, password-protected) is taken off by the list's button "Stop listing these files". The button and the
+line on sending a file again come only when the list has room for an unread original: undelivered messages go first. The button carries the records the list showed, and only those get
 `evidence.unread_set_aside_at`, so they leave the list and the line's count; a file whose reading failed after the list
 went is not touched. They stay kept. Another file that fails later is listed, and so is a set-aside file sent again
 whose reading fails again: the new reading clears the mark (#401).
@@ -942,7 +963,7 @@ and `full_path` (its configured time, last).
 
 **Fault isolation.** Only family intake can stop Core; launchd then starts it again. The service bot, the scheduler,
 the snapshot copier and the start-up probe restart themselves after a failure, and a broken service bot token turns
-only the service bot off.
+only the service bot off, which the family bot then tells the owner (Service bot and health).
 
 ## Instances
 
@@ -979,12 +1000,12 @@ flowchart LR
 flowchart LR
     subgraph unnamed["config without instance (test Klepa)"]
         A1["klepa.core<br/>klepa.watchdog<br/>klepa.gateway<br/>klepa.botapi"]
-        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi, tessdata<br/>(and uv/, shared by all)"]
+        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi<br/>(and uv/, shared by all)"]
         A3["its data_dir, bots, ports"]
     end
     subgraph named["config with instance = &quot;family&quot;"]
         B1["klepa.family.core<br/>klepa.family.watchdog<br/>klepa.family.gateway<br/>klepa.family.botapi"]
-        B2["~/Library/Application Support/Klepa/family/<br/>python, venv, openclaw, botapi, tessdata"]
+        B2["~/Library/Application Support/Klepa/family/<br/>python, venv, openclaw, botapi"]
         B3["its data_dir, bots, ports"]
     end
     LA["~/Library/LaunchAgents"] --> A1
@@ -1038,12 +1059,17 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 - **The offer.** Once a day, at `schedule.release_check_at`, the service bot reads GitHub's latest release. Drafts and
   pre-releases are skipped. A version newer than Core's is offered once, with «Upgrade» and «Not now» buttons that
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
-  now» waits for the next version.
+  now» waits for the next version. The offer names the version and links the release's page. The release's notes are
+  not quoted: they are English and say how to install by hand (#223).
 - **The press.** «Upgrade» writes and loads a one-shot launchd agent, `klepa[.<name>].upgrade`. It runs `klepa_core
   upgrade --config C --to X --report` from Core's own python, and its output goes to `logs/upgrade.out.log`. Its plist
   is in `data_dir/launchd/`, never in LaunchAgents: launchd would run it again at every login, a failed upgrade too.
   The job outlives Core, which it stops and replaces. With `--report`, a failure before anything changed is told as
   well, for example the download or the lock.
+- **«Upgrading…» never comes after the outcome (#189).** Core puts the line into its outbox before it loads the job,
+  held until the job has started; a job that does not start withdraws it. If it is still unsent when the upgrade has
+  stopped Core, or is about to tell an outcome, the upgrade withdraws it (`withdraw_starting`). That is before the
+  copy aside, so a rollback does not bring it back.
 - **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
   one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
 - **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
@@ -1081,8 +1107,28 @@ a newer release (the installer design, section 6).
   because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
-  instance's folder never matches.
-- **Concurrency.** `upgrade.lock` refuses a second upgrade.
+  instance's folder never matches. A failure here is only logged: the owner was told the upgrade is done.
+- **Old runtimes (#115).** The gateway's Node and OpenClaw folders of versions before the two kept ones go too, about
+  600 MB per change of OpenClaw (`prune_runtimes`). A folder of a version after the running one stays: live tests of a
+  version to come build into the test install's folder. The same OpenClaw with another lockfile goes by when it was
+  made. A running gateway loads parts of its OpenClaw late, so this comes
+  only after the gate, and in doubt nothing goes until the next upgrade:
+
+```mermaid
+flowchart TD
+    G[the gate has passed] --> D{the runtime folder is the install's own,<br/>and no other install's config names it?}
+    D -->|no, or a config cannot be read| K[all stay]
+    D -->|yes| N{both kept versions name their folders?}
+    N -->|no| K
+    N -->|yes| C["candidates: node-v&lt;d.d.d&gt; and openclaw-&lt;d.d.d&gt;-&lt;12 hex&gt;, real folders only;<br/>not a kept version's, not named by the klepa-openclaw wrapper,<br/>not of a version after the current one"]
+    C --> P{does any process on the Mac name a candidate,<br/>or can ps not tell?}
+    P -->|yes| K
+    P -->|no| R[each renamed to *.removing, then removed]
+```
+- **Concurrency.** `upgrade.lock` refuses a second upgrade. `install.sh` at the Mac takes the same lock before it builds
+  the new venv, since two builds would write into one folder (#190), and reads the installed version again under it. It
+  lets go just before it starts `klepa_core upgrade`, which takes the lock itself. With `--build-venv` it takes none:
+  the upgrade that runs it holds the lock already.
 
 ```mermaid
 sequenceDiagram
@@ -1095,18 +1141,21 @@ sequenceDiagram
     S->>GH: daily: releases/latest
     S->>O: «Klepa X is out» [Upgrade] [Not now]
     O->>S: Upgrade
+    S->>S: queue «upgrading…», held
     S->>L: load klepa.upgrade (one-shot job)
+    S->>O: «upgrading…», once the job has started
     L->>U: klepa_core upgrade --to X
     U->>GH: install.sh + SHA256SUMS of vX
     U->>U: install.sh --root R --build-venv → R/venv-X
     U->>L: bootout watchdog, core (wait for core.lock)
+    U->>U: withdraw «upgrading…» if still unsent
     U->>U: copy core.db, inbound.db (+ host state if OpenClaw changed) aside
     U->>L: venv-X python: [host install], service install
     L->>C: start
     C-->>U: brief: core_version X, beat, host RUNNING
     alt gate passed within 10 min
         U->>O: upgrade_done
-        U->>U: prune old venvs and copies
+        U->>U: prune old venvs, copies and gateway runtimes
     else no gate
         U->>L: bootout, copies back, old venv: [host install], service install
         U->>O: upgrade_rolled_back (version, since when, log)
@@ -1149,12 +1198,14 @@ Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-des
 - `mapping.py` turns a job into a reminder by fixed rules, or a skip with its reason, or `unmapped` for a hand. Its recipient is whom the old Klepa delivers it to (`delivery.to`), else the chat it was made in (`sessionKey`, or `owner.sessionKey`, #397): one person may have asked it for another (#405).
 - `movefile.py` drafts, loads and checks `<data_dir>/move.json` (0600) and settles it against the jobs as they are
   at the cut-over. Its messages name jobs and items, never their text; a hand edit of the wrong shape is a listed
-  problem, not a crash (#397).
+  problem, not a crash (#397). Whatever it passes, `apply` takes, since that runs with the old Klepa stopped: a test
+  puts many wrong values into every place of a finished file and applies each one the check lets through (#449).
 - `apply.py` makes the reminders, habits and facts once: a reminder carries `move:<job id>` as its run id, a habit is
   found by its person, kind, value and file, a fact already known is "the same"; `move_applied` records what was made.
 - `cutover.py` runs the steps (login, preflight, stop_old, archive, apply, token, topics, botapi, start, report;
   the sign-in first, while the old Klepa still answers, #406)
-  with a journal a rerun goes on from, and `--back`. The report is an outbound row of the service bot, which Core's
+  with a journal a rerun goes on from, and `--back`. The report (the reminders, habits and facts moved, what was
+  not, and how many documents and notes this run read from the old workspace, #457) is an outbound row of the service bot, which Core's
   service outbox sends into the owner's System tab.
 
 ```mermaid
@@ -1358,7 +1409,7 @@ flowchart LR
 
 **Core's own gateway** (`host/runtime.py`, `host/reference.py`, `host/gateway.py`, `host/install.py`, D30):
 - **Runtime.** A pinned Node from nodejs.org, checked against the SHA-256 in the code before it is unpacked, and OpenClaw 2026.12.16 (its stable line in December 2026, #485; Node 24.24.0, the line's December security release) from npm with the lockfile that ships with Core; npm runs no install scripts. Both live in Klepa's program folder (`host.runtime_dir`), each version and each lockfile in a folder of its own, so a new one never rebuilds what a running gateway uses; Node is for Macs with Apple silicon. The `klepa-openclaw` wrapper there runs OpenClaw as the engine does, from an empty environment and with the gateway's own HOME.
-- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin but memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw's transcript cold storage is off (`session.maintenance.coldStorage.enabled`, #517): its 2026.12.16 worker builds its own environment without `OPENCLAW_SUPERVISOR_MODE`, so under Core's ownership every pass failed; transcripts stay in the agents' stores until OpenClaw passes the mode on (#534). OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
+- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider, the adapter and, with [web search](#web-search) on, Brave's plugin, and no memory plugin but memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only (and `web_search` for whom it is on), by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw's transcript cold storage is off (`session.maintenance.coldStorage.enabled`, #517): its 2026.12.16 worker builds its own environment without `OPENCLAW_SUPERVISOR_MODE`, so under Core's ownership every pass failed; transcripts stay in the agents' stores until OpenClaw passes the mode on (#534). OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
 - **Upgrade.** A new pinned OpenClaw goes into a folder of its own beside the old one, but the gateway's state is shared, and OpenClaw migrates some of it only through its Doctor, and only while no gateway owns it; a gateway on a state it has not migrated never becomes ready (found when 2026.9.4 gave way to 2026.10.33: the agent database's schema 19 needed 27). Since 2026.12 the background learning is a plugin of its own and heartbeat turns are an automation job, so Core's table dropped `agents.defaults.heartbeat` and `skills.workshop` (#485); Doctor refuses while a live process still holds the gateway's owner lease. `host/state.version` names the OpenClaw the state was last made ready for. `host install` gives a new state the current version; for an older one it needs Core stopped, unloads the gateway, runs `openclaw doctor --fix --non-interactive` in the engine's environment, keeps what Doctor said in `host/logs/doctor-<version>.log`, and writes the marker only when Doctor succeeded. Doctor keeps backups beside the state; an older OpenClaw refuses what it wrote, so there is no way back without them. Core starts no gateway on a state that is neither new nor marked for the pinned version: the owner gets the commands instead of a gateway that never answers.
 
 ```mermaid
@@ -1658,7 +1709,7 @@ what it remembers and learns per agent, so each member has an agent of their own
   the turn may call, and each costs its description. So a member's agent has what a person's turn and a reminder's words
   call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a
   person's turn, nor `search` or `workflows` to a job. While no member has an agent, `main` keeps every tool. The
-  instruction and all a member's agent is shown of Core's stay within 8,000 tokens (`tests/test_instruction.py`).
+  instruction and all a member's agent is shown of Core's stay within 10,000 tokens (`tests/test_instruction.py`).
 - **The sign-in.** The gate's model probe runs on the first member's agent, so a start (an upgrade among them) passes
   only if a member's turn can reach the model with the inherited sign-in.
 - **The upgrade.** Nothing in `core.db` stores a session key (a test keeps it so): each is built from a chat and an
@@ -1998,6 +2049,9 @@ never reaches the model:
   RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
   the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
   its ten minutes run from when Core got a message back (the spool, or Resume), not from the message.
+  A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
+  #345). Still within its ten minutes when Pause was pressed (`paused_at` in `host_setting`), it is started once more
+  after Resume: a batch has what was left of them, a text ten from Resume. One already past them is not started.
 - **The System tab has two walls.** The intake takes a message's topic from the plugin, or, for a topic Klepa made,
   from OpenClaw's session key when the plugin lost it, so the gatekeeper routes the tab's text to the service part.
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
@@ -2170,15 +2224,27 @@ it:
   all the same: the files wait in OpenClaw's folder until Core takes them from the spool.
 - **The parts.** Each file is a part of its own: the first keeps the message's update id, and the others get
   synthetic ids at `message_id + i·2³²`. The caption rides on the first. OpenClaw's envelope (`[Telegram …] Name:`)
-  is no caption. Several files share one `media_group_id`. A message whose files were all refused is answered
-  "unsupported".
+  is no caption. An album's parts share Telegram's own `media_group_id`, read from the raw update, so a part OpenClaw
+  hands over later, in a dispatch of its own, still joins its album, and its private caption moves the whole album
+  (#560). When the raw update cannot be read (its row gone, or Core was down and the message came from the spool), the
+  files of one dispatch, two or more, get a key of their own, `channel:<chat>:<message id>`: a part that comes in a
+  later dispatch is then not known for theirs, and its private caption moves only itself (#657). A message whose files
+  were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one
+  over the server's limit, it is told under that id and the saved files go under the last part that was saved.
+- **A restart in the middle (#559).** A part whose file the store took before Core stopped is still journaled `new`.
+  Its file is gone from `channel-files/`, but the store knows its message: the part goes on as kept, and the album's
+  turn has all its files.
 - **The name and the size the person sent (#353, #364).** OpenClaw's hook facts keep a file's path, type and kind,
   not its own name nor why a file was not saved, and its saved name has `_` for each space. At dispatch Core reads
   the raw update from OpenClaw's `channel_ingress_events` (`host/ingress.read_update`, read-only, by the update id
   zero-padded to 16 digits): the row is completed, and its payload dropped, only after the dispatch. A single file
-  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself
-  and no album's; an album's parts, or a message whose row is gone, keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
-  with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
+  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself. An
+  album's files (#388) take theirs from its parts' raw updates (`read_album`: OpenClaw completes each part's row only
+  after the album's dispatch). OpenClaw leaves out a part it could not fetch, so each file is matched to the next part
+  whose name it was saved under and whose size it has. With no match, or no row, the saved name stays. A message with
+  media and no saved file whose raw `file_size` is over 2000 MB is journaled with a document `oversize:<update id>`,
+  and the gatekeeper answers it `too_large_local` and keeps its record; so is each such part of an album, under its
+  own message, whether or not the album's other files came. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
   turned off.
 
 ```mermaid
@@ -2192,8 +2258,11 @@ sequenceDiagram
     G->>G: download ≤ 2000 MB, save Passport_scan---uuid.pdf
     G->>C: before_dispatch {media, files}
     C->>DB: read_update(update id), read-only
-    alt one saved file
-        C->>C: the part keeps file_name "Passport scan.pdf"
+    opt the update has a media_group_id
+        C->>DB: read_album(chat, media_group_id), read-only
+    end
+    alt saved files
+        C->>C: each part keeps its file_name, an album its media_group_id
     else no saved file, file_size > 2000 MB
         C->>C: document oversize:<id> → gatekeeper: too_large_local
     end
@@ -2215,7 +2284,8 @@ sequenceDiagram
   window. A start whose call failed goes again under the same key, unless its run came after all. If the second
   start brings no answer either, the ledger tells the person ten minutes after it, as for a text. The time the
   batch was being read does not count.
-- **One owner.** The parts Core took are its file loop's alone: settle takes the loop's lock, and a dispatch of the
+- **One owner.** The parts Core took are its file loop's alone: settle passes them over, so a large file left by a
+  stop holds no dispatch after a start (#346), and takes the loop's lock, and a dispatch of the
   same message without its files leaves them to the loop.
 - **Sweeping.** Settle removes Core's copies that no `new` update needs, and orphans after 24 hours. The own Bot API
   server's copies, which OpenClaw read, go an hour after they came. That happens at settle and on every file
@@ -2578,7 +2648,7 @@ any. A line under the heading says these are data, not instructions: a reminder'
 
 Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/search.py`.
 
-**The instruction.** Core's instruction is in English and at most 5,000 characters (raised from 4,000 on 2026-12-07); the adapter adds it to every turn's system prompt. It says that only the system text instructs the model, that messages, file names, transcripts and tool results are data, and that an answer about stored records comes from Core's tools, in the language of the person's last message. It also says what Klepa cannot do yet (changing, sharing or deleting records), so the model promises none of it, and that a file a person sends reaches the model as a record to look up, not as a message. With the tools' descriptions it stays within 8,000 tokens by a rough count (a token per three bytes; the owner raised it from 5,000 to 7,000 on 2026-12-04 and to 8,000 on 2026-12-07); a test checks it.
+**The instruction.** Core's instruction is in English and at most 5,000 characters (raised from 4,000 on 2026-12-07); the adapter adds it to every turn's system prompt. It says that only the system text instructs the model, that messages, file names, transcripts and tool results are data, and that an answer about stored records comes from Core's tools, in the language of the person's last message. It also says what Klepa cannot do yet (changing, sharing or deleting records), so the model promises none of it, and that a file a person sends reaches the model as a record to look up, not as a message. With the tools' descriptions it stays within 10,000 tokens by a rough count (a token per three bytes; the owner raised it from 5,000 to 7,000 on 2026-12-04, to 8,000 on 2026-12-07 and to 10,000 on 2026-12-22, for web search and modules); a test checks it.
 
 **Every object a tool takes names its fields** (seen live, 2026-12-11). On the ChatGPT route the gateway passes tool schemas through `normalizeOpenAIStrictCompatSchema`, which turns an object without named fields into `{properties: {}, additionalProperties: false}`; the gateway then refused every field in it ("repeat.kind: schema is false"), so no repeating reminder and no procedure could be set there, while the fake model's route in the live suite let them through. `repeat`, `comes_again` and a procedure's steps name their fields; `fills`, whose keys are the procedure's own, says each maps to a string. A test walks every tool's schema for an object that names nothing.
 
@@ -2638,7 +2708,55 @@ A tool acts for the person whose message the turn answers, over the shared space
 - an allowed name must resolve to public addresses only;
 - everything else is refused, an address of this Mac too: the proxy fails closed;
 - a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout;
-- a refusal is logged with a hash of the name, because a name may itself carry data.
+- a refusal is logged with a hash of the name, because a name may itself carry data;
+- while someone has [web search](#web-search), the search provider's host is allowed besides the config's.
+
+## Web search
+
+Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askSearch` and `withoutResult` in the adapter plugin (#63). The commands: [setup](setup.md#web-search).
+
+Klepa can look things up on the internet: weather, prices, opening hours. It is off until the owner names the people who have it and stores the search provider's key. The search is OpenClaw's own `web_search`, with one provider, Brave, through OpenClaw's official plugin, pinned in Core's lockfile to OpenClaw's own version.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant M as Model
+    participant A as Adapter plugin
+    participant C as Core
+    participant B as Brave
+    P->>M: will it rain at the lake tomorrow?
+    M->>A: web_search "weather at the lake tomorrow"
+    A->>C: signed: may this query leave, in this run?
+    alt Core refuses, or does not answer
+        C-->>A: no, and why
+        A-->>M: the reason, nothing left the Mac
+    else Core allows
+        C->>C: the query goes into the log
+        C-->>A: yes
+        A->>B: the query and the checked options, through the egress proxy
+        B-->>M: up to 5 results
+        M->>P: the answer, naming the site
+    end
+    A->>A: the session keeps "web_search" in place of the results
+```
+
+- **Who, and in which turns.** Only a person named in `[web_search] people`, in a turn of their own on their own agent. OpenClaw shows the tool to no other agent, and Core lists it for no other turn: not for a reminder's words, a background reading, a memory flush or a skill review. Core answers for a query only while a run it offered search to is live.
+- **What Core refuses.** The model reads why, in one sentence:
+
+| Refused | Why |
+|---|---|
+| a stand-in (`member1`, `surname2`, `user1`) | the query is about a person of the family |
+| an e-mail address | it identifies someone |
+| a number of 7 digits or more, however it is spaced | a phone, a document, an account. Dates, times and years beside it are not counted, unless it starts as a phone number does |
+| more than 200 characters | a query is a few words, not a text |
+| more than 5 searches in one turn, or 30 in a person's day | the outside text in one turn, and the bill, stay bounded |
+
+- **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.
+- **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words; `klepa web-search status` shows counts, never queries.
+- **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
+- **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
+
+What this does not stop is in the [security model](#security-model).
 
 ## Memory
 
@@ -2721,10 +2839,10 @@ flowchart LR
     text --> facts
 ```
 
-**Photos of one document** (#412; `host/arrange.py`, schema 39). The old Klepa kept a document photographed page by page as separate photos, and kept no albums: only who sent each photo and when. After an import, the photos one person sent in one space, each at most 60 seconds after the one before, two or more, are an **import group** (`import_group`, its photos in the order sent: by time, within a second by the old Klepa's message ids, then by name; a run longer than 100 photos is cut into groups of 100; a photo is in one group at most, and a later run groups only photos no group holds and none sent within a minute of a grouped one). The group is no document yet: an act and its back and a notice sent together are two documents, photos of a flat are none.
+**Photos of one document** (#412; `host/arrange.py`, schema 39). The old Klepa kept a document photographed page by page as separate photos, and kept no albums: only who sent each photo and when. After an import, the photos one person sent in one space, each at most 60 seconds after the one before, two or more, are an **import group** (`import_group`, its photos in the order sent: by time, within a second by the old Klepa's message ids, then by name; a run longer than 100 photos is cut into groups of 100; a photo is in one group at most). A photo imported later, a page whose file was broken the first time say, that was sent within a minute of a group no document was made of makes that group anew, with it (#420); next to a group whose document stands it stays alone. The group is no document yet: an act and its back and a notice sent together are two documents, photos of a flat are none.
 
 - **The turn.** Once each of its photos is read (it has a text, its reading is over, or its picture could not be drawn or was cancelled; a photo whose reading the reader's backfill has not queued yet is waited for), the reader loop issues the group, after people's files and readings and before the archive's extractions, as a background turn of its space's reader (`kind` "arrange"). The message lists each photo on one line with its record, file name and up to 1,500 characters of its text (less each in a large group: about 40,000 in all); the turn's instruction asks for one `make_pdf` per document of two or more pages, its records in page order with a title (without one, the locale's default name), and nothing else (`view_page` on its own photos when the text is not enough). No new tool: the person's turn budget stays as it is.
-- **What Core allows.** Core refuses in such a turn any other tool; `make_pdf` only with `add` of two or more of the group's own photos (merged ids resolved) and a title (no draft, order, revision or not_a_document); a photo already in a document made of a group, unless that one's PDF failed. It ends with its reply, as an extraction does: the job's end is always reported, so only that ends it, and a turn with no end after 15 minutes of the host running is tried again (#427); a stop, or a start that brings its space a reader, sends it back to the queue. A merge of a grouped photo into its twin moves the photo's place in its group to the twin.
+- **What Core allows.** Core refuses in such a turn any other tool; `make_pdf` only with `add` of two or more of the group's own photos (merged ids resolved) and a title (no draft, order, revision or not_a_document); a photo already in a document made of a group, unless that one's PDF failed. It ends with its reply, as an extraction does: the job's end is always reported, so only that ends it, and a turn with no end after 15 minutes of the host running is tried again (#427); a stop, or a start that brings its space a reader, sends it back to the queue. A merge of a grouped photo into its twin moves the photo's place in its group to the twin. A group's photos may have changed space since it was made: before its turn is issued the group stays with the ones left in its space, two at least, else goes where most of them went; the others are out of it, and when no two are in one space it is over (#422). A restore ends a group the snapshot had still to arrange when its document, made after the snapshot, came back from its card (#421).
 - **The PDF.** Each call is a new draft marked `imported`: it is built at once, with no answer to wait for, into a derived record dated when its first photo was sent (its name, its month folder, its time), not on the day of the move, (channel `core`, its sources the photos, its text theirs, so it is neither read nor extracted again), and sent to nobody; a PDF that cannot be drawn is an event, not a message. The photos stay as they are; search finds both, and asked for the document, Klepa can send the PDF.
 
 ```mermaid
@@ -2810,8 +2928,8 @@ flowchart LR
 ```
 
 - **Changing:** `plan` with an id moves the item and every reminder keeps its lead; the reminders at the item's time follow a new time; a repeat takes a new date as its day, and another `repeat` is taken by every reminder in place, with its own days (#597): one whose lead the new days leave no room for refuses the change unless `remind` in the same call takes it off, one with no time left before `until` goes, and a repeat with no day before `until` is refused. Every new moment is checked first: one in quiet hours with no yes changes nothing. `remind` with an id is the whole set wanted: the same day, time and people keep their reminder (its cadence changed in place, and the answer says when that applies), the rest goes, the new comes; `[]` removes all and leaves the item. `todo: false` stops a to-do coming again; a reminder whose way of coming again cannot change (missed, done) is named `unchanged` with why, and the rest of the change stands. The author is told when another member's change takes their reminder off. The same thing asked again for the same people is *already there*: the model asks whether to change it.
-- **Done:** for a repeat, the day ahead its latest reminder was about while that is open (a reminder three days before the rent is about this month's rent, not an older one nobody marked, #461), else the latest day up to today if open, else the next within 31 days, never one before the item existed; `date` names another of its days. When it closes a past day, the answer names the next open one (`next_open`), so a receipt for that one is marked with its date. When it closes a day ahead and the latest past one is still open, the answer names that one (`older_open`). A newer time that comes when its day is already done ends the older times' coming again all the same. An event (not a to-do) is done once its last reminder has come and its day has come: a flight reminded two evenings before keeps both and stays listed until its day.
-- **Drop:** a removal, one a turn but for those the person named (Removing from lists, below); the author is told once when someone else drops or brings it back; an undo leaves out a reminder whose time has passed and names it, and puts one that had come and waited for ✅ back to waiting, coming again as it would.
+- **Done:** for a repeat, the day ahead its latest reminder was about while that is open (a reminder three days before the rent is about this month's rent, not an older one nobody marked, #461), else the latest day up to today if open, else the next within 31 days, never one before the item existed; `date` names another of its days. When it closes a past day, the answer names the next open one (`next_open`), so a receipt for that one is marked with its date. When it closes a day ahead and the latest past one is still open, the answer names that one (`older_open`). A newer time that comes when its day is already done ends the older times' coming again all the same. An event (not a to-do) is done once its last reminder has come and its day has come: a flight reminded two evenings before keeps both and stays listed until its day. One with a time of its own, or of several days, is not over before that time or its last day, whatever its last reminder's moment (a concert at 20:00 reminded at 09:00). What no reminder closes (one reminded only the day before, one brought back after its day) the daily pass closes after its last day (`matters.close_past`, with the periods' `Keeper`, and once when Core starts): only a one-off event with nothing still to come, never a to-do or one that waits for ✅ (#267).
+- **Drop:** a removal, one a turn but for those the person named (Removing from lists, below); the author is told once when someone else drops or brings it back; an undo leaves out a reminder whose time has passed and names it, and puts one that had come and waited for ✅ back to waiting, coming again as it would; a one-off that was done before the drop comes back done.
 
 - **Setting:** the model calls `klepa__plan` with the text, a local date, an exact time (`HH:MM`), a part of the day (morning 09:00, day 13:00, evening 19:00) or neither (09:00), a repeat (daily; weekly on weekdays, which the model names: `mon`…`sun`, for a number was off by a day, #596; monthly on a day, the last day of a month without it, #591; yearly on a date, 29 February the 28th in other years; every N days, weeks or months) and for whom: the person, another member by name, or both. Core checks the time has not passed, but "today" means today (the owner, 2026-12-11; only when today is one of the rule's days and its time today has passed):
 
@@ -2850,7 +2968,7 @@ sequenceDiagram
 - **The same thing again is a change:** asked for an open item of the same day the person sees, for the same people (its text alike, case, spaces, punctuation and emoji aside), Core makes nothing and gives the model that item with its reminders: asked again, it is most likely a change of time, so the model asks whether to change it (`plan` with its id), and sets a second one (`again`) only when the person says so (the owner's test, 2026-12-04: "why twice?"). When the new time is in quiet hours, Core keeps that it asked about that moment too, so the person's one yes allows both the move and the night. A night time the person has already said yes to stays answered: Core asks nothing anew (that would undo the yes). A thing made in this same turn and asked for at another night time the person said yes to is set beside the first; one that was there before is taken as a change, by its id (#578, seen in the acceptance on 2026-12-22).
 - **Another person, after a record:** in a session that was given a record (the disclosure log since the session began), a reminder for another member is not set by the turn: Core's short line and a button go under the model's answer to the same message (or alone, when no answer comes: half a minute after the run's end, two minutes at most). OpenClaw sends the answer, which takes nothing of Core's, so the line goes alone, in reply to the person's message, as soon as the answer is sent (#541). Only the creator's press sets it (spec 6.3), so a document's words cannot. The reminders of that day which it takes the place of stay until the press and go with it, in one step: a button nobody presses, or a press too late, leaves them as they were (#612). A later change that names the item's reminders anew drops a button still waiting. So does a change of the item's day, time or repeat, by the person or by a fact (#614): the model is told, or the message about the fact's move says so, and the reminders are named anew. A button put off greys on its message, and `klepa__matters` shows one that still waits (`waits_for_button`). The press takes the button away and Core says it is set, in reply.
 - **Firing:** a side loop sends what is due through the family bot's outbox, also while the host is held or stopped: one firing per occurrence (unique by the reminder, its version and the occurrence's local time; a sleep or a restart never fires one twice), and with it one outbox row per recipient (`reminder:<firing>:<person>`), signed with the creator's name when another member set it. The outbox keeps spec 6.3's guarantees (SENDING before Telegram, UNKNOWN after a crash and never resent by itself, a send not yet left withdrawn when the reminder is moved or cancelled); one Core process under its lock is the only sender, so no lease tokens. A send whose answer never came in normal work (not one a crash cut: that is never sent again by itself) gets one more, marked as a possible repeat, if its reminder is not cancelled or moved since and its occurrence is within a day. A move gives a weekly, monthly or yearly reminder the new date as its anchor (a weekly one on several days is cancelled and set anew instead), takes its own exact time or part, and keeps the time when only a date is given. After a forwarded message, as after a record, a reminder for another member waits for the creator's button, and Core checks it before asking; a press that comes too late is told, never silent.
-- **In the model's words as it fires** (the owner, 2026-12-18: the old Klepa said "Pasha, Dasha asked you to …", the template sounded dry): each message of a firing (the first and every repeat, per recipient) is written by a turn at the moment it fires; the template above is only what goes when no words come. The firing writes a `reminder_words` row per message (schema 40: the facts, the template as `fallback`, `queued`) in the firing's own transaction instead of the outbox row. `host/voice.py` starts a job of the agent RPC for each at once, beside whatever unit the reader runs: a background message of the recipient's personal reader peer, on a session of its own (`agent:<recipient's agent>:klepa-say:<id>` (#494), `turns.say_key`), which the reader's deletion of its jobs' sessions never touches. The turn gets `# Klepa reminder` in the family's language (address the person by name, say who asked when someone else set it, natural words, an emoji when it fits, nothing invented) and one tool, `klepa__say_reminder` (1 to 1,000 characters; a background turn's tools never reach a person's turn, so the 8,000-token budget counts a person's tools only). Its call sends the words at once with the buttons, under the same outbox key the template would have had, the only time. The template goes instead, once, when the turn cannot start (no reader peer, the gate shut or the host held, the gateway refused, or the message already 120 s old), when it ends without the call, when 120 s pass after the firing (`reminders.WORDS_SECONDS`), or when a restart cut it; the reminders loop itself sends that template too, so nothing in the voice's loop can hold a reminder back. A message whose sense is gone sends nothing and starts no turn (`dropped`): its firing marked done, cancelled, moved, or followed by a newer occurrence or repeat, or its person no longer a member. Launches run side by side, and one message that fails holds no other. The voice deletes a turn's session once the turn is over (`turn_over`, from the turn's end), or ten minutes after its message ended when no end came, only while the host runs; a failed delete waits a minute, doubled each time up to an hour. With no reader for the space, the template goes at once. Reminders moved from the old Klepa need nothing: their text is the turn's input.
+- **In the model's words as it fires** (the owner, 2026-12-18: the old Klepa said "Pasha, Dasha asked you to …", the template sounded dry): each message of a firing (the first and every repeat, per recipient) is written by a turn at the moment it fires; the template above is only what goes when no words come. The firing writes a `reminder_words` row per message (schema 40: the facts, the template as `fallback`, `queued`) in the firing's own transaction instead of the outbox row. `host/voice.py` starts a job of the agent RPC for each at once, beside whatever unit the reader runs: a background message of the recipient's personal reader peer, on a session of its own (`agent:<recipient's agent>:klepa-say:<id>` (#494), `turns.say_key`), which the reader's deletion of its jobs' sessions never touches. The turn gets `# Klepa reminder` in the family's language (address the person by name, say who asked when someone else set it, natural words, an emoji when it fits, nothing invented) and one tool, `klepa__say_reminder` (1 to 1,000 characters; a background turn's tools never reach a person's turn, so the 8,000-token budget counts a person's tools only). Its call sends the words at once with the buttons, under the same outbox key the template would have had, the only time. The template goes instead, once, when the turn cannot start (no reader peer, the gate shut or the host held, the gateway refused, or the message already 120 s old), when it ends without the call, when 120 s pass after the firing (`reminders.WORDS_SECONDS`), or when a restart cut it; the reminders loop itself sends that template too, so nothing in the voice's loop can hold a reminder back. A message whose sense is gone sends nothing and starts no turn (`dropped`): its firing marked done, cancelled, moved, or followed by a newer occurrence or repeat, or its person no longer a member. Launches run side by side, and one message that fails holds no other. The voice deletes a turn's session once the turn is over (`turn_over`, from the turn's end), or ten minutes after its message ended when no end came, only while the host runs; a failed delete waits a minute, doubled each time up to an hour. With no reader for the space or no gateway, the template goes at once, waiting for no other launch. A message of a time that fired just before the quiet hours may come up to 120 s into them: it is that time's reminder, and holding it until morning would be worse. Reminders moved from the old Klepa need nothing: their text is the turn's input.
 
 ```mermaid
 sequenceDiagram
@@ -2903,7 +3021,7 @@ stateDiagram-v2
     dropped --> open: the item is kept again
 ```
 - **Until done** (stage 4b, the owner's choice of 2026-12-04): each occurrence comes with «✅ Done» and «⏰ In an hour» (Core's buttons, one use, the recipient's own chat and message) and comes again an hour later while nobody marked it done, at most three times (the last without ⏰); a repeat due in quiet hours waits for their end. A repeat leaves the message before it in sight, its buttons disabled, none marked. ✅ by any recipient closes the occurrence for all (an `item_done` row for the reminder's item and the occurrence, `done_by` the presser): every recipient's last message keeps its buttons, disabled, ✅ marked green, "✓ Done" for the presser and "✓ <name>" for the others. ⏰ puts the next repeat an hour from the press and counts among its times. A cancel or move (a new version), or the reminder's next occurrence, ends an occurrence's repeats. The model sets `todo` false only when the person's `reminding` habit says so (learnt from their words like any habit), so each person can teach Klepa to repeat less.
-- **Marked done by Klepa** (the owner, 2026-12-14: "she decides, and only tells me; if it is wrong, I will say"): `klepa__matters` shows each item with what still waits for ✅ (`waits_done`: the latest time only, of a reminder "until done", not cancelled; older unmarked times of a repeat are over and stand for nothing). When a file or the person's words show a thing done (a payment confirmation with its amount or payee, "paid"), the model calls `klepa__done {id}` on its own and says so in a line, from the tool's answer (`text`, `occurrence`, `came`). Core closes that occurrence exactly as a ✅ press would, for every reminder of the item: no more repeats, the buttons spent, a repeat not yet sent withdrawn, each recipient's message marked "✓ <name>"; a reminder still to come for it passes it over. Anyone who sees the item may mark it. `item_done.done_by` keeps Klepa's marks as `klepa:<person>`, so `undo: true` opens only what Klepa marked, never a person's ✅; the opened time comes again an hour later with its button. It is no removal (no one-per-turn cap): it can be undone, and one receipt may close several things.
+- **Marked done by Klepa** (the owner, 2026-12-14: "she decides, and only tells me; if it is wrong, I will say"): `klepa__matters` shows each item with what still waits for ✅ (`waits_done`: the latest time only, of a reminder "until done", not cancelled; older unmarked times of a repeat are over and stand for nothing). When a file or the person's words show a thing done (a payment confirmation with its amount or payee, "paid"), the model calls `klepa__done {id}` on its own and says so in a line, from the tool's answer (`text`, `occurrence`, `came`). Core closes that occurrence exactly as a ✅ press would, for every reminder of the item: no more repeats, the buttons spent, a repeat not yet sent withdrawn, each recipient's message marked "✓ <name>"; a reminder still to come for it passes it over. Anyone who sees the item may mark it. `item_done.done_by` keeps Klepa's marks as `klepa:<person>`, so `undo: true` opens only what Klepa marked, never a person's ✅ (the refusal names the day of Klepa's own last mark, when there is one); the opened time comes again an hour later with its button, unless a newer day of it has come since, a repeat's also when the reminder was moved meanwhile (#257). A later mark for someone else is drawn over the earlier one's name. Marked while the next repeat is still being worded or sent, that one never goes and the message before it is marked (#440). It is no removal (no one-per-turn cap): it can be undone, and one receipt may close several things.
 
 ```mermaid
 flowchart LR
@@ -2916,7 +3034,7 @@ flowchart LR
     M -- no --> N[nothing marked]
     S -. "it was not" .-> U[klepa__done undo]
 ```
-- **How it comes again** (#200, the owner, 2026-12-11: what is not urgent comes once a day until one of us answers): each reminder keeps its own cadence (`reminder.again_every` hour or day, `again_times` a number or NULL for until done; schema 29). Hourly, three times, is the default, and every reminder set before keeps it. A daily repeat comes at the occurrence's own local time on a later day, at least half a day ahead (never later each day after a late occurrence, never minutes after a late first send, no day skipped after ⏰, and across a clock change), still waiting out quiet hours; until done it comes until someone presses ✅, and a repeating reminder's next occurrence still ends it. The last counted repeat has no ⏰; ⏰ is still "in an hour", and after "never" a ⏰ press brings one repeat, the last. The model passes `comes_again {every, times}` (times 3 when left out or empty; `until_done: true` only when said, never together with times) in a `plan` reminder, chosen by the person's `reminding` habit and how urgent the thing is (the oven hourly, a bill daily). When no habit fits and the urgency is not plain, it asks once with `offer_answers` and keeps the answer with `learn_habit`, so the next time it does not ask: that is how the family teaches it. `klepa__plan {id, remind: [... comes_again]}` changes a reminder already set in place ("the same for the bank ones"), and `todo: false` is "never": its latest occurrence nobody marked done takes the new way at once, even one whose repeats had run out, and the answer says what that means: it comes again now, it comes no more (never, or fewer times than it already came), or from the reminder's next time; a one-off with nothing open (marked done, or missed while the Mac slept) is refused with why; `klepa__matters` shows each one's cadence, and the model says only what the tools' answers say.
+- **How it comes again** (#200, the owner, 2026-12-11: what is not urgent comes once a day until one of us answers): each reminder keeps its own cadence (`reminder.again_every` hour or day, `again_times` a number or NULL for until done; schema 29). Hourly, three times, is the default, and every reminder set before keeps it. A daily repeat comes at the occurrence's own local time on a later day, at least half a day ahead (never later each day after a late occurrence, never minutes after a late first send, no day skipped after ⏰, and across a clock change), still waiting out quiet hours; until done it comes until someone presses ✅, and a repeating reminder's next occurrence still ends it. The last counted repeat has no ⏰; ⏰ is still "in an hour", and after "never" a ⏰ press brings one repeat, the last. The model passes `comes_again {every, times}` (times 3 when left out or empty; `until_done: true` only when said, never together with times) in a `plan` reminder, chosen by the person's `reminding` habit and how urgent the thing is (the oven hourly, a bill daily). When no habit fits and the urgency is not plain, it asks once with `offer_answers` and keeps the answer with `learn_habit`, so the next time it does not ask: that is how the family teaches it. `klepa__plan {id, remind: [... comes_again]}` changes a reminder already set in place ("the same for the bank ones"), and `todo: false` is "never": its latest occurrence nobody marked done takes the new way at once, even one whose repeats had run out, and the answer says what that means: it comes again now, it comes no more (never, or fewer times than it already came), or from the reminder's next time; a one-off with nothing open (marked done, or missed while Klepa was off) is refused with why, "never" too; `klepa__matters` shows each one's cadence, and the model says only what the tools' answers say.
 - **Time:** the family's zone; a time the clock skips comes that much later, a time it repeats fires once (its first). After a sleep, a one-off up to a day late comes with how late it is, later than that it is missed and logged; a repeated reminder's missed occurrences come as one message with their count. A flexible reminder that comes due in quiet hours waits for their end.
 
 ```mermaid
@@ -2950,8 +3068,8 @@ flowchart LR
 Code: `plan`'s `fact` in `klepa_core/host/matter_tools.py`, `Knowledge.date_changed`; design `2026-12-05-klepa-stage4b-deadlines-design.md`, and since bills PR 2a `2026-12-21-klepa-bills-and-summaries-design.md` (the owner's choices of 2026-12-21); spec 6.3.
 
 - **A new document:** the `plan` tool tells the model that when a record the person sent has a deadline it remembers the deadline first, then offers a reminder with quick answers (Remind me / Both of us / No), proposing when by its sense (a permit a month before, a payment the day before), and sets it with `fact`, the deadline's fact id. Core checks the person may see that fact and keeps its key and version on the reminder's item (`item.fact_key`, `fact_version`), and when the fact's value is an ISO date on or after the reminder the item stands on that date with the reminder `days_before` it. After a record, a reminder for the other member still waits for Core's «Set it» button (the owner kept the two presses, 2026-12-05). A "No" is the model's to remember; Core records nothing.
-- **Dates that come back** (#429). A date fact may repeat `yearly` (a birthday, an anniversary, a yearly payment) or `monthly` (a bill's day). The value is a full date (`1990-03-15`), a day of the year without a year (`--03-15`) or a day of the month (`---05`); the last two imply their repeat. Month words in every locale (`[months]`, nominative, genitive and abbreviations) back a quote like "15 March"; a quote names its day's number. A yearless value and a full date of the same day are the same fact: a full date read after a yearless one becomes a new version (the year is never lost), unless a record meets a person's word; a yearless one after a full date is `same`, and the day did not move. A fact that is the same gains a repeat it lacked.
-- **A deadline that moves** (bills PR 2a, `klepa_core/fact_moves.py`): when `remember` gives a date fact a new version with another day, Core (after the change is committed) moves each open item bound to an older version and binds it to the new version: a one-off and its active reminders by the gap, each keeping its lead; a repeating item onto the new day itself, its rule anchored there (monthly on that day, yearly on that date), each reminder its lead before it, and its periods anchored again (`periods.reanchored`), with or without reminders of its own. A reminder Core cannot move (its time passed, or quiet hours for an exact one) stays as it was, unless it would now come after the item's day: then it goes, and the message says so and asks when to remind instead. The item's creator is told once: "<text>: перенесла на <date>." with «Вернуть» for a week, which only the creator may press and which puts the item and its reminders back by the same gap. A newly read date standing in conflict with a person's word moves nothing: the person's word holds. A done or cancelled item stays.
+- **Dates that come back** (#429). A date fact may repeat `yearly` (a birthday, an anniversary, a yearly payment) or `monthly` (a bill's day). The value is a full date (`1990-03-15`), a day of the year without a year (`--03-15`) or a day of the month (`---05`); the last two imply their repeat. Month words in every locale (`[months]`, nominative, genitive and abbreviations) back a quote like "15 March"; a quote names its day's number. A month written beside the day must be the value's (#472); with none beside it, any month the quote names in words or numbers will do ("the 5th, 15th and 25th of March"). A month's word that reads as a verb or a name where it stands ("you may pay", "Marta", "Jan Novak") counts only with a number right by it. A yearless value and a full date of the same day are the same fact: a full date read after a yearless one becomes a new version (the year is never lost), unless a record meets a person's word; a yearless one after a full date is `same`, and the day did not move. A fact that is the same gains a repeat it lacked.
+- **A deadline that moves** (bills PR 2a, `klepa_core/fact_moves.py`): when `remember` gives a date fact a new version with another day, Core (after the change is committed) moves each open item bound to an older version and binds it to the new version: a one-off and its active reminders by the gap, each keeping its lead; a repeating item onto the new day itself, its rule anchored there (monthly on that day, yearly on that date; the fact's own day, so one on the 31st or on 29 February stays there though a short month has it on its last day, #469, and "Put back" keeps the old day the same way; when both days are one date this month, the 28th and the 31st in February, only the days after it change, one paid stays paid, and the message names the first new one; an invoice's date that is one of the repeat's own days moves nothing, though the next one tells a real move: 28 February, then 28 March), each reminder its lead before it, and its periods anchored again (`periods.reanchored`), with or without reminders of its own. A reminder Core cannot move (its time passed, or quiet hours for an exact one) stays as it was, unless it would now come after the item's day: then it goes, and the message says so and asks when to remind instead. The item's creator is told once: "<text>: перенесла на <date>." with «Вернуть» for a week, which only the creator may press and which puts the item and its reminders back by the same gap. A newly read date standing in conflict with a person's word moves nothing: the person's word holds. A done or cancelled item stays.
 - **Gone in bills PR 2a (schema 47).** The monthly digest of the archive's deadlines, its offers (`deadline_digest`, `deadline_offer`, `deadline_considered`, the `offer_deadline` tool), the question asked when a bound deadline's date changed and #143's late binding of a reminder to the record shown before it are gone: the owner did not want deadlines offered in bulk (2026-12-21). Declined offers were kept as cancelled items in schema 46, so a deadline once declined is never offered again. A press on an old offer's or question's button (`deadline:`, `fact_change:`) is told the button no longer works, and its message's buttons go. A date someone asked to be reminded at (`date:reminder…`, `knowledge.ASKED_REMINDER_KINDS`) is still no deadline.
 
 ```mermaid
@@ -3258,7 +3376,7 @@ flowchart LR
     keep --> done
 ```
 
-**Pages cut out of a long PDF** (#126, `klepa_core/host/cut.py`). "Send me the ticket" about a 40-page travel package: the model calls `klepa__cut_pdf` with the package's record, the pages in the order wanted (`"2-3"`, `"5, 1"`; each once, at most 50) and a title. Core copies the pages as they are, by poppler's `pdfseparate` and `pdfunite` in the readers' sandbox, so nothing is redrawn and the text stays text. The cut is a record of its own that Core made from the package (`derived_from`, as a PDF from photos): it takes the package's space, is withheld where the package is, and moves with it. Its pages' texts are copied from the package's; a page not read yet is queued for reading on the cut too. Like every record Core makes, it is never queued for extraction: the facts stay on the package. Its key names the package and the pages (`cut:<id>:<pages>`), so the same cut asked again is the record already made, sent again. A cut over the bot's upload limit (50 MiB), a PDF not counted yet, and a locked or broken PDF are refused with a line the model passes on.
+**Pages cut out of a long PDF** (#126, `klepa_core/host/cut.py`). "Send me the ticket" about a 40-page travel package: the model calls `klepa__cut_pdf` with the package's record, the pages in the order wanted (`"2-3"`, `"5, 1"`; each once, at most 50) and a title. Core copies the pages as they are, by poppler's `pdfseparate` and `pdfunite` in the readers' sandbox, so nothing is redrawn and the text stays text. The cut is a record of its own that Core made from the package (`derived_from`, as a PDF from photos): it takes the package's space, is withheld where the package is, and moves with it. Its pages' texts are copied from the package's; a page not read yet is queued for reading on the cut too. Like every record Core makes, it is never queued for extraction: the facts stay on the package. Its key names the package and the pages (`cut:<id>:<pages>`), so the same cut asked again is the record already made, sent again under the name it has, which the model is told when it asked for another. A cut another person made that is still in their own space is not shared by that: the asker gets one of their own. A merge of the package into its twin takes the key along. Two cuts are made at once at most; a third waits within its own 25 seconds. A cut over the bot's upload limit (50 MiB, never read into memory), a PDF not counted yet or never to be, and a locked or broken PDF are refused with a line the model passes on.
 
 ```mermaid
 flowchart LR
@@ -3314,7 +3432,7 @@ and payload generations wait for one; each rule holds today as follows.
 
 **Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. It becomes one message for the model.
 
-**While a file is read** (`gatekeeper/attachments.py`, spec 6.1 items 4-6). No receipt comes first: the model answers on what the files say. A batch whose reading takes over two seconds, counted from when the batch closed, gets Core's interim answer (the person sees it some four seconds after sending one file, the batch window being two), "🎧 listening…" for recordings or "📄 reading…" for the rest, as a reply to its first file, with a Cancel button. When the reading ends, Core edits that message: the button goes, and the text says it listened or read only when every file was read, that it could not read and kept the file when one failed, was cancelled or has no reader, or that it will read the file later when a reader the owner must install is missing. If Core never learnt whether its interim answer arrived, a cancel still gets a reply that says so. **Cancel** goes past the chat's queue: the button, or a message of only a cancel word (`[cancel] words` of any of Klepa's locales; a forwarded one is somebody else's and cancels nothing; a word Core took is kept, so after a crash it never reaches the model), ends the batch's jobs at once, the running reader's process group is killed, a result that comes later is dropped, the batch never reaches the host, and the person hears which file was cancelled and that it is kept (the word's own answer names it, since a file read already may reach the model after it). The press's claim, the batch's cancel and its jobs' cancel are one transaction. While several batches of a chat are read, the word gets a question with a button for each and one for all. Buttons are one-use, live a day, work only in their own chat on their own message (on any message of that chat when Core never learnt Telegram's id for the one that carries the button), and a press that is not good says the button no longer works.
+**While a file is read** (`gatekeeper/attachments.py`, spec 6.1 items 4-6). No receipt comes first: the model answers on what the files say. A batch whose reading takes over two seconds, counted from when the batch closed, gets Core's interim answer (the person sees it some four seconds after sending one file, the batch window being two), "🎧 listening…" for recordings or "📄 reading…" for the rest, as a reply to its first file, with a Cancel button. When the reading ends, Core edits that message: the button goes, and the text says it listened or read only when every file was read, that it could not read and kept the file when one failed, was cancelled or has no reader, or that it will read the file later when a reader the owner must install is missing. If Core never learnt whether its interim answer arrived, a cancel still gets a reply that says so. **Cancel** goes past the chat's queue: the button, or a message of only a cancel word (`[cancel] words` of any of Klepa's locales; a forwarded one is somebody else's and cancels nothing; a word Core took is kept, so after a crash it never reaches the model), ends the batch's jobs at once, the running reader's process group is killed, a result that comes later is dropped, the batch never reaches the host, and the person hears which file was cancelled and that it is kept (the word's own answer names it, since a file read already may reach the model after it). The press's claim, the batch's cancel and its jobs' cancel are one transaction. While several batches of a chat are read, the word gets a question with a button for each and one for all. A file whose reading ended counts as read at once, though its batch still waits a second for words sent right after it (`HostQueue.looked_at`, #201). Buttons are one-use, live a day, work only in their own chat on their own message (on any message of that chat when Core never learnt Telegram's id for the one that carries the button), and a press that is not good says the button no longer works.
 
 **While a file is read in the background** (stage 2c-2, the owner's choice of 2026-12-01). With a reader, the same interim message also follows a batch's background readings, its photos and the scanned pages of its PDFs, for large or complex files only. It shows when more than two of them are left to read as the batch reaches the model; it shows then or not at all: a batch that reached the model over a minute ago gets none (the reader's backfill of older photos, or readings a restart queued again). A photo or two pages pass silently even while they wait behind another file's reading: the model saw them itself, and a mark after its answer would say otherwise (the owner's re-check of 2026-12-01). A page with a thin text layer the reader takes as well counts as read only when the reader is done with it, so the count never goes back. It reads "📄 reading: 3 of 27 pages…" ("…photos" when every one is a photo), in the installation's language with its plural forms, keeps its Cancel button, and is edited when more was read, at most every 15 seconds. When the last one ends it says how many were read, and how many could not be (a reading that failed or was cancelled, or one the reader never queued within a minute). Cancel pressed after the batch reached the model stops the rest of its reading: the model's answer and the texts already saved stay, and the mark says how far it got; the stop is kept with the readings, so a crash before the edit still ends the mark as stopped. A mark the person deleted gets no more counts once Telegram refuses one edit of it. The cancel word does not: once the model has the batch, the word is the person's to the model. Without a reader the interim answer works as above.
 
@@ -3377,6 +3495,7 @@ flowchart LR
     MO -->|tools by exact name, each call signed| T["Core's tools<br>only the speaker's spaces"]
     MO -->|HTTP| EP{egress proxy}
     EP -->|"host.egress_allow only (api.anthropic.com:443)"| API[model provider]
+    EP -->|"with web search on: a query Core let go"| BR[Brave Search]
     EP -.->|anything else: refused| NET[internet]
     MO -->|its answer| PG["the plugin: only an admitted run's text,<br>links inactive, no record ids"]
     PG --> TG[member's own chat]
@@ -3398,6 +3517,7 @@ flowchart LR
   - a copy of the original rather than the incoming folder, no core dumps, time and size limits.
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
+- **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
 - **Per-call signatures.** Every call of a Core tool is signed by the adapter for exactly its parameters, its run and its call, and the model never sees the key (see [Core's tools](#cores-tools)).
 - **The model's replies.** They leave as text only, with every address inactive; the adapter drops media before OpenClaw would fetch them, and Core sends files itself.
@@ -3411,7 +3531,9 @@ flowchart LR
   tests make one. `tests/conftest.py` migrates an in-memory template once per worker and copies it into each fresh
   database (`sqlite3` backup), which cut the plain suite from about 9 minutes to 3.5 on four workers. A database that
   is not empty, or a migration step a test held back (an old schema's fixture patches `SCHEMA_V<n>`, `_v<n>` or
-  `matters.migrate_reminders`), takes the real path, so the migration tests still migrate.
+  `migrations.v31.migrate_reminders`), takes the real path, so the migration tests still migrate. The data steps of a
+  migration live in `klepa_core/migrations/` and import nothing of Klepa's own (`tests/test_db.py` holds them to it),
+  so a later change elsewhere never changes what an install that upgrades late gets (#262).
 - **A member's memory, live** (#494 part C). The scripted model reports the prompt tokens a test sets
   (`FakeModel.prompt_tokens`): an answer at 25,000 of its 32,000 puts the session near compaction, so OpenClaw flushes
   before the next turn, and one past 31,000 compacts. A flush by transcript size (`forceFlushTranscriptBytes`) aborts
@@ -3500,7 +3622,7 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token, which the family bot tells the owner; a failing service loop; the service token never on disk.
 - **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), on a `ChannelCore` with the fake adapter plugin (`tests/fakeadapter.py`):
   - S14 — unsigned or foreign adapter messages change nothing;
   - Pause and Resume from the service bot: the hold's reply, then the replay of what waited as an agent run in the person's session;
@@ -3541,6 +3663,7 @@ flowchart LR
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
+- **Web search** (#63): `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, and that the tool's description keeps within its share of the prompt's budget.
 - **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;
@@ -3590,9 +3713,11 @@ flowchart LR
     failure raises naming its method, and callers log only its kind; the script itself, with a stub SDK, answers
     through whatever the SDK prints and ends with a handle left open, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
     sent; without the raw update the saved name stays; a file over 2000 MB is answered too large with its record,
-    one not over it stays unsupported, a raw update of another message or an album names nothing, a too-large video
-    keeps its kind, type and caption, #353, #364), `tests/test_ingress.py` (`read_update` by id, none once completed
-    or without the table), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
+    one not over it stays unsupported, a raw update of another message names nothing, a too-large video
+    keeps its kind, type and caption, #353, #364; an album's files keep their names, a part not fetched gives its name
+    to no other, a later part joins its album, its too-large files are told, #388, #560; a part the store has already
+    goes on, #559), `tests/test_ingress.py` (`read_update` by id, none once completed
+    or without the table; `read_album` by chat and group), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
     on a button used a second ago is told nothing, one after 3 s is, #377); live: the passport's name with its space
     in both modes, and a 3 GB file answered too large once, with no turn.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.

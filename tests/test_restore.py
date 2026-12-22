@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+from datetime import datetime
 
 import pytest
 
@@ -110,12 +111,16 @@ import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
+from datetime import UTC, datetime  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
 
-from helpers import MEMBER, OWNER  # noqa: E402
+from helpers import MEMBER, OWNER, item_for  # noqa: E402
 from klepa_core import cards, db  # noqa: E402
 from klepa_core.events import EventLog  # noqa: E402
 from klepa_core.journal import InboundJournal  # noqa: E402
+from klepa_core.keys import ensure_private_dir  # noqa: E402
 from klepa_core.knowledge import Knowledge, RecordSource  # noqa: E402
+from klepa_core.recurrence import Rule  # noqa: E402
 from klepa_core.restore import prepare  # noqa: E402
 from klepa_core.snapshot import Snapshotter, verify_snapshot  # noqa: E402
 
@@ -333,7 +338,7 @@ def test_only_daily_jobs_already_due_today_count_as_done(scene):
     assert runs["full_path"] == day.isoformat()  # due at 01:00: may have run since the snapshot
 
 
-def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
+def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True, **extra):
     folder = cfg.documents_dir / "Shared" / "2026" / "11"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{record_id}.pdf").write_bytes(data)
@@ -354,12 +359,41 @@ def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
         "authenticated_subject": "owner",
         "caption": None,
         "tags": [],
-    }
+    } | extra
     if signed:
         cards.write_card(folder, card, KEY)
     else:
         (folder / cards.card_file_name(record_id)).write_text(json.dumps(card))
     return folder
+
+
+def test_a_record_brought_back_from_its_card_is_found_by_its_name(scene):
+    """#473: before it is read again."""
+    from klepa_core.search import find
+
+    folder = snapshot(scene)
+    place_card(scene.cfg, "ev9", original_name="insurance policy.pdf", caption="for the car")
+    conn, _ = restore(scene, folder)
+    for word in ("insurance", "car"):
+        assert [hit.evidence_id for hit in find(conn, ("shared",), ("stored",), [word], 5)] == ["ev9"]
+    assert conn.execute("SELECT COUNT(*) FROM evidence_fts WHERE evidence_id = 'ev9'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("sources", "state"), [(("a", "b"), "done"), (("a",), "queued"), (("a", "x"), "queued")])
+def test_a_group_whose_document_came_back_is_not_arranged_again(scene, sources, state):
+    """#421: the snapshot has the imported group queued; its PDF was made after it."""
+    from klepa_core.host import arrange
+    from test_arrange import vault_photo
+
+    vault_photo(scene.conn, "a", 1000)
+    vault_photo(scene.conn, "b", 1001)
+    vault_photo(scene.conn, "c", 2000)
+    vault_photo(scene.conn, "d", 2001)
+    arrange.group(scene.conn, lambda: T0)
+    folder = snapshot(scene)
+    place_card(scene.cfg, "pdf", channel="core", derived_from=list(sources))
+    conn, _ = restore(scene, folder)
+    assert [row[0] for row in conn.execute("SELECT state FROM import_group ORDER BY id")] == [state, "queued"]
 
 
 def test_a_record_with_a_hidden_fact_is_not_extracted_again(scene):
@@ -726,7 +760,9 @@ def test_a_restored_mp3_whose_old_card_says_voice_is_not_removed(scene):
     folder = snapshot(scene)
     voice_card(scene.cfg, "ev-m", expired=False, channel="vault", name="memo.mp3")
     conn, _ = restore(scene, folder)
-    assert conn.execute("SELECT kind FROM evidence WHERE id = 'ev-m'").fetchone()[0] == "audio"
+    row = conn.execute("SELECT kind, received_at, message_date FROM evidence WHERE id = 'ev-m'").fetchone()
+    assert row["kind"] == "audio"
+    assert row["message_date"] == int(datetime.fromisoformat(row["received_at"]).timestamp())  # as at its import
 
 
 def test_an_old_vault_card_counts_from_the_restore(scene):
@@ -743,6 +779,7 @@ def noted(scene, *ks):
     """Agents Core numbered, each with a note, in a snapshot."""
     for k, person in zip(ks, ("owner", "member"), strict=False):
         scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    ensure_private_dir(scene.cfg.host_dir)  # as Core has it, whatever umask an earlier test left
     for k in ks:
         folder = scene.cfg.host_dir / f"workspace-m{k}" / "memory"
         folder.mkdir(mode=0o700, parents=True)
@@ -806,3 +843,53 @@ def test_a_snapshot_from_before_the_notes_restores_as_ever(scene):
     from klepa_core import notes
 
     assert notes.bring_back(scene.cfg.host_dir, folder / "core.db") == notes.Taken()
+
+
+def came(conn, text, *, rule, every, times, until_done=1, next_due=None, state="active", version=1):
+    """A reminder that came on 2027-01-14 at 10:00 and nobody marked done, to come again when the snapshot was taken."""
+    reminder = conn.execute(
+        "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+        "state, created_at, fired_until, next_due, until_done, again_every, again_times, version) "
+        "VALUES ('shared', 'owner', '[\"owner\"]', ?, ?, '2027-01-14', '10:00', 1, 0, ?, 1, 1, ?, ?, ?, ?, ?)",
+        (text, rule.to_json(), state, next_due, until_done, every, times, version),
+    ).lastrowid
+    item_for(conn, reminder)
+    due = datetime(2027, 1, 14, 10, tzinfo=UTC).timestamp()
+    conn.execute(
+        "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, repeats, "
+        "next_repeat_at, item_occurrence) VALUES (?, 1, '2027-01-14T10:00:00+00:00', ?, 'sent', 1, 0, ?, '2027-01-14')",
+        (reminder, due, T0 + 600),
+    )
+    return reminder
+
+
+def test_what_comes_until_done_comes_again_after_a_restore(scene):
+    """#204: a bill that comes every day until paid would stop for good; one counted by the hour stays over."""
+    conn = scene.conn
+    once, daily = Rule("once"), Rule("daily")
+    later = T0 + 9 * 86400
+    bill = came(conn, "bill", rule=once, every="day", times=None, state="done")
+    counted = came(conn, "counted", rule=once, every="hour", times=3, state="done")
+    moved = came(conn, "moved", rule=once, every="day", times=None, version=2, next_due=later)
+    dropped = came(conn, "dropped", rule=once, every="day", times=None, state="cancelled")
+    pills = came(conn, "pills", rule=daily, every="day", times=None, next_due=T0 + 7200)
+    # the restore passes over its next occurrence: the open one is over, as when that one comes
+    hourly = came(conn, "hourly", rule=daily, every="hour", times=None, next_due=T0)
+    # and one whose last day it passed over has no next: the open one still waits for its mark
+    course = came(conn, "course", rule=daily, every="day", times=None, next_due=T0)
+    conn.execute("UPDATE item SET end_date = '2027-01-15' WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+                 (course,))  # fmt: skip
+    paid = came(conn, "paid", rule=once, every="day", times=None, state="done")
+    conn.execute(
+        "INSERT INTO item_done(item_id, occurrence, done_by, done_at) SELECT item_id, '2027-01-14', 'owner', 1 "
+        "FROM reminder WHERE id = ?", (paid,),
+    )  # fmt: skip
+    conn, _ = restore(scene, snapshot(scene))
+    again = dict(conn.execute("SELECT reminder_id, next_repeat_at FROM reminder_firing").fetchall())
+    zone = ZoneInfo(scene.cfg.timezone)
+    assert again.pop(course) is not None
+    moment = datetime.fromtimestamp(again.pop(bill), zone)
+    assert moment.timestamp() > T0 + 3600
+    assert moment.timestamp() <= T0 + 3600 + 1.5 * 86400
+    assert moment.hour == datetime(2027, 1, 14, 10, tzinfo=UTC).astimezone(zone).hour
+    assert again == dict.fromkeys((counted, moved, dropped, pills, hourly, paid))

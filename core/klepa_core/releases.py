@@ -14,7 +14,6 @@ from dataclasses import dataclass
 
 REPO = "PaGrom/klepa"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
-NOTES_CHARS = 300
 MAX_BYTES = 1 << 20
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 _SUM = re.compile(r"([0-9a-f]{64})\s+\*?(\S+)")
@@ -24,7 +23,6 @@ _SUM = re.compile(r"([0-9a-f]{64})\s+\*?(\S+)")
 class Release:
     version: str  # "0.3.0"
     url: str  # the release's page
-    notes: str  # the first paragraph of its notes, short
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -48,11 +46,6 @@ def _get(url: str) -> bytes:
     return body
 
 
-def _short(body: str) -> str:
-    first = body.strip().split("\n\n", 1)[0].strip()
-    return first if len(first) <= NOTES_CHARS else first[: NOTES_CHARS - 1].rstrip() + "…"
-
-
 def latest(*, get: Callable[[str], bytes] = _get) -> Release | None:
     """The latest published release, or None when GitHub names none Klepa could offer."""
     data = json.loads(get(LATEST_URL))
@@ -63,7 +56,7 @@ def latest(*, get: Callable[[str], bytes] = _get) -> Release | None:
         major, minor, patch = parse_version(tag)
     except ValueError:
         return None
-    return Release(f"{major}.{minor}.{patch}", str(data.get("html_url") or ""), _short(str(data.get("body") or "")))
+    return Release(f"{major}.{minor}.{patch}", str(data.get("html_url") or ""))
 
 
 def asset_url(version: str, name: str) -> str:

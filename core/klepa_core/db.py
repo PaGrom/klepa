@@ -1175,7 +1175,7 @@ def _often(rule: str | None) -> bool:
 def _v46_data(conn: sqlite3.Connection) -> None:
     """The backfill of `kind`, by structure only, never by words (design R2.1), and the declined deadline offers kept
     as cancelled items, so nothing sets them again (R2.9)."""
-    from . import matters
+    from .migrations.v46 import carry_declined_offers
 
     for row in conn.execute("SELECT id, todo, fact_key, rule FROM item").fetchall():
         if not row["todo"]:
@@ -1187,7 +1187,7 @@ def _v46_data(conn: sqlite3.Connection) -> None:
         else:
             kind = "due"
         conn.execute("UPDATE item SET kind = ? WHERE id = ?", (kind, row["id"]))
-    matters.carry_declined_offers(conn)
+    carry_declined_offers(conn)
 
 
 # Bills PR 2b: a person's bill nudge of a morning, driven by the reader like a week summary, and the rows each of its
@@ -1239,6 +1239,31 @@ def _v50(conn: sqlite3.Connection) -> None:
         for statement in SCHEMA_V50:
             conn.execute(statement)
         conn.execute("INSERT INTO schema_version(version) VALUES (50)")
+
+
+# Web search (#63): every query Core was asked about. A refused one keeps its reason and never its words; a row goes
+# after 30 days (host/websearch.py).
+SCHEMA_V51: tuple[str, ...] = (
+    """CREATE TABLE web_search_log (
+        id INTEGER PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        at REAL NOT NULL,
+        day TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        tool_call_id TEXT NOT NULL,
+        query TEXT,
+        refused TEXT,
+        UNIQUE (run_id, tool_call_id)
+    )""",
+    "CREATE INDEX web_search_log_day ON web_search_log(person_id, day)",
+)
+
+
+def _v51(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V51:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (51)")
 
 
 def _v48(conn: sqlite3.Connection) -> None:
@@ -1467,7 +1492,7 @@ def migrate(conn: sqlite3.Connection) -> int:
             conn.execute("INSERT INTO schema_version(version) VALUES (30)")
         current = 30
     if current < 31:
-        from .matters import migrate_reminders
+        from .migrations.v31 import migrate_reminders
 
         with transaction(conn):
             for statement in SCHEMA_V31:
@@ -1564,6 +1589,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 50:
         _v50(conn)
         current = 50
+    if current < 51:
+        _v51(conn)
+        current = 51
     return current
 
 

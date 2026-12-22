@@ -446,6 +446,205 @@ async def test_a_raw_update_of_another_message_names_nothing(ch, other):
     assert [row["original_name"] for row in evidence(conn)] == ["scan.pdf"]
 
 
+# ---- #388, #560: an album's parts, from the raw updates OpenClaw keeps until its dispatch ends ----
+def raw_album(intake, *parts, group="77001"):
+    """OpenClaw's rows of an album: (update id, message id, the part's own fields) each. The dispatch names one of them,
+    the caption's or the first's."""
+    rows = {
+        update_id: {
+            "message_id": message_id,
+            "chat": {"id": MEMBER},
+            "from": {"id": MEMBER},
+            "media_group_id": group,
+            **own,
+        }
+        for update_id, message_id, own in parts
+    }
+
+    async def updates(update_id):
+        return rows.get(update_id)
+
+    async def album(chat, wanted):
+        found = [row for row in rows.values() if row["chat"]["id"] == chat and row["media_group_id"] == wanted]
+        return sorted(found, key=lambda row: row["message_id"])
+
+    intake.updates, intake.album = updates, album
+
+
+def pdf_part(name, size):
+    return {"document": {"file_id": "f", "file_name": name, "file_size": size}}
+
+
+async def test_an_albums_documents_keep_the_names_the_person_sent(ch):
+    """#388: each part's name from its own raw update, not only a single file's."""
+    intake, conn, _, inbound, _ = ch
+    raw_album(intake, (5001, 9, pdf_part("Passport scan.pdf", 8)), (5002, 10, pdf_part("Visa (new).pdf", 9)))
+    files = [
+        saved(inbound, "Passport_scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document"),
+        saved(inbound, "Visa_new---65cdf69f.pdf", b"%PDF-1.4 ", content_type="application/pdf", kind="document"),
+    ]
+    await intake.dispatch(facts(files))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == ["Passport scan.pdf", "Visa (new).pdf"]
+    assert {row["media_group_id"] for row in evidence(conn)} == {"77001"}  # Telegram's own key of the album
+
+
+async def test_a_part_openclaw_did_not_fetch_gives_its_name_to_no_other(ch):
+    """OpenClaw leaves out a part it could not fetch: the files are matched to the parts, never counted off."""
+    intake, conn, _, inbound, _ = ch
+    raw_album(
+        intake,
+        (5001, 8, pdf_part("Lost one.pdf", 8)),
+        (5002, 9, pdf_part("My scan.pdf", 999)),  # another size: the same name twice in one album
+        (5003, 10, pdf_part("My  scan.pdf", 8)),
+    )
+    kept = saved(inbound, "My_scan---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([kept]))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == ["My  scan.pdf"]
+
+
+async def test_a_name_openclaw_cut_short_is_still_the_persons(ch):
+    intake, conn, _, inbound, _ = ch
+    name = "Rental agreement for the flat with all of its annexes and the inventory.pdf"
+    raw_album(intake, (5001, 10, pdf_part(name, 8)))
+    stem = name.removesuffix(".pdf").replace(" ", "_")[:60]
+    cut = saved(inbound, f"{stem}---65cdf69e.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+    await intake.dispatch(facts([cut]))
+    await settled(intake)
+    assert [row["original_name"] for row in evidence(conn)] == [name]
+
+
+async def test_a_later_part_of_an_album_joins_it(ch):
+    """#560: OpenClaw hands a part that came late over by itself; it is the same album all the same."""
+    intake, conn, _, inbound, _ = ch
+    raw_album(intake, (5001, 5, {"photo": []}), (5002, 6, {"photo": []}))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    await intake.dispatch(facts(pair, message_id=6, update_id="5001"))
+    await settled(intake)
+    assert {row[0] for row in conn.execute("SELECT space_id FROM evidence")} == {"shared"}
+    raw_album(intake, (5003, 7, {"photo": []}))
+    late = saved(inbound, "file_3---9a13.jpg", b"\xff\xd8 3", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([late], text="just for me", message_id=7, update_id="5003"))
+    await settled(intake)
+    assert {row[0] for row in conn.execute("SELECT space_id FROM evidence")} == {
+        f"personal:{intake.gatekeeper.members[MEMBER].person_id}"
+    }
+    assert {row["media_group_id"] for row in evidence(conn)} == {"77001"}
+
+
+async def test_an_album_whose_raw_updates_cannot_be_read_is_still_one(ch):
+    intake, conn, _, inbound, _ = ch
+
+    async def gone(*_):
+        raise OSError("the table is locked")
+
+    intake.updates = intake.album = gone
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    await intake.dispatch(facts(pair, message_id=6))
+    await settled(intake)
+    assert {row["media_group_id"] for row in evidence(conn)} == {f"channel:{MEMBER}:6"}
+
+
+async def test_an_album_of_files_over_the_servers_limit_is_answered_too_large(ch):
+    """#388's comment: two films over 2000 MB sent together were answered "unsupported"."""
+    intake, conn, _, _, _ = ch
+    size = 3 * 1024**3
+    film = {"video": {"file_id": "f", "file_size": size, "file_name": "film.mov"}}
+    raw_album(intake, (5001, 9, film), (5002, 10, film | {"caption": "our holiday"}))
+    assert await intake.dispatch(facts([], text="our holiday", update_id="5002")) is True
+    await settled(intake)
+    sent = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound ORDER BY id")]
+    assert [item["text"] for item in sent] == [intake.gatekeeper.cfg.locale.text("too_large_local")] * 2
+    assert [(row["message_id"], row["state"], row["caption"]) for row in evidence(conn)] == [
+        (9, "too_large", None),
+        (10, "too_large", "our holiday"),
+    ]
+    await intake.dispatch(facts([], text="our holiday", update_id="5002"))  # again: nothing twice
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("reused", [False, True])  # the update id is another message's in the journal (a restore)
+async def test_an_albums_files_are_kept_when_its_last_one_is_too_large(ch, reused):
+    """OpenClaw hands the album over under its last part's id, which is the film's."""
+    intake, conn, journal, inbound, _ = ch
+    if reused:
+        other = {"message_id": 3, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "date": 1, "text": "hello"}
+        journal.append_batch([{"update_id": 5001, "message": other}], "2026-10-05T10:00:00Z")
+        journal.mark(5001, "done")
+    film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
+    raw_album(intake, (5000, 8, {"photo": []}), (5001, 9, {"photo": []}), (5002, 10, film))
+    photos = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    assert await intake.dispatch(facts(photos, text="our holiday")) is True
+    assert [row["state"] for row in evidence(conn)] == ["too_large"]  # the photos are kept off the dispatch
+    await settled(intake)
+    await intake.dispatch(facts(photos, text="our holiday"))  # again: nothing twice
+    await settled(intake)
+    kept = sorted((row["message_id"] % PART_STRIDE, row["state"]) for row in evidence(conn))
+    assert kept == [(9, "stored"), (9, "stored"), (10, "too_large")]
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 1
+    assert attachment_rows(conn) == [("attachment", MEMBER, 9)]
+    assert len({row[0] for row in conn.execute("SELECT media_group_id FROM evidence")}) == 1
+
+
+@pytest.mark.parametrize(("film_id", "photo_ids"), [(10, (8, 9)), (8, (9, 10))])
+async def test_a_late_part_already_waiting_keeps_its_own_id(ch, film_id, photo_ids):
+    """The album's rows hold a part OpenClaw will hand over next: the saved files never take its place."""
+    intake, conn, _, inbound, _ = ch
+    film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
+    ids = [*photo_ids, 11]
+    raw_album(intake, (5000, film_id, film), *((5000 + n, part, {"photo": []}) for n, part in enumerate(ids, 1)))
+    photos = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in range(3)
+    ]
+    await intake.dispatch(facts(photos[:2], message_id=film_id))
+    await intake.dispatch(facts(photos[2:], message_id=11, update_id="5003"))
+    await settled(intake)
+    kept = sorted((row["message_id"] % PART_STRIDE, row["state"]) for row in evidence(conn))
+    assert kept == sorted([(9, "stored"), (9, "stored"), (film_id, "too_large"), (11, "stored")])
+    assert list(inbound.iterdir()) == []
+
+
+async def test_a_file_too_large_among_an_albums_others_is_told_and_the_others_kept(ch):
+    intake, conn, _, inbound, _ = ch
+    film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
+    raw_album(intake, (5001, 9, film), (5002, 10, {"photo": []}))
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo], text="just for me", update_id="5001"))
+    await settled(intake)
+    assert [(row["message_id"], row["state"]) for row in evidence(conn)] == [(9, "too_large"), (10, "stored")]
+    assert len({row[0] for row in conn.execute("SELECT space_id FROM evidence")}) == 1  # the caption is the album's
+    (payload,) = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound")]
+    assert payload["text"] == intake.gatekeeper.cfg.locale.text("too_large_local")
+
+
+# ---- #559 ----
+async def test_a_part_the_store_has_already_goes_on_as_kept(ch):
+    """Core stopped after the store took the file and before its batch closed: the taken file is gone, its record is
+    there."""
+    intake, conn, journal, inbound, _ = ch
+    photo = saved(inbound, "file_1---9a10.jpg", b"\xff\xd8", content_type="image/jpeg", kind="image")
+    await intake.dispatch(facts([photo]))
+    await intake.process_files()
+    intake.gatekeeper.batcher.cancel_all()  # the stop: the open batch is gone, its update still 'new'
+    assert journal.state(5001) == "new"
+    await settled(intake)
+    assert journal.state(5001) == "done"
+    assert len(evidence(conn)) == 1
+    assert attachment_rows(conn) == [("attachment", MEMBER, 10)]
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0  # no word of a failed file
+
+
 async def test_a_too_large_video_keeps_its_kind_type_and_caption(ch):
     intake, conn, _, _, _ = ch
     video = {"file_id": "f", "file_size": 3 * 1024**3, "mime_type": "video/quicktime", "file_name": "film.mov"}

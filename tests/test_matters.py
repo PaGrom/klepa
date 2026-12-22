@@ -154,7 +154,7 @@ def old_firing(conn, reminder, occurrence="2027-02-03T09:00:00+01:00", *, done_b
 def migrated(conn):
     from klepa_core import db
 
-    assert db.migrate(conn) == 50
+    assert db.migrate(conn) == 51
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -695,7 +695,7 @@ def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
     conn = v45_seeded
     before = [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")]
     states = [tuple(row) for row in conn.execute("SELECT id, state FROM item ORDER BY id")]
-    assert db.migrate(conn) == 50
+    assert db.migrate(conn) == 51
     assert [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")] == before
     last = states[-1][0]
     assert [tuple(row) for row in conn.execute("SELECT id, state FROM item WHERE id <= ? ORDER BY id", (last,))] == (
@@ -707,10 +707,11 @@ def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
 
 def test_v46_carries_a_declined_offer_as_a_cancelled_item(v45_seeded):
     from klepa_core import db
+    from klepa_core.migrations.v46 import carry_declined_offers
 
     conn = v45_seeded
     db._v46(conn)  # schema 47 drops the offers right after
-    assert matters.carry_declined_offers(conn) == 0  # twice is once
+    assert carry_declined_offers(conn) == 0  # twice is once
     db.migrate(conn)
     row = conn.execute("SELECT state, kind, source, on_date FROM item WHERE fact_key = 'fact:declined'").fetchone()
     assert tuple(row) == ("cancelled", "due", "document", "2027-02-10")

@@ -48,7 +48,7 @@ def move_ctx(tmp_path, monkeypatch, fake_tg, short_dir):
             agents_dir=tmp_path / "agents", old_openclaw=None, api_root=fake_tg.url, move_from=old,
             is_mac=lambda: True, host_install=calls("host_install"), service_install=calls("service_install"),
             botapi_install=calls("botapi_install"), import_vault=calls("import_vault"),
-            private_screen=lambda: False,
+            botapi_missing=lambda: ([], False), private_screen=lambda: False,
         )  # fmt: skip
         ctx.progress.set_answer(
             "ports", {"api_port": 18101, "proxy_port": 18102, "gateway_port": 18103, "bot_api_port": 18104}
@@ -254,3 +254,23 @@ async def test_an_old_chatgpt_model_of_any_openai_provider_makes_chatgpt_the_def
     ctx, _ = make()
     await asyncio.to_thread(run_all, ctx)
     assert ctx.progress.answers["provider"] == "openai"
+
+
+async def test_after_the_move_the_old_steps_ask_the_own_server(move_ctx) -> None:
+    """#569: `setup --from old-bot` after `klepa move`: the cloud, once asked, would take the bot back."""
+    from klepa_core import botapi, db
+
+    make, _, _, fake_tg = move_ctx
+    ctx, _ = make()
+    assert await asyncio.to_thread(run_all, ctx) == 0
+    cfg = ctx.config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")
+    conn.close()
+    ctx.progress.set_answer("ports", ctx.answers["ports"] | {"bot_api_port": int(fake_tg.url.rsplit(":", 1)[1])})
+    ctx.api_root = "http://127.0.0.1:9"  # the cloud: nothing listens
+    fake_tg.calls.clear()
+    await asyncio.to_thread(steps.old_bot, ctx)
+    await asyncio.to_thread(steps.old_members, ctx)
+    assert {"getMe", "getChat"} <= set(fake_tg.calls)
