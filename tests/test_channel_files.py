@@ -570,6 +570,32 @@ async def test_an_album_of_files_over_the_servers_limit_is_answered_too_large(ch
     assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 2
 
 
+@pytest.mark.parametrize("reused", [False, True])  # the update id is another message's in the journal (a restore)
+async def test_an_albums_files_are_kept_when_its_last_one_is_too_large(ch, reused):
+    """OpenClaw hands the album over under its last part's id, which is the film's."""
+    intake, conn, journal, inbound, _ = ch
+    if reused:
+        other = {"message_id": 3, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "date": 1, "text": "hello"}
+        journal.append_batch([{"update_id": 5001, "message": other}], "2026-10-05T10:00:00Z")
+        journal.mark(5001, "done")
+    film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
+    raw_album(intake, (5000, 8, {"photo": []}), (5001, 9, {"photo": []}), (5002, 10, film))
+    photos = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    assert await intake.dispatch(facts(photos, text="our holiday")) is True
+    assert [row["state"] for row in evidence(conn)] == ["too_large"]  # the photos are kept off the dispatch
+    await settled(intake)
+    await intake.dispatch(facts(photos, text="our holiday"))  # again: nothing twice
+    await settled(intake)
+    kept = sorted((row["message_id"] % PART_STRIDE, row["state"]) for row in evidence(conn))
+    assert kept == [(9, "stored"), (9, "stored"), (10, "too_large")]
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 1
+    assert attachment_rows(conn) == [("attachment", MEMBER, 9)]
+    assert len({row[0] for row in conn.execute("SELECT media_group_id FROM evidence")}) == 1
+
+
 async def test_a_file_too_large_among_an_albums_others_is_told_and_the_others_kept(ch):
     intake, conn, _, inbound, _ = ch
     film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}

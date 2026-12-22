@@ -177,6 +177,13 @@ class ChannelIntake:
                     return await self._quoting(update_id, chat, sender, message_id, text, facts, raw)  # the quote
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
             known_parts = [raw] if raw is not None and len(files) == 1 else parts
+            large = {int(part["message_id"]) for part in parts if _oversize(part) is not None}
+            kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
+            if message_id in large and kept:
+                # an album comes under its last part's id. That part is told too large under it, so the files that were
+                # saved go under the last of theirs: under one id the two would be one record, and a file lost
+                message_id = max(kept)
+                update_id = synthetic_update_id(chat, message_id)
             took = await self._take_files(update_id, chat, sender, message_id, text, facts, files, group, known_parts)
             if await self._too_large_parts(chat, sender, facts, parts) or took:
                 return True  # the message is Core's: its turn comes once its files are read (host/files.py)
