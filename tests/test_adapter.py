@@ -742,6 +742,10 @@ async def test_an_attempts_end_that_comes_late_ends_no_later_attempt(channel):
     adapter_server.settle_attempts()
     assert live_run(conn, "run-1")
     await adapter.send("turn_end", run_id="run-1", success=False, error_kind="auth", attempt=2)
+    adapter_server.settle_attempts()
+    assert live_run(conn, "run-1")  # a third may follow
+    now[0] += ATTEMPT_SECONDS
+    adapter_server.settle_attempts()
     assert not live_run(conn, "run-1")
 
 
@@ -753,6 +757,48 @@ async def test_a_messages_own_late_turn_says_nothing_once_the_replay_answered_it
     turn = (await adapter.send("turn_start", run_id="run-1", answers="10", **CHANNEL_IDS, **MARKED))[1]
     assert (turn["outcome"], turn["message"], turn["internal"]) == ("block", "", True)
     assert adapter_server.alerts.raised == []
+
+
+async def test_a_run_that_ended_well_with_nothing_said_goes_on_with_its_next_attempt(channel):
+    """OpenClaw asks again for an empty answer, or one cut short, though the attempt itself ended well."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    sha, units = text_digest("hi")
+    fields = dict(run_id="run-1", prompt_sha256=sha, prompt_units=units, **CHANNEL_IDS)
+    await adapter.send("prompt_built", run_id="run-1", attempt=1, **CHANNEL_IDS)
+    assert (await adapter.send("turn_start", **fields))[1]["outcome"] == "pass"
+    await adapter.send("turn_end", run_id="run-1", success=True, attempt=1)
+    assert answered(conn, row)  # an answer of tools alone is one
+    await adapter.send("prompt_built", run_id="run-1", attempt=2, **CHANNEL_IDS)
+    assert (await adapter.send("turn_start", **fields))[1]["outcome"] == "pass"
+    assert not answered(conn, row)
+    await adapter.send("turn_end", run_id="run-1", success=True, attempt=1)  # sent again late
+    assert not answered(conn, row)
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    assert answered(conn, row)
+    # and never once it replied: the person has the answer
+    await adapter.send("prompt_built", run_id="run-1", attempt=3, **CHANNEL_IDS)
+    assert (await adapter.send("turn_start", **fields))[1]["outcome"] == "block"
+    assert answered(conn, row)
+
+
+async def test_an_answer_the_gateway_sent_after_its_restart_closes_its_message(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    adapter.restart()  # the reply's report died with the gateway; the new one delivers what was left
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="900")
+    assert answered(conn, row)
+
+
+async def test_two_messages_of_one_text_are_each_answered_by_their_own_run(channel):
+    adapter_server, adapter, _conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "ok")  # its run was lost
+    channel_row(adapter_server, journal, 2, 11, "ok")
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    sha, units = text_digest("ok")
+    fields = dict(run_id="run-1", prompt_sha256=sha, prompt_units=units, answers="11", **CHANNEL_IDS)
+    assert (await adapter.send("turn_start", **fields))[1]["reply_to"] == 11
 
 
 async def test_a_failed_attempt_nothing_follows_is_the_runs_end(channel):
@@ -771,27 +817,13 @@ async def test_a_failed_attempt_nothing_follows_is_the_runs_end(channel):
     assert not answered(conn, row)
 
 
-@pytest.mark.parametrize("kind", ["auth", "billing", "model"])
+@pytest.mark.parametrize("kind", ["billing", "model"])
 async def test_a_failure_no_attempt_follows_ends_the_run_at_once(channel, kind):
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")
     await channel_turn(adapter, "run-1", "hi")
     await adapter.send("turn_end", run_id="run-1", success=False, error_kind=kind)
     assert not live_run(conn, "run-1")
-
-
-async def test_a_later_attempt_repeats_no_write_of_an_earlier_one(channel):
-    """#301: a write is done once per message, and an attempt's own calls may be made again; so each attempt has a key
-    of its own."""
-    adapter_server, adapter, conn, journal = channel
-    channel_row(adapter_server, journal, 1, 10, "hi")
-    keys = []
-    for _ in range(3):
-        await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
-        sha, units = text_digest("hi")
-        await adapter.send("turn_start", run_id="run-1", prompt_sha256=sha, prompt_units=units, **CHANNEL_IDS)
-        keys.append(conn.execute("SELECT registered_at FROM host_run WHERE run_id = 'run-1'").fetchone()[0])
-    assert len(set(keys)) == 3
 
 
 # ---- the prompt of a run is not always the message's text: a forward's has OpenClaw's header before it ----
@@ -827,69 +859,20 @@ async def test_a_blocked_channel_turn_ends_so_its_row_has_no_live_run(channel):
     assert (ended is not None, succeeded) == (True, 0)
 
 
-async def resumed_turn(adapter, run_id, cut=None):
-    """OpenClaw 2026.12.16's resume: an id and a prompt of its own, and the run it goes on with when it knows it."""
-    ids = CHANNEL_IDS | {"resumed": True} | ({} if cut is None else {"resumed_run": cut})
-    await adapter.send("prompt_built", run_id=run_id, **ids)
-    sha, units = text_digest("The Gateway restarted while you were working. Resume without replaying the request.")
-    return (await adapter.send("turn_start", run_id=run_id, prompt_sha256=sha, prompt_units=units, **ids))[1]
-
-
-def dead_run(conn, run_id, row, chat=MEMBER):
-    """A run that died with an older gateway."""
-    conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
-        "expires_at) VALUES (?, 'old-boot', ?, ?, 1, ?, 1, 2)",
-        (run_id, chat, chat, row),
-    )
-
-
-@pytest.mark.parametrize("named", [True, False])
-async def test_a_resumed_run_claims_the_message_of_the_run_it_goes_on_with(channel, named):
-    """The newest is the message that waits behind the cut turn: closed by its answer, it would get none of its own."""
+async def test_a_turn_openclaw_resumes_is_refused_in_silence_and_takes_no_message(channel):
+    """After a gateway's death OpenClaw goes on with the cut turn in a run of a new id that names no chat and no sender
+    (2026.12.16). The replay answers the cut message; the one that waits behind it is not this run's either."""
     adapter_server, adapter, conn, journal = channel
-    first = channel_row(adapter_server, journal, 1, 10, "one")
+    channel_row(adapter_server, journal, 1, 10, "one")
     channel_row(adapter_server, journal, 2, 11, "two")
-    dead_run(conn, "run-cut", first)
-    assert (await resumed_turn(adapter, "run-new", "run-cut" if named else None))["outcome"] == "pass"
-    taken = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-new'").fetchone()[0]
-    assert taken == first
-
-
-async def test_a_resume_of_nothing_core_knows_never_takes_a_message_that_waits(channel):
-    adapter_server, adapter, conn, journal = channel
-    channel_row(adapter_server, journal, 1, 10, "one")
-    assert (await resumed_turn(adapter, "run-new"))["outcome"] == "block"
-    assert conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-new'").fetchone()[0] is None
-
-
-async def test_a_resumed_run_without_an_open_row_of_its_id_is_refused(channel):
-    adapter_server, adapter, _, journal = channel
-    channel_row(adapter_server, journal, 1, 10, "one")
-    assert (await resumed_turn(adapter, "99"))["outcome"] == "block"
-
-
-async def test_a_resumed_run_cannot_take_a_row_a_live_run_holds(channel):
-    adapter_server, adapter, _, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "one")
-    dead_run(adapter_server.queue.conn, "run-cut", row)
-    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
-    assert (await resumed_turn(adapter, "run-new", "run-cut"))["outcome"] == "block"
-
-
-async def test_a_resumed_run_takes_its_id_over_from_another_chats_old_run(channel):
-    adapter_server, adapter, conn, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "one")
-    conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, ended_at) "
-        "VALUES ('10', 'old-boot', 42, 42, 1, 2)"
-    )
-    dead_run(conn, "run-cut", row)
-    assert (await resumed_turn(adapter, "10", "run-cut"))["outcome"] == "pass"
-    assert tuple(conn.execute("SELECT host_message_id, chat_id FROM host_run WHERE run_id = '10'").fetchone()) == (
-        row,
-        MEMBER,
-    )
+    ids = {"session_key": CHANNEL_IDS["session_key"], "resumed": True}
+    built = (await adapter.send("prompt_built", run_id="run-new", **ids))[1]
+    assert built["tools_allow"] == []
+    turn = (await adapter.send("turn_start", run_id="run-new", **ids))[1]
+    assert (turn["outcome"], turn["message"], turn["internal"]) == ("block", "", True)
+    await adapter.send("turn_end", run_id="run-new", session_key=CHANNEL_IDS["session_key"], success=False)
+    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+    assert adapter_server.alerts.raised == []
 
 
 async def test_a_preregistered_replay_run_is_admitted_on_its_persons_session_without_a_sender(channel):
@@ -954,14 +937,12 @@ async def test_a_preregistered_replay_run_in_a_topic_is_admitted_without_a_chat_
 
 
 # review of #333: OpenClaw may resume a replay under its id after a restart, and may one day name the sender alone
-@pytest.mark.parametrize(
-    ("resumed", "named"), [(True, {}), (False, {"sender_id": str(MEMBER)}), (True, {"sender_id": str(MEMBER)})]
-)
-async def test_a_replay_run_naming_no_chat_keeps_its_registration(channel, resumed, named):
+@pytest.mark.parametrize("named", [{}, {"sender_id": str(MEMBER)}])
+async def test_a_replay_run_naming_no_chat_keeps_its_registration(channel, named):
     adapter_server, adapter, conn, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "hi")
     adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
-    ids = {"session_key": f"agent:main:telegram:direct:{MEMBER}", **named, **({"resumed": True} if resumed else {})}
+    ids = {"session_key": f"agent:main:telegram:direct:{MEMBER}", **named}
     await adapter.send("prompt_built", run_id="replay-1", **ids)
     assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "pass"
     await adapter.send("turn_reply", run_id="replay-1", error=False)
@@ -1175,48 +1156,6 @@ async def test_a_failed_send_reported_before_the_reply_keeps_the_row_open(channe
     await adapter.send("turn_reply", run_id="run-1", error=False)
     await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
     assert not answered(conn, row)
-
-
-async def test_a_resumed_run_under_another_id_claims_the_one_row_whose_run_died(channel):
-    adapter_server, adapter, conn, journal = channel
-    channel_row(adapter_server, journal, 1, 10, "one")
-    cut = channel_row(adapter_server, journal, 2, 11, "two")
-    conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
-        "expires_at) VALUES ('run-old', 'boot-dead-0', ?, ?, 1, ?, 1, 1e12)",
-        (MEMBER, MEMBER, cut),
-    )
-    assert (await resumed_turn(adapter, "3f2ee4b8-uuid"))["outcome"] == "pass"
-    taken = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = '3f2ee4b8-uuid'").fetchone()[0]
-    assert taken == cut
-
-
-async def test_a_refused_resume_is_blocked_with_the_promise_of_an_answer(channel):
-    adapter_server, adapter, _, journal = channel
-    channel_row(adapter_server, journal, 1, 10, "one")
-    turn = await resumed_turn(adapter, "99")
-    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("hold"))
-
-
-async def test_a_resume_of_a_cut_file_turn_is_promised_an_answer(channel):
-    """The file turns start it again; meanwhile the person is told so, not left in silence."""
-    adapter_server, adapter, conn, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "one")
-    conn.execute("UPDATE host_message SET kind = 'attachment' WHERE id = ?", (row,))
-    dead_run(conn, "run-cut", row)
-    assert (await resumed_turn(adapter, "run-new", "run-cut"))["message"] == adapter_server.locale.text("hold")
-
-
-@pytest.mark.parametrize("over", ["answered_at", "missed_at"])
-async def test_a_resume_of_a_message_already_settled_says_nothing(channel, over):
-    """#302: Core's replay answered it, or the person was told it was lost: "I'll answer later" would be untrue."""
-    adapter_server, adapter, conn, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "one")
-    conn.execute(f"UPDATE host_message SET {over} = 5 WHERE id = ?", (row,))
-    dead_run(conn, "run-cut", row)
-    turn = await resumed_turn(adapter, "run-new", "run-cut")
-    assert (turn["outcome"], turn["message"], turn["internal"]) == ("block", "", True)
-    assert adapter_server.alerts.raised == []
 
 
 @pytest.mark.parametrize("paused", [False, True])

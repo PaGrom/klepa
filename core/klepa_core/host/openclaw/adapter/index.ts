@@ -707,7 +707,6 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
     session_key: text(ctx?.sessionKey ?? event?.sessionKey),
     trigger: text(ctx?.trigger ?? event?.trigger),
     resumed: resumedRun(ctx) || resumedRun(event) ? true : undefined,
-    resumed_run: cutRun(ctx) ?? cutRun(event),
   };
 }
 
@@ -715,11 +714,6 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
 function resumedRun(facts: HookFacts | undefined): boolean {
   const provenance = facts?.inputProvenance;
   return isRecord(provenance) && provenance.sourceTool === RESTART_SOURCE;
-}
-
-/** The run a resumed one goes on with, when OpenClaw knows it: the resumed one's own id is new. */
-function cutRun(facts: HookFacts | undefined): string | undefined {
-  return resumedRun(facts) && isRecord(facts?.inputProvenance) ? text(facts.inputProvenance.runId) : undefined;
 }
 
 /** What Core learns of a run's prompt, the text of the message it answers: its digest and its length, never the
@@ -734,6 +728,8 @@ function promptFacts(event: HookFacts | undefined): Record<string, Json | undefi
 const DISPATCHED = Symbol.for("klepa-adapter.dispatched");
 const ATTEMPTS = Symbol.for("klepa-adapter.attempts");
 const KEEP_DISPATCHED = 50; // per session; a run may wait long behind another
+const DISPATCHED_MS = 3_600_000;
+const ANSWERS = Symbol.for("klepa-adapter.answers");
 const FORWARD_LINE = /^\[Forwarded from [^\n]*\]$/gm;
 
 /** How many attempts OpenClaw made of each run: a prompt is built for each. */
@@ -755,6 +751,7 @@ function nextAttempt(runId: string): number {
 interface Dispatched {
   id: string;
   content: string;
+  at: number;
 }
 
 /** Per session, the messages that went on to a run of OpenClaw's, oldest first, until their runs. */
@@ -769,7 +766,7 @@ function noteDispatched(sessionKey: unknown, id: unknown, content: unknown): voi
   const sessions = dispatchedMessages();
   const kept = (sessions.get(sessionKey) ?? []).filter((message) => message.id !== id);
   sessions.delete(sessionKey);
-  sessions.set(sessionKey, [...kept, { id, content }].slice(-KEEP_DISPATCHED));
+  sessions.set(sessionKey, [...kept, { id, content, at: Date.now() }].slice(-KEEP_DISPATCHED));
   if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
 }
 
@@ -779,17 +776,25 @@ function plainWords(value: string): string {
 }
 
 /** The message a run's prompt is of, if it is one this session dispatched: the prompt is its text, without OpenClaw's
- * headers of forwards, or ends with it on a line of its own. The oldest such one; it is that run's from now on. */
-function takeDispatched(sessionKey: unknown, prompt: unknown): string | undefined {
-  if (typeof sessionKey !== "string" || typeof prompt !== "string") return undefined;
-  const waiting = dispatchedMessages().get(sessionKey) ?? [];
+ * headers of forwards, or ends with it on a line of its own. The oldest of one text, the longest of several that fit. It
+ * is that run's from then on: a later attempt's prompt may be OpenClaw's own words. */
+function takeDispatched(runId: string, sessionKey: unknown, prompt: unknown): string | undefined {
+  const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  const answers = (store[ANSWERS] ??= new Map());
+  const known = answers.get(runId);
+  if (known !== undefined || typeof sessionKey !== "string" || typeof prompt !== "string") return known;
+  const since = Date.now() - DISPATCHED_MS;
+  const waiting = (dispatchedMessages().get(sessionKey) ?? []).filter((message) => message.at > since);
   const own = prompt.replace(FORWARD_LINE, "");
   const words = plainWords(own);
-  const same = (message: Dispatched) => plainWords(message.content) === words;
   const last = (message: Dispatched) => message.content.trim() !== "" && own.trimEnd().endsWith(`\n${message.content.trim()}`);
-  const found = waiting.find(same) ?? waiting.find(last);
-  if (found !== undefined) waiting.splice(waiting.indexOf(found), 1);
-  return found?.id;
+  const longest = (one: Dispatched | undefined, two: Dispatched) => (one !== undefined && one.content.length >= two.content.length ? one : two);
+  const found = waiting.find((message) => plainWords(message.content) === words) ?? waiting.filter(last).reduce<Dispatched | undefined>(longest, undefined);
+  dispatchedMessages().set(sessionKey, waiting.filter((message) => message !== found));
+  if (found === undefined) return undefined;
+  answers.set(runId, found.id);
+  if (answers.size > KEEP_RUNS) answers.delete(answers.keys().next().value as string);
+  return found.id;
 }
 
 const FAILURE = Symbol.for("klepa-adapter.failure");
@@ -817,16 +822,17 @@ function noteSpooled(sessionKey: unknown, messageId: unknown): void {
   if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
 }
 
-/** The messages the plugin spooled in this session, still due, when a turn of it starts; the turn takes the oldest mark.
- * A message that got no turn of its own (two joined into one run) leaves its mark behind, so a turn may take another's:
- * Core hears of them all, and tells which still wait for an answer (#373). */
-function takeSpooled(sessionKey: unknown): string[] {
+/** The messages the plugin spooled in this session, still due, when a turn of it starts. The turn takes the mark of its own
+ * message (`answers`), and hears of no other's; when its message is not known, it takes the oldest, and Core hears of
+ * them all and tells which still wait for an answer (#373): a message that got no turn of its own (two joined into one
+ * run) leaves its mark behind. */
+function takeSpooled(sessionKey: unknown, answers: string | undefined): string[] {
   if (typeof sessionKey !== "string") return [];
   const sessions = spooledSessions();
   const marks = sessions.get(sessionKey);
   if (marks === undefined) return [];
   for (const [message, at] of marks) if (Date.now() - at >= SPOOLED_MS) marks.delete(message);
-  const due = [...marks.keys()];
+  const due = answers === undefined ? [...marks.keys()] : [...marks.keys()].filter((message) => message === answers);
   if (due[0] !== undefined) marks.delete(due[0]);
   if (marks.size === 0) sessions.delete(sessionKey);
   return due;
@@ -1059,9 +1065,11 @@ const BLOCK_WRAPPER = /^Your message could not be sent: ([\s\S]*?)(?: \(blocked 
  * copy), and the real gateway's tests check those sentences at every OpenClaw release. */
 /** The error of a run's last assistant message, when the provider's call failed; undefined otherwise. */
 export function assistantError(messages: unknown): string | undefined {
+  // the hook hands over the whole session: an attempt that added no answer must not read an earlier turn's error
   if (!Array.isArray(messages)) return undefined;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message: unknown = messages[i];
+    if (isRecord(message) && message.role === "user") return undefined;
     if (!isRecord(message) || message.role !== "assistant") continue;
     if (message.stopReason !== "error") return undefined;
     return typeof message.errorMessage === "string" ? message.errorMessage : "";
@@ -2102,6 +2110,7 @@ export function hookHandlers(
     async before_prompt_build(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       try {
         const facts = turnFacts(event, ctx);
+        if (typeof facts.run_id === "string") instructedRuns().delete(facts.run_id); // each attempt needs its own
         const attempt = typeof facts.run_id === "string" ? nextAttempt(facts.run_id) : undefined;
         const answer = await link.send("prompt_built", { ...facts, attempt });
         if (typeof answer.instruction !== "string") return undefined;
@@ -2126,7 +2135,12 @@ export function hookHandlers(
       }
     },
     async before_agent_run(event: HookFacts | undefined, ctx: HookFacts | undefined) {
-      const spooled = takeSpooled(text(ctx?.sessionKey ?? event?.sessionKey));
+      const run = text(ctx?.runId ?? event?.runId);
+      const session = text(ctx?.sessionKey ?? event?.sessionKey);
+      if (run !== undefined) passedRuns().delete(run); // an attempt Core blocks is no turn of the model's, whatever went before
+      const resumed = resumedRun(ctx) || resumedRun(event); // OpenClaw's own, of no message dispatched here
+      const answers = resumed || run === undefined ? undefined : takeDispatched(run, session, event?.prompt);
+      const spooled = resumed ? [] : takeSpooled(session, answers);
       // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
       const unreachable = (spooled.length > 0 && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       try {
@@ -2143,11 +2157,8 @@ export function hookHandlers(
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
         // a message no longer in the spool is Core's: it knows whether an answer is still to come
-        const answers = facts.resumed ? undefined : takeDispatched(facts.session_key, event?.prompt);
-        // the turn's own message when it is known: another's mark promises nothing of it
-        const marks = answers === undefined ? spooled : spooled.filter((message) => message === answers);
-        const waits = marks.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
-        const mark = marks.length === 0 ? {} : { spooled: true, spooled_messages: marks, in_spool: waits };
+        const waits = spooled.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
+        const mark = spooled.length === 0 ? {} : { spooled: true, spooled_messages: spooled, in_spool: waits };
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark, answers });
         if (answer.outcome === "pass" && answer.internal === true) {
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
@@ -2159,13 +2170,13 @@ export function hookHandlers(
           remember(internalRuns(), facts.run_id);
           return { outcome: "block" as const, reason: "klepa-internal", message: "" };
         }
-        internalRuns().delete(facts.run_id); // a resumed run is named by its message's id, which each chat counts alone
+        internalRuns().delete(facts.run_id);
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
           approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;
           const targets = replyTargets();
-          targets.delete(facts.run_id); // a run id named again (a resumed run) keeps no earlier target
+          targets.delete(facts.run_id); // a run id named again keeps no earlier target
           if ((typeof target === "number" || typeof target === "string") && /^\d{1,12}$/.test(String(target))) {
             targets.set(facts.run_id, String(target));
             if (targets.size > KEEP_RUNS) targets.delete(targets.keys().next().value as string);
