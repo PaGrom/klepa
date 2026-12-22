@@ -2908,7 +2908,12 @@ sequenceDiagram
 - **Undo** puts the lines back at the end of their files, a line named for two things with the last of the two undone, and never one that is there already. Lines of a note that cannot be written then wait for another undo. The lines are kept for that in `note_line`, written before the file is changed, so a crash loses none. A start of Core changes no note: it begins an unfinished look anew.
 - **When it does not work,** after three tries that end without an answer, or with more than ten lines, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status line counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
 - **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
-- **What is still open:** the member's running conversation holds the thing until it begins anew.
+- **The talk begins anew** (`klepa_core/host/forgetreset.py`), because the running conversation still holds the thing: the model could bring it up, and a flush could note it once more. Once the notes are looked through, Core asks the gateway for `sessions.reset`, without a delete, of the chat's session and each topic's. Nothing said before reaches the model again, and the text stays on the disk; OpenClaw's own nightly reset would carry the last messages over. What Klepa saved stays. Then the notes are looked through a second time.
+- **When:** at the chat's next quiet hour, day or night. Its last message is an hour old, no turn of it is live, none of its messages waits for an answer, and OpenClaw writes no note on that agent. A failed reset is tried again an hour later. One reset serves everything forgotten until then. It is written down, so a restart does not repeat it, and an undo before it drops it.
+- **Who waits:** that chat alone, while one session of it is reset, a minute at most (`queue.held` with the chat). Its messages are kept for the replay, a file's turn too, and are answered in their order. A message that came between two topics goes first, and the reset starts over at the next quiet hour.
+- **Beside the other resets:** the weekly forget and the one after a restore count as this one. None of them, nor the ledger's of a cut turn, runs at the same time as another. This one leaves the week's mark alone.
+- **Somebody who left:** a start of Core marks what is still to be reset in their talk (`away`), and so does a forget while they are away. When they are back in the config, their messages wait from the start until their talk began anew, with a try every half a minute; after five failures the owner is alerted (`talk_reset_failed`).
+- **Forgotten before this existed:** schema 53 opens a row for everything whose last entry in the privacy journal hides it and that is hidden still. Nobody is told of these. Each member concerned gets one new beginning of the talk.
 
 ```mermaid
 stateDiagram-v2
@@ -2918,8 +2923,15 @@ stateDiagram-v2
     failed --> cleaned: a later night's look ended (not after "more than ten")
     failed --> waiting: asked to forget it again
     waiting --> undone: undo
+    cleaned --> reset: a quiet hour, the talk begins anew
+    reset --> done: the second look ended
+    reset --> waiting: asked to forget it again
+    failed --> done: a later night's look ended, the talk had begun anew
     cleaned --> waiting: asked to forget it again
     cleaned --> undone: undo, the lines come back
+    reset --> undone: undo, the lines come back
+    done --> undone: undo, the lines come back
+    done --> [*]
     failed --> undone: undo
 ```
 

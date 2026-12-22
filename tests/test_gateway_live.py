@@ -3170,6 +3170,102 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
             assert str(OWNER).encode() not in raw
 
 
+@pytest.mark.parametrize("first", ["a plain message", "a reply", "in Klepa's tab at once"])
+async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
+    stand_args, fake_model, tmp_path, monkeypatch, first
+):
+    """#627: after a forget the talk begins anew at the chat's quiet hour (seconds here), and the notes are looked
+    through once more. Then no turn, no search and no flush carries the thing to the model, also not after a reply to an
+    older message, nor in Klepa's tab before it is bound again (#718). The conversation itself stays on the disk."""
+    from klepa_core.host import forgetreset
+
+    monkeypatch.setattr(forgetreset, "QUIET_SECONDS", 6.0)
+    monkeypatch.setattr(forgetreset, "TICK_SECONDS", 1.0)
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "about": "the bike lock",
+        "about_type": "other",
+    }
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            file, named = 0, []
+            for line in request.human.splitlines():
+                if line.startswith("File "):
+                    file = int(line.split()[1].rstrip(":"))
+                elif file and "ZEBRA42" in line:
+                    named.append([file, int(line.split(":")[0].lstrip("*")), 1])
+            return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+        if FLUSH_TASK in request.human and not request.tool_results:
+            return fakemodel.Call("write", {"path": flush_note(request), "content": "- the kettle is new\n"})
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            return fakemodel.Call("klepa__forget", {"item": json.loads(request.tool_results[0])["items"][0]["id"]})
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    stand_args[2].has_topics_enabled = "tab" in first
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        place = {}
+        if "tab" in first:
+            thread = chat_topic(live) or seed_chat_topic(live)
+            place = {"message_thread_id": thread, "is_topic_message": True}
+            await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab
+
+        async def say(text, **more):
+            count = live.sent().count("OK")
+            sent = live.telegram.add_text(MEMBER, text, **place, **more)["message"]
+            await wait_until(lambda: live.sent().count("OK") > count, timeout=120)
+            return sent
+
+        key = member_session(live.cfg, MEMBER)
+        note = live.cfg.host_dir / f"workspace-{key.split(':')[1]}" / "MEMORY.md"
+        note.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        note.write_text("- bike: ZEBRA42\n- the plumber comes on Friday\n")
+        older = await say("the tea is green")
+        await say("REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await say("FORGET-IT")
+        mine = "SELECT state FROM note_forget WHERE agent = ?"
+        state = lambda: query(live.cfg, mine, key.split(":")[1])[0]["state"]  # noqa: E731
+        await wait_until(lambda: state() in ("reset", "done"), timeout=180)
+        if "tab" not in first:
+            await wait_until(lambda: state() == "done", timeout=120)
+        asked = len(fake_model.requests)
+        await say("what is new?", **({"reply_to_message": older} if first == "a reply" else {}))
+        await say("WHERE-IS-IT?")
+        if first == "a plain message":  # a flush of the new talk: near compaction
+            for tokens in (25000, 31500):
+                fake_model.prompt_tokens = tokens
+                await say("the kettle is new" + " and where it stands" * 180)
+            fake_model.prompt_tokens = 10
+            await say("and now?")
+            assert any(FLUSH_TASK in request.human for request in fake_model.requests[asked:])
+        await wait_until(lambda: state() == "done", timeout=120)
+        later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
+        assert any("what is new?" in request.body for request in later)
+        assert not [request.human for request in later if "ZEBRA42" in request.body]
+        assert note.read_text() == "- the plumber comes on Friday\n"
+        if "tab" in first:
+            await asyncio.sleep(15)  # nothing is answered again
+            answers = [item["params"] for item in live.telegram.sent if item["params"].get("text") == "OK"]
+            assert len(answers) == 5
+            assert {params.get("message_thread_id") for params in answers} == {place["message_thread_id"]}
+            [_] = talks(live)
+        store = reference.layout_of(live.cfg).state_dir / "agents" / key.split(":")[1] / "agent/openclaw-agent.sqlite"
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+            rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+
+
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
     """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
     search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and
