@@ -72,10 +72,16 @@ def _long_number(text: str) -> bool:
     return False
 
 
+# what Unicode says to show nothing for, and does not count as Cf: joiners, fillers, and selectors of a letter's look
+_UNSEEN = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10),
+           *range(0xE0100, 0xE01F0)}  # fmt: skip
+
+
 def unhidden(text: str) -> str:
     """Full-width letters and digits as plain ones, and no invisible characters: they must not hide a number or a
     name."""
-    return "".join(char for char in unicodedata.normalize("NFKC", text) if unicodedata.category(char) != "Cf")
+    plain = unicodedata.normalize("NFKC", text)
+    return "".join(char for char in plain if unicodedata.category(char) != "Cf" and ord(char) not in _UNSEEN)
 
 
 def problem(query: object) -> str | None:

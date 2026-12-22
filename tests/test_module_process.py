@@ -358,3 +358,35 @@ async def test_its_note_is_there_from_the_first_moment(tmp_path, monkeypatch):
 
 def test_with_no_folder_there_is_nothing_left_over(tmp_path):
     assert end_leftovers(tmp_path / "none") == 0
+
+
+async def test_no_file_can_hide_its_size(tmp_path):
+    """What the folder's watch counts is all a module can keep: no attributes, no resource fork, and the open files it
+    has deleted, which nothing sees, are few and small."""
+    body = """
+        import ctypes, resource
+        libc = ctypes.CDLL(None, use_errno=True)
+        def tried(what):
+            try:
+                what()
+                return "ok"
+            except OSError as error:
+                return type(error).__name__
+        def attribute():
+            if libc.setxattr(b"kept", b"user.x", b"x" * 100, 100, 0, 0):
+                raise OSError(ctypes.get_errno(), "refused")
+        def fork():
+            with open("kept/..namedfork/rsrc", "wb") as file:
+                file.write(b"x" * 100)
+        def call(name, args, id):
+            open("kept", "w").close()
+            import shutil, tempfile
+            shutil.copy("kept", "copied")
+            tempfile.mkdtemp()
+            limits = [resource.getrlimit(one) for one in (resource.RLIMIT_NOFILE, resource.RLIMIT_FSIZE)]
+            return text(json.dumps([tried(attribute), tried(fork), limits]))
+    """
+    async with started(tmp_path, body, server={"cwd": "${PLUGIN_DATA}"}) as process:
+        attribute, fork, limits = json.loads((await look(process)).text)
+    assert (attribute, fork) == ("PermissionError", "PermissionError")
+    assert limits == [[256, 256], [100 << 20, 100 << 20]]

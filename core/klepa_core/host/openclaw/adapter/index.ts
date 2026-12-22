@@ -1696,7 +1696,8 @@ export function withoutOutside(message: Stored, tool: string | undefined): Store
   const first: unknown = Array.isArray(message.content) ? message.content[0] : undefined;
   const said = isRecord(first) && first.type === "text" && typeof first.text === "string" ? first.text : "";
   const stub = MODULE_STUB.test(said);
-  if (tool !== MODULE && message.toolName !== MODULE && !stub) return message;
+  const joined = (typeof message.content === "string" ? message.content : said).startsWith("[klepa module] ");
+  if (tool !== MODULE && message.toolName !== MODULE && !joined) return message;
   return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
 }
 

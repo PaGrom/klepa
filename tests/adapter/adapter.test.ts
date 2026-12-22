@@ -1929,6 +1929,10 @@ test("klepa__module: only the first block is stored (#635)", () => {
     for (const [event, ctx] of [[{}, { toolName: "klepa__module" }], [{ toolName: "klepa__module" }, {}], [{}, {}]] as const) {
       assert.deepEqual(hooks.tool_result_persist({ message: unnamed, ...event }, ctx), { message: { ...bare, content: stub } });
     }
+    // joined, and no tool named
+    for (const content of [[{ type: "text", text: `${MODULE_STUB}\n${FOUND}` }], `${MODULE_STUB}\n${FOUND}`]) {
+      assert.deepEqual(hooks.tool_result_persist({ message: { ...unnamed, content } }, {}), { message: { ...bare, content: NOT_KEPT } });
+    }
     // another tool of Core's is stored as before, and so is what the model wrote
     const other = { role: "toolResult", toolCallId: "c", toolName: "klepa__get", content: [{ type: "text", text: "a page" }] };
     assert.equal(hooks.tool_result_persist({ message: other }, { toolName: "klepa__get" }), undefined);

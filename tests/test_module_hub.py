@@ -651,3 +651,60 @@ async def test_a_real_module_is_called_and_watched(core_db, tmp_path, monkeypatc
         await running
     assert not list((tmp_path / "modules" / "_running").iterdir())
     assert alerts.raised == []
+
+
+async def test_a_module_that_fills_its_folder_and_ends_is_seen_too(stand):
+    stand.install("member")
+    await stand.ask()
+    folder = stand.store.data_dir("demo", "member")
+    fill(folder, 101 << 20)
+    stand.made[0].alive = False  # by itself, before the next look
+    await stand.hub.look()
+    assert not folder.exists()
+    assert stand.alerts.raised == [("module_data_emptied", {"modules": "demo"})]
+
+
+async def test_a_folder_nobody_writes_to_is_not_looked_at(stand, monkeypatch):
+    looks = []
+    monkeypatch.setattr(module, "usage", lambda folder, most: looks.append(folder) or (0, 0))
+    stand.install("member")
+    await stand.ask()
+    await stand.hub.look()
+    stand.made[0].alive = False
+    for _ in range(3):
+        await stand.hub.look()
+    assert len(looks) == 2  # while it ran, and once after its end
+    await stand.ask()
+    await stand.hub.look()
+    assert len(looks) == 3
+
+
+async def test_a_caller_ended_twice_leaves_no_work_behind(stand):
+    stand.install("member")
+    inside, stopping = asyncio.Event(), asyncio.Event()
+
+    async def slow_to_end(process, args):
+        inside.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await stopping.wait()
+
+    stand.answer = slow_to_end
+    call = asyncio.create_task(stand.ask())
+    await inside.wait()
+    call.cancel()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    call.cancel()
+    await asyncio.wait({call})
+    stopping.set()
+    [instance] = stand.hub._instances.values()
+    await wait_until(lambda: not instance.works)
+
+
+async def test_a_query_is_short_in_all_its_fields_together(stand):
+    stand.install("member", cls="query")
+    long = {"place": "the harbour", "also": ["tide tables and bus times " * 3] * 3}
+    assert "query long" in (await stand.refused(args=json.dumps(long))).reason
+    await stand.ask(args=json.dumps({"place": "52.52", "also": ["13.405", "1013.25"]}))  # numbers are not joined

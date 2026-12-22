@@ -70,9 +70,15 @@ _LIMITS = (
     "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
     "size = int(sys.argv[1])\n"
     "resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))\n"
+    "files = int(sys.argv[2])\n"
+    "if files: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))\n"
     "env = {name[2:]: value for name, value in os.environ.items() if name[:2] == 'E_'}\n"
-    "os.execve(sys.argv[2], sys.argv[2:], env)\n"
+    "os.execve(sys.argv[3], sys.argv[3:], env)\n"
 )
+# A module's open files (#635): one it has deleted and still writes is seen by no look at its folder, so they are few,
+# and none is larger than its folder may be.
+MODULE_OPEN_FILES = 256
+MODULE_FILE_BYTES = 100 << 20
 
 
 class ProcessingStopped(Exception):
@@ -139,16 +145,26 @@ def _subpaths(paths: Sequence[Path]) -> str:
 
 
 def usage(folder: Path, stop_at: int) -> tuple[int, int]:
-    """Bytes and entries below a folder; counting stops once the entries pass `stop_at`."""
+    """Bytes and entries below a folder; counting stops once the entries pass `stop_at`. A file counts what it says or
+    what it takes, whichever is more. What cannot be looked into may hold anything: it is more than `stop_at`."""
     size = count = 0
-    for root, folders, files in os.walk(folder):
+    closed: list[OSError] = []
+
+    def failed(error: OSError) -> None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):  # else it is gone since it was listed
+            closed.append(error)
+
+    for root, folders, files in os.walk(folder, onerror=failed):
         for name in (*folders, *files):
             count += 1
-            with contextlib.suppress(OSError):
-                size += os.lstat(os.path.join(root, name)).st_size
-        if count > stop_at:
+            try:
+                entry = os.lstat(os.path.join(root, name))
+                size += max(entry.st_size, entry.st_blocks * 512)
+            except OSError as error:
+                failed(error)
+        if count > stop_at or closed:
             break
-    return size, count
+    return size, max(count, stop_at + 1) if closed else count
 
 
 def open_written(path: Path) -> BinaryIO:
@@ -326,6 +342,7 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
         f"(allow file-map-executable {_subpaths((*MODULE_CODE, runtime))})",
         f'(allow file-write* {_subpaths((data,))} (literal "/dev/null"))',
         f"(deny file-write-unlink file-write-create (literal {_quote(data)}))",  # it stays the folder Core made
+        "(deny file-write-xattr)",  # attributes and resource forks take room that no look at the folder counts
         *(f'(allow network-outbound (remote tcp4 "localhost:{int(port)}"))' for port in ports),
     ]
     return "\n".join(rules)
@@ -337,7 +354,7 @@ async def start_module(
     """A program that stays open and talks over its stdin and stdout. What it says on stderr is outside text nobody
     asked for, and goes nowhere. `limit` is the longest line Core reads of it."""
     return await asyncio.create_subprocess_exec(
-        *_limited(MAX_FILE_BYTES, profile, argv),
+        *_limited(MODULE_FILE_BYTES, profile, argv, open_files=MODULE_OPEN_FILES),
         cwd=cwd,
         env=_handed(env),
         stdin=asyncio.subprocess.PIPE,
@@ -364,9 +381,10 @@ def _handed(env: Mapping[str, str]) -> dict[str, str]:
     return {f"E_{name}": value for name, value in env.items()}
 
 
-def _limited(max_file_bytes: int, profile: str, argv: Sequence[str]) -> tuple[str, ...]:
-    """The command that runs `argv` under a profile, with the limits of every program Core puts in the sandbox."""
-    launcher = (sys.executable, "-I", "-S", "-c", _LIMITS, str(max_file_bytes))
+def _limited(max_file_bytes: int, profile: str, argv: Sequence[str], *, open_files: int = 0) -> tuple[str, ...]:
+    """The command that runs `argv` under a profile, with the limits of every program Core puts in the sandbox. With no
+    `open_files` it may open as many as Core."""
+    launcher = (sys.executable, "-I", "-S", "-c", _LIMITS, str(max_file_bytes), str(open_files))
     return (*launcher, str(SANDBOX_EXEC), "-p", profile, *argv)
 
 
