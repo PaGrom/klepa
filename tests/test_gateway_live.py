@@ -1897,7 +1897,8 @@ async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, f
         assert [row["text"] for row in query(live.cfg, saved)] == [f"the words on {first}", f"the words on {second}"]
         later = [request for request in fake_model.requests if f"Read record {second}" in json.dumps(request.messages)]
         assert later
-        shown = {name for name in later[-1].tools if name.startswith("klepa__")}
+        # the job's first request: past its last, OpenClaw may ask once more for a final word, with no tools at all
+        shown = {name for name in later[0].tools if name.startswith("klepa__")}
         assert shown == BACKGROUND_TOOLS  # #621: main is shown the jobs' tools only
         assert all(first not in json.dumps(request.messages) for request in later)  # its own session, nothing earlier
         assert not [text for text in live.sent() if "words on" in text]  # a job's reply reaches nobody

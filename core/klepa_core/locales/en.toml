@@ -69,8 +69,8 @@ nudge_header = "To pay:"
 nudge_line = "• {text}"
 nudge_periods = "• {text} — {periods}"
 nudge_and = " and "
-nudge_paid_button = "✅ {text}"
-nudge_paid_alone = "✅ Paid"
+nudge_paid_button = "✅ Already paid — {text}"
+nudge_paid_alone = "✅ Already paid"
 nudge_already = "Already paid."
 filed_more = "and {n} more"
 filed_no_button = "Not needed — {text}"
@@ -264,6 +264,28 @@ alert_jobs_not_starting = "⚠️ The gateway refuses to start Klepa's backgroun
 alert_botapi_down = "⚠️ Klepa's own Telegram server does not answer, so messages to the family bot wait at Telegram, for up to a day. macOS is restarting the server. If it does not come back by itself, restart the Mac."
 alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."
 service_mark = "🔧 System · "
+
+# Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
+# none of their items, so a removal of several does not follow (#653).
+[common]
+words = [
+    "about", "above", "after", "again", "also", "always", "another", "anything", "appointment", "appointments",
+    "around", "away", "back", "because", "been", "before", "being", "below", "between", "bill", "bills", "both",
+    "bring", "call", "cancel", "clear", "could", "daily", "date", "dates", "day", "days", "delete", "does", "doing",
+    "done", "down", "drop", "during", "each", "else", "entire", "evening", "event", "events", "ever", "every",
+    "everything", "fact", "facts", "family", "few", "first", "friday", "fridays", "from", "give", "going", "good",
+    "have", "help", "here", "into", "item", "items", "just", "keep", "kind", "know", "last", "late", "later", "leave",
+    "like", "list", "look", "made", "make", "many", "matter", "mine", "monday", "mondays", "month", "monthly",
+    "months", "more", "morning", "most", "much", "must", "need", "needed", "needless", "never", "next", "night",
+    "none", "nothing", "notice", "only", "open", "other", "over", "paid", "pay", "paying", "payment", "please",
+    "remaining", "remind", "reminder", "reminders", "remove", "rest", "same", "saturday", "second", "set", "several",
+    "should", "some", "something", "soon", "start", "stop", "such", "sunday", "take", "task", "tasks", "than",
+    "thank", "thanks", "that", "the", "their", "them", "then", "there", "these", "they", "thing", "things", "this",
+    "those", "thursday", "time", "times", "today", "together", "tomorrow", "too", "tuesday", "under", "unneeded",
+    "until", "very", "want", "wants", "was", "wednesday", "week", "weekend", "weekly", "weeks", "well", "were",
+    "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
+    "yearly", "years", "yes", "yesterday", "you", "your",
+]
 
 [cancel]
 words = ["cancel", "stop"]
