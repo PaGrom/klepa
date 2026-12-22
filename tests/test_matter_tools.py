@@ -348,3 +348,71 @@ def test_the_tool_modules_load_in_either_order(order):
     assert listed == given
     assert {"plan", "drop", "remember"} <= set(listed)
     assert len(listed) == len(set(listed))
+
+
+# ---- who sees a thing (#736) ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize(("given", "sees"), [
+    ({}, "the whole family"),
+    ({"private": False}, "the whole family"),
+    ({"private": True}, "only them"),
+])  # fmt: skip
+def test_a_new_thing_says_who_sees_it(box, given, sees):  # noqa: F811
+    owner(box)
+    made = call(box, "matter", {"title": "Gift ideas"} | given)
+    assert (made["status"], made["seen_by"]) == ("made", sees)
+    assert "who sees it" in made["say"]
+    again = call(box, "matter", {"title": "gift ideas"} | given)
+    assert (again["status"], again["seen_by"]) == ("already there", sees)
+    assert call(box, "matters", {})["matters"][0]["seen_by"] == sees
+    assert call(box, "matters", {"id": "m1"})["matter"]["seen_by"] == sees
+
+
+def test_a_family_thing_is_not_made_private_in_silence(box):  # noqa: F811
+    """Its other readers would go on seeing the surprise written into it."""
+    owner(box)
+    call(box, "matter", {"title": "Birthday"})
+    with pytest.raises(ToolRefused, match="the whole family sees that thing"):
+        call(box, "matter", {"id": "m1", "notes": "a surprise: a kite", "private": True})
+    assert box[0].conn.execute("SELECT notes FROM matter").fetchone()[0] == ""
+
+
+def test_a_personal_thing_is_not_said_to_be_shared(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    answer = call(box, "matter", {"id": "m1", "notes": "a kite", "private": False})  # a model may fill in every field
+    assert (answer["status"], answer["seen_by"]) == ("changed", "only them")
+    assert "make a new one" in answer["say"]
+    assert "say" not in call(box, "matter", {"id": "m1", "notes": "a kite", "private": True})
+
+
+def test_a_private_item_does_not_go_into_a_family_thing(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Birthday"})
+    with pytest.raises(ToolRefused, match="the whole family sees that thing"):
+        call(box, "plan", {"text": "buy a kite", "matter": "m1", "private": True})
+    call(box, "plan", {"text": "buy a kite", "private": True})
+    with pytest.raises(ToolRefused, match="the whole family sees that thing"):
+        call(box, "plan", {"id": "i1", "matter": "m1", "private": True})
+    assert box[0].conn.execute("SELECT matter_id FROM item").fetchall()[0][0] is None
+
+
+def test_an_item_of_a_thing_says_who_sees_it(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Birthday"})
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    assert call(box, "plan", {"text": "a cake", "matter": "m1"})["seen_by"] == "the whole family"
+    assert call(box, "plan", {"text": "a kite", "matter": "m2"})["seen_by"] == "only them"
+    assert "seen_by" not in call(box, "plan", {"text": "buy milk"})
+
+
+def test_matters_finds_another_form_of_a_word_the_exact_one_first(box):  # noqa: F811
+    """Else a second list is made beside the first."""
+    owner(box)
+    call(box, "matter", {"title": "Presents for Natasha"})
+    call(box, "matter", {"title": "Present"})
+    call(box, "matter", {"title": "Vet"})
+    box[0].conn.execute("UPDATE matter SET updated_at = id")
+    assert [m["id"] for m in call(box, "matters", {"query": "Natashas present"})["matters"]] == ["m1", "m2"]
+    assert [m["id"] for m in call(box, "matters", {"query": "presents"})["matters"]] == ["m1", "m2"]
+    assert [m["id"] for m in call(box, "matters", {"query": "present"})["matters"]] == ["m2", "m1"]
+    assert call(box, "matters", {"query": "tv"})["matters"] == []

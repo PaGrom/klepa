@@ -375,6 +375,7 @@ def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit:
         "title": matters.title_of(box.conn, matter),
         "notes": str(matter["notes"]),
         "state": str(matter["state"]),
+        "seen_by": _seen_by(str(matter["space_id"])),
         "records": [
             {"id": str(row["id"]), "label": str(row["label"])}
             for row in matters.records_of(box.conn, int(matter["id"]))
@@ -461,6 +462,25 @@ def _link(box: ToolBox, caller: Caller, matter: int, space: str, records: list[s
         matters.link_record(box.conn, matter, str(record["id"]), caller.person_id, now)
 
 
+FAMILY, ALONE = "the whole family", "only them"
+SAY_WHO_SEES = "Say in two or three words who sees it, unless they said so themselves"
+FAMILY_SEES = (
+    "the whole family sees that thing, and a thing cannot be made private later: put what is private in a thing of "
+    "its own (matter with private: true)"
+)
+STAYS_ALONE = "It stays only theirs. Did they ask to share it: make a new one for the family and move its items there"
+
+
+def _seen_by(space: str) -> str:
+    return FAMILY if space == "shared" else ALONE
+
+
+def _keeps_private(caller: Caller, params: dict[str, Any], matter: sqlite3.Row | None) -> None:
+    """What is asked to be private never lands where the family reads it (#736). A filing's space is its record's."""
+    if caller.filing is None and params.get("private") and matter is not None and matter["space_id"] == "shared":
+        raise ToolRefused(FAMILY_SEES)
+
+
 def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     title = None if params.get("title") is None and "id" in params else str(params.get("title") or "").strip()
     notes = None if params.get("notes") is None else str(params["notes"]).strip()
@@ -473,6 +493,7 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
+            _keeps_private(caller, params, row)
             matter, space = int(row["id"]), str(row["space_id"])
             state = None if "close" not in params else ("closed" if params["close"] else "open")
             matters.update_matter(box.conn, matter, title=title, notes=notes, state=state, now=now)
@@ -485,13 +506,19 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 space = caller.filing[2]  # the record's space, whatever was passed (R2.8)
             found = matters.same_title(box.conn, space, title)
             if found is not None:
-                return {"status": "already there", "id": f"m{found}", "say": "Use this one; change it with its id"}
+                return {"status": "already there", "id": f"m{found}", "seen_by": _seen_by(space),
+                        "say": "Use this one; change it with its id"}  # fmt: skip
             matter = matters.new_matter(
                 box.conn, space_id=space, title=title, notes=notes or "", created_by=caller.person_id, now=now
             )
             _link(box, caller, matter, space, records, now)
             status = "made"
-    return {"status": status, "id": f"m{matter}"}
+    answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
+    if status == "made" and caller.filing is None:
+        answer["say"] = SAY_WHO_SEES
+    elif space != "shared" and params.get("private") is False:
+        answer["say"] = STAYS_ALONE
+    return answer
 
 
 # ---- plan: an item and its reminders ---------------------------------------------------------------------------------
@@ -908,6 +935,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
+    _keeps_private(caller, params, matter)
     space = str(matter["space_id"]) if matter is not None else (f"personal:{caller.person_id}" if private else "shared")
     if caller.filing is not None:
         space = _filing_space(caller, matter)
@@ -974,6 +1002,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
     planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers, "say": SAID_SET,
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
+    if matter is not None:
+        planned["seen_by"] = _seen_by(space)
     if "period" in params:  # bills PR 2a: the period a document gave
         placed = planned["period"] = _period(box, caller, item, params["period"])
         if added is not None and placed.get("status") in ("adopted", "added"):
@@ -1061,6 +1091,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     item_clock = clock or (None if row["at_time"] is None else (time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
+    _keeps_private(caller, params, matter)
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
@@ -1357,7 +1388,10 @@ PLAN_TOOL = Tool(
             "to-do, else event",
         },
         "fact": {"type": "string", "description": "The deadline's fact id"},
-        "private": {"type": "boolean"},
+        "private": {
+            "type": "boolean",
+            "description": "true for a gift or a surprise for someone too, unless they say who may know",
+        },
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
@@ -1532,7 +1566,11 @@ MATTER_TOOL = Tool(
         "title": {"type": "string", "description": "One line, in the person's language"},
         "notes": {"type": "string"},
         "records": {"type": "array", "items": {"type": "string"}},
-        "private": {"type": "boolean", "description": "Only the person's own thing"},
+        "private": {
+            "type": "boolean",
+            "description": "true: only this person sees it; so for gift ideas or a surprise for someone, unless they "
+            "say who may know. Else the whole family sees it",
+        },
         "close": {"type": "boolean"},
     },
     (),
