@@ -949,7 +949,7 @@ async def test_a_channel_that_keeps_dying_while_paused_is_told(make):
             if lost < 3:
                 assert alerts.raised == []
         await wait_until(lambda: alerts.raised)
-        assert alerts.raised == [("host_failed", {"reason": "channel_lost"})]
+        assert alerts.raised == [("channel_lost_paused", {})]
         assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
 
 

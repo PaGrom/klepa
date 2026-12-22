@@ -53,7 +53,7 @@ TICK_SECONDS = 1.0
 BACKFILL_SECONDS = 5.0  # how often the reader looks for what to read
 BUSY = ("rate_limit", "provider", "timeout")
 BLOCKED = "blocked"  # Core or the plugin refused the job's turn
-NOT_COUNTED = (*BUSY, "auth", BLOCKED)  # the model was never reached: a back-off, no attempt (#94 M1)
+NOT_COUNTED = (*BUSY, "auth")  # the model was never reached: a back-off, no attempt (#94 M1)
 READABLE = ("stored", "processing", "processed", "failed")  # a record in another state is never read (#94 M3)
 NO_READER = "no_reader"  # a reading cancelled because no reader peer serves its space (#94 M8)
 
@@ -260,6 +260,8 @@ class Reader:
         """The reading's turn replied: it reached the model, and is over."""
         if self.current is not None and host_message_id == self.current.message_id:
             self.current.reply = (ok, kind)
+            if kind != BLOCKED:
+                self._launch_failures = 0
             if ok:
                 self._busy_streak = 0  # the model answered: the next usage limit starts the pauses over (#419)
             self.wake.set()
@@ -291,9 +293,9 @@ class Reader:
         current = self.current
         if current is not None:
             launched = await self.launch(current.message_id)
-            if launched:
-                self._launch_failures = 0
-            elif not self._job_ran(current):  # a job that ran though its CLI call failed is settled by what it did
+            # one taken may still be refused at its start: the refusals in a row end with a job that ran (`on_reply`);
+            # a job that ran though its CLI call failed is settled by what it did
+            if not launched and not self._job_ran(current):
                 if launched is False:  # the gateway's refusal, not Core's own reason
                     self._launch_failed()
                 self._not_started(current)
@@ -315,7 +317,7 @@ class Reader:
         return row is None or row["state"] != "running"
 
     def _launch_failed(self) -> None:
-        """Every unit waits after a refused launch, longer each time in a row; the owner hears of it once."""
+        """Every unit waits after a refused job, longer each time in a row; the owner hears of it once."""
         self._launch_failures += 1
         wait = BACKOFF_SECONDS[min(self._launch_failures, len(BACKOFF_SECONDS)) - 1]
         self.paused_until = max(self.paused_until, self.clock() + wait)
@@ -323,9 +325,10 @@ class Reader:
             self.alerts.raise_("jobs_not_starting")
 
     def _not_started(self, current: _Current) -> None:
-        """The gateway did not take the unit's job. A turn the gateway never started, counted apart and
-        backed off; a week and a nudge have their one chance (Core's template goes). While the gateway refuses every
-        job, none of it counts against a unit: a long outage must not cost a document its facts (#338)."""
+        """The gateway did not take the unit's job, or its start was refused. A turn that never started, counted apart
+        and backed off; a week and a nudge have their one chance (Core's template goes). While every job is refused,
+        none of it counts against a unit: a long outage must not cost a document its facts (#338). It waits past the
+        others' pause then, so they are tried before it: one refused alone is found out, and holds nobody up."""
         if current.kind in ONE_CHANCE:
             self._end(current, "failed")
             return
@@ -339,7 +342,8 @@ class Reader:
                 self.alerts.raise_("reading_stuck")
             return
         backoff = BACKOFF_SECONDS[min(max(uncounted, 1), len(BACKOFF_SECONDS)) - 1]
-        self._end(current, "queued", uncounted=uncounted, not_before=self.clock() + backoff)
+        not_before = max(self.clock() + backoff, self.paused_until + BACKOFF_SECONDS[0])
+        self._end(current, "queued", uncounted=uncounted, not_before=not_before)
 
     def _settle(self) -> None:
         current = self.current
@@ -355,6 +359,10 @@ class Reader:
         ).fetchone()
         if reading is None or reading["state"] != "running":
             self._close(current)
+            return
+        if current.reply == (False, BLOCKED):  # Core or the plugin refused its start: as one the gateway did not take
+            self._launch_failed()
+            self._not_started(current)
             return
         if current.kind in ONE_CHANCE:  # one chance: written (closed above), or failed, and the template goes
             limit = WEEK_TURN_SECONDS if current.kind == "week" else NUDGE_TURN_SECONDS
@@ -591,9 +599,10 @@ class Reader:
         busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
-            "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' UNION ALL "
+            "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' "
+            "AND NOT (r.uncounted > 0 AND r.not_before > ?) UNION ALL "  # but one refused waits for its next try alone
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock() - LOOKBACK_SECONDS,) * 2,
+            (self.clock(), *(self.clock() - LOOKBACK_SECONDS,) * 2),
         ).fetchone()
         if busy is not None:
             return False

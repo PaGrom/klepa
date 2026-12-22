@@ -36,6 +36,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_failed": 3600,
     "host_silent": 3600,
     "host_exited": 3600,
+    "channel_lost_paused": 6 * 3600,  # #323: Resume and every message come through the channel
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
     "service_peek_full": 6 * 3600,  # #375: the owner's presses may not be seen while the gateway is down

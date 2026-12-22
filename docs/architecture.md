@@ -1720,8 +1720,11 @@ sequenceDiagram
   after the gate.
 - **Closing.** A stop counts as done once `channels.status` shows it, or once the gateway process the channel ran in
   is gone, since the token lived only in its memory. Core closes the channel when it stops itself, too.
+  Each call has 20 s. A gateway that answers slowly is asked twice; one that answers nothing is given up after 40 s,
+  and stopped (#280).
 - **Failures.** A channel that will not start is tried again after 10 s and 20 s. On the third failure the host
   stops with an alert, and repair takes over. Three losses of a running channel within 10 minutes do the same.
+  While Klepa is paused the channel only opens again, and the owner hears of it (`channel_lost_paused`, #323).
 - **The start gate's probes.** They are `agent` RPC runs (`deliver: false`), each on a session of its own that is
   deleted afterwards:
   - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks. OpenClaw may refuse the call at once: seen on a gateway that had listened for four seconds (`agent turn was not durably admitted`, #706: it reads the session it just made once more, and does not find it current). Core logs `probe_refused` and makes the probe again after 3, 6, then every 12 seconds, on a new session, while the time lasts; the last one gets 20 seconds at the least, so one that had no time to answer is not taken for silent hooks. The model probe goes the same way. After a second refusal of another kind, or at the end, the account's list tells whether the model is gone;
@@ -2349,23 +2352,26 @@ instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
   registers the run `job-<message id>` on the gateway's boot and calls `agent` with the unit's text, the session
-  `agent:main:klepa-job:<message id>`, `deliver: false`, that run id as the idempotency key and a `timeout` of 15
-  minutes (the gateway's own is two days), after which Core gives up on the unit too (#450). A refused call ends
-  the run and logs `job_launch_failed` with the error's kind and code only. Such a failure counts apart from the model's
+  `agent:main:klepa-job:<message id>`, `deliver: false`, that run id as the idempotency key and a `timeout` of 12.5
+  minutes (the gateway's own is two days). Core gives up on the unit after 15, so the timeout's end, which waits two
+  minutes for another attempt, still settles it (#450). A refused call ends the run and logs `job_launch_failed` with
+  the error's kind and code only. Such a failure counts apart from the model's
   attempts: the reader backs off (1, 5, then 30 minutes), and after five it holds the unit; a held reading alerts.
-  While the gateway refuses every job in a row, none of it counts against a unit (#338).
+  While every job is refused, none of it counts against a unit (#338).
 - **Whose run it is.** A job's hooks name no chat and no sender. Core takes them from its registration, and only on
   the job's own session: a `job-` run on another session, or one Core never registered, is refused. The run gets
   the unit's instruction and tools; a person's session never gets them.
-- **A gateway that refuses jobs.** After a refused launch every unit waits: 1, 5, then 30 minutes for refusals in a
-  row. On the third the owner gets `jobs_not_starting`. A job Core did not ask for (no gateway runs) is no refusal. A
-  launch whose call failed though the job ran (no answer came in time) is settled by what the job did.
+- **A gateway that refuses jobs.** After a refused launch, or a job refused at its start, every unit waits: 1, 5, then
+  30 minutes for refusals in a row, which end with a job that ran. On the third the owner gets `jobs_not_starting`.
+  The refused unit waits a minute longer than the others, so one that is refused alone holds nobody up, and is held
+  after its five. A job Core did not ask for (no gateway runs) is no refusal. A launch whose call failed though the job
+  ran (no answer came in time) is settled by what the job did.
 - **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
   reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. OpenClaw's
   `agent_end` says success for a run whose provider call failed, so the plugin reads the failure from the run's last
   assistant message (its error starts with the HTTP status). The reader settles the unit by it:
-  a busy provider or an expired login backs off, and is no attempt; nor is a job refused at its start, which reached
-  no model.
+  a busy provider or an expired login backs off, and is no attempt; a job refused at its start reached no model, and
+  counts as one the gateway did not take.
 - **A clean session each time.** Once a unit is settled, before anything else is issued, every
   `agent:main:klepa-job:` session is deleted with its transcript (`sessions.delete`, no reset, which would make it
   again), so no unit sees an earlier one's record. The gateway stops a run that is still on before it deletes its

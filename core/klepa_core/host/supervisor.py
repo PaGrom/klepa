@@ -431,6 +431,7 @@ class Supervisor:
         self.failed_boot = None
         self.gated_boot = None
         self._repairs.clear()  # the owner looked: repair gets its attempts back
+        self._channel_losses.clear()  # those of the pause do not count against the host now
         self._gave_up = False
         self._repairing = None
         if self._stopped:
@@ -603,7 +604,7 @@ class Supervisor:
                     self._channel_losses.clear()
                 if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
                     if again and self.alerts is not None:  # but Resume comes through it: the owner hears (#323)
-                        self.alerts.raise_("host_failed", reason="channel_lost")
+                        self.alerts.raise_("channel_lost_paused")
                     return
                 if again:
                     self._stop_reason = "channel_lost"

@@ -27,7 +27,7 @@ from . import gatewaycall
 CHANNEL = "telegram"
 STOP_WAIT_SECONDS = 10.0  # how long a stopped channel may take to say so before the gateway is stopped instead
 STATUS_EVERY_SECONDS = 0.5
-CALL_SECONDS = 15.0  # one call while closing: each starts Node, which takes seconds on a busy Mac
+CALL_SECONDS = 20.0  # one call while closing: each starts Node, which takes seconds on a busy Mac
 
 Rpc = Callable[[str, dict[str, object]], Awaitable[Mapping[str, object]]]
 
@@ -105,20 +105,24 @@ class ChannelGate:
 
     async def close(self) -> bool:
         """Take the token away and stop the channel. True once `channels.status` shows it stopped within the wait. Each
-        call has a bound of its own, so a gateway that hangs is stopped in half a minute, not in two (#280)."""
+        call has a bound of its own, so a gateway that hangs is stopped in under a minute, not in two (#280)."""
         self.scrub()
         self.is_open = False
         self.quiet = False
-        deadline = self.mono() + self.stop_wait
+        answered = False
         with contextlib.suppress(Exception):  # the status below decides
             async with asyncio.timeout(self.call_seconds):
                 await self.rpc("channels.stop", {"channel": CHANNEL})
+                answered = True
+        deadline, looks = self.mono() + self.stop_wait, 0
         while True:
-            if await self._running(self.call_seconds) is False:
+            running, looks = await self._running(self.call_seconds), looks + 1
+            if running is False:
                 self.quiet = True
                 self.events.log("channel_closed", None)
                 return True
-            if self.mono() >= deadline:
+            # a gateway that answers, however slowly, is looked at twice; one that does not, once
+            if self.mono() >= deadline and (looks > 1 or not (answered or running)):
                 self.events.log("channel_stop_unconfirmed", None)
                 return False
             await self.sleep(STATUS_EVERY_SECONDS)

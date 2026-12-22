@@ -365,6 +365,7 @@ alert_album_private_after_copy = "⚠️ Album je postao privatan tek posle kopi
 alert_host_failed = "⚠️ Host nije prošao proveru ({reason}). Dok je ne prođe, niko ne dobija odgovore: nove poruke čekaju, odgovor stiže kasnije."
 alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta, pa je host na čekanju. Dok se ne vrati, niko ne dobija odgovore: nove poruke čekaju, odgovor stiže kasnije."
 alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pokreće; dok ne prođe proveru, nove poruke čekaju, odgovor stiže kasnije."
+alert_channel_lost_paused = "⚠️ Na pauzi sam, a veza sa Telegramom se stalno prekida, pa dugme „Nastavi” možda neće stići do mene. Ako ne pomogne, pokreni me ponovo\n{klepa} service restart --config {config}"
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
 alert_service_peek_full = "⚠️ Gateway ne radi, a u Telegramu ga čeka sto ili više poruka, pa možda neću videti šta ovde pritisneš ili napišeš. Proveri ga na Macu\n{klepa} host status --config {config}"

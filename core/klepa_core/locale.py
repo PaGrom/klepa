@@ -376,6 +376,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "sleep_unknown": (),
     "alert_album_private_after_copy": ("count",),
     "alert_host_failed": ("reason",),
+    "alert_channel_lost_paused": ("klepa", "config"),
     "alert_host_turn_failed": ("reason", "klepa", "config"),
     "alert_host_turn_refused": ("reason",),
     "alert_service_peek_full": ("klepa", "config"),

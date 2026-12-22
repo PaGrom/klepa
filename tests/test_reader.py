@@ -249,10 +249,8 @@ def test_a_launched_unit_is_launched_once_and_ends_with_its_turn(worker):
     assert states(conn) == {"p1#1": "done"}
 
 
-def test_a_unit_whose_launch_failed_counts_apart_backs_off_and_ends_held_with_an_alert(worker):
-    from klepa_core.host import reader as reader_module
-
-    reader, conn, clock, _, _, alerts, _ = worker
+def test_a_unit_whose_launch_failed_counts_apart_and_backs_off(worker):
+    reader, conn, _, _, _, _, _ = worker
     launches = []
 
     async def launch(message):
@@ -267,12 +265,42 @@ def test_a_unit_whose_launch_failed_counts_apart_backs_off_and_ends_held_with_an
     assert tuple(conn.execute("SELECT uncounted, attempts FROM reading").fetchone()) == (1, 0)
     asyncio.run(reader.step())
     assert len(launches) == 1  # backed off: not tried again at once
-    for _ in range(reader_module.UNCOUNTED_ATTEMPTS - 1):
-        reader._launch_failures = 0  # another unit's job was taken meanwhile: only this one is refused
-        clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+
+
+@pytest.mark.parametrize("how", ["not taken", "refused at its start"])
+def test_one_unit_that_is_always_refused_holds_no_other_up_and_is_given_up(worker, how):
+    """Its own trouble, not the gateway's: the others are launched between its tries, and only then do these count."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, alerts, _ = worker
+    launches = []
+
+    async def launch(message):
+        row = conn.execute("SELECT evidence_id FROM reading WHERE host_message_id = ?", (message,)).fetchone()
+        name = "facts" if row is None else row[0]  # an extraction waits for the readings, not for a refused one
+        launches.append(name)
+        if name != "bad":
+            if row is not None:
+                saved(conn, reader.current.reading_id, name)
+            reader.on_reply(message, ok=True, kind=None)
+        elif how == "refused at its start":
+            reader.on_reply(message, ok=False, kind=reader_module.BLOCKED)
+        return name != "bad" or how == "refused at its start"
+
+    reader.launch = launch
+    photo(conn, "bad", "owner")
+    conn.execute("UPDATE evidence SET received_at = 'z' WHERE id = 'bad'")  # the newest: first in the queue
+    reader.queue_reading("bad", 1)
+    for minute in range(400):
+        if minute % 20 == 0:  # a photo now and then
+            photo(conn, f"p{minute}", "owner")
+            reader.queue_reading(f"p{minute}", 1)
         asyncio.run(reader.step())
-    assert len(launches) == reader_module.UNCOUNTED_ATTEMPTS
-    assert states(conn) == {"p1#1": "failed"}
+        clock.advance(60)
+    state = states(conn)
+    assert state["bad#1"] == "failed"
+    assert launches.count("bad") == reader_module.UNCOUNTED_ATTEMPTS
+    assert all(value == "done" for name, value in state.items() if name != "bad#1")
     assert "reading_stuck" in alerts.raised
 
 

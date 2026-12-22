@@ -342,6 +342,7 @@ alert_album_private_after_copy = "⚠️ An album became private after some of i
 alert_host_failed = "⚠️ The host did not pass its check ({reason}). Until it does, nobody gets answers: new messages wait and are answered after."
 alert_host_silent = "⚠️ The host's adapter has been silent for three minutes, so the host is on hold. Until it is back, nobody gets answers: new messages wait and are answered after."
 alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it again; until it passes its check, new messages wait and are answered after."
+alert_channel_lost_paused = "⚠️ I am paused, and my link to Telegram keeps breaking off, so your Resume may not reach me. If it does not help, restart me\n{klepa} service restart --config {config}"
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
 alert_service_peek_full = "⚠️ The gateway is down, and a hundred messages or more wait for it at Telegram, so I may not see what you press or write here. Check it on the Mac\n{klepa} host status --config {config}"

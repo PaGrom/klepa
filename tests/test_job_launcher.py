@@ -51,7 +51,7 @@ def test_a_launch_registers_the_job_and_calls_the_agent_rpc_on_its_own_session(u
             "message": queue.background_text(message),
             "sessionKey": job_key(message),
             "deliver": False,  # a job's reply reaches nobody
-            "timeout": 900,  # seconds: the gateway's own limit is two days
+            "timeout": 750,  # seconds: the gateway's own limit is two days
             "idempotencyKey": f"job-{message}",
         }
     ]

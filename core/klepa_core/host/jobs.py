@@ -19,9 +19,10 @@ from .turns import JOB_PREFIX, TurnRegistry, job_key
 log = logging.getLogger(__name__)
 
 Rpc = Callable[[dict[str, object]], Awaitable[object]]
-JOB_SECONDS = (
-    900.0  # a job's longest run: the gateway ends it then (its own default is two days), and Core gives up on it
-)
+JOB_SECONDS = 900.0  # Core gives up on a job then
+# the gateway ends one before that (its own default is two days): Core waits two minutes for another attempt after the
+# end it hears of (adapter.ATTEMPT_SECONDS), and only then is the timeout the job's outcome
+RUN_SECONDS = 750
 
 
 class JobLauncher:
@@ -56,7 +57,7 @@ class JobLauncher:
             "message": text,
             "sessionKey": self.key(host_message_id),
             "deliver": False,
-            "timeout": int(JOB_SECONDS),
+            "timeout": RUN_SECONDS,
             "idempotencyKey": run_id,
         }
         try:
