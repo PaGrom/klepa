@@ -210,6 +210,47 @@ def test_a_held_text_that_cancels_nothing_stays_the_persons(setup, why):
     assert conn.execute("SELECT kind FROM host_message WHERE message_id = ?", (message_id,)).fetchone()[0] == "text"
 
 
+def test_a_held_cancel_word_leaves_a_batch_with_a_file_sent_after_it(setup):
+    """Both files came within the batcher's two seconds, the word between them: the second may well be the right one."""
+    attachments, queue, conn, _, stopped = setup
+    held_text(queue, conn, 11, "Cancel")
+    for index, message_id in enumerate((10, 12)):
+        record(conn, f"ev{index}", chat_id=OWNER, message_id=message_id, kind="voice")
+        job_of(conn, f"ev{index}", "voice", "running")
+    queue.enqueue_attachment(OWNER, [(10, 10, "ev0"), (12, 12, "ev1")])
+    attachments.tick()
+    assert stopped == []
+    assert conn.execute("SELECT kind FROM host_message WHERE message_id = 11").fetchone()[0] == "text"
+
+
+def test_a_cancel_word_waits_for_a_file_whose_batch_is_not_made_yet(setup):
+    """An older file is still read: the word more likely means the one just sent, so Core asks once it knows both."""
+    attachments, queue, conn, _, stopped = setup
+    batch(queue, conn, "ev1")
+    coming = [True]
+    attachments.coming = lambda chat, message_id, thread: coming[0]
+    assert attachments.cancel_word(OWNER, 13, "Cancel") is False
+    held_text(queue, conn, 13, "Cancel")
+    attachments.tick()
+    assert stopped == []
+    batch(queue, conn, "ev2", message_id=12)
+    coming[0] = False
+    attachments.tick()
+    assert stopped == []
+    assert outbound(conn, f"cancel_which:{OWNER}:13") is not None
+
+
+def test_two_held_cancel_words_each_end_their_own_file(setup):
+    attachments, queue, conn, _, stopped = setup
+    held_text(queue, conn, 11, "Cancel")
+    held_text(queue, conn, 13, "Cancel")
+    batch(queue, conn, "ev1")
+    batch(queue, conn, "ev2", message_id=12)
+    attachments.tick()
+    assert len(stopped) == 2
+    assert outbound(conn, f"cancel_which:{OWNER}:13") is None
+
+
 def test_a_held_cancel_word_after_two_files_asks_which(setup):
     attachments, queue, conn, _, stopped = setup
     held_text(queue, conn, 13, "Cancel")

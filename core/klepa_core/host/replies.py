@@ -92,6 +92,7 @@ class ReplyChain:
         if target is None:
             return [Link("someone", ANOTHER_CHAT)] if message.get("external_reply") else []
         chain: list[Link] = []
+        most = MAX_LINKS
         seen: set[int] = set()
         while target is not None and target not in seen and len(chain) < MAX_LINKS:
             seen.add(target)
@@ -104,8 +105,9 @@ class ReplyChain:
             if not links[0].kept and not chain:  # the person replies to it: Telegram's copy has its text
                 copy = self._telegrams_copy(chat_id, message)
                 links = [Link(KLEPA, copy[0].text)] if copy else links
+            most = most if chain else max(MAX_LINKS, len(links))  # an album whole: which of it is meant is not known
             chain += links
-        chain = chain[:MAX_LINKS]
+        chain = chain[:most]
         quote = (message.get("quote") or {}).get("text") if isinstance(message.get("quote"), dict) else None
         if chain and isinstance(quote, str) and quote.strip():  # kept whole: it matters most on a long link
             first, part = chain[0], f' (quoted: "{_cut(quote)[: LINK_CHARS // 2]}")'
@@ -169,8 +171,10 @@ class ReplyChain:
         if not isinstance(group, str) or not group:
             return None
         rows = self.conn.execute(
-            "SELECT e.id, e.kind, e.original_name, e.mime, e.caption, e.update_id FROM evidence e "
-            "WHERE e.chat_id = ? AND e.media_group_id = ? ORDER BY e.message_id DESC",  # links go newest first
+            # by its arrivals, as _files: a photo that is one with an older record keeps only that. Newest link first
+            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id FROM arrival a "
+            "JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id = ? AND a.media_group_id = ? "
+            "GROUP BY e.id ORDER BY MAX(a.message_id) DESC",
             (chat_id, group),
         ).fetchall()
         return self._sent_files(chat_id, rows) if rows else None

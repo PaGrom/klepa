@@ -33,6 +33,7 @@ from ..fact_moves import ACTION as BACK_ACTION
 from ..fact_moves import FactMoves
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import PART_STRIDE, HostQueue
+from ..journal import message_of, thread_of
 from ..locale import Locale, available_locales, load_locale
 from ..notices import PAY_ACTION, Notices
 from ..nudges import NUDGE_ACTION, Nudges
@@ -119,6 +120,8 @@ class Attachments:
         self.nudges: Nudges | None = None  # bills PR 2b: a ✅ per bill under the morning's bills
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
+        # the channel's: a file sent in the chat and topic before this message has no batch yet (host/intake.py)
+        self.coming: Callable[[int, int, int | None], bool] = lambda chat, message, thread: False
 
     # ---- what is being read -----------------------------------------------------------------------------------------
     def pending(self, chat_id: int) -> list[sqlite3.Row]:
@@ -246,13 +249,15 @@ class Attachments:
         self.wake.set()
         return True
 
-    def cancel_word(self, chat_id: int, message_id: int, text: str) -> bool:
+    def cancel_word(self, chat_id: int, message_id: int, text: str, thread: int | None = None) -> bool:
         """A message of only a cancel word while the chat's files are read is Core's: True when it took it, also when
         it took it before a crash and comes again."""
         if not self._is_word(text):
             return False
         if self._word_kept(chat_id, message_id):
             return True
+        if self.coming(chat_id, message_id, thread):
+            return False  # it may mean a file whose batch is not made yet: it waits for it (`cancel_held`)
         pending = self.pending(chat_id)
         if not pending:
             return False  # nothing is read: the word is the person's to the model
@@ -272,18 +277,29 @@ class Attachments:
             "SELECT DISTINCT m.chat_id FROM host_message m WHERE m.kind = 'attachment' AND m.answered_at IS NULL"
         ).fetchall()
         for (chat,) in chats:
-            batches = self.pending(int(chat))
-            for row in self._held_words(int(chat)) if batches else ():
+            for row in self._held_words(int(chat)) if self.pending(int(chat)) else ():
                 message_id = int(row["message_id"])
+                if self.coming(int(chat), message_id, thread_of(self._sent(row))):
+                    continue
                 before = [
                     batch
-                    for batch in batches
-                    if batch["sender_id"] == row["sender_id"] and int(batch["message_id"]) % PART_STRIDE < message_id
+                    for batch in self.pending(int(chat))  # anew: the word before this one may have ended one
+                    if batch["sender_id"] == row["sender_id"] and self._last_part(batch) < message_id
                 ]
                 if len(before) > 1:
                     self._ask(int(chat), message_id, before)
                 elif before:
                     self.cancel(int(before[0]["id"]), word=(int(chat), message_id))
+
+    def _last_part(self, batch: sqlite3.Row) -> int:
+        """The Telegram message of the batch's last file: one batch may take files sent before a word and after it, and
+        the word does not mean those after, so it leaves such a batch alone."""
+        row = self.conn.execute(
+            "SELECT MAX(a.message_id % ?) FROM host_message_item i JOIN arrival a ON a.evidence_id = i.evidence_id "
+            "WHERE i.host_message_id = ? AND a.chat_id = ?",
+            (PART_STRIDE, batch["id"], batch["chat_id"]),
+        ).fetchone()
+        return max(int(batch["message_id"]) % PART_STRIDE, int(row[0] or 0))
 
     def _held_words(self, chat_id: int) -> list[sqlite3.Row]:
         """Of the chat's last messages, the person's own cancel words that wait for a file's turn."""
@@ -295,8 +311,11 @@ class Attachments:
             "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.id",
             (chat_id, HELD_WORDS_AMONG),
         ).fetchall()
-        texts = (((self.queue.journal.get(int(row["source_update_id"])) or {}).get("message") or {}) for row in rows)
-        return [row for row, sent in zip(rows, texts, strict=True) if self._is_word(str(sent.get("text") or ""))]
+        return [row for row in rows if self._is_word(str(self._sent(row).get("text") or ""))]
+
+    def _sent(self, row: sqlite3.Row) -> dict[str, Any]:
+        update = row["source_update_id"]
+        return message_of(self.queue.journal.get(update) if isinstance(update, int) else None)
 
     def _keep_word(self, chat_id: int, message_id: int) -> None:
         """A cancel word Core took, as a message the host is never given; in the caller's transaction. One that was held

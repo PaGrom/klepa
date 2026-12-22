@@ -339,7 +339,7 @@ class Gatekeeper:
         if (
             word
             and self.attachments is not None
-            and self.attachments.cancel_word(c.chat_id, c.message_id, c.text or "")
+            and self.attachments.cancel_word(c.chat_id, c.message_id, c.text or "", c.thread_id)
         ):
             self.events.log("cancel_word", {"update_id": update_id})
             self.journal.mark(update_id, "done", "cancel")

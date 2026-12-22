@@ -127,6 +127,8 @@ class ChannelIntake:
         self.inbound = inbound  # 1b-5: OpenClaw's folder of the files it saved, which Core takes them from
         self.kept = kept  # and Core's own, where each waits under its update's id until the store keeps it
         self.botapi = botapi  # the own Bot API server's folder, whose copies OpenClaw read (swept at settle)
+        if gatekeeper.attachments is not None:
+            gatekeeper.attachments.coming = self.file_coming
         self.files_waiting = asyncio.Event()  # a dispatch took files: the file loop keeps them
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
@@ -330,11 +332,8 @@ class ChannelIntake:
 
     def _file_before(self, row: sqlite3.Row) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
-        talk = self._talk(chat, self._thread(row["source_update_id"]))
-        for _, update in self.journal.pending():
-            message = update.get("message") or {}
-            if taken_at_dispatch(update) and self._before(message, chat, sender, message_id, talk):
-                return True
+        if self.file_coming(chat, message_id, self._thread(row["source_update_id"]), sender):
+            return True
         for batch in self.queue.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.sender_id = ? "
             "AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL AND m.joined_to IS NULL "
@@ -482,6 +481,15 @@ class ChannelIntake:
             return False
         words = set(re.findall(r"\w+", text.casefold()))
         return not words.isdisjoint(self.pointing)
+
+    def file_coming(self, chat: int, message_id: int, thread: int | None, sender: int | None = None) -> bool:
+        """The person's file, sent before this message in that conversation, is taken and has no batch yet."""
+        talk = self._talk(chat, thread)
+        return any(
+            taken_at_dispatch(update)
+            and self._before(update.get("message") or {}, chat, sender or chat, message_id, talk)
+            for _, update in self.journal.pending()
+        )
 
     def _hold_over(self, row: sqlite3.Row) -> bool:
         """The hold is over by the wall clock and by the gateway's running time: after the Mac's sleep the file's turn
