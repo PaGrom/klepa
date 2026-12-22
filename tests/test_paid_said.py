@@ -72,6 +72,10 @@ def recalled(scene, run_id="run-1"):
     return item
 
 
+def recall_say(scene):
+    return call(scene, "recall", {"about": "heating"})["say"]
+
+
 PAID = [{"text": "heating", "due_on": "2027-01-16", "paid_on": "2027-01-15"}]
 
 
@@ -188,8 +192,43 @@ def test_a_one_off_invoice_that_is_done_is_said_to_be_done(scene):
     for given in (recalled(scene), call(scene, "get", {"id": "bill"}), call(scene, "week", {})):
         assert given["done"] == done
         assert "paid" not in given
+    assert "never that it is still to" in recall_say(scene)
     call(scene, "done", {"id": f"i{item}", "undo": True})
     assert "done" not in recalled(scene)
+
+
+def test_a_bill_that_became_an_event_is_not_called_paid(scene):
+    conn = scene[0].conn
+    item, row = bill(conn)
+    pay(scene, item, row)
+    matters.update_item(conn, item, NOW, kind="event")
+    assert "paid" not in call(scene, "week", {})
+
+
+def test_a_fact_without_a_day_is_as_its_document(scene):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn, kind="amount", day="120 EUR")
+    item, row = bill(conn)
+    filed(conn, "bill", (item, row))
+    assert "paid" not in recalled(scene)
+    pay(scene, item, row)
+    assert recalled(scene)["paid"] == PAID
+
+
+def test_an_extraction_reads_the_document_as_it_is(scene):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    item, row = bill(conn)
+    filed(conn, "bill", (item, row))
+    pay(scene, item, row)
+    turn(scene, OWNER, "run-3", "", 30)
+    message = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-3'").fetchone()[0]
+    conn.execute("UPDATE extraction SET state = 'running', host_message_id = ?", (message,))
+    assert "paid" in call(scene, "get", {"id": "bill"})
+    conn.execute("UPDATE host_run SET sender_id = 999 WHERE run_id = 'run-3'")
+    scene[0].readers = frozenset({999})
+    assert "paid" not in call(scene, "get", {"id": "bill"}, run_id="run-3")
 
 
 @pytest.mark.parametrize("state", ["cancelled", "event"])

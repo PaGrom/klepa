@@ -274,7 +274,7 @@ _DEADLINES = (
     "SELECT * FROM (SELECT r.id AS period, r.cycle AS occurrence, r.due_on, r.label, r.state AS settled, i.* "
     "FROM due_period r JOIN item i ON i.id = r.item_id WHERE i.kind = 'due' AND r.state IN ('open', 'done') "
     "UNION ALL SELECT NULL, i.on_date, COALESCE(i.end_date, i.on_date), NULL, i.state, i.* FROM item i "
-    "WHERE i.kind = 'due' AND i.on_date IS NOT NULL AND i.state IN ('open', 'done') "
+    "WHERE i.kind = 'due' AND i.on_date IS NOT NULL "
     "AND COALESCE(json_extract(i.rule, '$.kind'), 'once') = 'once' "
     "AND NOT EXISTS (SELECT 1 FROM due_period r WHERE r.item_id = i.id)) d "
 )
