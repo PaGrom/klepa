@@ -128,6 +128,7 @@ class Context:
     stop_core: Callable[[], None] | None = None
     move_from: Path | None = None  # stage 6: the old Klepa's root (`~/.openclaw`), read only
     botapi_install: Callable[[Config, Path], object] = lambda cfg, path: _botapi_install(cfg, path)
+    botapi_missing: Callable[[], tuple[list[str], bool]] = lambda: botapi.missing()
     botapi_take: Callable[..., object] = lambda cfg, **kw: botapi.take(cfg, **kw)
     import_vault: Callable[[Config, Path], object] = lambda cfg, root: _import_vault(cfg, root)
 
@@ -196,9 +197,16 @@ def _store_secret(path: Path, secret: str) -> None:
     os.replace(temp, path)
 
 
-def telegram(ctx: Context, work: Callable[[aiohttp.ClientSession], Coroutine[Any, Any, Any]]) -> Any:
+def telegram(
+    ctx: Context, work: Callable[[aiohttp.ClientSession], Coroutine[Any, Any, Any]], *, cloud_bot: str | None = None
+) -> Any:
     """Telegram calls in a loop of their own, so every other part of a step is plain blocking code: questionary runs
-    its own loop, and Ctrl-C stops a download or a wait at once."""
+    its own loop, and Ctrl-C stops a download or a wait at once. `cloud_bot`: the bot the cloud is asked about. One
+    that left the cloud and is refused there is most likely not back yet, which is no wrong token (#569, M6)."""
+
+    def refused(key: str, **values: str) -> StepFailed:
+        away = cloud_bot is not None and ctx.answers.get("botapi_left_cloud") == cloud_bot
+        return ctx.fail("botapi_cloud_later") if away else ctx.fail(key, **values)
 
     async def session() -> Any:
         async with aiohttp.ClientSession() as http:
@@ -207,15 +215,39 @@ def telegram(ctx: Context, work: Callable[[aiohttp.ClientSession], Coroutine[Any
     try:
         return asyncio.run(session())
     except Unauthorized:
-        raise ctx.fail("token_refused") from None
+        raise refused("token_refused") from None
     except BadRequest as exc:
         if exc.code == 404:  # Telegram's answer to a token of no bot: the token, not the internet
-            raise ctx.fail("token_refused") from None
-        raise ctx.fail("telegram_unreachable", why=type(exc).__name__) from None
+            raise refused("token_refused") from None
+        raise refused("telegram_unreachable", why=type(exc).__name__) from None
     except Conflict:
         raise ctx.fail("token_in_use_stopped") from None
     except (TelegramError, NotSent, Ambiguous) as exc:
         raise ctx.fail("telegram_unreachable", why=type(exc).__name__) from None
+
+
+class _FamilyApi(BotApi):
+    """The family bot's API for a step. The cloud's first answer for a bot that left it means it has the bot back,
+    whatever the step does next: the botapi step then asks the cloud to let the bot go (#567, N3)."""
+
+    def __init__(self, http: aiohttp.ClientSession, ctx: Context, root: str, token: str) -> None:
+        super().__init__(http, root, token)
+        self._ctx, self._bot = ctx, bot_id(token) if root == ctx.api_root else None
+
+    async def call(
+        self, method: str, params: dict[str, Any], *, timeout: float, form: aiohttp.FormData | None = None
+    ) -> Any:
+        try:
+            answer = await super().call(method, params, timeout=timeout, form=form)
+        except Conflict:  # another program polls the bot there: the cloud has it
+            self._back()
+            raise
+        self._back()
+        return answer
+
+    def _back(self) -> None:
+        if self._bot is not None and self._ctx.answers.get("botapi_left_cloud") == self._bot:
+            self._ctx.progress.set_answer("botapi_left_cloud", None)
 
 
 def checks(ctx: Context) -> None:
@@ -275,7 +307,8 @@ def _check_bot(ctx: Context, root: str, token: str, *, kind: str) -> str:
     ctx.say("token_pasted", masked=f"{token[:4]}…{token[-3:]}")  # a wrong paste is seen; never all of it
     if not TOKEN_SHAPE.fullmatch(token):  # something else was on the clipboard: never sent to Telegram
         raise ctx.fail("not_a_token")
-    me = telegram(ctx, lambda http: BotApi(http, root, token).get_me())
+    cloud_bot = bot_id(token) if root == ctx.api_root else None
+    me = telegram(ctx, lambda http: _FamilyApi(http, ctx, root, token).get_me(), cloud_bot=cloud_bot)
     username = str(me.get("username") or "")
     ctx.say("bot_found", kind=ctx.texts.get(kind), username=username, name=me.get("first_name", ""))
     if not ctx.ask.confirm("bot_is_right", True):
@@ -331,8 +364,6 @@ def _family_root(ctx: Context) -> str:
     """The family bot's API: its own server once the botapi step moved it there (#536). A call to the cloud after that
     would take the bot back from the own server ten minutes on."""
     if not _on_own_server(ctx):
-        if ctx.answers.get("botapi_left_cloud") is not None:  # the cloud has the bot back once it is asked (N3)
-            ctx.progress.set_answer("botapi_left_cloud", None)
         return ctx.api_root
     return f"http://127.0.0.1:{int(ctx.answers['ports']['bot_api_port'])}"  # botapi.local_root, before a config
 
@@ -368,7 +399,7 @@ def members(ctx: Context) -> None:
         async def wait_for_code(
             http: aiohttp.ClientSession, code: str = code, taken: set[int] = taken
         ) -> tuple[int, str] | None:
-            api = BotApi(http, root, token)
+            api = _FamilyApi(http, ctx, root, token)
             return await pairing.pair(
                 api,
                 code=code,
@@ -378,7 +409,7 @@ def members(ctx: Context) -> None:
                 poll_timeout=ctx.poll_timeout,
             )
 
-        found = telegram(ctx, wait_for_code)
+        found = telegram(ctx, wait_for_code, cloud_bot=bot_id(token) if root == ctx.api_root else None)
         if found is None:
             raise ctx.fail("pairing_expired")
         telegram_id, first_name = found
@@ -519,37 +550,66 @@ def own_botapi(ctx: Context) -> None:
     cfg = ctx.config()
     family = bot_id(_family_token(ctx))
     left = ctx.answers.get("botapi_left_cloud") == family  # a run before let it go; the own server refused it
-    _botapi_server(ctx, cfg, ask_keys=left)
+    _botapi_server(ctx, cfg, ask_keys=left or bool(ctx.answers.get("botapi_refused")))
     try:
         ctx.botapi_take(cfg, left_cloud=left)
     except botapi.BotRefused as exc:
-        ctx.progress.set_answer("botapi_left_cloud", family)  # the next run asks the keys again, not the cloud
-        raise StepFailed(str(exc)) from None
+        ctx.progress.set_answer("botapi_left_cloud", family)  # the next run does not ask the cloud
+        ctx.progress.set_answer("botapi_refused", True)  # and asks the keys anew, even if the cloud has it back
+        raise _botapi_failed(ctx, exc) from None
     except botapi.BotApiError as exc:
-        raise StepFailed(str(exc)) from None
+        raise _botapi_failed(ctx, exc) from None
     ctx.progress.set_answer("botapi_left_cloud", None)
+    ctx.progress.set_answer("botapi_refused", None)
     ctx.say("botapi_taken")
 
 
 def _botapi_server(ctx: Context, cfg: Config, *, ask_keys: bool = False) -> None:
     """The own server's keys, asked once and never shown (again after the server refused the bot), then its build
-    and its agent."""
+    and its agent. What setup cannot get itself is said before anything is asked."""
     try:
-        if ask_keys:
-            raise botapi.BotApiError("asked anew")
         botapi.read_keys(cfg)
     except botapi.BotApiError:
-        ctx.say("move_botapi_keys")
+        ask_keys = True
+    built = botapi.binary(botapi.server_root(cfg)).exists()
+    if ask_keys:
+        ctx.say("botapi_what_for")
+    if not built:
+        _botapi_programs(ctx)
+    if ask_keys:
+        ctx.say("botapi_keys")
         api_id, api_hash = ctx.ask.secret("botapi_api_id"), ctx.ask.secret("botapi_api_hash")
         try:
             botapi.write_keys(cfg, api_id, api_hash)
         except botapi.BotApiError as exc:
-            raise StepFailed(str(exc)) from None
-    ctx.say("move_botapi_build")
+            raise _botapi_failed(ctx, exc) from None
+    if not built:
+        ctx.say("botapi_build")
     try:
         ctx.botapi_install(cfg, Path(ctx.answers["config"]))
     except botapi.BotApiError as exc:
-        raise StepFailed(str(exc)) from None
+        raise _botapi_failed(ctx, exc) from None
+
+
+def _botapi_programs(ctx: Context) -> None:
+    """The build's programs, installed from Homebrew as the reading step's are (#569)."""
+    programs, xcode = ctx.botapi_missing()
+    if xcode:
+        raise ctx.fail("botapi_needs_xcode")
+    if not programs:
+        return
+    brew = ctx.which("brew")
+    if brew is None:
+        raise ctx.fail("botapi_no_brew")
+    ctx.say("botapi_programs", programs=", ".join(programs))
+    if ctx.run_attached([brew, "install", *programs]) != 0:
+        raise ctx.fail("brew_failed")
+
+
+def _botapi_failed(ctx: Context, exc: botapi.BotApiError) -> StepFailed:
+    if exc.why is None:
+        return StepFailed(str(exc))
+    return ctx.fail(f"botapi_{exc.why}", config=ctx.answers["config"], **exc.fields)
 
 
 def paper(ctx: Context) -> None:
@@ -601,9 +661,6 @@ def _not_in_old_workspace(ctx: Context, documents: Path) -> None:
 
 
 def _botapi_install(cfg: Config, config_path: Path) -> None:
-    missing = botapi.prerequisites()
-    if missing:
-        raise botapi.BotApiError("the build needs: " + "; ".join(missing))
     botapi.build(botapi.server_root(cfg))
     botapi.exclude_from_backups(cfg)
     botapi.install_agent(cfg, config_path, Path(sys.executable))
@@ -615,7 +672,8 @@ def _import_vault(cfg: Config, root: Path) -> object:
 
 def old_bot(ctx: Context) -> None:
     token = _old_token(ctx)
-    me = telegram(ctx, lambda http: BotApi(http, ctx.api_root, token).get_me())
+    root = _family_root(ctx)  # the own server after the move: the cloud, once asked, would take the bot back (#569)
+    me = telegram(ctx, lambda http: BotApi(http, root, token).get_me())
     username = str(me.get("username") or "")
     ctx.say("bot_found", kind=ctx.texts.get("move_bot"), username=username, name=me.get("first_name", ""))
     if not ctx.ask.confirm("bot_is_right", True):
@@ -631,11 +689,11 @@ def old_members(ctx: Context) -> None:
     ids = _old(ctx).allowed_ids()
     if not ids:
         raise ctx.fail("move_no_members")
-    token = _old_token(ctx)
+    token, root = _old_token(ctx), _family_root(ctx)
 
     async def first_name(http: aiohttp.ClientSession, chat_id: int) -> str:
         try:  # read only: the person's name as Telegram has it
-            chat = await BotApi(http, ctx.api_root, token).call("getChat", {"chat_id": chat_id}, timeout=30)
+            chat = await BotApi(http, root, token).call("getChat", {"chat_id": chat_id}, timeout=30)
         except TelegramError:
             return ""
         return str(chat.get("first_name") or "") if isinstance(chat, dict) else ""

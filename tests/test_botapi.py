@@ -35,6 +35,39 @@ def test_missing_prerequisites_are_named():
     ]
 
 
+def test_openssl_is_missing_until_homebrew_has_installed_it():
+    """`brew --prefix openssl@3` names a folder and exits 0 for a formula it only knows."""
+
+    def run(argv, **kw):
+        code = 1 if argv == ["brew", "--prefix", "--installed", "openssl@3"] else 0
+        return subprocess.CompletedProcess(argv, code, "/opt/homebrew/opt/openssl@3\n", "")
+
+    assert botapi.missing(run, which=lambda tool: tool) == (["openssl@3"], False)
+
+
+def test_a_failed_build_and_a_refused_agent_say_which_they_are(tmp_path, make_config, install):
+    with pytest.raises(botapi.BotApiError) as info:
+        botapi.build(tmp_path, Runner(fail={"git"}), say=lambda text: None)
+    assert (info.value.why, info.value.fields) == ("build_failed", {"step": "git", "said": ""})
+    cfg = make_config()
+    botapi.write_keys(cfg, "12345", "0123456789abcdef" * 2)
+    with pytest.raises(botapi.BotApiError) as info:
+        botapi.install_agent(
+            cfg, install["tmp"] / "config.toml", tmp_path / "python", agents_dir=tmp_path / "agents",
+            run=Runner(fail={"launchctl bootstrap"}), uid=501,
+        )  # fmt: skip
+    assert (info.value.why, info.value.fields) == ("agent_failed", {"said": ""})
+
+
+def test_without_homebrew_its_programs_are_missing_and_nothing_breaks():
+    def run(argv, **kw):
+        if argv[0] == "brew":
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert botapi.missing(run, which=lambda tool: None) == (["cmake", "gperf", "openssl@3"], False)
+
+
 def test_the_build_runs_pinned_cmake_steps(tmp_path):
     run = Runner()
     binary = botapi.build(tmp_path, run)
