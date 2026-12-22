@@ -2301,7 +2301,7 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
         assert str(held["message_thread_id"]) == str(thread)
         assert not answers_to(live, "written meanwhile")
         with (
-            contextlib.closing(sqlite3.connect(live.cfg.db_path)) as conn,
+            contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn,
             conn,
         ):  # a pause longer than the ledger waits
             conn.execute("UPDATE host_message SET created_at = created_at - 660, spooled_at = spooled_at - 660")
