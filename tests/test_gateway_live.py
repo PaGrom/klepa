@@ -1478,13 +1478,21 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
         assert "turn_closed" in events(live.cfg)
 
 
-async def talks(live):
-    """OpenClaw's sessions of the member's chat."""
-    from klepa_core.host import sessions
-
-    runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
-    listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
-    return sorted(key for key in listed if f":direct:{MEMBER}" in key)
+def talks(live):
+    """OpenClaw's sessions of the member's chat in which the member speaks. The tab has a session of its own beside the
+    chat's all the same: OpenClaw files a copy of each answer Core's own runs send there, and nobody talks in it."""
+    found = set()
+    for path in (reference.layout_of(live.cfg).host_dir / "state" / "agents").glob("*/agent/openclaw-agent.sqlite"):
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            found |= {
+                key
+                for (key,) in conn.execute(
+                    "SELECT n.session_key FROM session_nodes n JOIN transcript_events t "
+                    "ON t.session_id = json_extract(n.entry_json, '$.sessionId') WHERE t.message_role = 'user'"
+                )
+                if f":direct:{MEMBER}" in key
+            }
+    return sorted(found)
 
 
 def place_of(live, said):
@@ -1519,7 +1527,7 @@ async def test_channel_the_tab_and_the_chat_are_one_conversation(stand_args, fak
             await wait_until(lambda said=said: answers_to(live, said), timeout=90)
         assert "4512" in json.dumps(last_request(fake_model, words[1]).messages)
         assert [place_of(live, said) for said in words] == [place.get("message_thread_id") for place in places]
-        [talk] = await talks(live)
+        [talk] = talks(live)
         assert ":thread:" not in talk
         assert "tab_message_joined" not in events(live.cfg)  # by OpenClaw's own turns, not by Core's replay
         assert "tabs_unbound" not in events(live.cfg)
@@ -1561,7 +1569,7 @@ async def test_channel_questions_right_after_a_file_go_behind_it_and_are_answere
         assert answer["params"].get("message_thread_id") == file_place.get("message_thread_id")
         assert [place_of(live, words) for words in questions] == [text_place.get("message_thread_id")] * 2
         assert "FILE TURN 1" in json.dumps(last_request(fake_model, questions[0]).messages)
-        [_] = await talks(live)
+        [_] = talks(live)
 
 
 @pytest.mark.parametrize("after", ["the weekly forget", "the gateway died"])
@@ -1578,7 +1586,7 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
         tab = {"message_thread_id": thread, "is_topic_message": True}
         live.telegram.add_text(MEMBER, "said before", **tab)
         await wait_until(lambda: answers_to(live, "said before"), timeout=90)
-        [base] = await talks(live)
+        [base] = talks(live)
         if after == "the weekly forget":
             runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
             assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
@@ -1594,7 +1602,7 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
         assert place_of(live, "the number is 4512") == thread
         assert place_of(live, "which number?") is None
         assert "4512" in json.dumps(last_request(fake_model, "which number?").messages)
-        assert await talks(live) == [base]
+        assert talks(live) == [base]
 
 
 async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(stand_args, fake_model):
@@ -2073,6 +2081,7 @@ async def test_channel_a_turn_shows_typing_in_its_chat_and_topic(stand_args, fak
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
         thread = seed_chat_topic(live)
+        await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab, so the turn is OpenClaw's own
         live.telegram.add_text(MEMBER, "hello typing", message_thread_id=thread, is_topic_message=True)
         await wait_until(lambda: any("ANSWER to hello typing" in text for text in live.sent()), timeout=60)
         typing = [
