@@ -1,6 +1,9 @@
+import importlib
+import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -9,12 +12,16 @@ import aiohttp
 import pytest
 
 from faketg import FakeTelegram
-from helpers import BASE_CONFIG, SERVICE_TOKEN, TEST_TOKEN
-from klepa_core import db, macos
+from helpers import BASE_CONFIG, LIVE_SUITES, SERVICE_TOKEN, TEST_TOKEN
+from klepa_core import db, durable, macos
 from klepa_core.config import load_config
 from klepa_core.host import gateway
 from klepa_core.journal import InboundJournal
 from klepa_core.telegram.client import BotApi
+
+# what takes Core's flushes by name: loaded here, so that none is first loaded in a test and keeps the quick ones
+for _module in ("journal", "privacy", "restore", "snapshot"):
+    importlib.import_module(f"klepa_core.{_module}")
 
 
 @pytest.fixture
@@ -151,6 +158,34 @@ def migrate_from_a_template(monkeypatch):
     monkeypatch.setattr(db, "migrate", _template_migrate)
 
 
+_real_connect, _real_flush = db.connect, durable.full_fsync
+
+
+def _connect_unflushed(path: Path) -> sqlite3.Connection:
+    conn = _real_connect(path)
+    conn.execute("PRAGMA synchronous=OFF")
+    return conn
+
+
+def _flush_nothing(fd: int) -> None:
+    os.fstat(fd)  # a closed file is an error still
+
+
+@pytest.fixture(autouse=True)
+def no_flushes(request, monkeypatch):
+    """#478: Core flushes every write through the disk's own cache, for a power cut. No test here can cut the power (a
+    killed process loses nothing it wrote), yet the four workers spent half of the plain suite waiting for the disk.
+    The tests of the flushes themselves are marked `flushes`; the live suites keep them all, as a family's Core does."""
+    if any(os.environ.get(name) for name in LIVE_SUITES) or request.node.get_closest_marker("flushes"):
+        return
+    for name, module in list(sys.modules.items()):  # each module that took the name with `from .db import connect`
+        if name.startswith("klepa_core."):
+            if getattr(module, "connect", None) is _real_connect:
+                monkeypatch.setattr(module, "connect", _connect_unflushed)
+            if getattr(module, "full_fsync", None) is _real_flush:
+                monkeypatch.setattr(module, "full_fsync", _flush_nothing)
+
+
 @pytest.fixture(autouse=True)
 def no_asset_download(monkeypatch):
     """No test downloads the local search's llama-server and model (#494 part C; the owner approves that download):
@@ -187,8 +222,6 @@ def no_launchctl_or_tmutil(monkeypatch, tmp_path_factory):
 
 
 def pytest_configure(config):
-    import os
-
     from helpers import live_suite_refusal
 
     refusal = live_suite_refusal(os.environ, getattr(config.option, "numprocesses", None))
@@ -198,8 +231,6 @@ def pytest_configure(config):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
-    import os
-
     from helpers import silent_hang
 
     report = yield
@@ -220,9 +251,6 @@ def pytest_collection_modifyitems(items):
 
 def pytest_sessionfinish(session, exitstatus):
     """After a live gateway run, once every worker is done: no test's gateway agent may stay loaded."""
-    import os
-    import subprocess
-
     from helpers import agents_left_behind
 
     if hasattr(session.config, "workerinput") or not os.environ.get("KLEPA_TEST_RUNTIME"):

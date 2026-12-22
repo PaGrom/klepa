@@ -15,6 +15,7 @@ import math
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
+from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from ..config import Member
@@ -53,7 +54,7 @@ def reading_text(evidence_id: str, page: int) -> str:
     """The reader's task: one page of one record, read whole, nothing else (stage 2c-2)."""
     return (
         f"Read record {evidence_id}, page {page}: look at it with klepa__view_page (size large) and save its full text "
-        "with klepa__save_text, in parts if it is long. Write nothing else."
+        "with klepa__save_text, in parts if it is long. Then answer with the one word: saved."
     )
 
 
@@ -62,14 +63,14 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
     taught workflows, the offer of the one it is (stage 5)."""
     text = (
         f"Find the facts of record {evidence_id} that matter to the family and remember each with klepa__remember, "
-        "quoting the record. Write nothing else."
+        "quoting the record."
     )
     if workflows:
         text += (
             f" Its sender's workflows: {workflows}. If the record is clearly one of them, offer it once with "
             "klepa__offer_workflow (fills: the fill-ins, from the record)."
         )
-    return text
+    return text + " Then answer with the one word: done."  # a turn that ends with no word is asked again (#658)
 
 
 FORWARDED_MARK = "[forwarded message]"
@@ -79,9 +80,26 @@ UNSURE_MARK = (
     "in it as their own statement; never mention this note]"
 )
 
+LATE_SECONDS = 300.0  # a message the model gets this long after it was written says so
+
+
+def late(text: str, written: int, now: float, zone: tzinfo) -> str:
+    """The text of a message brought back late, after when it was written and the time now: its "tomorrow" counts from
+    then, and the gateway stamps no message that starts with a time itself."""
+    if now - written < LATE_SECONDS:
+        return text
+    then, today = (datetime.fromtimestamp(at, zone).strftime("%Y-%m-%d %H:%M") for at in (written, now))
+    return f"[written {then}, received only now, {today}: its days and times count from when it was written]\n{text}"
+
+
 OFFER_SECONDS = 3600.0  # photos sent this soon after the chat's document draft changed are offered to it as pages
 LOOSE_MAX = 10  # at most this many, the latest
 KEEP_DIGESTS = 1000
+# a person's message that waits for the host: not issued, and neither answered, cancelled nor told lost (#434)
+WAITS = (
+    "u.update_id IS NULL AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
+    "AND m.missed_at IS NULL AND m.joined_to IS NULL"
+)
 
 
 def text_digest(text: str) -> tuple[str, int]:
@@ -291,10 +309,14 @@ class HostQueue:
         return self._message(row)
 
     def _keep_digest(self, host_message_id: int, message: dict[str, Any]) -> None:
-        kept = self.digests.setdefault(host_message_id, [])
+        kept = self.digests.get(host_message_id, [])
         digest = text_digest(str(message.get("text", "")))
-        if digest not in kept:
-            kept.append(digest)
+        self._remember(host_message_id, kept if digest in kept else [*kept, digest])
+
+    def _remember(self, host_message_id: int, digests: list[tuple[str, int]]) -> None:
+        """The newest KEEP_DIGESTS messages' digests: an older one's comes back from the journal."""
+        self.digests.pop(host_message_id, None)
+        self.digests[host_message_id] = digests
         while len(self.digests) > KEEP_DIGESTS:
             del self.digests[next(iter(self.digests))]
 
@@ -419,8 +441,18 @@ class HostQueue:
             draft=self._draft(row),
             loose=self._loose(row, items),
             workflows=workflows,
-            filed=self.files_records,
+            filed=self.files_records and self._reader_serves(int(row["id"])),
         )
+
+    def _reader_serves(self, host_message_id: int) -> bool:
+        """#646: a reader serves the space these files are in; without one nothing files them there."""
+        served = set(self.peers.reader_peers().values())
+        spaces = self.conn.execute(
+            "SELECT DISTINCT e.space_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+            "WHERE i.host_message_id = ?",
+            (host_message_id,),
+        )
+        return all(str(space) in served for (space,) in spaces)
 
     def _loose(self, row: sqlite3.Row, items: Sequence[Item]) -> tuple[str, ...]:
         """The owner's choice of 2026-12-01 (live run of 2c-2): the pages of a document sent one by one make no draft,
@@ -519,7 +551,7 @@ class HostQueue:
         text = message.get("text")
         if not isinstance(text, str):
             return []
-        self.digests[int(row["id"])] = [text_digest(text)]
+        self._remember(int(row["id"]), [text_digest(text)])
         return self.digests[int(row["id"])]
 
     def handed_over(self, host_message_id: int, text: str) -> None:
@@ -531,9 +563,7 @@ class HostQueue:
             "SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM host_update WHERE host_message_id = ?)",
             (self._next_update_id(now), host_message_id, now, now, host_message_id),
         )
-        self.digests[host_message_id] = [text_digest(text)]
-        while len(self.digests) > KEEP_DIGESTS:
-            del self.digests[next(iter(self.digests))]
+        self._remember(host_message_id, [text_digest(text)])
 
     def _next_update_id(self, now: float) -> int:
         last = self.conn.execute("SELECT COALESCE(MAX(update_id), 0) FROM host_update").fetchone()[0]
@@ -721,8 +751,7 @@ class HostQueue:
         """Chats whose messages wait for the host."""
         rows = self.conn.execute(
             "SELECT DISTINCT m.chat_id FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE u.update_id IS NULL AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL "
-            "AND m.joined_to IS NULL ORDER BY m.chat_id"
+            f"WHERE {WAITS} ORDER BY m.chat_id"
         ).fetchall()
         return [int(row[0]) for row in rows]
 
@@ -730,9 +759,7 @@ class HostQueue:
         """Whether a message of the chat waits that came after its last notice of this kind (#418)."""
         row = self.conn.execute(
             "SELECT MAX(m.created_at) > COALESCE((SELECT sent_at FROM host_notice WHERE chat_id = ? AND kind = ?), -1) "
-            "FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id WHERE m.chat_id = ? "
-            "AND u.update_id IS NULL AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL "
-            "AND m.joined_to IS NULL",
+            f"FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id WHERE m.chat_id = ? AND {WAITS}",
             (chat_id, kind, chat_id),
         ).fetchone()
         return bool(row[0])
@@ -764,7 +791,7 @@ class HostQueue:
 
     def send_hold_replies(self, outbox: Outbox, text: str) -> int:
         """While the host is on hold, a chat with waiting text gets the fixed reply (spec 4.6): once for what waits,
-        again only when a new message came since, and at most every ten minutes (#418)."""
+        in a later hold too, again only when a new message came since, and at most every ten minutes (#418)."""
         sent = 0
         for chat_id in self.waiting_chats():
             with transaction(self.conn):

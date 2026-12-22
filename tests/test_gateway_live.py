@@ -999,8 +999,8 @@ def reading_of(request):
 
 
 def read_the_page(request):
-    """A background reading (stage 2c-2), as the model does it: look at the page large, save what it shows, say
-    nothing."""
+    """A background reading (stage 2c-2), as the model does it: look at the page large, save what it shows, and
+    end with the word asked for: with none, OpenClaw asks again (#658)."""
     record, page = reading_of(request).groups()
     done = [message for message in request.messages if message.get("role") == "tool"]
     if not done:
@@ -1008,7 +1008,7 @@ def read_the_page(request):
     if len(done) == 1:
         text = f"the words on {record}"
         return fakemodel.Call("klepa__save_text", {"id": record, "page": int(page), "part": 1, "text": text})
-    return fakemodel.Say("")
+    return fakemodel.Say("saved")
 
 
 def big_photo(colour):
@@ -1456,13 +1456,17 @@ def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
     block = adapter[adapter.index("export const NOTICES") : adapter.index("];", adapter.index("export const NOTICES"))]
     # the typographic twin of a notice is a guard of ours: OpenClaw writes the plain apostrophe
     notices = [text for text in _re.findall(r"^  /\^(.*)/,$", block, _re.M) if "\\u2019" not in text]
-    assert len(notices) == 3
+    assert len(notices) == 4
     dist = Path(os.environ["KLEPA_TEST_RUNTIME"]).glob(
         f"openclaw-{rt.OPENCLAW_VERSION}-*/node_modules/openclaw/dist/*.mjs"
     )
     shipped = "".join(path.read_text(encoding="utf-8", errors="replace") for path in dist)
     for notice in notices:
         assert notice in shipped
+    # and a resumed turn by the source its provenance names: 2026.12 changed the name, and no run was known as one
+    source = _re.search(r'export const RESTART_SOURCE = "(\w+)"', adapter)
+    assert source is not None
+    assert _re.search(rf"source:`{source[1]}`[^{{}}]*sourceRunId:", shipped)
 
 
 # ---- channel mode (v3 phase 1b-1): OpenClaw polls the family bot, holding its token only while the gate stands ----
@@ -1610,7 +1614,7 @@ async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(
         thread = {"message_thread_id": 4321, "is_topic_message": True}
         live.telegram.add_text(MEMBER, "a reply in a thread", **thread)
         await wait_until(lambda: any("to a reply in a thread" in text for text in live.sent()), timeout=60)
-        unknown = live.cfg.locale.text("topic_unknown")
+        unknown = live.cfg.locale.text("topic_unknown").split("{")[0]
         assert not any(unknown in text for text in live.sent()), live.sent()
 
 
@@ -1709,8 +1713,8 @@ def answers_to(live, text):
 # in a topic Core's replay runs on the topic's session, whose agent-RPC hooks name no chat (the test Klepa, 2026-12-15)
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
 async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model, in_topic):
-    """The gateway dies while the model thinks. OpenClaw resumes the turn under the message's id, but its reply goes
-    out before the channel is open again and is never sent: Core reopens the message and replays it. One answer."""
+    """The gateway dies while the model thinks. OpenClaw resumes the turn in a run of its own, which Core refuses
+    without a word, and Core's replay answers the message. One answer."""
     slow = {"on": True}
 
     def script(request):
@@ -1733,6 +1737,81 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
         row = query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0]
         assert row["answered_at"] is not None, [k for k in events(live.cfg) if k.startswith(("turn", "message_"))]
         assert live.telegram.refused == []
+
+
+async def test_channel_a_gateway_kill_with_a_second_message_waiting_answers_each_once(stand_args, fake_model):
+    """The person wrote twice, and the gateway dies while the model thinks over the first. Whatever OpenClaw resumes
+    or brings again, each message gets its own answer."""
+    slow = {"on": True}
+
+    def script(request):
+        return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "slow question")
+        await wait_until(lambda: any(r.human == "slow question" for r in fake_model.requests), timeout=60)
+        live.telegram.add_text(MEMBER, "second question")
+        await wait_until(lambda: unanswered_texts(live) == 2, timeout=30)
+        slow["on"] = False
+        os.kill(live.agent().process.pid, signal.SIGKILL)
+        await wait_until(lambda: unanswered_texts(live) == 0, timeout=420)
+        await asyncio.sleep(30)  # nothing answers them again
+        answers = [text for text in live.sent() if text.startswith("ANSWER to")]
+        second = [text for text in answers if "second question" in text]
+        assert (len(second), len(answers)) == (1, 2), (answers, events(live.cfg))
+        assert not [text for text in live.sent() if text == live.cfg.locale.text("turn_failed")], live.sent()
+        no_notices(live)
+
+
+async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(stand_args, fake_model):
+    """OpenClaw asks a busy provider again by itself, as another attempt of the same run, and tells the plugin of each
+    attempt's end. The person gets the answer, once, and no word of a failure."""
+    failed = []
+
+    def script(request):
+        if request.human == "a question" and len(failed) < 2:
+            failed.append(1)
+            return fakemodel.Fail(529)
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "a question")
+        await wait_until(lambda: answers_to(live, "a question"), timeout=120)
+        await asyncio.sleep(15)  # nothing answers it again
+        assert len(answers_to(live, "a question")) == 1
+        assert len(failed) == 2
+        assert live.cfg.locale.text("turn_failed") not in live.sent(), live.sent()
+        assert "turn_refused" not in events(live.cfg)
+        assert not host_alerts(live)
+
+
+async def test_channel_a_forward_and_a_text_behind_a_running_turn_are_each_answered(stand_args, fake_model):
+    """OpenClaw puts a header before a forwarded text, so the run's prompt is not the message's text: the run still
+    answers the forward, and the text after it gets its own."""
+    fake_model.script = lambda request: fakemodel.Say(
+        f"ANSWER to {request.human}", delay=12 if "slow" in request.human else 0
+    )
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "slow question")
+        await wait_until(lambda: any(r.human == "slow question" for r in fake_model.requests), timeout=60)
+        origin = {"type": "user", "sender_user": {"id": 4242, "is_bot": False, "first_name": "Other"}, "date": 1}
+        forward = live.telegram.add_text(MEMBER, "the plumber comes on Friday", forward_origin=origin)["message"]
+        await wait_until(lambda: unanswered_texts(live) == 2, timeout=30)
+        text = live.telegram.add_text(MEMBER, "is that right?")["message"]
+        await wait_until(lambda: unanswered_texts(live) == 0, timeout=120)
+        await asyncio.sleep(15)
+        assert live.cfg.locale.text("turn_failed") not in live.sent(), live.sent()
+        assert "turn_refused" not in events(live.cfg)
+        assert len([sent for sent in live.sent() if sent.startswith("ANSWER to")]) == 3, live.sent()
+        assert answers_to(live, "is that right?")
+        rows = query(live.cfg, "SELECT message_id, forwarded FROM host_message WHERE kind = 'text' ORDER BY id")
+        assert {row["message_id"]: row["forwarded"] for row in rows}.items() >= {
+            forward["message_id"]: 1, text["message_id"]: 0}.items()  # fmt: skip
 
 
 async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_args, fake_model, monkeypatch):
@@ -1850,6 +1929,43 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word
         no_notices(live)
+
+
+@pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
+async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_and_topic(
+    stand_args, fake_model, in_topic
+):
+    """Core forgets a person's sessions once a week, at night, and a quick answer lives a day. The gateway takes the
+    chat an answer goes to from the session, which knows none after a forget: Core names it itself."""
+    from klepa_core.host import sessions
+
+    def script(request):
+        if request.human == "remind me about the dentist" and not request.tool_results:
+            return fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "Tomorrow"]})
+        if request.human == "remind me about the dentist":
+            return fakemodel.Say("QUESTION: when shall I remind you?")
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if in_topic else {}
+        live.telegram.add_text(MEMBER, "remind me about the dentist", **topic)
+        await wait_until(lambda: live.telegram.unbuttoned, timeout=90)
+        question = next(item for item in live.telegram.sent if "QUESTION:" in item["params"].get("text", ""))
+        button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
+        base = next(key for key in listed if f":direct:{MEMBER}" in key).split(":thread:")[0]
+        assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+        live.telegram.press(MEMBER, {**question["message"], **topic}, button["callback_data"])
+        await wait_until(lambda: answers_to(live, "Tonight"), timeout=90)
+        answer = next(
+            item["params"] for item in live.telegram.sent if item["params"].get("text") == "ANSWER to Tonight"
+        )
+        assert str(answer["chat_id"]) == str(MEMBER)
+        assert answer.get("message_thread_id") == topic.get("message_thread_id")
+        assert "replay_failed" not in events(live.cfg)
 
 
 # ---- 1b-8 (#381): a big file is told at once while OpenClaw downloads it ----

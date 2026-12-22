@@ -768,7 +768,7 @@ def _replay(
 
     return Replay(
         conn, adapter.intake, adapter.turns, journal, rpc, events, ready, lambda: adapter.boots.boot_id,
-        spool_dir=cfg.spool_dir,
+        spool_dir=cfg.spool_dir, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
 
 
@@ -824,7 +824,7 @@ def _file_turns(
 
     return FileTurns(
         conn, host.queue, adapter.turns, journal, _agent_rpc(cfg), events, ready, lambda: adapter.boots.boot_id,
-        holding=lambda: supervisor.paused,
+        holding=lambda: supervisor.paused, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
 
 
@@ -1025,6 +1025,7 @@ def _drafts(
         album_quiet=cfg.album_quiet_seconds,
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
+    host.reader.failing = adapter.failing
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,
@@ -1157,7 +1158,6 @@ def _daily_jobs(
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), _forget_chat(cfg), cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release,
-            copies=lambda now: sessions.drop_old_copies(reference.layout_of(cfg), cfg.data_dir, now),
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
@@ -1293,6 +1293,7 @@ async def run_service(
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
+                    host.adapter.intake.running_time = host.adapter.replay.running_time
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
@@ -1432,6 +1433,7 @@ async def run_service(
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
+                                    owes=adapter.replay.owes,
                                     agents=adapter.turns.agents)  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
