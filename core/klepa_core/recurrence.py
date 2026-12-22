@@ -117,6 +117,15 @@ def anchored(rule: Rule, day: date, month_day: int | None = None) -> Rule:
     return rule
 
 
+def ends_short_month(value: str) -> bool:
+    """A full date that is the last day of a month shorter than 31 days: a repeat on a later day comes on it too."""
+    try:
+        day = date.fromisoformat(value.strip())
+    except ValueError:
+        return False
+    return day.day < 31 and (day + timedelta(days=1)).day == 1
+
+
 def month_day(rule: Rule, start: date) -> int | None:
     """The day of the month a repeat comes on, whatever a short month makes of it; None for one by days or weeks."""
     if rule.kind in ("monthly", "yearly"):

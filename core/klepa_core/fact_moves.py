@@ -17,7 +17,16 @@ from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
-from .recurrence import Rule, anchored, date_parts, first_with, month_day, next_occurrence, occurrence_for
+from .recurrence import (
+    Rule,
+    anchored,
+    date_parts,
+    ends_short_month,
+    first_with,
+    month_day,
+    next_occurrence,
+    occurrence_for,
+)
 from .reminders import ReminderRefused, Reminders
 
 ACTION = "fact_back:"
@@ -54,6 +63,14 @@ class FactMoves:
         day = None if parts is None or value == new_date else parts[2]
         whole = parts is not None and parts[0] is not None and fact is not None and fact["repeat"] is not None
         written = date.fromisoformat(value) if whole else None  # one date of a repeat: an invoice's
+        before = self.conn.execute(
+            "SELECT field_value FROM fact WHERE key = ? AND version = ?", (old_key, old_version)
+        ).fetchone()
+        stood = "" if before is None else str(before[0] or "").strip()
+        # 28 February, then 28 March: a move only for an item that comes on the 31st (`_follow`)
+        same = date.fromisoformat(stood) if written and ends_short_month(stood) else None
+        if same is not None and written is not None and same.day != written.day:
+            same = None
         moved = 0
         items = self.conn.execute(
             "SELECT * FROM item WHERE fact_key = ? AND fact_version <= ? AND state = 'open' ORDER BY id",
@@ -61,19 +78,21 @@ class FactMoves:
         ).fetchall()
         for row in items:
             try:  # the fact is kept already: one item's failure is no failure of the model's call (#599)
-                moved += self._follow(row, new, day, written, new_key, new_version)
+                moved += self._follow(row, new, day, written, same, new_key, new_version)
             except Exception as exc:
                 self.events.log("fact_move_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return moved
 
     def _follow(
-        self, row: sqlite3.Row, new: date, day: int | None, written: date | None, new_key: str, new_version: int
-    ) -> int:
+        self, row: sqlite3.Row, new: date, day: int | None, written: date | None, same: date | None, new_key: str,
+        new_version: int,
+    ) -> int:  # fmt: skip
         old = self._shown(row)
         if old is None:
             return 0
         # February's invoice of a bill due on the 31st says the 28th: its own day, whenever it is read
         own = written is not None and self._own_day(row, written)
+        own = own or (same is not None and not self._own_day(row, same))  # it stands on a day the person chose
         lines = None if own else self._shift(row, old, new, day)
         matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
         if lines is not None:

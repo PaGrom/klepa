@@ -322,12 +322,35 @@ def test_a_change_that_shows_the_same_date_keeps_a_reminder_the_night_holds(scen
     scene.moves.clock = scene.moves.reminders.clock = now.timestamp
     monthly_item(scene, 28, "2027-01-28", "2027-01-27")
     scene.conn.execute("UPDATE reminder SET at_time = '23:30', fired_until = ?, next_due = ?",
-                       (datetime(2027, 2, 1, tzinfo=ZONE).timestamp(), morning.timestamp()))  # fmt: skip
+                       (datetime(2027, 1, 28, 8, tzinfo=ZONE).timestamp(), morning.timestamp()))  # fmt: skip
     fact(scene, "---31", "monthly")
     scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
     assert {row[0] for row in scene.conn.execute("SELECT next_due FROM reminder")} == {morning.timestamp()}
     scene.moves.reminders.clock = lambda: morning.timestamp() + 1
     assert scene.moves.reminders.fire_due() == 2
+    assert [row[0] for row in scene.conn.execute("SELECT missed FROM reminder_firing")] == [0, 0]  # none was missed
+
+
+def test_the_invoice_after_a_short_month_shows_a_real_move(scene):
+    """The re-review's 3: February's said the 28th, the 31st's own day there; March's says the 28th: it did move."""
+    monthly_item(scene, 31, "2027-01-31", "2027-01-30")
+    fact(scene, "2027-02-28", "monthly")
+    fact(scene, "2027-03-28", "monthly", version=3)
+    scene.conn.execute("UPDATE item SET fact_version = 2 WHERE id = ?", (scene.item,))
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-01-28")
+    assert rules(scene) == {Rule("monthly", day=28)}
+
+
+def test_the_invoice_after_a_short_month_leaves_a_day_the_person_chose(scene):
+    """Put back on the 25th, or moved there by words: the same day of the month in the next invoice says nothing."""
+    monthly_item(scene, 25, "2027-01-25", "2027-01-24")
+    fact(scene, "2027-02-28", "monthly")
+    fact(scene, "2027-03-28", "monthly", version=3)
+    scene.conn.execute("UPDATE item SET fact_version = 2 WHERE id = ?", (scene.item,))
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-01-28")
+    assert rules(scene) == {Rule("monthly", day=25)}
+    assert item(scene)["fact_version"] == 3
+    assert sent(scene) == []
 
 
 def test_an_invoice_read_after_a_short_months_last_day_leaves_the_repeat(scene):

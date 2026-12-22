@@ -24,7 +24,7 @@ from .db import transaction
 from .events import EventLog
 from .locale import month_words
 from .privacy import PrivacyJournal
-from .recurrence import REPEATS, date_parts, next_date
+from .recurrence import REPEATS, date_parts, ends_short_month, next_date
 from .search import fold, plain
 
 QUOTE_MAX = 300
@@ -37,9 +37,9 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
 _MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
 _PARTS = re.compile(r"\d+|[^\W\d_]+")  # "15marta" is a number and a word (#472)
-_ALSO_WORDS = frozenset(  # months that are a name or a verb too
-    ("may", "jan", "april", "june", "marta", "maja")
-)
+_BEFORE_MONTH = frozenset(
+    ("in", "of", "every", "each", "this", "next", "last", "until", "since")
+)  # never before a verb
 _PARTICLES = frozenset(("of", "the"))
 _BESIDE = 2  # how many words may stand between a day and its month: "the 15th day of March"
 # #624: one number as people write it: an IBAN or a card by fours; an amount with its thousands apart (by a space or an
@@ -190,23 +190,34 @@ def _date_numbers(value: str | None) -> set[str]:
 
 
 def _month_words(parts: Sequence[re.Match[str]], text: str) -> dict[int, int]:
-    """The month words among a quote's parts, by their place. One that is a name or a verb too ("may", "marta") only
-    with a number right by it, but for "th", "of" and "the" ("15th of May", never "you may pay")."""
+    """The month words among a quote's parts, by their place. One that reads as another word there counts only with a
+    number right by it, but for "th", "of" and "the" ("the 15th of may", never "you may pay")."""
     words, found = month_words(), {}
     for at, part in enumerate(parts):
-        number = words.get(part[0])
+        number = words.get(part[0].lower())
         if number is None:
             continue
-        if part[0] in _ALSO_WORDS:
+        if _other_word(parts, at):
             before, after = at - 1, at + 1
-            while before > 0 and (parts[before][0] in _PARTICLES or _ending(parts, before, text)):
+            while before > 0 and (parts[before][0].lower() in _PARTICLES or _ending(parts, before, text)):
                 before -= 1
-            while after < len(parts) and parts[after][0] in _PARTICLES:
+            while after < len(parts) and parts[after][0].lower() in _PARTICLES:
                 after += 1
             if not ((before >= 0 and parts[before][0].isdigit()) or (after < len(parts) and parts[after][0].isdigit())):
                 continue
         found[at] = number
     return found
+
+
+def _other_word(parts: Sequence[re.Match[str]], at: int) -> bool:
+    """A month's word that is likely a verb or a name where it stands: "may" in small letters with nothing before it
+    that goes with a month; the names Marta and Maja, which Serbian writes small as months; "Jan" before a surname."""
+    word = parts[at][0]
+    if word == "may":
+        return at == 0 or parts[at - 1][0].lower() not in _BEFORE_MONTH
+    if word == "Jan":
+        return at + 1 < len(parts) and parts[at + 1][0].istitle()
+    return word in ("Marta", "Maja")
 
 
 def _ending(parts: Sequence[re.Match[str]], at: int, text: str) -> bool:
@@ -224,8 +235,7 @@ def _months_of(quote: str, day: int) -> tuple[set[int], set[int]]:
     """#472: the months the quote writes beside this day (a month's word at most `_BESIDE` words from it, or a number
     right by it, "15.03"), and every month it names in words. A comma parts a day and its month only next to the
     month's word ("March, 15", never "April bill, 15")."""
-    text = quote.lower()
-    parts = list(_PARTS.finditer(text))
+    text, parts = quote, list(_PARTS.finditer(quote))
     named = _month_words(parts, text)
     beside: set[int] = set()
     for at, part in enumerate(parts):
@@ -307,9 +317,12 @@ def _same_day(one: str, other: str, repeat: str | None) -> bool:
 
 def _day_kept(one: str, other: str, repeat: str | None) -> bool:
     """A repeating date whose day did not move: the same month and day (yearly) or day (monthly), whatever the years
-    say (the re-review's N1: this month's invoice of a bill due on the 5th)."""
+    say (the re-review's N1: this month's invoice of a bill due on the 5th). The last day of a short month keeps no
+    day: 28 February is the 28th's or the 31st's, and the next month's invoice tells which (#469)."""
     first, second = date_parts(one.strip()), date_parts(other.strip())
     if repeat is None or first is None or second is None:
+        return False
+    if ends_short_month(one) and not ends_short_month(other):
         return False
     return first[1:] == second[1:] if repeat == "yearly" else first[2] == second[2]
 

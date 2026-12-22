@@ -717,16 +717,17 @@ class Reminders:
         old, now = Rule.from_json(row["rule"]), self._now()
         rule = old if rule is None else rule
         stood, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
-        lead, due = int(row["days_before"]), row["next_due"]
-        came = next_occurrence(old, stood, at, self.zone, self._local(float(row["fired_until"])), lead)
+        lead, due, fired = int(row["days_before"]), row["next_due"], float(row["fired_until"])
+        came = next_occurrence(old, stood, at, self.zone, self._local(fired), lead)
         if came is not None and came <= now:  # due, or held by the quiet hours: it still comes, from its own day
             start = stood if rule.kind != "months" else start
+            fired = came.timestamp() - 1  # the new rule's days before it were never due: none was missed
         elif due is not None and float(due) != row["first_at"]:
             following = next_occurrence(rule, start, at, self.zone, now, lead)
             due = due if following is None else following.timestamp()
         self.conn.execute(
-            "UPDATE reminder SET start_date = ?, rule = ?, next_due = ? WHERE id = ?",
-            (start.isoformat(), rule.to_json(), due, reminder),
+            "UPDATE reminder SET start_date = ?, rule = ?, next_due = ?, fired_until = ? WHERE id = ?",
+            (start.isoformat(), rule.to_json(), due, fired, reminder),
         )
         self.wake.set()
 

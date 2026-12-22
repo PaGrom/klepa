@@ -682,6 +682,17 @@ def test_a_date_the_quote_does_not_say_is_refused(quote, value):
         ("15th of May", "--05-15"),
         ("May the 15th", "--05-15"),
         ("Marta was born on 15 June", "--06-15"),
+        ("Every year in May, on the 15th", "--05-15"),
+        ("May birthday: 15th", "--05-15"),
+        ("the 15th day of May", "--05-15"),
+        ("renews every may, by the 15th", "--05-15"),
+        ("June: rent is due on the 15th", "--06-15"),
+        ("The 15th of every June", "--06-15"),
+        ("Insurance renews every April, by the 15th", "--04-15"),
+        ("15. dan marta", "--03-15"),
+        ("15. dan maja", "--05-15"),
+        ("sredinom marta, 15.", "--03-15"),
+        ("in Jan on the 15th", "--01-15"),
     ],
 )
 def test_a_date_the_quote_says_is_backed_whatever_stands_beside_it(quote, value):
@@ -949,3 +960,19 @@ def test_a_hostile_page_costs_no_time():
         assert not quoted_in("not there 7", page)
         numbers_held("5", page[:300])
     assert time.monotonic() - started < 20  # well under a second; a quadratic pattern took minutes
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "kept"),
+    [
+        ("2027-02-28", "2027-03-28", False),  # the 31st's own day in February, or the 28th: March's tells
+        ("2027-04-30", "2027-05-30", False),
+        ("2027-03-28", "2027-04-28", True),
+        ("2027-01-31", "2027-03-31", True),
+        ("---28", "2027-03-28", True),
+    ],
+)
+def test_the_last_day_of_a_short_month_keeps_no_day(one, other, kept):
+    from klepa_core.knowledge import _day_kept
+
+    assert _day_kept(one, other, "monthly") is kept
