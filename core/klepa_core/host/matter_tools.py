@@ -1330,6 +1330,21 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, list[str]] | None:
+    """The item's text, with those of every open item the person sees and of what this turn has dropped: the list as
+    the person had it when they wrote."""
+    ident = _ident(params["id"], "i")
+    rows = box.conn.execute(
+        "SELECT * FROM item WHERE state = 'open' OR (state = 'cancelled' AND updated_at >= "
+        "(SELECT registered_at FROM host_run WHERE run_id = ?))",
+        (caller.run_id,),
+    )
+    seen = {int(row["id"]): row for row in rows if matters.item_visible(box.conn, caller.person_id, row)}
+    if ident not in seen or seen[ident]["state"] != "open":
+        return None
+    return str(seen[ident]["text"]), [str(row["text"]) for row in seen.values()]
+
+
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     undo = bool(params.get("undo", False))
     reminders = _reminders(box)
@@ -1369,11 +1384,13 @@ DONE_TOOL = Tool(
 )
 DROP_TOOL = Tool(
     "drop",
-    "Remove an item (its id) with its reminders, when the person asks; undo brings it back.",
+    "Remove an item (its id) with its reminders, when the person asks; several in one turn only if their words name "
+    "each; undo brings it back.",
     {"id": {"type": "string"}, "undo": {"type": "boolean"}},
     ("id",),
     _drop,
     removes=lambda params: not params.get("undo", False),
+    named=_item_named,
 )
 
 MATTERS_TOOL = Tool(

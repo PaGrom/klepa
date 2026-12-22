@@ -269,6 +269,7 @@ class Nudges:
                     self.locale.text("nudge_paid_alone"),
                     [str(line["text"]) for line in kept],
                     TEMPLATE_CHARS - len(text) - 2,
+                    numbers=True,
                 )
                 if numbered and bills:  # each bill once: its line takes the number
                     text = self._fitted([f"{n}. {bill.removeprefix('• ')}" for n, bill in enumerate(bills, 1)])
