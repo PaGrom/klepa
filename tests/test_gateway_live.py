@@ -425,7 +425,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         assert "the first message" not in carried
 
 
-@pytest.mark.parametrize("first", ["a plain message", "a reply", "in a topic"])
+@pytest.mark.parametrize("first", ["a plain message", "a reply", "in Klepa's tab"])
 async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args, fake_model, first):
     """#627 rests on this: after a forget Core asks for `sessions.reset`, with no delete. Nothing said before reaches
     the model again, though OpenClaw's own daily reset carries the last messages over and a reply brings some of those
@@ -440,7 +440,7 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
 
     async with stand(stand_args, fake_model) as live:
         await ready(live)
-        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if first == "in a topic" else {}
+        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if "tab" in first else {}
         older, _ = await say("the tea is green")
         await say("the bike lock code is ZEBRA42")
         _, before = await say("and the kettle is new")
@@ -448,8 +448,8 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
         runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
         key = member_session(live.cfg, MEMBER)
         listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
-        keys = [each for each in listed if each == key or each.startswith(key + ":")]  # the chat's and its topics'
-        assert any(each != key for each in keys) == (first == "in a topic"), keys
+        keys = [each for each in listed if each == key or each.startswith(key + ":")]
+        assert keys  # the chat's, and the tab's own where it is not one conversation with the chat (#718)
         for each in keys:
             assert await asyncio.to_thread(sessions.reset, runtime, layout, each)
         _, after = await say("what is new?", **({"reply_to_message": older} if first == "a reply" else {}))
