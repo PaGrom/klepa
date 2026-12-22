@@ -42,9 +42,6 @@ CHANNEL_REGISTRATIONS = [
 HEARTBEAT_SECONDS = 5.0  # REQUEST_TIMEOUT_MS of the real plugin; aiohttp alone would wait 300 s (#566)
 
 
-HEARTBEAT_SECONDS = 5.0  # REQUEST_TIMEOUT_MS of the real plugin; aiohttp alone would wait 300 s (#566)
-
-
 def session_key(peer: int) -> str:
     return f"agent:main:telegram:direct:{peer}"
 
@@ -85,9 +82,7 @@ class FakeAdapter:
             ) as resp,
         ):
             raw = await resp.read()
-            if resp.status == 500:  # Core failed on it: aiohttp's own answer, unsigned, which the plugin takes for none
-                return 500, {}
-            assert resp.headers[SIGNATURE_HEADER] == sign_body(self.key, raw)  # every answer of Core is signed
+            assert resp.headers[SIGNATURE_HEADER] == sign_body(self.key, raw)  # each answer, a failure's too
             return resp.status, json.loads(raw)
 
     async def send(self, kind: str, *, seconds: float | None = None, **fields: Any) -> tuple[int, dict[str, Any]]:
