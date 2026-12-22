@@ -1,3 +1,4 @@
+import importlib
 import os
 import shutil
 import sqlite3
@@ -11,12 +12,16 @@ import aiohttp
 import pytest
 
 from faketg import FakeTelegram
-from helpers import BASE_CONFIG, SERVICE_TOKEN, TEST_TOKEN
+from helpers import BASE_CONFIG, LIVE_SUITES, SERVICE_TOKEN, TEST_TOKEN
 from klepa_core import db, durable, macos
 from klepa_core.config import load_config
 from klepa_core.host import gateway
 from klepa_core.journal import InboundJournal
 from klepa_core.telegram.client import BotApi
+
+# what takes Core's flushes by name: loaded here, so that none is first loaded in a test and keeps the quick ones
+for _module in ("journal", "privacy", "restore", "snapshot"):
+    importlib.import_module(f"klepa_core.{_module}")
 
 
 @pytest.fixture
@@ -170,8 +175,8 @@ def _flush_nothing(fd: int) -> None:
 def no_flushes(request, monkeypatch):
     """#478: Core flushes every write through the disk's own cache, for a power cut. No test here can cut the power (a
     killed process loses nothing it wrote), yet the four workers spent half of the plain suite waiting for the disk.
-    The tests of the flushes themselves are marked `flushes`; a live run keeps them all, as a family's Core does."""
-    if os.environ.get("KLEPA_TEST_RUNTIME") or request.node.get_closest_marker("flushes"):
+    The tests of the flushes themselves are marked `flushes`; the live suites keep them all, as a family's Core does."""
+    if any(os.environ.get(name) for name in LIVE_SUITES) or request.node.get_closest_marker("flushes"):
         return
     for name, module in list(sys.modules.items()):  # each module that took the name with `from .db import connect`
         if name.startswith("klepa_core."):

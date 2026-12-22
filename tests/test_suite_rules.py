@@ -1,8 +1,10 @@
 """How the suite itself runs (#71): in parallel, except the live suites, which run alone."""
 
+import os
+
 import pytest
 
-from helpers import live_suite_refusal, silent_hang
+from helpers import LIVE_SUITES, live_suite_refusal, silent_hang
 
 
 def test_the_live_suites_refuse_to_run_in_parallel():
@@ -66,19 +68,20 @@ def test_the_live_smoke_set_is_the_gateways_basics():
     }
 
 
+@pytest.mark.skipif(any(os.environ.get(name) for name in LIVE_SUITES), reason="the live suites keep the flushes")
 def test_a_plain_test_never_waits_for_the_disk(tmp_path):
     """#478: a flush through the disk's own cache guards against a power cut, which no test here can make."""
-    from klepa_core import db, durable, journal
+    from klepa_core import db, durable, journal, snapshot
 
-    for connect in (db.connect, journal.connect):  # the name itself, and a module that imported it
-        assert connect(tmp_path / f"{connect.__module__}.db").execute("PRAGMA synchronous").fetchone()[0] == 0
-    assert durable.full_fsync.__module__ == "conftest"
+    for module in (db, journal):  # the name itself, and a module that imported it
+        assert module.connect(tmp_path / f"{module.__name__}.db").execute("PRAGMA synchronous").fetchone()[0] == 0
+    assert {module.full_fsync.__module__ for module in (durable, snapshot)} == {"conftest"}
 
 
 @pytest.mark.flushes
 def test_a_test_of_the_flushes_themselves_has_the_real_ones(tmp_path):
-    from klepa_core import db, durable, journal
+    from klepa_core import db, durable, journal, snapshot
 
-    for connect in (db.connect, journal.connect):
-        assert connect(tmp_path / f"{connect.__module__}.db").execute("PRAGMA synchronous").fetchone()[0] == 2
-    assert durable.full_fsync.__module__ == "klepa_core.durable"
+    for module in (db, journal):
+        assert module.connect(tmp_path / f"{module.__name__}.db").execute("PRAGMA synchronous").fetchone()[0] == 2
+    assert {module.full_fsync.__module__ for module in (durable, snapshot)} == {"klepa_core.durable"}

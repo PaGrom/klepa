@@ -26,6 +26,7 @@ def setup(make_config):
     return cfg, conn, Snapshotter(cfg, KEY, clock=lambda: now[0]), now
 
 
+@pytest.mark.flushes  # one whole path of Core's with its real flushes (#478)
 def test_take_writes_a_signed_verifiable_snapshot_with_monotonic_generations(setup):
     _, _, snapshotter, _ = setup
     first = snapshotter.take()
