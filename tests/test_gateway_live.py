@@ -1066,9 +1066,10 @@ def gateway_rows(cfg, name):
     return "\n".join(dumps)
 
 
-async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stand_args, fake_model, tmp_path):
+async def test_a_forgotten_reading_leaves_the_gateways_sessions(stand_args, fake_model, tmp_path):
     """#93: a reset only put a boundary into the reader's session, and every picture the model saw stayed in the
-    gateway's store. Core now deletes the session with its transcript, removes the archive, and resets it."""
+    gateway's store. Core now deletes the session with its transcript, removes the archive's file, and resets it.
+    OpenClaw keeps a packed copy in the store, which is wanted (#702): this look does not unpack it."""
 
     def script(request):
         if reading_of(request):
