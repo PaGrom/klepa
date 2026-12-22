@@ -761,7 +761,7 @@ export class Waits {
 
   /** Core's own rule (Linking._kind), but for a cancel word, which is no secret. */
   private static claims(wait: Wait, written: string, date: unknown): boolean {
-    const line = written.trim();
+    const line = written.replace(/[\u00a0\u202f\u2007]/g, " ").trim(); // as Core's spaced()
     const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
     const ascii = /^[\x20-\x7e]+$/.test(line);
     let whole = true; // a pattern this side cannot read: anything may be it

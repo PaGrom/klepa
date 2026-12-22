@@ -4097,7 +4097,7 @@ test("a text from a waiting chat is not spooled when Core is down, and the perso
 test("the plugin holds back what Core would claim, and spools the rest", async () => {
   const dir = spoolDir();
   await waiting(dir, chatWaits(), async ({ say, spooled }) => {
-    for (const text of [" abcdefgh\n", "abcd efg", "ok"]) assert.equal((await say(text))?.handled, true, text);
+    for (const text of [" abcdefgh\n", "abcd efg", "ok", "abcd\u00a0efgh", "abcd\u202fefg"]) assert.equal((await say(text))?.handled, true, text);
     assert.equal(spooled(), 0);
     const others = ["abcd\nefgh", "a".repeat(101), "/start", "where is it?", "\u0433\u0434\u0435", " "];
     for (const text of others) assert.equal(await say(text), undefined, text);

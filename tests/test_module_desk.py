@@ -410,7 +410,14 @@ async def test_the_loop_outlives_a_failure_and_stops(stand, monkeypatch):
 
 
 async def test_a_card_that_does_not_fit_one_message_is_refused(stand):
-    stand.ask(change=[('"api.example.org:443"', ", ".join(f'"host{n:03}.example.org:443"' for n in range(150)))])
+    stand.ask(
+        change=[
+            (
+                '"api.example.org:443"',
+                ", ".join(f'"{"h" * 60}.{"o" * 60}.{"s" * 60}.{"t" * 40}{n}.org:443"' for n in range(20)),
+            )
+        ]
+    )
     await stand.desk.look()
 
     [(key, only)] = stand.sent()

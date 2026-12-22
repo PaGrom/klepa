@@ -170,6 +170,14 @@ async def test_the_next_text_is_claimed_before_anything_is_written(stand, caplog
     assert "linked" in linked
 
 
+@pytest.mark.parametrize("sent", ["abcd\u00a0efgh\u00a0ijkl\u00a0mnop", "abcd\u00a0efgh\u00a0ijkl\u00a0mno"])
+async def test_hard_spaces_do_not_let_a_password_through(stand, sent):
+    await stand.link()
+    assert await stand.send(sent)
+    assert (stand.linked() is not None) == sent.endswith("mnop")
+    assert stand.model_had() == []
+
+
 async def test_after_linking_the_chat_goes_on_as_before(stand):
     await stand.link()
     await stand.send(PASSWORD)

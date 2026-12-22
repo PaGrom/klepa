@@ -47,6 +47,9 @@ _ESCAPE = r"\\[sdw!-/:-@\[-`{-~]"
 _PIECE = re.compile(
     rf"(?:\[\^?(?:{_ESCAPE}|[^\]\\\[])+\]|{_ESCAPE}|[^()\[\]{{}}*+?^$\\])(\?|\{{(\d{{1,3}})(?:,(\d{{1,3}}))?\}})?"
 )
+MAX_ENDS = 30
+# what a page that shows a secret in groups may put between them, and a person copies with it
+_HARD_SPACES = str.maketrans("\u00a0\u202f\u2007", "   ")
 LATER = ("feed", "wake", "prompt", "limits")  # the spec has them, this Core does not
 
 
@@ -70,15 +73,26 @@ class Field:
     pattern: str
     help: str
     helps: Mapping[str, str] = field(default_factory=dict)  # by language, where Core itself says it to a person
+    ends: Sequence[str] = ()  # of a text: it must end in one of these
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ends", tuple(self.ends))  # JSON gives a list
 
     def said(self, language: str) -> str:
         return self.helps.get(language, self.help)
 
     def taken(self, text: str) -> str | None:
         """The value a text holds, if the whole of it is one."""
-        value = text.strip()
+        value = spaced(text).strip() if self.kind == "secret" else text.strip()
         sound = value.isascii() and value.isprintable() if self.kind == "secret" else plain(value)
+        if self.ends and not value.lower().endswith(tuple(self.ends)):
+            return None
         return value if sound and re.fullmatch(self.pattern, value) else None
+
+
+def spaced(text: str) -> str:
+    """With plain spaces for the hard ones."""
+    return text.translate(_HARD_SPACES)
 
 
 @dataclass(frozen=True)
@@ -377,7 +391,7 @@ def _connect(value: object, tools: Collection[str]) -> Connect | None:
 
 
 def _connect_field(value: object) -> Field:
-    table = _table(value, "connect: a field", {"name", "kind", "pattern", "help"}, later={})
+    table = _table(value, "connect: a field", {"name", "kind", "pattern", "help", "ends"}, later={})
     name, kind, pattern = table.get("name"), table.get("kind"), table.get("pattern")
     if not isinstance(name, str) or not NAME.fullmatch(name) or name == "forward":  # KLEPA_FORWARD is Core's own
         raise BundleRefused(f"connect: a field's name must match {NAME.pattern} and not be forward")
@@ -388,6 +402,14 @@ def _connect_field(value: object) -> Field:
             f"connect: {name}: pattern must be at most {PATTERN_CHARS} characters of ASCII, with no group, anchor, "
             "+, * or open repeat, must not match an empty text, and must not have too many ways to match"
         )
+    ends = table.get("ends")
+    if ends is not None and (
+        kind == "secret"
+        or not isinstance(ends, list)
+        or not 0 < len(ends) <= MAX_ENDS
+        or not all(isinstance(one, str) and one and one.isascii() and one.isprintable() for one in ends)
+    ):
+        raise BundleRefused(f"connect: {name}: ends must be 1 to {MAX_ENDS} texts of ASCII, and only of kind text")
     helps = table.get("help")
     if not isinstance(helps, dict):
         helps = {"en": helps}
@@ -395,7 +417,7 @@ def _connect_field(value: object) -> Field:
         if "en" not in helps or len(helps) > MAX_LANGUAGES or not all(LANGUAGE.fullmatch(one) for one in helps):
             raise BundleRefused("it must be a text, or a table of texts by language with en among them")
         said = {language: _text(helps, language, 200) for language in helps}
-        return Field(name, kind, pattern, said.pop("en"), said)
+        return Field(name, kind, pattern, said.pop("en"), said, tuple(one.lower() for one in ends or ()))
     except BundleRefused as refused:
         raise BundleRefused(f"connect: {name}: help: {refused}") from refused
 

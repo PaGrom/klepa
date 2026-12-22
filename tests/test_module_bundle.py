@@ -155,6 +155,32 @@ def test_a_bad_connect_is_refused(tmp_path, old, new, word):
         read(write_bundle(tmp_path / "b", add=CONNECT.replace(old, new)))
 
 
+ADDRESS = 'help = "the mailbox address"'
+
+
+def test_a_text_field_may_have_to_end_in_one_of_a_few_ways(tmp_path):
+    """An address at a service the module does not know is refused before the person sends their password."""
+    ends = 'ends = ["@example.org", "@mail.example.net"], '
+    [field] = read(write_bundle(tmp_path / "b", add=CONNECT.replace(ADDRESS, ends + ADDRESS))).connect.plain
+    assert field.taken("Someone@Example.org") == "Someone@Example.org"
+    assert field.taken("a@mail.example.net") == "a@mail.example.net"
+    assert field.taken("a@example.com") is None
+    for at, bad in enumerate(("[]", '"@a"', "[1]", '[""]', '["\u0436"]', str(["@a"] * 31))):
+        root = write_bundle(tmp_path / str(at), add=CONNECT.replace(ADDRESS, f"ends = {bad}, " + ADDRESS))
+        with pytest.raises(BundleRefused, match="ends"):
+            read(root)
+    secret = CONNECT.replace('help = "16 letters"', 'ends = ["a"], help = "16 letters"')
+    with pytest.raises(BundleRefused, match="ends"):
+        read(write_bundle(tmp_path / "s", add=secret))
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u202f", "\u2007"])
+def test_a_secret_may_be_copied_with_hard_spaces(tmp_path, space):
+    """A web page that shows it in groups may put them between."""
+    secret = read(write_bundle(tmp_path / "b", add=CONNECT)).connect.secret
+    assert secret.taken(space.join(["abcd", "efgh", "ijkl", "mnop"]) + space) == "abcd efgh ijkl mnop"
+
+
 def test_a_help_may_be_said_in_several_languages(tmp_path):
     helps = 'help = { en = "16 letters", sr = "16 slova" }'
     secret = read(write_bundle(tmp_path / "b", add=CONNECT.replace('help = "16 letters"', helps))).connect.secret

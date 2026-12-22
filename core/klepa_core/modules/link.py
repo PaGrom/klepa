@@ -23,7 +23,7 @@ from ..events import EventLog
 from ..host.adapter import as_id
 from ..locale import Locale, available_locales, load_locale
 from ..telegram.client import BadRequest
-from .bundle import Field
+from .bundle import Field, spaced
 from .store import ModuleStore
 
 WAIT_SECONDS = 1800.0
@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 def looks_mistyped(text: str) -> bool:
     """It is not what was asked for, but could be it with a slip: one short line of ASCII, no question, no command."""
-    line = text.strip()
+    line = spaced(text).strip()
     return (
         0 < len(line) <= MISTYPED_CHARS and line.isascii() and line.isprintable() and "?" not in line and line[0] != "/"
     )
