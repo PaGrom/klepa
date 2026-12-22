@@ -10,7 +10,7 @@ from klepa_core.host.matter_tools import ALONE
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
-from test_plan_tools import box  # noqa: F401  (a fixture)
+from test_plan_tools import after_a_letter, box  # noqa: F401  (box is a fixture)
 from test_tools import store
 
 
@@ -416,6 +416,13 @@ def test_who_gets_the_reminders_of_a_private_item_is_named(box):  # noqa: F811
     assert call(box, "plan", {"text": "a flute", "private": True} | both)["seen_by"] == told  # already there
 
 
+def test_who_would_get_a_reminder_that_waits_for_its_button_is_named(box):  # noqa: F811
+    after_a_letter(box)
+    planned = call(box, "plan", {"text": "a kite", "private": True, "date": "2027-01-20", "remind": [{"for": "both"}]})
+    assert planned["reminders"][0]["status"] == "waits_for_the_persons_button"
+    assert planned["seen_by"] == "the person who writes to you, and Member too"
+
+
 @pytest.mark.parametrize("private", [{}, {"private": False}])
 def test_an_item_moved_to_a_family_thing_is_said_to_be_seen_by_all(box, private):  # noqa: F811
     owner(box)
@@ -428,6 +435,9 @@ def test_an_item_moved_to_a_family_thing_is_said_to_be_seen_by_all(box, private)
     later = call(box, "plan", {"id": "i1", "text": "a big kite"} | private)
     assert later["seen_by"] == "the whole family"
     assert "sees it now" not in later["say"]
+    call(box, "matter", {"title": "Party"})
+    again = call(box, "plan", {"id": "i1", "matter": "m3"} | private)  # they saw it before too
+    assert (again["seen_by"], "sees it now" in again["say"]) == ("the whole family", False)
 
 
 def test_a_family_twin_of_a_private_list_is_not_made_unasked(box):  # noqa: F811
