@@ -347,6 +347,7 @@
             "proxy.proxyUrl",
             "session.dmScope",
             "session.maintenance.coldStorage.enabled",
+            "session.maintenance.resetArchiveRetention",
             "session.reset.atHour",
             "session.reset.mode",
             "telemetry.enabled",
@@ -414,7 +415,8 @@
     "maintenance": {
       "coldStorage": {
         "enabled": false
-      }
+      },
+      "resetArchiveRetention": "1m"
     },
     "reset": {
       "atHour": 4,

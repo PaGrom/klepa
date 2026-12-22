@@ -163,6 +163,8 @@ def test_the_adapter_reports_every_value_but_the_unreported():
         # #517: OpenClaw's cold-storage worker drops OPENCLAW_SUPERVISOR_MODE and fails every pass under Core's
         # ownership; transcripts stay in the agents' stores
         ("session.maintenance.coldStorage.enabled", False),
+        # #702: a deleted session's transcript stays in OpenClaw's own store until this expires it
+        ("session.maintenance.resetArchiveRetention", "1m"),
     ],
 )
 def test_the_spec_values_are_in_the_table(key, value):

@@ -1052,23 +1052,36 @@ def member_session(cfg, telegram_id):
     return f"agent:{standins.agent_id(standins.stored(cfg.core_db_path)[person])}:telegram:direct:{telegram_id}"
 
 
-def gateway_rows(cfg, name):
-    """Every row of one of the gateway's SQLite stores, as text: what is in it, not its file's free pages."""
-    import sqlite3
+FTS_BLOCKS = "session_transcript_fts_data"  # the search index's own blocks: a deleted row's words stay in them, as in
+# the file's free pages, until SQLite writes over them (#702)
 
-    dumps = []
+
+def kept_in(cfg, name, mark):
+    """The columns of the gateway's SQLite stores of that name with `mark` in a row, packed cells unpacked (#702: a dump
+    shows a packed transcript as hex, and nothing was found in it)."""
+    found = set()
     for path in sorted((reference.layout_of(cfg).host_dir / "state").rglob(name)):  # each agent has its own (#494)
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-        try:
-            dumps.append("\n".join(conn.iterdump()))
-        finally:
-            conn.close()
-    return "\n".join(dumps)
+        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            packed = []
+            for table in (table for table in tables if table != FTS_BLOCKS):
+                rows = conn.execute(f'SELECT * FROM "{table}"')
+                columns = [f"{table}.{column[0]}" for column in rows.description]
+                for column, cell in ((c, v) for row in rows for c, v in zip(columns, row, strict=True)):
+                    if isinstance(cell, bytes) and cell.startswith(ZSTD):
+                        packed.append((column, cell))
+                    elif mark in (cell.decode("utf-8", "replace") if isinstance(cell, bytes) else str(cell)):
+                        found.add(column)
+            texts = unpacked([cell for _, cell in packed])
+            found |= {column for (column, _), text in zip(packed, texts, strict=True) if mark in text}
+    return found
 
 
 async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stand_args, fake_model, tmp_path):
     """#93: a reset only put a boundary into the reader's session, and every picture the model saw stayed in the
-    gateway's store. Core now deletes the session with its transcript, removes the archive, and resets it."""
+    gateway's store. Core now deletes the session with its transcript, removes the archive, and resets it. #702: the
+    transcript stayed, packed, in the store's own archive table, a person's conversation too: OpenClaw expires it."""
+    store, archive = "openclaw-agent.sqlite", {"session_transcript_archives.archive_blob"}
 
     def script(request):
         if reading_of(request):
@@ -1079,16 +1092,19 @@ async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stan
     readers = processing_section(processing_config(tmp_path / "readers"))
     async with stand(stand_args, fake_model, extra=readers) as live:
         await ready(live)
-        live.telegram.add_text(MEMBER, "CONTROL-MARK of a session nobody forgets")
+        live.telegram.add_text(MEMBER, "CONTROL-MARK of a conversation")
         await wait_until(lambda: any("OK" in text for text in live.sent()), timeout=60)
         live.telegram.add_photo(MEMBER, big_photo("olive"))
         saved = "SELECT evidence_id FROM evidence_text WHERE saved_by_reading IS NOT NULL"
         await wait_until(lambda: len(query(live.cfg, saved)) == 1, timeout=120)
         record = query(live.cfg, saved)[0]["evidence_id"]
         await wait_until(lambda: not query(live.cfg, "SELECT 1 FROM reader_peer WHERE needs_reset = 1"), timeout=120)
-        rows = gateway_rows(live.cfg, "openclaw-agent.sqlite")
-        assert "CONTROL-MARK" in rows  # the look sees what a session keeps
-        assert f"Read record {record}" not in rows
+        assert "transcript_events.event_json" in kept_in(live.cfg, store, "CONTROL-MARK")  # what a session keeps
+        assert kept_in(live.cfg, store, f"Read record {record}") <= archive
+        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))
+        assert kept_in(live.cfg, store, "CONTROL-MARK") == archive  # the look sees a packed transcript
+        for mark in ("CONTROL-MARK", f"Read record {record}"):  # a minute old, at OpenClaw's pass of each minute
+            await wait_until(lambda mark=mark: not kept_in(live.cfg, store, mark), timeout=180)
         agents = reference.layout_of(live.cfg).host_dir / "state" / "agents"
         assert (agents / "main" / "sessions").is_dir()
         archives = [path.name for path in agents.glob("*/sessions/*") if ".jsonl." in path.name]
@@ -2707,18 +2723,24 @@ def unrouted(message):
     return {key: value for key, value in message.items() if key not in ROUTING}
 
 
-def stored_events(rows):
-    """OpenClaw's transcript events, as JSON or zstd (larger ones): the runtime's Node reads the latter, as Python
-    3.13 has no zstd."""
-    packed = [blob.hex() for text, blob in rows if text is None]
+ZSTD = b"\x28\xb5\x2f\xfd"
+
+
+def unpacked(blobs):
+    """The texts of zstd cells: the runtime's Node reads them, as Python 3.13 has no zstd."""
     script = (
         "const z=require('zlib');let s='';process.stdin.on('data',d=>s+=d).on('end',()=>process.stdout.write("
         "JSON.stringify(JSON.parse(s).map(h=>z.zstdDecompressSync(Buffer.from(h,'hex')).toString('utf8')))))"
     )
     node = rt.Runtime(Path(RUNTIME)).node
-    unpacked = json.loads(subprocess.run([str(node), "-e", script], input=json.dumps(packed), capture_output=True,
-                                         text=True, check=True).stdout)  # fmt: skip
-    return [json.loads(text) for text, _ in rows if text is not None] + [json.loads(text) for text in unpacked]
+    return json.loads(subprocess.run([str(node), "-e", script], input=json.dumps([blob.hex() for blob in blobs]),
+                                     capture_output=True, text=True, check=True).stdout)  # fmt: skip
+
+
+def stored_events(rows):
+    """OpenClaw's transcript events, as JSON or zstd (larger ones)."""
+    packed = unpacked([blob for text, blob in rows if text is None])
+    return [json.loads(text) for text, _ in rows if text is not None] + [json.loads(text) for text in packed]
 
 
 @pytest.mark.smoke

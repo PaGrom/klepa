@@ -200,9 +200,12 @@ FIXED: dict[str, Any] = {
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
     # #517: OpenClaw 2026.12.16's cold-storage worker builds its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
-    # ownership every pass fails; off until OpenClaw passes it on (#534; transcripts stay in the agents' stores). Do not
-    # set session.maintenance.resetArchiveRetention: it re-arms the same job.
+    # ownership every pass fails; off until OpenClaw passes it on (#534; transcripts stay in the agents' stores).
     "session.maintenance.coldStorage.enabled": False,
+    # #702: a deleted session's whole transcript stays packed in the agent's store (session_transcript_archives; the
+    # file Core unlinks is only a copy of it) until this expires it, at a pass of each minute. The pass is the cold
+    # storage's job, but with that off it expires archives only and fails nowhere (seen live).
+    "session.maintenance.resetArchiveRetention": "1m",
     # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
     # setting but a disabled automation job (automations are off with cron.enabled), and background learning is the
     # skill-workshop plugin's, which plugins.allow leaves unloaded.
