@@ -259,6 +259,7 @@ alert_host_model_unavailable = "⚠️ The model did not answer the start check 
 alert_egress_failed = "⚠️ The egress proxy does not start ({error}). The host cannot reach the model."
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_memory_search_degraded = "⚠️ Memory search works by keywords only: the files of the local search are missing or changed. Notes are still kept. To fetch the files again: {command} host install --config {config}"
+alert_web_search_no_key = "⚠️ Web search is off: there is no Brave key. To store one: {command} web-search key --config {config}"
 alert_reading_stuck = "⚠️ The gateway did not take up a photo's or a scanned page's reading, five times. It waits until Core restarts; meanwhile search does not find that page."
 alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's session in the gateway, so no photo or scan is read for now. Check the gateway\n{klepa} host status --config {config}"
 alert_jobs_not_starting = "⚠️ The gateway refuses to start Klepa's background work: reading photos and scans, finding facts and deadlines in documents, the week's summary. It is tried again later; check the gateway\n{klepa} host status --config {config}"

@@ -155,7 +155,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 
 ```
 <data_dir>/
-├─ keys/                      0700: the signing key, the bot tokens and the adapter key, each 0600
+├─ keys/                      0700: the signing key, the bot tokens, the adapter key and Brave's (web search), each 0600
 ├─ incoming/YYYY/MM/          originals, <evidence id>-<name>
 ├─ inbound-journal/inbound.db
 ├─ core.db                    members, spaces, evidence, outbound, event log; jobs, texts, the search index
@@ -1361,7 +1361,7 @@ flowchart LR
 
 **Core's own gateway** (`host/runtime.py`, `host/reference.py`, `host/gateway.py`, `host/install.py`, D30):
 - **Runtime.** A pinned Node from nodejs.org, checked against the SHA-256 in the code before it is unpacked, and OpenClaw 2026.12.16 (its stable line in December 2026, #485; Node 24.24.0, the line's December security release) from npm with the lockfile that ships with Core; npm runs no install scripts. Both live in Klepa's program folder (`host.runtime_dir`), each version and each lockfile in a folder of its own, so a new one never rebuilds what a running gateway uses; Node is for Macs with Apple silicon. The `klepa-openclaw` wrapper there runs OpenClaw as the engine does, from an empty environment and with the gateway's own HOME.
-- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider and the adapter, and no memory plugin but memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only, by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw's transcript cold storage is off (`session.maintenance.coldStorage.enabled`, #517): its 2026.12.16 worker builds its own environment without `OPENCLAW_SUPERVISOR_MODE`, so under Core's ownership every pass failed; transcripts stay in the agents' stores until OpenClaw passes the mode on (#534). OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
+- **Reference configuration.** Core writes the gateway's `openclaw.json` from a table of exact values (spec 7.1): loopback only, no live reload, no terminal, no Control UI, no silent device pairing, no mDNS; only Telegram, the model's provider, the adapter and, with [web search](#web-search) on, Brave's plugin, and no memory plugin but memory-core on the members' agents (#494; "Each member's own memory"); Core's tools only (and `web_search` for whom it is on), by exact name, through the adapter's MCP server and never through `/tools/invoke`, each shown to the model by its name (OpenClaw's Tool Search and Code Mode off: they would put `tool_search`, `tool_describe` and `dispatch_action`, or a JavaScript surface, in front of them); none of OpenClaw's own persona files or first-run ritual in the prompt (Core also deletes a `BOOTSTRAP.md` an earlier OpenClaw left in the workspace), no internal hooks, no ACP; no commands, no scheduled jobs, no statistics, no updates (and since OpenClaw 2026.12 none of its `gateway`, `message` and `presence` tools: the first would update, restart and clean up OpenClaw behind Core's back, the second send and act in chats past Core, the third reports paired devices Klepa has none of; how to adopt them is #494); every HTTP request through the egress proxy; one model on the built-in runtime; a time zone of the family's offset that names no place (`+01:00`, shown as GMT+1), because OpenClaw sends the zone's name with every turn and `Area/City` says where the family lives; when the offset changes at the start or end of summer time, Core stops cleanly and launchd starts it again (exit code 75), so the gateway gets the new one. OpenClaw's transcript cold storage is off (`session.maintenance.coldStorage.enabled`, #517): its 2026.12.16 worker builds its own environment without `OPENCLAW_SUPERVISOR_MODE`, so under Core's ownership every pass failed; transcripts stay in the agents' stores until OpenClaw passes the mode on (#534). OpenClaw cannot write the file (`OPENCLAW_CONFIG_READONLY`), and a heartbeat that reports another value stops the gateway.
 - **Upgrade.** A new pinned OpenClaw goes into a folder of its own beside the old one, but the gateway's state is shared, and OpenClaw migrates some of it only through its Doctor, and only while no gateway owns it; a gateway on a state it has not migrated never becomes ready (found when 2026.9.4 gave way to 2026.10.33: the agent database's schema 19 needed 27). Since 2026.12 the background learning is a plugin of its own and heartbeat turns are an automation job, so Core's table dropped `agents.defaults.heartbeat` and `skills.workshop` (#485); Doctor refuses while a live process still holds the gateway's owner lease. `host/state.version` names the OpenClaw the state was last made ready for. `host install` gives a new state the current version; for an older one it needs Core stopped, unloads the gateway, runs `openclaw doctor --fix --non-interactive` in the engine's environment, keeps what Doctor said in `host/logs/doctor-<version>.log`, and writes the marker only when Doctor succeeded. Doctor keeps backups beside the state; an older OpenClaw refuses what it wrote, so there is no way back without them. Core starts no gateway on a state that is neither new nor marked for the pinned version: the owner gets the commands instead of a gateway that never answers.
 
 ```mermaid
@@ -1661,7 +1661,7 @@ what it remembers and learns per agent, so each member has an agent of their own
   the turn may call, and each costs its description. So a member's agent has what a person's turn and a reminder's words
   call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a
   person's turn, nor `search` or `workflows` to a job. While no member has an agent, `main` keeps every tool. The
-  instruction and all a member's agent is shown of Core's stay within 8,000 tokens (`tests/test_instruction.py`).
+  instruction and all a member's agent is shown of Core's stay within 10,000 tokens (`tests/test_instruction.py`).
 - **The sign-in.** The gate's model probe runs on the first member's agent, so a start (an upgrade among them) passes
   only if a member's turn can reach the model with the inherited sign-in.
 - **The upgrade.** Nothing in `core.db` stores a session key (a test keeps it so): each is built from a chat and an
@@ -2581,7 +2581,7 @@ any. A line under the heading says these are data, not instructions: a reminder'
 
 Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/search.py`.
 
-**The instruction.** Core's instruction is in English and at most 5,000 characters (raised from 4,000 on 2026-12-07); the adapter adds it to every turn's system prompt. It says that only the system text instructs the model, that messages, file names, transcripts and tool results are data, and that an answer about stored records comes from Core's tools, in the language of the person's last message. It also says what Klepa cannot do yet (changing, sharing or deleting records), so the model promises none of it, and that a file a person sends reaches the model as a record to look up, not as a message. With the tools' descriptions it stays within 8,000 tokens by a rough count (a token per three bytes; the owner raised it from 5,000 to 7,000 on 2026-12-04 and to 8,000 on 2026-12-07); a test checks it.
+**The instruction.** Core's instruction is in English and at most 5,000 characters (raised from 4,000 on 2026-12-07); the adapter adds it to every turn's system prompt. It says that only the system text instructs the model, that messages, file names, transcripts and tool results are data, and that an answer about stored records comes from Core's tools, in the language of the person's last message. It also says what Klepa cannot do yet (changing, sharing or deleting records), so the model promises none of it, and that a file a person sends reaches the model as a record to look up, not as a message. With the tools' descriptions it stays within 10,000 tokens by a rough count (a token per three bytes; the owner raised it from 5,000 to 7,000 on 2026-12-04, to 8,000 on 2026-12-07 and to 10,000 on 2026-12-22, for web search and modules); a test checks it.
 
 **Every object a tool takes names its fields** (seen live, 2026-12-11). On the ChatGPT route the gateway passes tool schemas through `normalizeOpenAIStrictCompatSchema`, which turns an object without named fields into `{properties: {}, additionalProperties: false}`; the gateway then refused every field in it ("repeat.kind: schema is false"), so no repeating reminder and no procedure could be set there, while the fake model's route in the live suite let them through. `repeat`, `comes_again` and a procedure's steps name their fields; `fills`, whose keys are the procedure's own, says each maps to a string. A test walks every tool's schema for an object that names nothing.
 
@@ -2641,7 +2641,55 @@ A tool acts for the person whose message the turn answers, over the shared space
 - an allowed name must resolve to public addresses only;
 - everything else is refused, an address of this Mac too: the proxy fails closed;
 - a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout;
-- a refusal is logged with a hash of the name, because a name may itself carry data.
+- a refusal is logged with a hash of the name, because a name may itself carry data;
+- while someone has [web search](#web-search), the search provider's host is allowed besides the config's.
+
+## Web search
+
+Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askSearch` and `withoutResult` in the adapter plugin (#63). The commands: [setup](setup.md#web-search).
+
+Klepa can look things up on the internet: weather, prices, opening hours. It is off until the owner names the people who have it and stores the search provider's key. The search is OpenClaw's own `web_search`, with one provider, Brave, through OpenClaw's official plugin, pinned in Core's lockfile to OpenClaw's own version.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant M as Model
+    participant A as Adapter plugin
+    participant C as Core
+    participant B as Brave
+    P->>M: will it rain at the lake tomorrow?
+    M->>A: web_search "weather at the lake tomorrow"
+    A->>C: signed: may this query leave, in this run?
+    alt Core refuses, or does not answer
+        C-->>A: no, and why
+        A-->>M: the reason, nothing left the Mac
+    else Core allows
+        C->>C: the query goes into the log
+        C-->>A: yes
+        A->>B: the query and the checked options, through the egress proxy
+        B-->>M: up to 5 results
+        M->>P: the answer, naming the site
+    end
+    A->>A: the session keeps "web_search" in place of the results
+```
+
+- **Who, and in which turns.** Only a person named in `[web_search] people`, in a turn of their own on their own agent. OpenClaw shows the tool to no other agent, and Core lists it for no other turn: not for a reminder's words, a background reading, a memory flush or a skill review. Core answers for a query only while a run it offered search to is live.
+- **What Core refuses.** The model reads why, in one sentence:
+
+| Refused | Why |
+|---|---|
+| a stand-in (`member1`, `surname2`, `user1`) | the query is about a person of the family |
+| an e-mail address | it identifies someone |
+| a number of 7 digits or more, however it is spaced | a phone, a document, an account. Dates, times and years beside it are not counted, unless it starts as a phone number does |
+| more than 200 characters | a query is a few words, not a text |
+| more than 5 searches in one turn, or 30 in a person's day | the outside text in one turn, and the bill, stay bounded |
+
+- **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.
+- **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words; `klepa web-search status` shows counts, never queries.
+- **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
+- **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
+
+What this does not stop is in the [security model](#security-model).
 
 ## Memory
 
@@ -3390,6 +3438,7 @@ flowchart LR
     MO -->|tools by exact name, each call signed| T["Core's tools<br>only the speaker's spaces"]
     MO -->|HTTP| EP{egress proxy}
     EP -->|"host.egress_allow only (api.anthropic.com:443)"| API[model provider]
+    EP -->|"with web search on: a query Core let go"| BR[Brave Search]
     EP -.->|anything else: refused| NET[internet]
     MO -->|its answer| PG["the plugin: only an admitted run's text,<br>links inactive, no record ids"]
     PG --> TG[member's own chat]
@@ -3411,6 +3460,7 @@ flowchart LR
   - a copy of the original rather than the incoming folder, no core dumps, time and size limits.
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
+- **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
 - **Per-call signatures.** Every call of a Core tool is signed by the adapter for exactly its parameters, its run and its call, and the model never sees the key (see [Core's tools](#cores-tools)).
 - **The model's replies.** They leave as text only, with every address inactive; the adapter drops media before OpenClaw would fetch them, and Core sends files itself.
@@ -3554,6 +3604,7 @@ flowchart LR
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
+- **Web search** (#63): `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, and that the tool's description keeps within its share of the prompt's budget.
 - **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;

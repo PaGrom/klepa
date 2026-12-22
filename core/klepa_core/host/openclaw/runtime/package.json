@@ -3,6 +3,7 @@
   "private": true,
   "description": "The OpenClaw release the engine's gateway runs, pinned with its lockfile.",
   "dependencies": {
+    "@openclaw/brave-plugin": "2026.12.16",
     "openclaw": "2026.12.16"
   }
 }
