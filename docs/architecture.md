@@ -520,7 +520,7 @@ sequenceDiagram
 
 - **A known limit:** the Telegram plugin keeps the texts of the last 3000 messages in its message cache (`plugin_state_entries`, `telegram.message-cache`, in `host/state/state/openclaw.sqlite`), with no time limit and no setting. These are what people wrote, without pictures, on the same Mac and out of backups. Core does not edit OpenClaw's database, which any update may change.
 - **What a reading may do**: Core itself, not only the gateway's list, lets a reading's turn call `view_page` and `save_text` on its own record and page, for the record's owner; a superseded attempt may do nothing; no person's turn may call `save_text`. A PDF page is saved only where pdftotext found nothing (`scan_page`): a digital text layer stays exact.
-- **People first**: nothing is issued while a person's turn is live, while the host is not RUNNING with a fresh heartbeat, or for a minute after a person's turn met a busy provider. The reading's clock (180 s) runs only while the host does; a turn that reached the model and saved nothing counts (three, then `failed`, queued again at the next start), and only text the current attempt saved ends it, never what an earlier one left; its reported end ends it, so a model thinking between saved parts is not cut off (#448), and one still saving when its time ran out counts as an attempt, done after the third with what it saved; a busy provider or a refused key backs a reading off (1, 5, 30 minutes) without using up an attempt, and a usage limit (`rate_limit`) pauses every background turn, a person's file reading and the week among them: 1 minute, then 10, 30 and 60 minutes while it lasts, since a usage limit lasts hours and each unit trying it in turn would spend a call every few minutes (#419). Any answer of the model starts the pauses over, and a person's answered turn ends the pause at once; a timeout or a provider error backs off its own unit only. The archive (the old Klepa's records' readings, its photo groups, and the extractions of its files and migrated notes) takes at most `reader.archive_per_hour` turns an hour (12 by default), so people keep a share of the model account. A person's own file is read, and its facts found, whatever the pace and ahead of the old Klepa's records; a turn the gateway never starts counts apart, and after five the owner is told.
+- **People first**: nothing is issued while a person's turn is live, while the host is not RUNNING with a fresh heartbeat, or for a minute after a person's turn met a busy provider. The reading's clock (180 s) runs only while the host does; a turn that reached the model and saved nothing counts (three, then `failed`, queued again at the next start), and only text the current attempt saved ends it, never what an earlier one left; its reported end ends it, so a model thinking between saved parts is not cut off (#448), and one still saving when its time ran out counts as an attempt, done after the third with what it saved; a busy provider or a refused key backs a reading off (1, 5, 30 minutes) without using up an attempt, and a usage limit (`rate_limit`) pauses every background turn, a person's file reading and the week among them: 1 minute, then 10, 30 and 60 minutes while it lasts, since a usage limit lasts hours and each unit trying it in turn would spend a call every few minutes (#419). Any answer of the model starts the pauses over, and a person's answered turn ends the pause at once; a timeout or a provider error backs off its own unit only. The archive (the old Klepa's records' readings, its photo groups, and the extractions of its files and migrated notes) takes at most `reader.archive_per_hour` turns an hour (12 by default), so people keep a share of the model account. A person's own file is read, and its facts found, whatever the pace and ahead of the old Klepa's records; a turn the gateway never starts counts apart, and after five the owner is told. Facts are looked for, and old records filed, only while no file of the last day waits for its answer; one told lost does not count.
 - **Order and cancel**: first pages before deeper ones, and within them the newest record first: after an upgrade, the backlog of old photos waits behind what the family sends now. Cancelling a batch cancels its readings, and a cancelled batch is never read; nor is a record deleted or set aside since its reading was queued. A reading of a space no reader serves (a member removed) is cancelled, and queued again at the next start, which may bring the space a reader. Cancel pressed on the reading mark after the batch reached the model stops the rest: its queued and running readings end, and the pages the reader has not queued yet are marked cancelled so it never does.
 - **What people see**: a photo comes to the host at once as a picture whose text is being read, `get` says `being_read` (or `picture` when the model could not read it), and a PDF's mark says how many scanned pages are still being read. The model may look at any page meanwhile with `view_page`. The person sees Core's reading mark for large or complex files (under Telegram, "While a file is read in the background").
 - While the host is off, nothing is read from photos and scans; their pictures are kept, and the reader reads them later.
@@ -1557,7 +1557,7 @@ stateDiagram-v2
     STOPPED --> STARTING: owner's Resume, or a boot other than the failed one
 ```
 
-Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
+Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `probe_refused` (the call of the last one failed: OpenClaw refused it); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
 
 The start gate, in order; anything that changes the state or the boot ends it, and the loop decides again:
 
@@ -1680,7 +1680,7 @@ flowchart LR
   stops with an alert, and repair takes over. Three losses of a running channel within 10 minutes do the same.
 - **The start gate's probes.** They are `agent` RPC runs (`deliver: false`), each on a session of its own that is
   deleted afterwards:
-  - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks;
+  - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks. OpenClaw may refuse the call at once: seen on a gateway that had listened for four seconds (`agent turn was not durably admitted`, #706: it reads the session it just made once more, and does not find it current). Core logs `probe_refused` and makes the probe again after 3, 6, then every 12 seconds, on a new session, while the time lasts; the last one gets 20 seconds at the least, so one that had no time to answer is not taken for silent hooks. The model probe goes the same way. After a second refusal of another kind, or at the end, the account's list tells whether the model is gone;
   - the model probe, on `agent:<first member's agent>:klepa-modelprobe:<random>` (`agent:main:…` with no member agent; #494), which the adapter admits with no tool, so a start passes only if the inherited sign-in reaches the model. When the provider refuses the run, the RPC itself fails, and OpenClaw appends its failover status to the error (`… | 401`). Core reads it as the plugin reads a failed reply's reason: 401, 403 or 410 is a refused sign-in, so the start stops with `model_auth` and the owner's alert says to log in again (#540); 404 is a missing model; another status is the provider's error, so Core asks again and the host runs with the owner told. A call that answered nothing, or an error with no status, is silence (`model_silent`). Its session is deleted, not reset: a reset would make it again.
 
 ```mermaid
@@ -1738,7 +1738,7 @@ what it remembers and learns per agent, so each member has an agent of their own
 
 | Session | Key |
 |---|---|
-| A member's chat, or a topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
+| A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
@@ -2114,6 +2114,42 @@ never reaches the model:
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
   (`topic`). A thread Klepa does not know may be a plain reply's: OpenClaw makes a thread session of any
   `message_thread_id` in a private chat.
+- **Klepa's tab and the chat are one conversation (#718).** People share a document into Klepa's tab and ask about it in
+  "All", where both look like one chat. OpenClaw keeps a session for each topic of a private chat, so to the model these
+  were two talks. Core names each person's tab in its heartbeat answer (`tabs`: `<chat>:topic:<topic>` and the chat's
+  session), and the plugin (`Tabs`) binds the tab to that session with OpenClaw's session binding service
+  (`plugin-sdk/conversation-binding-runtime`), without the usual end after an idle day. The answer goes where the
+  question was, for OpenClaw takes the topic from the message, and Core's own turns name it. Core's keys follow
+  (`Agents.person_key`, `topics.tab_of`): files, replays, quick answers, the forget. A question in one place waits for a
+  file still read in the other. It has a turn of its own then, for its answer goes there, and Core starts it together
+  with the file's (`FileTurns.release`). What is written while these are being started waits for them too, so nothing
+  overtakes the file or an earlier question once the gateway takes them. The System tab, and any topic Klepa
+  did not make for the conversation, keep a session of their own.
+  - **When the tab is not bound**: OpenClaw stores bindings, and reads them before it takes messages, so a restart needs
+    nothing. Deleting or resetting the session takes its bindings with it, until the next heartbeat (5 s); so does the
+    first start of all. A message that comes on the tab's own session meanwhile is Core's: it runs at once as a replay on
+    the chat's session (`tab_message_joined`), and no second conversation opens.
+  - **When it cannot be bound** for two minutes with the gateway running, for instance after an OpenClaw update without
+    that service, the owner hears once (`tabs_unbound`). It stays one conversation, by the replay alone.
+  - The tab's own session from before is not used any more, so what was said there before the update drops out of the
+    model's view once. The weekly forget takes that session as any other.
+
+```mermaid
+sequenceDiagram
+    participant P as Klepa plugin
+    participant C as Core
+    participant G as OpenClaw gateway
+    P->>C: heartbeat (tabs: why one is not bound)
+    C-->>P: tabs: the tab, the chat's session
+    P->>G: is it bound? bind the tab to the chat's session
+    Note over G: a message in the tab → the chat's session, answer in the tab
+    Note over G: a forget deletes the session, and the binding
+    G->>P: a message in the tab, on a session of the tab's own
+    P->>C: dispatch
+    C-->>P: handled: OpenClaw runs no turn
+    C->>G: replay on the chat's session, to the tab
+    P->>G: the next heartbeat binds it again
+```
 - **A topic's conversation.** In a topic OpenClaw names the conversation `<chat>:topic:<topic>` (plain:
   `<chat>`, elsewhere `telegram:<chat>`). The plugin takes the chat from any of these, and the topic from the first
   when it has none remembered. Klepa's topics live in their own table beside the inbound journal (`inbound.db`), not
@@ -2616,6 +2652,11 @@ the provider. First names go through, as the owner chose (spec §13):
   the last names and usernames the member was read with before. A member whose chat cannot be read keeps what was
   read before (`names_unread`). There is no table until every member was read once, and an unread member is asked
   again every 30 s. A chat Telegram does not know (a member who never wrote the bot) is read as one with no names.
+- **A member who left** (#703) stays in the table, after the current ones: old conversations, notes and facts name them
+  still. Their id, name and index come from `core.db`, which keeps the row of everyone who was ever a member. Telegram
+  is not asked about them; the last names and usernames they were read with go as past ones, so a current member with
+  the same surname keeps it. Someone who left before the indexes were stored gets one, and only their id is masked, as
+  no name of theirs was kept.
 - **Stable stand-ins** (#494, `host/standins.py`). OpenClaw keeps text written with stand-ins (sessions, and with
   #494 each member's memory and learned skills), so a member's `k` is stored in `core.db` (`member_mask`) and never
   moves to another person. The first assignment followed Telegram id order, as the masks numbered members before.
@@ -2695,7 +2736,7 @@ flowchart LR
   Plugin -->|unmask: name| Person[the person's reply]
 ```
 
-#### What Klepa itself sent
+#### What Klepa itself sent, and the files sent just now
 
 Code: `klepa_core/host/recent.py` (`Recent`). Core's own lines (a reminder and its repeats, its question, the week
 summary, since bills PR 2a a filing's notice, its payment question, the catch-up's message and a moved deadline, and
@@ -2705,6 +2746,14 @@ turn gets, after Core's instruction and their habits, the last three Klepa start
 first: each one's local time, its text (whole lines, at most 400 characters) and the button they pressed on it, if
 any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
 "Today" needs no line: OpenClaw stamps every message with its date and time.
+
+**The files sent just now (#718).** After them come the files the person sent, newest last, ten at most, for an hour after
+the newest: the time, what it is with its name, its record id and the words sent with it. Files with no longer gap than an
+hour between them stay together and go together, for each change of the prompt costs the provider's cache of the whole
+conversation. A short question soon after a document ("what is the number?") means that document, and until its facts are
+found no search by the words of the question brings it, so the heading says to read it by its id first. Only what the
+person may see now is named, and no voice message of their own, which is what they said and not a document. A forward is
+marked, and its words, somebody else's, are left out. Names and words are data, cleaned as in every served text.
 
 ## Core's tools
 
