@@ -1163,16 +1163,56 @@ async def test_a_probe_openclaw_keeps_refusing_stops_the_host_by_that_name(make)
     assert 2 < len(probes.keys) < 10
 
 
-async def test_a_probe_refused_for_a_model_that_is_gone_is_known_at_once(make):
-    supervisor, _, _ = make(timing=managed(probe=60.0, probe_after_exit=60.0))
-    supervisor.model_offered = lambda: False
-    probes = AgentProbes(refusals=["openclaw gateway call agent failed: Unknown model: anthropic/claude-test"] * 9)
+async def test_a_probe_refused_for_a_model_that_is_gone_is_known_as_that(make):
+    supervisor, _, _ = make()
+    looks = [None, False]  # the list cannot be read at first
+    supervisor.model_offered = lambda: looks.pop(0)
+    probes = AgentProbes(refusals=["openclaw gateway call agent failed: Unknown model: anthropic/claude-test"] * 99)
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
     assert supervisor.reason == "model"
-    assert len(probes.keys) == 1
+    assert looks == []
+
+
+async def test_a_probe_call_that_failed_once_blames_no_model(make):
+    supervisor, alerts, _ = make(timing=managed(probe=30.0, probe_after_exit=30.0, probe_again=0.02))
+    supervisor.model_offered = lambda: False  # as on a stand whose model no list has
+    probes = AgentProbes(refusals=["openclaw gateway call agent failed: gateway closed (1006)"])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: len(probes.keys) == 2)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await model_answers(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+    assert alerts.raised == []
+
+
+async def test_hooks_that_stay_silent_after_a_refusal_are_not_called_refused(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes(refusals=[NOT_ADMITTED])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "probe"
+    assert len(probes.keys) == 2
+
+
+async def test_a_model_probe_openclaw_keeps_refusing_is_no_silence_of_the_models(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes(model_error=NOT_ADMITTED)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=10)
+    assert supervisor.reason == "probe_refused"
 
 
 async def test_an_unconfirmed_stop_at_cores_start_restarts_the_gateway_quietly(make):

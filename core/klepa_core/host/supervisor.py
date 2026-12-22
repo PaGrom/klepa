@@ -186,13 +186,13 @@ async def _answered(call: Awaitable[Any]) -> Any:
         return {"error": str(exc)}
 
 
-# OpenClaw makes the run's session, then reads it again before it takes the turn, and refuses one whose session is not
-# there. Seen live on a gateway that listened for four seconds (#706): what replaced its list of sessions is not known
+# OpenClaw makes the run's session, reads it again before it takes the turn, and refuses the run when that read does not
+# find it current. Seen live on a gateway that had listened for four seconds (#706); why it did not is not known
 NOT_ADMITTED = "not durably admitted"
 
 
 def _refusal(run: asyncio.Task[Any]) -> str | None:
-    """How OpenClaw refused a probe's run before any turn of it; None while it runs, or when it answered."""
+    """How a probe's call failed; None while it runs, or when it was answered. The caller knows whether a turn came."""
     answer = run.result() if run.done() and not run.cancelled() else None
     if not isinstance(answer, Mapping) or not isinstance(answer.get("error"), str):
         return None
@@ -744,6 +744,9 @@ class Supervisor:
         if outcome == "auth":
             await self._fail("model_auth", alert="host_model_auth")
             return
+        if outcome == "refused":
+            await self._fail("probe_refused")
+            return
         if outcome == "silent":
             await self._fail("model_silent")  # a person would meet silence: the hold text is better
             return
@@ -765,8 +768,8 @@ class Supervisor:
         same time (#706). False when the start ended here: it failed, or the state or the boot changed."""
         budget = self.timing.probe_budget(self.reason)
         deadline, again = self.mono() + budget, self.timing.probe_again
-        refused: str | None = None  # the last probe was, and how
-        looked = False  # for the model in the account's list
+        others = 0  # refusals that may be the model's: not of a run whose session was not there
+        offered: bool | None = None  # whether the account's list has the model, once it was read
         run = self._issue_probe("probe", budget)
         try:
             while self._probe_blocked != self.probe_id:
@@ -775,28 +778,32 @@ class Supervisor:
                 unseen = self._probe_turn != self.probe_id
                 refusal = _refusal(run) if unseen else None
                 over = self.mono() >= deadline
+                if refusal is None and not over:
+                    await asyncio.sleep(_GATE_STEP_SECONDS)
+                    continue
                 if refusal is not None:
-                    refused = refusal
                     self.events.log("probe_refused", {"probe": "hook", "reason": refusal})
-                # a run whose session was not there says nothing of the model; any other refusal may be the model's
-                if unseen and refused != "not_admitted" and (over or refusal is not None) and not looked:
-                    looked = True
-                    if await self._model_missing(boot):
+                    others += refusal == "other"
+                    over = over or self.mono() + again >= deadline  # no time for another
+                # a second refusal, or none that tells why: the list may tell. The first may be a call that only failed
+                if unseen and refusal != "not_admitted" and offered is None and (over or others == 2):
+                    asked = self.mono()
+                    offered = await self._model_offered()
+                    deadline += self.mono() - asked  # the list may take a minute: not the probe's time
+                    if self.state is not GatewayState.STARTING or self.boot_id != boot:
+                        return False
+                    if offered is False:
                         await self._fail("model", alert=None)
                         self.model_gone()
                         return False
-                if refusal is not None and not over:
-                    if not await self._pause(min(again, deadline - self.mono()), boot):
-                        return False
-                    again *= 2
-                    self._end_probe("probe", run)
-                    run = self._issue_probe("probe", max(1.0, deadline - self.mono()))
-                    continue
                 if over:
-                    if self.state is GatewayState.STARTING and self.boot_id == boot:
-                        await self._fail("probe" if refused is None else "probe_refused")
+                    await self._fail("probe" if refusal is None else "probe_refused")
                     return False
-                await asyncio.sleep(_GATE_STEP_SECONDS)
+                if not await self._pause(again, boot):
+                    return False
+                again *= 2
+                self._end_probe("probe", run)
+                run = self._issue_probe("probe", max(1.0, deadline - self.mono()))
             return True
         finally:
             self._end_probe("probe", run)
@@ -811,8 +818,8 @@ class Supervisor:
         return self.state is GatewayState.STARTING and self.boot_id == boot
 
     async def _ask_model(self, boot: str | None) -> str | None:
-        """One model probe: "ok", the kind of the model's error, "silent" after the probe's budget, or None when the
-        state or the boot changed meanwhile."""
+        """One model probe: "ok", the kind of the model's error, "silent" after the probe's budget, "refused" when
+        OpenClaw took none of its runs, or None when the state or the boot changed meanwhile."""
         self._model_reply = None
         deadline, again = self.mono() + self.timing.model_probe, self.timing.probe_again
         run = self._issue_probe("model_probe", self.timing.model_probe)
@@ -824,7 +831,9 @@ class Supervisor:
                     return "silent"
                 if _refusal(run) == "not_admitted":  # the model was never asked (#706)
                     self.events.log("probe_refused", {"probe": "model", "reason": "not_admitted"})
-                    if not await self._pause(min(again, deadline - self.mono()), boot):
+                    if self.mono() + again >= deadline:
+                        return "refused"
+                    if not await self._pause(again, boot):
                         return None
                     again *= 2
                     self._end_probe("model_probe", run)
@@ -865,16 +874,15 @@ class Supervisor:
         else:
             self.model_probe_id, self.model_probe_key = None, None
 
-    async def _model_missing(self, boot: str | None) -> bool:
-        """A probe whose turn never came: OpenClaw refuses a model it does not know before any hook runs (live
-        trial, 2026-12-08). The account's list tells that from a broken gateway."""
+    async def _model_offered(self) -> bool | None:
+        """For a probe whose turn never came: OpenClaw refuses a model it does not know before any hook runs (live
+        trial, 2026-12-08). The account's list tells that from a broken gateway; None when it cannot be read."""
         if self.model_offered is None:
-            return False
+            return None
         try:
-            offered = await asyncio.to_thread(self.model_offered)
+            return await asyncio.to_thread(self.model_offered)
         except Exception:  # a list that could not be read tells nothing
-            return False
-        return offered is False and self.state is GatewayState.STARTING and self.boot_id == boot
+            return None
 
     async def _fail(self, reason: str, alert: str | None = "host_failed") -> None:
         if await self._stopped_by_login():
