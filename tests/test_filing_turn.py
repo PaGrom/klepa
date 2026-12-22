@@ -427,3 +427,21 @@ def test_a_filings_change_is_told_by_its_notice_alone(fb):
     filing_run(conn, "r1")
     assert fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-02"})["status"] == "changed"
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder_c%'").fetchone()[0] == 0
+
+
+def test_a_filings_change_puts_a_waiting_line_right(fb):
+    """The line of a change a member made just before says the day the filing moved it to."""
+    conn = fb[0].conn
+    issue(conn, 111111, "owner-turn")
+    call(fb, "matter", {"title": "House"}, run_id="owner-turn")
+    planned = call(fb, "plan", {"text": "visit", "date": "2027-02-01", "matter": "m1", "remind": [{}]},
+                   run_id="owner-turn")  # fmt: skip
+    issue(conn, 222222, "member-turn")
+    call(fb, "plan", {"id": planned["id"], "date": "2027-02-02"}, run_id="member-turn")
+    store(conn, "r1", "member", "visit.pdf")
+    filing_run(conn, "r1")
+    fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-03"})
+    [line] = conn.execute(
+        "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_c%' AND state = 'PENDING'"
+    ).fetchall()
+    assert "Next: 03.02 09:00" in line[0]

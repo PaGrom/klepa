@@ -460,3 +460,15 @@ def test_put_back_that_failed_can_be_pressed_again(scene, monkeypatch):
     assert back_buttons(scene)[0]["used_at"] is None
     assert press(scene)
     assert item(scene)["on_date"] == "2027-02-10"
+
+
+def test_a_moved_fact_puts_a_waiting_line_right(scene):
+    """#266: a member's change is told a minute later; a document that moves the day meanwhile is told in it."""
+    scene.moves.reminders.outbox.enqueue_text(
+        f"reminder_changed:{scene.item}:owner:member:x", 111111, "Next: 09.02 09:00.", not_before=NOW + 60
+    )
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    [line] = scene.conn.execute(
+        "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_changed:%' AND state = 'PENDING'"
+    ).fetchall()
+    assert json.loads(line[0])["text"] == "Member changed your reminder: pay tax. Next: 19.02 09:00."

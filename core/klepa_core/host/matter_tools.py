@@ -1173,7 +1173,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         for nth, entry in enumerate(plan["new"])
     ]
     if caller.filing is None:  # a filing's change is told by its own notice
-        reminders.tell_authors(row, caller.person_id, touched, caller.run_id)
+        reminders.tell_authors(row, caller.person_id, touched)
+    else:
+        reminders.settle_lines(item)
     changed: dict[str, Any] = {
         "status": "changed", "id": f"i{item}", "reminders": answers,
         "matter": None if row["matter_id"] is None and matter is None
