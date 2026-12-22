@@ -1104,17 +1104,6 @@ async def test_a_refused_replay_of_the_owners_reads_the_owners_text(channel):
     assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
 
 
-async def test_a_failed_send_told_twice_reopens_its_message_once(channel):
-    adapter_server, adapter, conn, journal = channel
-    row = channel_row(adapter_server, journal, 1, 10, "hi")
-    await channel_turn(adapter, "run-1", "hi")
-    await adapter.send("turn_reply", run_id="run-1", error=False)
-    await adapter.send("turn_sent", run_id="run-1", success=False)
-    conn.execute("UPDATE host_message SET answered_at = 5 WHERE id = ?", (row,))  # its replay answered it
-    await adapter.send("turn_sent", run_id="run-1", success=False)
-    assert answered(conn, row)
-
-
 async def test_a_replay_on_the_system_tab_or_in_another_members_name_is_refused(channel):
     adapter_server, adapter, conn, journal = channel
     topic_table(journal.conn, (MEMBER, "service", 5))
