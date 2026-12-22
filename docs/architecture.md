@@ -1081,8 +1081,28 @@ a newer release (the installer design, section 6).
   because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
-  instance's folder never matches.
-- **Concurrency.** `upgrade.lock` refuses a second upgrade.
+  instance's folder never matches. A failure here is only logged: the owner was told the upgrade is done.
+- **Old runtimes (#115).** The gateway's Node and OpenClaw folders of versions before the two kept ones go too, about
+  600 MB per change of OpenClaw (`prune_runtimes`). A folder of a version after the running one stays: live tests of a
+  version to come build into the test install's folder. The same OpenClaw with another lockfile goes by when it was
+  made. A running gateway loads parts of its OpenClaw late, so this comes
+  only after the gate, and in doubt nothing goes until the next upgrade:
+
+```mermaid
+flowchart TD
+    G[the gate has passed] --> D{the runtime folder is the install's own,<br/>and no other install's config names it?}
+    D -->|no, or a config cannot be read| K[all stay]
+    D -->|yes| N{both kept versions name their folders?}
+    N -->|no| K
+    N -->|yes| C["candidates: node-v&lt;d.d.d&gt; and openclaw-&lt;d.d.d&gt;-&lt;12 hex&gt;, real folders only;<br/>not a kept version's, not named by the klepa-openclaw wrapper,<br/>not of a version after the current one"]
+    C --> P{does any process on the Mac name a candidate,<br/>or can ps not tell?}
+    P -->|yes| K
+    P -->|no| R[each renamed to *.removing, then removed]
+```
+- **Concurrency.** `upgrade.lock` refuses a second upgrade. `install.sh` at the Mac takes the same lock before it builds
+  the new venv, since two builds would write into one folder (#190), and reads the installed version again under it. It
+  lets go just before it starts `klepa_core upgrade`, which takes the lock itself. With `--build-venv` it takes none:
+  the upgrade that runs it holds the lock already.
 
 ```mermaid
 sequenceDiagram
@@ -1106,7 +1126,7 @@ sequenceDiagram
     C-->>U: brief: core_version X, beat, host RUNNING
     alt gate passed within 10 min
         U->>O: upgrade_done
-        U->>U: prune old venvs and copies
+        U->>U: prune old venvs, copies and gateway runtimes
     else no gate
         U->>L: bootout, copies back, old venv: [host install], service install
         U->>O: upgrade_rolled_back (version, since when, log)

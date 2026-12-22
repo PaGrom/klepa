@@ -121,6 +121,25 @@ installed_version() { # the Klepa version Core's agent runs, or nothing
     "$python" -I -c 'import klepa_core; print(klepa_core.__version__)' </dev/null 2>/dev/null || true
 }
 
+data_dir() { # python instance: the data folder the installed Klepa's config names, or nothing
+    "$1" -I -c 'import os, plistlib, sys, tomllib
+argv = plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"]
+config = tomllib.load(open(argv[argv.index("--config") + 1], "rb"))
+print(os.path.expanduser(config["paths"]["data_dir"]))' "$HOME/Library/LaunchAgents/klepa.$2.core.plist" \
+        </dev/null 2>/dev/null || true
+}
+
+hold_upgrades() { # python instance: this Klepa's upgrade.lock, held on fd 9 while the venv is built (#190)
+    # The lock belongs to the open file, not to the python that takes it: it lasts until this shell closes fd 9.
+    local dir
+    dir=$(data_dir "$1" "$2")
+    [ -d "$dir" ] || die "cannot tell the data folder of the Klepa named '$2'; nothing was changed"
+    (umask 077 && : >>"$dir/upgrade.lock") || die "could not write $dir/upgrade.lock"
+    exec 9>>"$dir/upgrade.lock"
+    "$1" -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' </dev/null 2>/dev/null ||
+        die "an upgrade of the Klepa named '$2' is running already: see $dir/logs/upgrade.log"
+}
+
 older() { # a b: version a comes before version b
     [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
 }
@@ -282,7 +301,13 @@ letters, digits or '-' (not $RESERVED)"
         python=$(core_python "$instance")
         [ -n "$have" ] || die "a Klepa named '$instance' is installed, but this script cannot tell its version; \
 choose another name with --instance, or see $(quote "$root/klepa") service status"
+        if older "$have" "$KLEPA_VERSION"; then
+            hold_upgrades "$python" "$instance"
+            have=$(installed_version "$instance") # another upgrade may have ended just before
+            python=$(core_python "$instance")
+        fi
         if [ "$have" = "$KLEPA_VERSION" ]; then
+            exec 9>&-
             write_command "$root"
             run_setup "$python" "$instance"
             return
@@ -291,6 +316,7 @@ choose another name with --instance, or see $(quote "$root/klepa") service statu
 ($KLEPA_VERSION)"
         say "Upgrading the Klepa named '$instance' from $have to $KLEPA_VERSION"
         prepare "$source" "$root"
+        exec 9>&- # the upgrade takes the lock itself; a run that gets in between finds a whole venv
         "$VENV/bin/python" -m klepa_core upgrade --instance "$instance" --to "$KLEPA_VERSION" --venv "$VENV" \
             </dev/null
         return
