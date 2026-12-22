@@ -10,7 +10,7 @@ from klepa_core.host.matter_tools import ALONE
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
-from test_plan_tools import after_a_letter, box  # noqa: F401  (box is a fixture)
+from test_plan_tools import after_a_letter, at, box  # noqa: F401  (box is a fixture)
 from test_tools import store
 
 
@@ -425,6 +425,20 @@ def test_one_taken_off_a_private_item_who_still_sees_it_is_named(box, remind):  
     member(box)
     seen = [item["text"] for item in call(box, "matters", {}, run_id="run-2")["loose"]]
     assert (seen, changed["seen_by"]) == (["a surprise"], "the person who writes to you, and Member too")
+
+
+def test_one_whose_reminder_came_and_comes_again_is_named(box):  # noqa: F811
+    """Until ✅ it goes on coming to them, in the item's new words."""
+    owner(box)
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    call(box, "plan", {"text": "a cake", "matter": "m1", "date": "2027-01-16", "remind": [{"for": "both"}]})
+    at(box, 2027, 1, 16, 9, 1)
+    box[0].reminders.fire_due()
+    assert box[0].conn.execute("SELECT state FROM reminder").fetchone()[0] == "done"
+    changed = call(box, "plan", {"id": "i1", "text": "a surprise"})
+    assert changed["seen_by"] == "the person who writes to you, and Member too"
+    off = call(box, "plan", {"id": "i1", "remind": []})
+    assert off["seen_by"] == ALONE
 
 
 def test_the_author_of_an_item_who_no_longer_sees_it_is_not_named(box):  # noqa: F811

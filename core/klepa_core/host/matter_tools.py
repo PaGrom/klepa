@@ -488,7 +488,7 @@ def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
         return FAMILY
     reminders = _reminders(box)
     people = {person for person in reminders.members if matters.item_visible(box.conn, person, row)}
-    for reminder in reminders.on_item(item, ("active",)):
+    for reminder in reminders.on_item(item, ("active", "done")):  # one that came may come again until ✅
         people.update(json.loads(reminder["recipients"]))
     for asked in reminders.waiting(item):
         people.update(asked["recipients"])
@@ -509,6 +509,15 @@ def _keeps_private(caller: Caller, params: dict[str, Any], family: bool) -> None
         raise ToolRefused(FAMILY_SEES)
 
 
+def _keeps_words(caller: Caller) -> None:
+    """The words of a personal record stay out of what the family reads (#736); the rest of its filing goes on."""
+    if caller.filing is not None and caller.filing[2] != "shared":
+        raise ToolRefused(
+            "a personal record's words stay out of a family thing: call again on the same id without its text, title "
+            "or notes; the rest may change"
+        )
+
+
 def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     title = None if params.get("title") is None and "id" in params else str(params.get("title") or "").strip()
     notes = None if params.get("notes") is None else str(params["notes"]).strip()
@@ -523,8 +532,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             row = _matter_row(box, caller, params["id"])
             _keeps_private(caller, params, row["space_id"] == "shared")
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
-            if caller.filing is not None and row["space_id"] == "shared" and written:
-                _filing_space(caller, row)  # a personal record's words stay out of what the family reads
+            if row["space_id"] == "shared" and written:
+                _keeps_words(caller)
             matter, space = int(row["id"]), str(row["space_id"])
             state = None if "close" not in params else ("closed" if params["close"] else "open")
             matters.update_matter(box.conn, matter, title=title, notes=notes, state=state, now=now)
@@ -1133,8 +1142,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     item_clock = clock or (None if row["at_time"] is None else (time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     _keeps_private(caller, params, _in_family(box, row) if matter is None else matter["space_id"] == "shared")
-    if caller.filing is not None and text != row["text"] and row["space_id"] == "shared":
-        _filing_space(caller, row)  # a personal record's words stay out of what the family reads (#736)
+    if text != row["text"] and row["space_id"] == "shared":
+        _keeps_words(caller)
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
