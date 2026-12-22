@@ -181,7 +181,8 @@ class AdapterServer:
         self._model_probe_runs: dict[str, int] = {}  # the gate's model probe, by its run id
         self._internal_runs: dict[str, tuple[str, str]] = {}  # #494 part C: a flush's or review's kind and agent
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
-        self.answer_sent: Callable[[int, int, int], object] | None = None
+        self.answer_sent: Callable[[int, int, int | None], object] | None = None
+        self.run_ended: Callable[[int, int], object] | None = None  # #548: well, perhaps with no answer to send
         self.intake: Any = None  # the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # a message Core did not take comes back here (host/replay.py)
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
@@ -498,6 +499,9 @@ class AdapterServer:
             return {"ok": True}
         if message.get("success") is True:
             self._closed(run_id, "ended")
+            asked = self.turns.asked(run_id)
+            if asked is not None and self.run_ended is not None:
+                self.run_ended(*asked)
         else:  # blocked or failed: no longer live, so its row is the replay's (1b-2b)
             self.turns.ended(run_id)
         return {"ok": True}
@@ -512,10 +516,10 @@ class AdapterServer:
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)
-            sent = as_id(message.get("message_id"))
-            asked = self.turns.asked(run_id) if sent is not None else None
-            if sent is not None and asked is not None and self.answer_sent is not None:
-                self.answer_sent(asked[0], asked[1], sent)  # 1b-8 (#350): the quick answers on it; #541: Core's lines
+            asked = self.turns.asked(run_id)
+            if asked is not None and self.answer_sent is not None:
+                # 1b-8 (#350): the quick answers on it, when its id is known; #541: Core's lines
+                self.answer_sent(asked[0], asked[1], as_id(message.get("message_id")))
             return {"ok": True}
         if self.turns.reopen(run_id) is not None:
             self.events.log("turn_reopened", None)

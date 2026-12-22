@@ -2335,7 +2335,10 @@ plugin lets out only what an admitted run or Core wrote:
   run's end (a run of tool calls alone sends nothing). The same report puts the quick answers on the sent message
   (below) and then sends Core's own lines and cards for the person's message alone, in reply to it: a reminder's
   question with its button, a workflow card (#541). The first sent part drains them, so with an answer split in parts
-  a card may come between them. What no sent answer took, as a run that sends nothing, goes alone after two minutes.
+  a card may come between them. A send whose id OpenClaw does not tell brings the lines too, only no quick answers.
+  A run that ended well may have nothing to send (tool calls alone, a cancelled send): what still waits goes alone 15
+  seconds after its end (`run_ended`, #548), a workflow card within 45, by its loop. A failed run is the replay's, and
+  what waits for it goes after two minutes at most.
 
 #### Quick answers on a sent answer (1b-8, #350)
 

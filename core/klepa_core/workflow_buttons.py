@@ -28,6 +28,7 @@ ACTION = "wf:"  # wf:on|no:<workflow>:<version>, wf:back:<workflow>:<active vers
 BUTTON_TTL_SECONDS = 7 * 86400.0  # a proposal waits a week for its approver
 OFFER_AFTER_SECONDS = 86400.0  # a record read later is offered only this soon after it came
 SAY_WAIT_SECONDS = 120.0  # a line no answer took goes alone
+ENDED_WAIT_SECONDS = 15.0  # and this long once the run has ended (#548)
 TICK_SECONDS = 30.0
 
 
@@ -124,7 +125,7 @@ class WorkflowButtons:
             return
         self._unsaid.setdefault((chat_id, reply_to), []).append((self.clock(), text, buttons or []))
 
-    def say_now(self, chat_id: int, reply_to: int, sent_message_id: int) -> None:
+    def say_now(self, chat_id: int, reply_to: int, sent_message_id: int | None) -> None:
         """OpenClaw sent the model's answer to this message (#541): Core's lines and cards for it go at once, under the
         person's message."""
         items = self._unsaid.get((chat_id, reply_to), [])
@@ -133,6 +134,13 @@ class WorkflowButtons:
             self._alone(chat_id, text, buttons, reply_to)
             items.pop(0)
         self._unsaid.pop((chat_id, reply_to), None)
+
+    def run_ended(self, chat_id: int, reply_to: int) -> None:
+        """The run for this message ended well (#548): with nothing to send, or its answer is still on its way. So
+        what waits for the answer goes soon, not after two minutes."""
+        soon = self.clock() - SAY_WAIT_SECONDS + ENDED_WAIT_SECONDS
+        waiting = self._unsaid.get((chat_id, reply_to), [])
+        waiting[:] = [(min(line[0], soon), *line[1:]) for line in waiting]
 
     def say_unsaid(self, older_than: float = SAY_WAIT_SECONDS) -> int:
         said = 0

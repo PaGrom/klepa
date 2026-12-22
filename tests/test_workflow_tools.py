@@ -363,6 +363,18 @@ def test_channel_the_card_goes_as_soon_as_openclaw_sent_the_answer(wf):
     assert press(wf, on, "owner") is True
 
 
+def test_channel_a_run_without_an_answer_brings_its_card_soon(wf):
+    """#548: the card waited two minutes for an answer that was never to come."""
+    box = wf[0]
+    propose(wf, message_id=10)
+    cards, start = box.workflow_buttons, box.workflow_buttons.clock()
+    cards.run_ended(OWNER, 10)
+    assert cards.say_unsaid() == 0
+    cards.clock = lambda: start + 15
+    assert cards.say_unsaid() == 1
+    assert set(buttons_of(box.conn, OWNER)) == {"✅ Turn on", "✖️ No"}
+
+
 def test_channel_another_turns_card_still_waits(wf):
     box = wf[0]
     propose(wf, message_id=10)
