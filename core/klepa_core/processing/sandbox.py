@@ -347,6 +347,7 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
         f'(allow file-write* {_subpaths((data,))} (literal "/dev/null"))',
         f"(deny file-write-unlink file-write-create (literal {_quote(data)}))",  # it stays the folder Core made
         "(deny file-write-xattr)",  # attributes and resource forks take room that no look at the folder counts
+        "(deny system-fcntl (fcntl-command F_PREALLOCATE))",  # it goes past the limit on a file's size
         *(f'(allow network-outbound (remote tcp4 "localhost:{int(port)}"))' for port in ports),
     ]
     return "\n".join(rules)

@@ -35,7 +35,7 @@ def fetch(url):
 PROBE = (
     FETCH
     + """
-import json, os, socket, ssl, subprocess, zoneinfo
+import fcntl, json, os, socket, ssl, struct, subprocess, zoneinfo
 def connect(host, port):
     socket.create_connection((host, port), 3).close()
 def listen():
@@ -62,10 +62,15 @@ def info(pid, flavor):
 def datagram(port):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.sendto(b"x", ("127.0.0.1", port))
+def reserve(path, size):
+    with open(path, "wb") as f:  # 42: F_PREALLOCATE, which fcntl does not name
+        os.unlink(path)
+        fcntl.fcntl(f, 42, struct.pack("=IiqqQ", 4, 3, 0, size, 0))
 def works():
     ssl.create_default_context(); zoneinfo.ZoneInfo("Europe/Berlin"); os.urandom(8)
 do = {
     "connect": connect, "listen": listen, "fork": fork, "write": write, "works": works,
+    "reserve": reserve,
     "arguments": lambda pid: sysctl(1, 49, pid), "processes": lambda: len(sysctl(1, 14, 0)), "info": info,
     "datagram": datagram, "resolve": lambda name: socket.getaddrinfo(name, 443),
     "read": lambda path: open(path).read(), "list": os.listdir,
@@ -226,6 +231,12 @@ def test_a_folder_that_became_a_link_is_no_folder_of_a_module(tmp_path):
 
     with pytest.raises(ValueError, match="link"):
         module_profile(PYTHON, tmp_path / "bundle", tmp_path / "1", [])
+
+
+async def test_a_module_reserves_no_room(tmp_path):
+    """Room set aside for a file is held to no limit of a file's size, and in a deleted file nobody sees it."""
+    async with running(tmp_path) as module:
+        assert await module.ask("reserve", str(module.data / "gone"), 1 << 20) == REFUSED
 
 
 @pytest.mark.parametrize("name", ["DYLD_INSERT_LIBRARIES", "MallocLogFile", "__XPC_DYLD_INSERT_LIBRARIES"])
