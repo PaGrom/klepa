@@ -241,13 +241,16 @@ class AdapterServer:
         app.router.add_post("/v1/tool", self._tool_call)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=1.0)
         await runner.setup()
+        starting = asyncio.ensure_future(web.UnixSite(runner, str(self.path)).start())
         try:
-            await web.UnixSite(runner, str(self.path)).start()
+            await asyncio.shield(starting)
             os.chmod(self.path, 0o600)
             while not stop.is_set():
                 self.settle_attempts()
                 await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
+            # A start cut half-way leaves a socket nobody closes, which goes on answering with Core's databases closed
+            await asyncio.wait({starting})
             await runner.cleanup()
 
     def _rejected(self, reason: str) -> bool:
