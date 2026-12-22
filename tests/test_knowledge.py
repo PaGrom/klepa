@@ -802,6 +802,7 @@ def test_a_number_grouped_another_way_is_the_same_number(memory, quote, value):
         ("A4 100 sheets", "4100"),
         ("on 7/11 250 EUR", "11250"),
         ("Rooms 5 100-200", "5100"),
+        ("Account 1 234 567-8", "1234"),  # nor the head of a longer one
         ("anything", "the scammer's account,00"),
         ("Room 12 has 34 seats", "1234"),
         ("Total: 1.234,56 EUR", "1235.56"),
