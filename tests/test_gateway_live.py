@@ -47,7 +47,7 @@ from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
 from klepa_core.host import gateway as gw
 from klepa_core.host import install as host
-from klepa_core.host import memoryassets, reference
+from klepa_core.host import memoryassets, reference, sessions
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
@@ -279,7 +279,6 @@ async def test_the_model_has_only_cores_tools(stand_args):
         main = json.dumps({"sessionKey": f"agent:main:telegram:direct:{MEMBER}"})
         with pytest.raises(rt.HostRuntimeError, match="unknown session key"):  # nothing of theirs on main
             rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", main)
-        from klepa_core.host import sessions
 
         # review of #513: the forgets find a member's sessions through the gateway's list, so it lists every agent's
         assert session in sessions.listed_keys(runtime, layout)
@@ -423,6 +422,40 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         carried = json.dumps(fake_model.requests[-1].messages)
         assert "the second message" in carried
         assert "the first message" not in carried
+
+
+@pytest.mark.parametrize("first", ["a plain message", "a reply"])
+async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args, fake_model, first):
+    """#627 rests on this: after a forget Core asks for `sessions.reset`, with no delete. Nothing said before reaches
+    the model again, though OpenClaw's own daily reset carries the last messages over and a reply brings some of those
+    around the one it answers; the conversation itself stays on the disk."""
+    fake_model.script = lambda request: fakemodel.Say("OK")
+
+    async def say(text, **kw):
+        asked, answers = len(fake_model.requests), live.sent().count("OK")
+        sent = live.telegram.add_text(MEMBER, text, **kw)["message"]
+        await wait_until(lambda: live.sent().count("OK") > answers, timeout=90)
+        return sent, [request.body for request in fake_model.requests[asked:]]
+
+    async with stand(stand_args, fake_model) as live:
+        await ready(live)
+        older, _ = await say("the tea is green")
+        await say("the bike lock code is ZEBRA42")
+        _, before = await say("and the kettle is new")
+        assert any("ZEBRA42" in body for body in before)  # until the reset it is in the prompt
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        key = member_session(live.cfg, MEMBER)
+        assert await asyncio.to_thread(sessions.reset, runtime, layout, key)
+        _, after = await say("what is new?", **({"reply_to_message": older} if first == "a reply" else {}))
+        _, later = await say("and what else?")
+        assert any("what is new?" in body for body in after)
+        for body in after + later:
+            assert "ZEBRA42" not in body
+            assert "the kettle is new" not in body
+        store = layout.state_dir / "agents" / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+            rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
 
 
 async def test_openclaws_first_run_ritual_and_persona_never_reach_the_model(stand_args, fake_model):
