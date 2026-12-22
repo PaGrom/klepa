@@ -13,7 +13,14 @@ from fakeadapter import FakeAdapter
 from gatefakes import supervisor_of
 from helpers import MEMBER, OWNER, host_peers, topic_table, wait_until
 from klepa_core.events import EventLog
-from klepa_core.host.adapter import ATTEMPT_SECONDS, REPLAYED_SENDER, AdapterServer, BootSequence, sign_body
+from klepa_core.host.adapter import (
+    ATTEMPT_SECONDS,
+    REPLAYED_SENDER,
+    TABS_GRACE_SECONDS,
+    AdapterServer,
+    BootSequence,
+    sign_body,
+)
 from klepa_core.host.agents import Agents
 from klepa_core.host.instruction import TOOLS, instruction
 from klepa_core.host.queue import HostQueue, text_digest
@@ -1856,3 +1863,27 @@ async def test_runs_that_never_end_are_forgotten_in_time(channel):
         await adapter.send("prompt_built", run_id=f"run-{number}", **MEMBER_IDS)
     assert (await search(adapter, "run-0"))["allow"] is False
     assert (await search(adapter, "run-1"))["allow"] is True
+
+
+async def test_the_owner_hears_once_of_a_tab_that_stays_unbound(server, monkeypatch):
+    """#718: not at a start or a stop of the channel, and not with every heartbeat."""
+    adapter_server, adapter, *_ = server
+    now = [1000.0]
+    adapter_server.mono = lambda: now[0]
+    adapter_server.alerts = FakeAlerts()
+    runs = {"on": False}
+    monkeypatch.setattr(adapter_server.supervisor, "may_release", lambda: runs["on"])
+
+    async def beats(seconds, **fields):
+        for _ in range(3):
+            now[0] += seconds
+            await adapter.send("heartbeat", **fields)
+
+    await beats(TABS_GRACE_SECONDS, tabs="unavailable")  # the gate is not passed yet
+    runs["on"] = True
+    await beats(TABS_GRACE_SECONDS / 4, tabs="unavailable")
+    await beats(TABS_GRACE_SECONDS)  # bound
+    assert adapter_server.alerts.raised == []
+    await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
+    await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
+    assert [name for name, *_ in adapter_server.alerts.raised] == ["tabs_unbound"]

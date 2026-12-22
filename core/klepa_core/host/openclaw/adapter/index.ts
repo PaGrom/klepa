@@ -2646,7 +2646,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
   const tabs = new Tabs(() => loadBindings(), warn);
   let timer: ReturnType<typeof setInterval> | undefined;
   const beat = () => {
-    link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
+    link.send("heartbeat", { ...heartbeatFields(api, config, registrations, sha256), tabs: tabs.problem }).then(
       (answer) => {
         processMasker().setTable(answer.mask);
         setSpooledText(answer.spooled_text);

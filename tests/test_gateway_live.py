@@ -1478,6 +1478,29 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
         assert "turn_closed" in events(live.cfg)
 
 
+async def talks(live):
+    """OpenClaw's sessions of the member's chat."""
+    from klepa_core.host import sessions
+
+    runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+    listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
+    return sorted(key for key in listed if f":direct:{MEMBER}" in key)
+
+
+def place_of(live, said):
+    """The tab of the one answer to a text; None in the chat itself."""
+    [answer] = [
+        item
+        for item in live.telegram.sent
+        if item["params"].get("text", "").startswith("ANSWER to") and item["params"]["text"].endswith(said)
+    ]
+    return answer["params"].get("message_thread_id")
+
+
+def last_request(fake_model, said):
+    return next(request for request in reversed(fake_model.requests) if request.human.endswith(said))
+
+
 @pytest.mark.parametrize("first", ["tab", "chat"])
 async def test_channel_the_tab_and_the_chat_are_one_conversation(stand_args, fake_model, first):
     """#718: a document sent into Klepa's tab, and a short question typed in "All": the model sees both, and each answer
@@ -1488,17 +1511,51 @@ async def test_channel_the_tab_and_the_chat_are_one_conversation(stand_args, fak
         await channel_open(live)
         thread = chat_topic(live) or seed_chat_topic(live)
         tab = {"message_thread_id": thread, "is_topic_message": True}
-        await asyncio.sleep(12)  # two heartbeats
+        await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab
         places = [tab, {}] if first == "tab" else [{}, tab]
         words = ["the policy has the number 4512", "what is the number?"]
         for said, place in zip(words, places, strict=True):
             live.telegram.add_text(MEMBER, said, **place)
             await wait_until(lambda said=said: answers_to(live, said), timeout=90)
-        asked = next(request for request in reversed(fake_model.requests) if request.human == words[1])
-        assert "4512" in json.dumps(asked.messages), [m.get("role") for m in asked.messages]
-        for said, place in zip(words, places, strict=True):
-            [answer] = [item for item in live.telegram.sent if item["params"].get("text", "").endswith(said)]
-            assert answer["params"].get("message_thread_id") == place.get("message_thread_id"), answer["params"]
+        assert "4512" in json.dumps(last_request(fake_model, words[1]).messages)
+        assert [place_of(live, said) for said in words] == [place.get("message_thread_id") for place in places]
+        [talk] = await talks(live)
+        assert ":thread:" not in talk
+        assert "tab_message_joined" not in events(live.cfg)  # by OpenClaw's own turns, not by Core's replay
+        assert "tabs_unbound" not in events(live.cfg)
+
+
+@pytest.mark.parametrize("after", ["the weekly forget", "the gateway died"])
+async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversation(stand_args, fake_model, after):
+    """#718: a forget takes the binding with the session, and after a start the first message may come before the first
+    heartbeat. The tab's message is answered in the tab all the same, once, on the chat's session."""
+    from klepa_core.host import sessions
+
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    stand_args[2].has_topics_enabled = True
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = chat_topic(live) or seed_chat_topic(live)
+        tab = {"message_thread_id": thread, "is_topic_message": True}
+        live.telegram.add_text(MEMBER, "said before", **tab)
+        await wait_until(lambda: answers_to(live, "said before"), timeout=90)
+        [base] = await talks(live)
+        if after == "the weekly forget":
+            runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+            assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+        else:
+            opened = events(live.cfg).count("channel_opened")
+            os.kill(live.agent().process.pid, signal.SIGKILL)
+            await wait_until(lambda: events(live.cfg).count("channel_opened") > opened, timeout=300)
+        live.telegram.add_text(MEMBER, "the number is 4512", **tab)
+        await wait_until(lambda: answers_to(live, "the number is 4512"), timeout=180)
+        live.telegram.add_text(MEMBER, "which number?")
+        await wait_until(lambda: answers_to(live, "which number?"), timeout=90)
+        await asyncio.sleep(15)  # nothing is answered again
+        assert place_of(live, "the number is 4512") == thread
+        assert place_of(live, "which number?") is None
+        assert "4512" in json.dumps(last_request(fake_model, "which number?").messages)
+        assert await talks(live) == [base]
 
 
 async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(stand_args, fake_model):

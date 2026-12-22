@@ -85,7 +85,7 @@ from .servicebot import ServiceBot, tell_dead
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
-from .topics import CHAT, SERVICE, Topics
+from .topics import CHAT, SERVICE, Topics, tab_of
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
@@ -568,6 +568,7 @@ def _host(
     layout = reference.layout_of(cfg)  # #494: each member's agent, by the index their stand-in keeps for good
     indexes = standins.assign(conn, cfg.members, taken=standins.taken_on_disk(layout.state_dir, layout.host_dir))
     agents = Agents.of_members(cfg.members, indexes)
+    agents.tab_of = functools.partial(tab_of, journal.conn)  # #718: Klepa's tab and the chat are one conversation
     turns = TurnRegistry(conn, queue, topics=journal.conn, agents=agents)
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, indexes=indexes)

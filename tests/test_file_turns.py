@@ -370,13 +370,48 @@ async def test_a_text_in_another_topic_or_sent_before_the_file_does_not_wait(sta
     """`taken`: the file loop made the batch; otherwise the file is still journaled 'new' and the batcher may be open
     (I3: nothing chat-wide holds a text)."""
     monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
-    topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
+    topic_table(stand.journal.conn, (MEMBER, "week", 88))  # a topic Klepa made for something else
     if taken:
-        await stand.photo(message_id=10, thread_id="77")
+        await stand.photo(message_id=10, thread_id="88")
     else:
-        await stand.take_only(message_id=10, thread_id="77")
-    assert await stand.text(message_id=11) is False  # the root conversation: OpenClaw's turn
-    assert await stand.text(message_id=9, thread_id="77") is False  # written before the photo
+        await stand.take_only(message_id=10, thread_id="88")
+    assert await stand.text(message_id=11) is False  # the chat itself: OpenClaw's turn
+    assert await stand.text(message_id=9, thread_id="88") is False  # written before the photo
+
+
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize(("file_in", "text_in"), [("77", None), (None, "77")], ids=["file in the tab", "file in all"])
+async def test_a_question_in_all_waits_for_the_file_in_the_tab_and_is_answered_where_it_was_asked(
+    stand, monkeypatch, file_in, text_in, taken
+):
+    """#718: they are one conversation, so the question goes after the file; it has a turn of its own, for the file's
+    answers in the other place."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.turns.agents.tab_of = lambda chat: 77
+    read = {"over": False}
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: read["over"])
+    await (stand.photo if taken else stand.take_only)(message_id=10, thread_id=file_in)
+    assert await stand.text("what is the number?", message_id=11, thread_id=text_in) is True
+    replay = stand.replay()
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    assert replay.due() == []
+    if not taken:
+        await stand.intake.process_files()
+        for _ in range(5):
+            await asyncio.sleep(0)
+    read["over"] = True
+    await stand.files.tick()
+    [turn] = stand.calls
+    assert "what is the number?" not in turn["message"]
+    assert (turn["sessionKey"], turn.get("threadId")) == (f"agent:main:telegram:direct:{MEMBER}", file_in)
+    assert replay.due() == []  # the file's turn is live
+    [batch] = stand.conn.execute("SELECT id FROM host_message WHERE kind = 'attachment'").fetchone()
+    stand.turns.close(f"replay-{batch}")
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await replay.tick()
+    asked = stand.calls[-1]
+    assert "what is the number?" in asked["message"]
+    assert (asked["sessionKey"], asked.get("threadId")) == (f"agent:main:telegram:direct:{MEMBER}", text_in)
 
 
 async def test_a_held_text_is_not_replayed_while_its_file_is_read_and_is_once_the_batch_is_cancelled(

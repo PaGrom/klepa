@@ -56,6 +56,9 @@ import {
   guardPayload,
   unmaskDeep,
   Witness,
+  Tabs,
+  loadBindings,
+  type TopicBindings,
 } from "../../core/klepa_core/host/openclaw/adapter/index.ts";
 
 const KEY = Buffer.alloc(32, 7);
@@ -3399,4 +3402,71 @@ test("guard: signed thinking stays as it is; a data URL with spaces is text", ()
 
 test("failureKind reads OpenClaw's sign-in copy with a curly apostrophe too", () => {
   assert.equal(failureKind("This assistant couldn’t sign in to the AI service."), "auth");
+});
+
+// ---- #718: Klepa's tab and the chat itself are one conversation ----
+test("a tab is bound to its chat's session for good, again after its session went, and not twice", async () => {
+  const bound = new Map<string, string>();
+  const calls: unknown[] = [];
+  const service: TopicBindings = {
+    async inspectByConversationAsync(topic) {
+      const session = bound.get(topic.conversationId);
+      return { status: "available", binding: session === undefined ? null : { targetSessionKey: session } };
+    },
+    async bind(input) {
+      calls.push(input);
+      bound.set(input.conversation.conversationId, input.targetSessionKey);
+    },
+  };
+  const tabs = new Tabs(async () => service, () => {});
+  const rows = [{ topic: "222222:topic:77", session: "agent:m2:telegram:direct:222222" }, { topic: 5 }, null];
+  await tabs.keep(rows);
+  await tabs.keep(rows);
+  assert.deepEqual(calls, [
+    {
+      targetSessionKey: "agent:m2:telegram:direct:222222",
+      targetKind: "session",
+      conversation: { channel: "telegram", accountId: "default", conversationId: "222222:topic:77" },
+      placement: "current",
+      metadata: { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 },
+    },
+  ]);
+  bound.clear(); // the weekly forget deleted the session, and OpenClaw its bindings
+  await tabs.keep(rows);
+  bound.set("222222:topic:77", "agent:main:telegram:direct:222222"); // the person has an agent of their own now
+  await tabs.keep(rows);
+  assert.equal(calls.length, 3);
+  assert.equal(tabs.problem, undefined);
+  await tabs.keep(undefined); // a Core that names no tabs
+  assert.equal(calls.length, 3);
+});
+
+test("a tab that cannot be bound is told to Core, and tried again", async () => {
+  const warned: string[] = [];
+  let how = "gone";
+  const tabs = new Tabs(
+    async () => {
+      if (how === "gone") throw new Error("no getSessionBindingService");
+      return { inspectByConversationAsync: async () => ({ status: how, binding: null }), bind: async () => ({}) };
+    },
+    (reason) => warned.push(reason),
+  );
+  const rows = [{ topic: "1:topic:2", session: "agent:main:telegram:direct:1" }];
+  await tabs.keep(rows);
+  assert.equal(tabs.problem, "no getSessionBindingService");
+  assert.deepEqual(warned, ["tabs: no getSessionBindingService"]);
+  how = "unavailable"; // the channel is stopped
+  await tabs.keep(rows);
+  assert.equal(tabs.problem, "unavailable");
+  how = "available";
+  await tabs.keep(rows);
+  assert.equal(tabs.problem, undefined);
+});
+
+test("OpenClaw's own package has the binding service", { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
+  const service = await loadBindings(entry);
+  assert.equal(typeof service.bind, "function");
+  // no channel runs here: OpenClaw says so, and binds nothing
+  const found = await service.inspectByConversationAsync({ channel: "telegram", accountId: "default", conversationId: "1:topic:2" });
+  assert.ok(["available", "unavailable"].includes(found.status));
 });

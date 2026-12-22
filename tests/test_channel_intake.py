@@ -12,6 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.answers import PRESS_SPOOLED_AGO
 from klepa_core.host.intake import ChannelIntake, synthetic_update_id
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.turns import Prompt, TurnRegistry, channel_session_of
@@ -590,3 +591,31 @@ async def test_a_members_old_tab_is_no_unknown_tab_where_none_are_made(intake):
         gatekeeper.journal.append_batch([update], "t")
         await gatekeeper.process(number, update)
     assert sent(conn) == [f"topic:{OWNER}:5"]
+
+
+# ---- #718: Klepa's tab and the chat itself are one conversation ----
+async def test_a_message_on_a_session_of_the_tabs_own_opens_no_second_conversation(intake):
+    """The tab is not bound just now (a start, a forget): Core's turn runs it at once on the chat's session."""
+    channel, conn, _, gatekeeper = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    replayed = []
+
+    async def pressed(update_id):
+        replayed.append(update_id)
+
+    channel.pressed = pressed
+    stray = facts(thread_id="77") | {"session_key": f"{SESSION}:thread:{MEMBER}:77"}
+    assert await channel.dispatch(stray) is True  # OpenClaw runs no turn of it
+    await asyncio.sleep(0)
+    assert replayed == [5001]
+    row = conn.execute("SELECT spooled_at, answered_at FROM host_message").fetchone()
+    assert (row["spooled_at"], row["answered_at"]) == (NOW - PRESS_SPOOLED_AGO, None)
+    assert gatekeeper.events.kinds().count("tab_message_joined") == 1
+
+
+@pytest.mark.parametrize("thread", ["77", "4321"], ids=["bound", "a thread of another"])
+async def test_a_message_of_the_chats_session_or_of_another_thread_is_openclaws_turn(intake, thread):
+    channel, _, _, _ = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    key = SESSION if thread == "77" else f"{SESSION}:thread:{MEMBER}:{thread}"
+    assert await channel.dispatch(facts(thread_id=thread) | {"session_key": key}) is False

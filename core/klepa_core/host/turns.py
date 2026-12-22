@@ -100,10 +100,16 @@ class TurnRegistry:
         """Klepa's tab of each chat, as OpenClaw names the topic, and the session of the chat it belongs to (#718)."""
         if self.topics is None:
             return []
-        rows = self.topics.execute("SELECT chat_id, thread_id FROM topic WHERE purpose = 'chat' ORDER BY chat_id")
-        return [
-            {"topic": f"{chat}:topic:{thread}", "session": self.agents.person_key(int(chat))} for chat, thread in rows
-        ]
+        try:
+            rows = self.topics.execute(
+                "SELECT chat_id, thread_id FROM topic WHERE purpose = ? ORDER BY chat_id", (CHAT,)
+            )
+            return [
+                {"topic": f"{chat}:topic:{thread}", "session": self.agents.person_key(int(chat))}
+                for chat, thread in rows
+            ]
+        except sqlite3.OperationalError:  # no tab was ever made
+            return []
 
     def prune(self) -> None:
         """Runs, their calls and what their writes answered go after a week: an answer may name what a person keeps. At
