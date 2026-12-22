@@ -34,7 +34,7 @@ from .host import arrange
 from .host.sessions import RESTORE_MARK
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
-from .reminders import skip_through
+from .reminders import restart_repeats, skip_through
 from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
@@ -563,7 +563,6 @@ def _restore_db(
                 "WHERE state IN ('PENDING', 'SENDING', 'RETRY_WAIT', 'UNKNOWN')",
                 (utc_now_iso(),),
             ).rowcount
-            conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
             # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
             conn.execute(
                 "INSERT INTO host_setting(key, value) VALUES (?, ?) "
@@ -572,6 +571,7 @@ def _restore_db(
             )
             conn.execute("UPDATE reader_peer SET needs_reset = 1")
             report.reminders_skipped = skip_through(conn, zone, now, events)
+            restart_repeats(conn, zone, now)
             _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
             _recreate(conn, cfg, key, report, quarantine, moves, now)

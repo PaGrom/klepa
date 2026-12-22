@@ -255,8 +255,11 @@ class TurnRegistry:
             "JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? AND m.kind = 'reading'",
             (run_id,),
         ).fetchone()
-        keys = (job_key(int(row[2])), self.say_key(int(row[2]))) if row is not None else ()
-        if row is None or row[0] is None or row[1] is None or session_key not in keys:
+        if row is None or row[0] is None or row[1] is None:
+            return None
+        message = int(row[2])
+        words = self.conn.execute("SELECT 1 FROM reminder_words WHERE host_message_id = ?", (message,)).fetchone()
+        if session_key != (job_key(message) if words is None else self.say_key(message)):  # its own kind's (#440)
             return None
         return int(row[0]), int(row[1])
 
