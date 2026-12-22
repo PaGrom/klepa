@@ -49,8 +49,8 @@ async def test_a_call_shows_the_token_asks_for_the_least_scope_and_gives_the_pay
 
 @pytest.mark.parametrize(
     ("method", "scope"),
-    [("sessions.list", "read"), ("agent", "write"), ("channels.start", "admin"), ("channels.stop", "admin"),
-     ("sessions.delete", "admin"), ("sessions.reset", "admin")],
+    [("sessions.list", "read"), ("memory.search", "read"), ("agent", "write"), ("channels.start", "admin"),
+     ("channels.stop", "admin"), ("sessions.delete", "admin"), ("sessions.reset", "admin")],
 )  # fmt: skip
 async def test_each_method_has_its_scope(fake, at, method, scope):
     await call(at(fake.port), method, {}, seconds=5)

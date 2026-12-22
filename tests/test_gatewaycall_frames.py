@@ -19,6 +19,7 @@ PARAMS = {
     "channels.start": {"channel": "telegram"},
     "channels.stop": {"channel": "telegram"},
     "sessions.list": {"limit": 100, "offset": 0},
+    "memory.search": {"query": "passport", "agentId": "m1"},
     "sessions.delete": {"key": "agent:m1:telegram:direct:1", "deleteTranscript": True},
     "sessions.reset": {"key": "agent:m1:telegram:direct:1", "reason": "reset"},
     "agent": {
