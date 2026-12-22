@@ -527,3 +527,66 @@ async def test_an_unreadable_chat_name_is_masked_too(intake):
     channel, conn, _, _ = intake
     assert await channel.dispatch({**facts("hello"), "chat_id": "telegram:@someone_42"}) is True
     assert unread_events(conn) == [("channel_dispatch_unread", {"missing": ["chat"], "chat": "telegram:@x_N"})]
+
+
+# ---- #238: the service part's press at a stop ----
+
+
+def service_press(gatekeeper, conn, service, monkeypatch):
+    """The owner's press of a service button, handed to `service` and still in hand when Core stops."""
+    monkeypatch.setattr("klepa_core.gatekeeper.service.SERVICE_GRACE_SECONDS", 0.05)
+    gatekeeper.service = service
+    Outbox(conn, None, EventLog(conn), bot="service").enqueue_text("status:1", OWNER, "line")
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
+        "VALUES ('b1', 'pause', ?, 'status:1', 9e12)",
+        (OWNER,),
+    )
+    update = {
+        "update_id": 7001,
+        "callback_query": {
+            "id": "cb",
+            "from": {"id": OWNER},
+            "message": {"message_id": 5, "chat": {"id": OWNER, "type": "private"}},
+            "data": "klepa:b1",
+        },
+    }
+    gatekeeper.journal.append_batch([update], "t")
+    return update
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_a_press_cut_off_at_a_stop_is_not_called_expired_later(intake, monkeypatch, claimed):
+    """Its button was taken, so the pause took effect; served again, it would read "button expired". One not taken yet
+    waits for the next start."""
+    _, conn, _, gatekeeper = intake
+
+    async def slow(_update):
+        if claimed:
+            conn.execute("UPDATE button_action SET used_at = 't' WHERE id = 'b1'")
+        await asyncio.sleep(60)
+
+    await gatekeeper.process(7001, service_press(gatekeeper, conn, slow, monkeypatch))
+    await asyncio.sleep(0.01)
+    stop = asyncio.Event()
+    stop.set()
+    await gatekeeper.serve_forever(stop)
+    assert gatekeeper.journal.state(7001) == ("done" if claimed else "new")
+
+
+# ---- #393: an untabbed chat has no unknown tab ----
+
+
+async def test_a_members_old_tab_is_no_unknown_tab_where_none_are_made(intake):
+    """The answer said to write in the "Klepa" tab, which her chat does not have."""
+    _, conn, _, gatekeeper = intake
+    gatekeeper.topics = Topics(
+        gatekeeper.journal.conn, None, {"chat": "K"}, {OWNER, MEMBER}, gatekeeper.events, tabbed={OWNER}
+    )
+    message = {"message_id": 5, "date": 1, "text": "hello", "message_thread_id": 77, "is_topic_message": True}
+    for number, person in ((7002, MEMBER), (7003, OWNER)):
+        chat = {"id": person, "type": "private"}
+        update = {"update_id": number, "message": {**message, "from": {"id": person}, "chat": chat}}
+        gatekeeper.journal.append_batch([update], "t")
+        await gatekeeper.process(number, update)
+    assert sent(conn) == [f"topic:{OWNER}:5"]

@@ -222,12 +222,24 @@ class Gatekeeper:
             except Exception as exc:  # the service part's failure never holds up the family's updates
                 self.events.log("service_failed", {"update_id": update_id, "error": type(exc).__name__})
             self.journal.mark(update_id, "done", "service")
+        except asyncio.CancelledError:  # a stop: a press whose button was taken took effect, and served again at the
+            if self._press_taken(update):  # next start it would read "button expired" (#238)
+                self.journal.mark(update_id, "done", "service_cancelled")
+            raise
         except Exception as exc:  # the journal or the database: as when the poller itself fails, Core stops
             self.events.log("service_unsettled", {"update_id": update_id, "error": type(exc).__name__})
             self._service_failure = exc
             self._service_failed.set()
         finally:
             self._serving.pop(update_id, None)
+
+    def _press_taken(self, update: dict[str, Any]) -> bool:
+        """The update is a press of a button already used."""
+        used = self.outbox.conn.execute(
+            "SELECT 1 FROM button_action WHERE id = ? AND used_at IS NOT NULL",
+            (button_id((update.get("callback_query") or {}).get("data")),),
+        ).fetchone()
+        return used is not None
 
     async def process(self, update_id: int, update: dict[str, Any]) -> None:
         if self._for_service(update):
@@ -264,14 +276,14 @@ class Gatekeeper:
         (docs/architecture.md: Topics)."""
         if self.topics is None or c.thread_id is None or c.chat_id is None or c.message_id is None:
             return False
-        if c.action in ("ignore", "reject", "press"):
+        if c.action in ("ignore", "reject", "press") or not self.topics.tabs(c.chat_id):  # no tabs there (#393)
             return False
         if self.topics.purpose_of(c.chat_id, c.thread_id) in self.topics.names:  # a System tab after one-bot mode
             return False  # is not one (the final review's I2)
         self.outbox.enqueue_text(
             f"topic:{c.chat_id}:{c.message_id}",
             c.chat_id,
-            self.cfg.locale.text("topic_unknown"),
+            self.cfg.locale.text("topic_unknown").format(tab=self.cfg.locale.text("topic_chat")),
             reply_to=c.message_id,
             thread=c.thread_id,
         )

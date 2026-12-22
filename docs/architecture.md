@@ -601,7 +601,8 @@ health, below).
   owner's chat (`Topics(tabbed=…)`). Every other member's chat has no tab of Core's, and Telegram shows it as a plain
   chat (checked live: no tab strip, no "All"); Klepa writes there without a thread, and what the member writes goes
   to the model as a message outside the tabs. A tab made in a member's chat before this is left in Telegram
-  (deleting it would delete its messages), only no longer used. In two-bot mode every member's chat is tabbed, as
+  (deleting it would delete its messages), only no longer used: Core forgets its id at start, so a message there is
+  one of the plain chat, and a later change to two bots makes a new tab beside it. In two-bot mode every member's chat is tabbed, as
   before.
 - **Names and icons.** The names come from the locale and carry no emoji. Telegram draws an icon before every tab's
   name, so Core picks it from Telegram's own set (`getForumTopicIconStickers`): 💬 for Klepa, 🤖 for System (the
@@ -619,7 +620,8 @@ health, below).
   `getMe` still saying off) raises `topics_unavailable`, and Core sends without tabs. A start with no answer (Core
   came up before the network, or before its own Bot API server) is tried again on its own after 2 s, doubling up to a
   minute (`topics_start`, also while a restore holds), and by each send: at once when the connection was refused, a
-  minute later after a timeout. In one-bot mode the first status line waits for that answer,
+  minute later after a timeout or a conflict. "Too many requests" is no refusal either: it is tried again after the
+  time Telegram names. In one-bot mode the first status line waits for that answer,
   so it opens the System tab instead of landing in the plain chat.
 - **The guard needs no start.** Telling a known tab from an unknown one only reads the stored ids, so it works even
   while the start waits for the network.
@@ -633,8 +635,10 @@ health, below).
   shares the family `BotApi` and always names the System tab itself (or, with no tab, none at all).
 - **A tab that is gone.** When Telegram answers "thread not found", the tab is forgotten, made again, and the send
   is repeated once. A second refusal fails the send as any refusal does.
-- **A tab that cannot be made** (a blocked bot, say). The send goes without a tab, so its 403 still reaches the
-  blocked-member path.
+- **A tab that cannot be made.** With Telegram not reached, or asking to wait, the send is tried again later rather
+  than landing outside the tab. When Telegram refuses the tab, the send goes without one and `topics_unavailable` tells
+  the owner. A blocked bot, or a chat not started yet, is no refused tab: the send goes without one and its own answer
+  (a 403, say) reaches the blocked-member path.
 - **Intake.** A message counts as in a tab only when it has `is_topic_message`: a plain reply in a private chat
   carries a thread id too.
   - A message outside the tabs ("All", or an app without tabs) goes to the model as before.
@@ -825,7 +829,8 @@ sequenceDiagram
 ```
 
 **The daily line.** Once a day (09:00 by default; skipped when all is well and a status line went out less than 12
-hours before, such as the first start's one: `alert_state` `status_line`; one that needs attention always goes) the bot sends one line: the host's state; the last intake; the newest snapshot's
+hours before and reached Telegram, such as the first start's one: `alert_state` `status_line`; one that needs
+attention always goes) the bot sends one line: the host's state; the last intake; the newest snapshot's
 generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
 and sends left unconfirmed in the last 48 hours; family messages Core failed to send in the last 48 hours (a send,
 not an edit or an unbutton, which lose nothing; not the host's answers, whose refusal has its own alert; not a member

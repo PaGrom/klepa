@@ -1484,7 +1484,7 @@ async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(
         thread = {"message_thread_id": 4321, "is_topic_message": True}
         live.telegram.add_text(MEMBER, "a reply in a thread", **thread)
         await wait_until(lambda: any("to a reply in a thread" in text for text in live.sent()), timeout=60)
-        unknown = live.cfg.locale.text("topic_unknown")
+        unknown = live.cfg.locale.text("topic_unknown").split("{")[0]
         assert not any(unknown in text for text in live.sent()), live.sent()
 
 
