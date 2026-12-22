@@ -1663,7 +1663,7 @@ comes through the plugin.
     supervisor's loop and Core's stop wait for these calls. Each call has one limit for all its steps: 10 s for the
     channel, 30 s for a launch and for a session. A forget is two calls for each session, a prune or the jobs'
     cleaning at least one, so a batch may take longer: a stop in the middle of one waits for it, until launchd ends Core
-    after 20 s, and what was left is tried again.
+    after 20 s, and what was left is tried again. Only a probe's session is deleted once and not tried again.
     The start gate ends its probes itself when their time is over; their calls have 5 s more, so silent hooks are
     not taken for a refusal.
   - *Nothing private outside it.* The words never stand on a command line, which `ps` shows to every local user (#310,
@@ -1671,7 +1671,8 @@ comes through the plugin.
   - *The same frames as OpenClaw's own client.* `tests/test_gatewaycall_frames.py` runs that client against a fake
     gateway and compares, so an OpenClaw bump shows what changed there.
   - A probe that never reached the gateway is the event `probe_not_sent`: with OpenClaw's code when it refused the
-    connect, else Core's own (`UNREACHABLE`, `TIMEOUT`, `NO_TOKEN`).
+    connect, else Core's own: `UNREACHABLE`, `TIMEOUT`, `CLOSED`, `BAD_ANSWER`, `NO_TOKEN`, or `SCOPES_NOT_GRANTED`,
+    which means that OpenClaw let Core in without its rights: it no longer takes Core for its own local client.
   - *No command of OpenClaw's* (#756): a message that begins with `/new` or `/reset` would reset the session, and a
     file's turn begins with its caption, so Core puts a line of its own before such a text.
   - `host install`, `host login` and the checks before a start still run OpenClaw's command line.

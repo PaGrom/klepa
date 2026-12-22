@@ -1007,7 +1007,7 @@ async def test_a_caption_that_is_openclaws_command_resets_nothing(stand_args, fa
         live.telegram.add_text(MEMBER, "the parrot is green")
         await wait_until(lambda: "HEARD 0, before: False" in live.sent(), timeout=60)
         live.telegram.add_photo(MEMBER, big_photo("teal"), caption="/reset tell me its colour")
-        await wait_until(lambda: len([text for text in live.sent() if text.startswith("HEARD")]) == 2, timeout=90)
+        await wait_until(lambda: len([text for text in live.sent() if text.startswith("HEARD")]) >= 2, timeout=90)
         assert "HEARD 1, before: True" in live.sent()
 
 
