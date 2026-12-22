@@ -170,8 +170,10 @@ async def turn_to_start(folder: Path) -> AsyncIterator[Callable[[], None]]:
         over()
 
 
-def tell(live: Any, lines: int = 60) -> None:
-    """What Core and its gateway did, into the failed test's captured output."""
+def tell(live: Any, model: Any, lines: int = 60) -> None:
+    """What the model, Core and its gateway did, into the failed test's captured output."""
+    for crash in model.crashes:
+        print("the test's script for the model broke:", crash)
     for row in query(live.cfg, "SELECT at, kind, data FROM event_log ORDER BY id DESC LIMIT ?", lines)[::-1]:
         print(row["at"], row["kind"], row["data"][:200])
     log_path = reference.layout_of(live.cfg).gateway_log

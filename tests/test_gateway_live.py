@@ -250,7 +250,7 @@ async def _live_stand(
         yield current
         keep = folder is not None and await keptgateway.quiet(current, model)
     except BaseException:
-        keptgateway.tell(current)
+        keptgateway.tell(current, model)
         raise
     finally:
         if starting is not None:

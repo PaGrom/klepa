@@ -163,6 +163,7 @@ class FakeModel:
         self.port = 0
         self.busy = 0  # requests not answered yet
         self.failed = 0  # and those answered with an error
+        self.crashes: list[str] = []  # what a test's script broke on
         self._calls = 0
         self._runner: web.AppRunner | None = None
 
@@ -213,7 +214,12 @@ class FakeModel:
         self.requests.append(request)
         # The gate's model probe gets its answer whatever the test scripts for people.
         probe = self.answer_probes and "Klepa start check" in request.human
-        decision = Say("OK") if probe else self.script(request)
+        try:
+            decision = Say("OK") if probe else self.script(request)
+        except Exception as exc:  # the script did not expect this: the provider's 500 alone would not say what
+            self.failed += 1
+            self.crashes.append(f"{exc!r} on {request.human[:80]!r} after {request.tool_results[-1:]}"[:600])
+            raise
         self._calls += 1
         if isinstance(decision, Say) and decision.delay:
             await asyncio.sleep(decision.delay)
