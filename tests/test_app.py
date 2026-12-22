@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 from helpers import BASE_CONFIG, channel_host
 from klepa_core import app
@@ -735,6 +736,25 @@ def test_core_says_once_at_start_when_a_members_search_is_keyword_only(make_conf
     assert alerts.raised == []
 
 
+def test_search_with_no_key_is_told_to_the_owner(make_config, short_dir):
+    """#63: people are named for web search and there is no key: Core starts without it, and the owner hears."""
+    raised = []
+    alerts = SimpleNamespace(raise_=lambda name, **fields: raised.append((name, fields)))
+    section = f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nmodel = "anthropic/claude-x-1"\n'
+    text = channel_host(BASE_CONFIG + section)
+    app._web_search(make_config(text=text), alerts)
+    assert raised == []  # nobody is named
+    text += '\n[web_search]\npeople = ["member"]\n'
+    cfg = make_config(text=text)
+    app._web_search(cfg, alerts)
+    assert raised == [("web_search_no_key", {"command": cfg.locale.command, "config": str(cfg.locale.config_path)})]
+    cfg.keys_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg.brave_key_path.write_text("not-a-key")
+    raised.clear()
+    app._web_search(make_config(text=text), alerts)
+    assert raised == []
+
+
 def test_a_sent_answers_follow_ups_run_in_order_and_one_failing_holds_no_other():
     """#541: once OpenClaw sent an answer, the quick answers' buttons go on it first, then Core's lines and cards; a
     callback that raises leaves the others to run."""
@@ -749,3 +769,21 @@ def test_a_sent_answers_follow_ups_run_in_order_and_one_failing_holds_no_other()
     sent = core_app._each(fails, lambda *a: calls.append(("reminders", *a)), lambda *a: calls.append(("flows", *a)))
     sent(1, 10, 501)
     assert calls == ["attach", ("reminders", 1, 10, 501), ("flows", 1, 10, 501)]
+
+
+async def test_old_searches_go_with_the_days_retention(core_db):
+    """#63: what was searched is kept 30 days, and goes even when the voice notes' removal fails."""
+    from zoneinfo import ZoneInfo
+
+    import pytest
+
+    from klepa_core.events import EventLog
+    from klepa_core.host.websearch import WebSearches
+
+    cfg, conn, _ = core_db
+    events = EventLog(conn)
+    WebSearches(conn, events, zone=ZoneInfo("UTC"), clock=lambda: 1.0).ask("member", "run-1", "call-1", "tide tables")
+    WebSearches(conn, events, zone=ZoneInfo("UTC")).ask("member", "run-2", "call-2", "bus times")
+    with pytest.raises(AttributeError):  # a store without its folder
+        await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=events), None, "2026-01-01")
+    assert [row[0] for row in conn.execute("SELECT query FROM web_search_log")] == ["bus times"]

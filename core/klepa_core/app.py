@@ -66,6 +66,7 @@ from .host.supervisor import Expectations, GatewayControl, GatewayState, Gateway
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .host.voice import ReminderVoice
+from .host.websearch import WebSearches
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
@@ -549,6 +550,7 @@ def _host(
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, indexes=indexes)
     _memory_search(cfg, alerts)
+    _web_search(cfg, alerts)
     supervisor = Supervisor(
         conn,
         queue,
@@ -592,7 +594,9 @@ def _host(
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
     # #494 part C: each member's own memory after Core's instruction
     adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
-    egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, events, alerts=alerts)
+    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone))  # #63
+    adapter.searchers = frozenset(cfg.searchers)
+    egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
         ("adapter", adapter.serve_forever),
         ("egress", egress.serve_forever),
@@ -861,6 +865,12 @@ def _memory_search(cfg: Config, alerts: Any) -> bool:
     return False
 
 
+def _web_search(cfg: Config, alerts: Any) -> None:
+    """#63: people are named for web search and there is no key: Core runs without it, and the owner is told."""
+    if cfg.web_search and not cfg.searchers:
+        alerts.raise_("web_search_no_key", command=cfg.locale.command, config=str(cfg.locale.config_path))
+
+
 def _gateway(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> tuple[Expectations, GatewayControl]:
     """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1). `indexes`: the members' stand-in
     indexes Core just stored, for their agents (#494); else the ones stored before, read without writing."""
@@ -1084,8 +1094,9 @@ RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessi
 
 
 async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, day: str) -> None:
-    """#392: the day's removal of voice notes' audio past `[retention] voice_days`."""
+    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63)."""
     events = store.events
+    WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
         voice_days=cfg.retention.voice_days, events=events, now=time.time(),

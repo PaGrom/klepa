@@ -52,7 +52,7 @@ flowchart LR
 1. **Journal first.** OpenClaw reads the family bot, and Core's plugin in it hands every message to Core over a signed local socket. Core writes it to the inbound journal before it answers; a message Core missed waits in a file and is handed over again.
 2. **Filtering.** Only messages from configured family members in a private chat are accepted. Everything else is dropped and logged without its text.
 3. **Storing and reading.** Core takes a message's files, records them in `core.db`, copies them into the documents folder next to an HMAC-signed provenance card (the copy verified by SHA-256), and has them read by sandboxed readers: text, transcripts, page images. Then it starts the turn on them.
-4. **The assistant.** The model answers with Core's instruction and Core's tools only. Every tool call is signed, the model provider never sees Telegram ids, usernames or last names, and all the agent host's other traffic goes through an egress proxy that lets only the model provider through.
+4. **The assistant.** The model answers with Core's instruction and Core's tools only. Every tool call is signed, the model provider never sees Telegram ids, usernames or last names, and all the agent host's other traffic goes through an egress proxy that lets only the model provider through, and Brave Search for the people the owner turned web search on for.
 5. **Answers.** The plugin lets out only what a turn Core admitted wrote, for that turn's chat, with no live links and no record ids. Core sends reminders, buttons and files itself.
 6. **Supervision.** Core starts the gateway itself, lets it have messages only after a start gate (heartbeat, a hook probe, a model probe), and holds or stops it when it goes quiet or stops matching. The service bot tells the owner, with buttons and no model behind them. It is a second bot, or, if setup was told so, a "System" tab in the owner's chat with the family bot.
 
@@ -187,6 +187,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 | v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, every message through Core first (channel mode, the only one since #442) | done |
 | Bills | Bills from documents linked to payments, a morning nudge until paid, one month and one week summary of what awaits (no reminder times) | done |
 | 6 | Move from the old Klepa: `setup --move-from`, `move`, `move --back` | done; the old Klepa is removed after the rollback week |
+| Modules | New abilities as separate modules, each person with their own (mail, spreadsheets, a proactive look twice a day). First, built in: [web search](docs/architecture.md#web-search), for the people the owner names | web search built; modules designed |
 | 7–11 | Maintenance agent, setup dialog (install.sh already runs a guided setup), metrics, Hermes, code generation | planned |
 
 Stages 1–5 must pass their acceptance scenarios before any real family data is migrated.

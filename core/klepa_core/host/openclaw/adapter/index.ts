@@ -1022,6 +1022,7 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
     case "memory_search":  // its corpus is pinned by before_tool_call (pinnedParams)
+    case WEB_SEARCH:  // Core is asked about each query (before_tool_call)
       return true;
     default:
       return name.startsWith(TOOL_PREFIX);
@@ -1034,6 +1035,53 @@ const PINNED_CORPUS = new Set(["memory_search", "memory_get"]);
  * every source it indexes, so the corpus is always set, not checked. */
 export function pinnedParams(name: string, params: unknown): Record<string, unknown> | undefined {
   return PINNED_CORPUS.has(name) ? { ...(isRecord(params) ? params : {}), corpus: "memory" } : undefined;
+}
+
+// #63: OpenClaw's own web search. Core checks each query before it leaves; what it finds is never stored.
+const WEB_SEARCH = "web_search";
+const MAX_RESULTS = 5;
+const FRESHNESS = new Set(["day", "week", "month", "year"]);
+const UNCHECKED = "Klepa could not check this search, so it was not made.";
+
+/** The options a search may carry: free text could leave past Core's check in any other. OpenClaw lays what a hook
+ *  returns over the model's own, so an unwanted one is returned as undefined, not left out. */
+export function searchParams(params: unknown): Record<string, unknown> {
+  const given = isRecord(params) ? params : {};
+  const letters = (value: unknown) => (typeof value === "string" && /^[A-Za-z]{2}$/.test(value) ? value : undefined);
+  const { query, count, freshness } = given;
+  return {
+    ...Object.fromEntries(Object.keys(given).map((key) => [key, undefined])),
+    query: typeof query === "string" ? query : undefined,
+    count: typeof count === "number" && Number.isInteger(count) && count > 0 ? Math.min(count, MAX_RESULTS) : undefined,
+    country: letters(given.country)?.toUpperCase(),
+    language: letters(given.language)?.toLowerCase(),
+    freshness: typeof freshness === "string" && FRESHNESS.has(freshness) ? freshness : undefined,
+  };
+}
+
+type Verdict = { block: true; blockReason: string } | { block?: undefined; params: Record<string, unknown> } | undefined;
+
+/** Core's word on one search (#63). Anything but its plain yes, its silence too, keeps the query here. */
+async function askSearch(
+  link: CoreLink, warn: (reason: string) => void, runId: string, toolCallId: string | undefined, written: unknown,
+): Promise<Verdict> {
+  if (toolCallId === undefined) return { block: true, blockReason: UNCHECKED };
+  const params = searchParams(written);
+  try {
+    const query = params.query as string | undefined;
+    const answer = await link.send(WEB_SEARCH, { run_id: runId, tool_call_id: toolCallId, query });
+    if (answer.allow === true) return { params };
+    return { block: true, blockReason: typeof answer.reason === "string" && answer.reason ? answer.reason : UNCHECKED };
+  } catch (error) {
+    warn(`web_search: ${why(error)}`);
+    return { block: true, blockReason: UNCHECKED };
+  }
+}
+
+/** Only a web search waits for Core; every other call is answered at once. */
+interface BeforeToolCall {
+  (event: HookFacts & { toolName: typeof WEB_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
+  (event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict;
 }
 
 /** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. */
@@ -1625,6 +1673,24 @@ export function maskStored(message: Stored, masker: Masker): Stored {
 
 const STORED_TEXT = ["content", "details", "errorMessage"] as const;
 
+/** #63: what a web search found goes to the model in its own turn and is stored nowhere: the tool's name stands for
+ *  it. `tool` is the name OpenClaw's hook gives, when it does. Any other message as it came. */
+export function withoutResult(message: Stored, tool: string | undefined): Stored {
+  if (message.role === "assistant" || message.role === "user") return message;
+  if (tool !== WEB_SEARCH && message.toolName !== WEB_SEARCH) return message;
+  const { details: _details, errorMessage: _errorMessage, ...kept } = message;
+  return { ...kept, content: [{ type: "text", text: WEB_SEARCH }] } as unknown as Stored;
+}
+
+/** A tool result in place of one that may not be stored as it is: its role and ids, none of its text. */
+function heldResult(message: unknown): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  for (const key of isRecord(message) ? Object.keys(message) : []) {
+    if (!(STORED_TEXT as readonly string[]).includes(key)) kept[key] = (message as Record<string, unknown>)[key];
+  }
+  return { ...kept, content: [{ type: "text", text: HELD }] };
+}
+
 /** The model's stand-ins in a tool call's params back to the real values Core stores and sends. */
 export function unmaskDeep(value: unknown, masker: Masker): unknown {
   if (typeof value === "string") return masker.unmask(value);
@@ -1956,14 +2022,17 @@ export function hookHandlers(
       }
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
-    before_tool_call(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+    before_tool_call: ((event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict | Promise<Verdict> => {
       const name = text(event?.toolName ?? ctx?.toolName) ?? "";
       const runId = text(ctx?.runId ?? event?.runId);
       if (!name.startsWith(TOOL_PREFIX)) {
         // OpenClaw's own tool: only on a run Core listed it for, with its params as the model wrote them, so what
         // OpenClaw stores holds stand-ins (#494)
         const listed = runId === undefined ? undefined : runTools().get(runId);
-        if (listed === undefined || !toolAllowed(name, event?.params, listed)) return { block: true, blockReason: TOOLS_ONLY };
+        if (runId === undefined || listed === undefined || !toolAllowed(name, event?.params, listed)) {
+          return { block: true, blockReason: TOOLS_ONLY };
+        }
+        if (name === WEB_SEARCH) return askSearch(link, warn, runId, text(ctx?.toolCallId ?? event?.toolCallId), event?.params);
         const pinned = pinnedParams(name, event?.params);
         return pinned === undefined ? undefined : { params: pinned };
       }
@@ -1986,34 +2055,33 @@ export function hookHandlers(
         warn(`tool call: ${why(error)}`);
         return { block: true, blockReason: UNSIGNED };
       }
-    },
+    }) as BeforeToolCall,
     // #494 part C (spec 6.4): synchronous, as OpenClaw runs them; one that threw would let the raw message be stored,
     // so neither throws. Without a mask table nothing is stored raw: a write is blocked, a tool result held.
-    before_message_write(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
+    before_message_write(event: { message?: unknown; toolName?: unknown } | undefined, ctx: HookFacts | undefined) {
       try {
         const message = event?.message;
         if (message === undefined || message === null) return undefined;
         if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
         if (!masker.hasTable()) return { block: true };
-        const masked = maskStored(message, masker);
+        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`message_write: ${why(error)}`);
         return { block: true };
       }
     },
-    tool_result_persist(event: { message?: unknown } | undefined, _ctx: HookFacts | undefined) {
+    tool_result_persist(event: { message?: unknown; toolName?: unknown } | undefined, ctx: HookFacts | undefined) {
       const message = event?.message;
       if (message === undefined || message === null) return undefined;
-      const held = { message: { ...(isRecord(message) ? message : {}), content: [{ type: "text", text: HELD }] } };
-      if (!isStored(message)) return held;  // #518: an unknown shape is not stored raw
+      if (!isStored(message)) return { message: heldResult(message) };  // #518: an unknown shape is not stored raw
       try {
-        if (!masker.hasTable()) return held;
-        const masked = maskStored(message, masker);
+        if (!masker.hasTable()) return { message: heldResult(message) };
+        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`tool_result_persist: ${why(error)}`);
-        return held;
+        return { message: heldResult(message) };
       }
     },
     message_sending(event: { content?: unknown; to?: unknown } | undefined, ctx: HookFacts | undefined) {

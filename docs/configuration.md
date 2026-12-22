@@ -96,6 +96,14 @@ While the bot is on the own server, Core checks the server every 30 seconds and 
 |---|---|---|
 | `voice_days` | `30` | After how many days a voice note's audio is removed (#392). Its record, transcript and card stay: search finds it and Klepa reads its words. A record imported from the old Klepa counts from its import. One with no transcript is kept, the owner told once, and removed at three times this anyway. Only Telegram's own voice formats are voice notes; other audio is kept. A whole number, at least 1. |
 
+## `[web_search]`
+
+Optional (#63). [Architecture](architecture.md#web-search) says what a search may carry.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `people` | `[]` | The `person_id`s of the members who may search the web through Klepa. `klepa web-search on` and `off` write it. Search needs Brave's key too, in `keys/brave.key` (`klepa web-search key`); without it nobody searches. The gateway may then reach `api.search.brave.com:443` besides `egress_allow`. |
+
 ## `[schedule]`
 
 | Key | Default | Meaning |
@@ -201,6 +209,9 @@ klepa host login --config PATH                   # give the gateway the model's 
 klepa host models --config PATH                  # the models the signed-in account offers: one of them goes in host.model
 klepa host status --config PATH                  # the runtime, the launchd agent, model access, Core's view
 klepa host uninstall --config PATH               # unload the gateway; refused while Core runs, which would load it again
+klepa web-search key --config PATH               # store Brave's Search API key: pasted without echo, or piped in
+klepa web-search on --person ID --config PATH    # web search for a member (off: no longer); counts from the next restart
+klepa web-search status --config PATH            # who has it, their searches today, whether there is a key
 klepa botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)
 klepa botapi install --config PATH               # build Telegram's Bot API server and load its agent
 klepa botapi use --config PATH                   # move the family bot onto it (Core is stopped meanwhile)
