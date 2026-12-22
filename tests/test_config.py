@@ -288,9 +288,7 @@ def test_processing_is_off_without_its_section(make_config):
     assert make_config().processing is None
 
 
-def test_processing_takes_its_programs_and_languages(make_config, tmp_path):
-    import sys
-
+def test_processing_takes_its_programs(make_config, tmp_path):
     section = f'\n[processing]\nwhisper_model = "{tmp_path / "model.bin"}"\n'
     processing = make_config(text=BASE_CONFIG + section).processing
     assert processing is not None
@@ -298,9 +296,6 @@ def test_processing_takes_its_programs_and_languages(make_config, tmp_path):
     assert processing.ffprobe == Path("/opt/homebrew/bin/ffprobe")
     assert processing.textutil == Path("/usr/bin/textutil")  # macOS's
     assert processing.whisper_model == tmp_path / "model.bin"
-    assert processing.ocrmypdf == Path(sys.executable).parent / "ocrmypdf"  # the engine's own, an extra of it
-    assert processing.tessdata == Path("~/Library/Application Support/Klepa/tessdata").expanduser()
-    assert processing.ocr_languages == "eng"  # the installation's language is English
 
 
 def test_poppler_cut_tools_sit_beside_pdftotext(make_config, tmp_path):
@@ -312,20 +307,30 @@ def test_poppler_cut_tools_sit_beside_pdftotext(make_config, tmp_path):
     assert processing.pdfunite == tmp_path / "poppler" / "pdfunite"
 
 
-@pytest.mark.parametrize(("code", "languages"), [("ru", "rus+eng"), ("uk", "ukr+rus+eng"), ("sr", "srp+srp_latn+eng")])
-def test_the_languages_of_scans_follow_the_installation(make_config, code, languages):
-    text = BASE_CONFIG.replace('locale = "en"', f'locale = "{code}"') + "\n[processing]\n"
-    processing = make_config(text=text).processing
+def test_the_keys_of_the_ocr_that_is_gone_are_ignored_with_one_line(make_config, caplog):
+    """#191, #480: a config written before stage 2c-2 still loads after an upgrade, whatever these keys say."""
+    keys = (
+        'whisper = "/x/whisper"\nocr_languages = "rus;touch x"\ntesseract = "relative"\nocrmypdf = 7\ntessdata = ""\n'
+    )
+    with caplog.at_level("INFO", logger="klepa_core"):
+        processing = make_config(text=BASE_CONFIG + "\n[processing]\n" + keys).processing
     assert processing is not None
-    assert processing.ocr_languages == languages
+    assert processing.whisper == Path("/x/whisper")
+    [record] = caplog.records
+    assert "ocr_languages, ocrmypdf, tessdata, tesseract" in record.getMessage()
+
+
+def test_a_config_without_the_ocr_keys_says_nothing_of_them(make_config, caplog):
+    with caplog.at_level("INFO", logger="klepa_core"):
+        make_config(text=BASE_CONFIG + "\n[processing]\n")
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize(
     ("line", "message"),
     [
         ('whisper = "relative/whisper-cli"', "absolute"),
-        ('ocr_languages = "rus;touch x"', "ocr_languages"),
-        ('ocr_languages = ""', "ocr_languages"),
+        ("textutil = 7", "textutil"),
     ],
 )
 def test_processing_values_are_checked(make_config, line, message):
@@ -396,8 +401,6 @@ def test_named_instance_moves_program_defaults(make_config, short_dir):
     assert cfg.instance == "family"
     assert cfg.host is not None
     assert cfg.host.runtime_dir == PROGRAMS_HOME / "family" / "openclaw"
-    assert cfg.processing is not None
-    assert cfg.processing.tessdata == PROGRAMS_HOME / "family" / "tessdata"
 
 
 def test_explicit_runtime_dir_wins_over_instance(make_config, tmp_path, short_dir):
