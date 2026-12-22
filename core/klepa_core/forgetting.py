@@ -80,9 +80,9 @@ class Forgetting:
             agent = f"m{int(row['k'])}"
             # one asked for once more goes through the notes again: they may say it anew, or the last look failed
             again = self.conn.execute(
-                "UPDATE note_forget SET state = 'waiting', reason = NULL, told_at = NULL, reset_at = NULL, not_before = 0, "
-                "asker = ?, "
-                "changed_at = ? WHERE item = ? AND agent = ? AND state IN ('failed', 'cleaned')",
+                "UPDATE note_forget SET state = 'waiting', reason = NULL, told_at = NULL, reset_at = NULL, "
+                "not_before = 0, asker = ?, changed_at = ? "
+                "WHERE item = ? AND agent = ? AND state IN ('failed', 'cleaned')",
                 (asker, now, item, agent),
             )
             if again.rowcount:
