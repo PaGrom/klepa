@@ -88,12 +88,12 @@ def check_steps(
         elif kind == "send":
             kept.append({"kind": kind, "to": _member(step, space, members)})
         elif kind == "remind":
-            days = step.get("before_days", 0)
+            days = 0 if step.get("before_days") is None else step["before_days"]  # null is as if left out (#208)
             if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= MAX_BEFORE_DAYS:
                 raise WorkflowError(f"remind: before_days is 0 to {MAX_BEFORE_DAYS}")
             kept.append({"kind": kind, "to": _member(step, space, members), "before_days": days})
         elif kind == "summary":
-            on = str(step.get("on", ""))
+            on = str(step.get("on") or "")
             if not _ON.fullmatch(on):
                 raise WorkflowError("summary: 'on' is MM-DD")
             kept.append({"kind": kind, "on": on})

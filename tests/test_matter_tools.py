@@ -1,5 +1,6 @@
 """The matter tools (matters PR 2/4): matters finds and shows things, matter makes and keeps them."""
 
+import json
 from datetime import date, time
 
 import pytest
@@ -237,6 +238,99 @@ def test_a_moved_repeat_anchored_in_the_past_carries_its_words_and_next_day(box,
     item = call(box, "matters", {})["loose"][0]
     assert "date" not in item
     assert (item["repeats"], item["next"]) == (repeats, following)
+
+
+# ---- #680: "show what you added", after the catch-up's message ----
+def catchup_told(box, effects, ago=0):  # noqa: F811
+    """A catch-up's notice over (item, kind) pairs, as Notices keeps it, some days ago."""
+    conn, at = box[0].conn, box[0].clock() - ago * 86400
+    record = f"old{conn.execute('SELECT COUNT(*) FROM evidence').fetchone()[0]}"
+    store(conn, record, "owner", f"{record}.pdf")
+    filing = conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
+        "VALUES (?, 'h', 'shared', 'done', 1)",
+        (record,),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, 0, 'done', 1)",
+        (filing, record),
+    )
+    made = [
+        conn.execute(
+            "INSERT INTO filing_effect(filing_id, kind, item_id, created_at) VALUES (?, ?, ?, ?)",
+            (filing, kind, item, at),
+        ).lastrowid
+        for item, kind in effects
+    ]
+    conn.execute(
+        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at) "
+        "VALUES ('owner', 'catchup', ?, ?, 'sent', ?)",
+        (json.dumps(made), f"catchup:{made[0]}-{made[-1]}", at),
+    )
+
+
+def kept_item(box, text, *, by="owner", space="shared"):  # noqa: F811
+    from klepa_core import matters as kept
+
+    return kept.new_item(
+        box[0].conn, space_id=space, created_by=by, text=text, on_date=None, rule=None, todo=True, now=1
+    )
+
+
+def test_matters_shows_what_the_catchup_added(box):  # noqa: F811
+    from klepa_core import matters as kept
+
+    owner(box)
+    member(box)
+    kept_item(box, "said by a person")
+    gas, tax, gone = (kept_item(box, text) for text in ("gas", "tax", "gone"))
+    theirs = kept_item(box, "the member's own", by="member", space="personal:member")
+    catchup_told(box, [(tax, "added")], ago=40)
+    catchup_told(box, [(tax, "period")], ago=1)
+    catchup_told(box, [(gas, "added"), (gas, "closed"), (gone, "added"), (theirs, "added")])
+    kept.set_state(box[0].conn, gas, "done", 1)
+    kept.set_state(box[0].conn, gone, "cancelled", 1)
+    answer = call(box, "matters", {"added": True})
+    assert set(answer) == {"from_documents"}  # that list alone
+    latest, before = answer["from_documents"]
+    assert [(item["text"], item["did"]) for item in latest["items"]] == [("gas", ["added", "marked paid"])]
+    assert [(item["text"], item["did"]) for item in before["items"]] == [("tax", ["given a period"])]
+    assert str(latest["told"]) != str(before["told"])
+    mine = call(box, "matters", {"added": True}, run_id="run-2")["from_documents"]
+    assert [item["text"] for item in mine[0]["items"]] == ["the member's own"]
+
+
+def test_matters_says_a_payment_was_undone_since(box):  # noqa: F811
+    from klepa_core import matters as kept
+
+    owner(box)
+    tax, fine = kept_item(box, "tax"), kept_item(box, "fine")
+    kept.set_state(box[0].conn, fine, "done", 1)
+    catchup_told(box, [(tax, "closed"), (fine, "closed")])
+    box[0].conn.execute(
+        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at) "
+        "VALUES ('owner', 'fresh', '[1]', 'filed:owner:1-1', 'sent', ?)",
+        (box[0].clock(),),
+    )
+    [told] = call(box, "matters", {"added": True})["from_documents"]  # a fresh notice is no catch-up
+    assert [item["did"] for item in told["items"]] == [["marked paid, undone since"], ["marked paid"]]
+
+
+def test_matters_with_nothing_added_lately_says_so(box):  # noqa: F811
+    owner(box)
+    answer = call(box, "matters", {"added": True})
+    assert answer["from_documents"] == []
+    assert "30 days" in answer["say"]
+
+
+def test_matters_caps_what_the_catchup_added(box, monkeypatch):  # noqa: F811
+    from klepa_core.host import matter_tools
+
+    owner(box)
+    monkeypatch.setattr(matter_tools, "LOOSE_SHOWN", 2)
+    catchup_told(box, [(kept_item(box, f"thing {n}"), "added") for n in range(5)])
+    [told] = call(box, "matters", {"added": True})["from_documents"]
+    assert (len(told["items"]), told["more"]) == (2, 3)
 
 
 @pytest.mark.parametrize("order", [("matter_tools", "tools"), ("tools", "matter_tools")])

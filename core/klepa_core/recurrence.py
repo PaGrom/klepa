@@ -44,7 +44,7 @@ class Rule:
         kind = spec.get("kind")
         if kind not in KINDS:
             raise ValueError(f"repeat kind must be one of {', '.join(KINDS)}")
-        every = spec.get("every", 1)
+        every = 1 if spec.get("every") is None else spec["every"]  # null is as if left out (#208)
         if not isinstance(every, int) or isinstance(every, bool) or not 1 <= every <= 366:
             raise ValueError("every must be 1 to 366")
         raw = spec.get("weekdays") or []

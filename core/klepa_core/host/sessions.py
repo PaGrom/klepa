@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -182,58 +181,6 @@ def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str | tuple[str
     return True
 
 
-# Copies of the gateway's state from before a runtime upgrade, conversations among them. OpenClaw's Doctor leaves them
-# under the gateway's folder when it migrates (`runtime.migrate_state`), and Core its own beside its databases'
-# (`upgrade.copy_aside`), of which only the gateway's part goes here.
-OLD_COPIES = (
-    "state.update-captures/doctor-*",
-    "state/agents/*/agent/*.pre-startup-migration-*.bak",
-    "state/state/*.pre-startup-migration-*.bak",
-)
-OLD_ASIDES = "before-upgrade-*/host-state"
-ASIDE_STAMP = "%Y%m%dT%H%M%SZ"  # the end of an aside's name, in UTC (`upgrade.copy_aside`)
-
-
-def _made_at(path: Path) -> float:
-    """When a copy was made. Core's own says it in its folder's name: the copy itself carries the times of the state
-    it copies, on macOS its birth too. OpenClaw's folder removed in part looks changed today, so its birth counts,
-    where it is known."""
-    if path.match(OLD_ASIDES):
-        try:
-            made = datetime.strptime(path.parent.name.rsplit("-", 1)[-1], ASIDE_STAMP)
-        except ValueError:
-            return path.parent.stat().st_ctime
-        return made.replace(tzinfo=UTC).timestamp()
-    found = path.stat()
-    changed = max(found.st_mtime, found.st_ctime)
-    return min(changed, getattr(found, "st_birthtime", changed)) if path.is_dir() else changed
-
-
-def drop_old_copies(layout: HostLayout, data_dir: Path, now: float) -> tuple[int, int]:
-    """#647: nothing else removes those copies in time: OpenClaw's own cleanup waits for an update by its own updater,
-    which Core replaces, and Core keeps its last two upgrades' whatever their age. A conversation lives a week in the
-    gateway, so a copy goes a week after it was made, once the state is migrated for the pinned version (until then it
-    is the way back). How many went, and how many could not: each is tried on its own, and again the next night."""
-    if not rt.state_ready(layout):
-        return 0, 0
-    dropped = failed = 0
-    for root, patterns in ((layout.host_dir, OLD_COPIES), (data_dir, (OLD_ASIDES,))):
-        for path in sorted(found for pattern in patterns for found in root.glob(pattern)):
-            if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-                continue
-            try:
-                if now - _made_at(path) < KEEP_SECONDS - SLACK_SECONDS:
-                    continue
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
-                dropped += 1
-            except OSError:
-                failed += 1
-    return dropped, failed
-
-
 class SessionPruner:
     """People's sessions, forgotten in the gateway once a week at night: the model forgets the last few turns, and
     everything stays findable through Core. `members`: each person's Telegram id and session key."""
@@ -247,11 +194,9 @@ class SessionPruner:
         events: EventLog,
         *,
         ready: Callable[[], bool] = lambda: True,
-        copies: Callable[[float], tuple[int, int]] = lambda now: (0, 0),
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.tz = ZoneInfo(timezone)
-        self.copies = copies
         self.events = events
         self.ready = ready
         self.conn = conn
@@ -279,15 +224,6 @@ class SessionPruner:
                 )
             else:
                 self.events.log("session_forget_failed", {"person": person})
-        await self._drop_copies()
-
-    async def _drop_copies(self) -> None:
-        """Copies of the gateway's older state, a week old (#647)."""
-        dropped, failed = await asyncio.to_thread(self.copies, self.clock())
-        if dropped:
-            self.events.log("old_copies_dropped", {"copies": dropped})
-        if failed:
-            self.events.log("old_copies_failed", {"copies": failed})
 
     def _live(self, telegram_id: int) -> bool:
         return (

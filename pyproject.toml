@@ -1,6 +1,6 @@
 [project]
 name = "klepa-engine"
-version = "0.3.75"
+version = "0.3.76"
 description = "Family second-brain engine for agent hosts: a Telegram gatekeeper that stores documents durably and keeps personal spaces private."
 readme = "README.md"
 license = "MIT"
@@ -51,7 +51,10 @@ testpaths = ["tests"]
 addopts = "-n 4 --dist worksteal"
 pythonpath = ["tests"]
 # the owner, 2026-12-05: a host change runs its own live tests and these; the whole live suite at a stage's end
-markers = ["smoke: the live gateway suite's basics, run with every change to the host"]
+markers = [
+    "smoke: the live gateway suite's basics, run with every change to the host",
+    "flushes: tests Core's flushes to the disk themselves, which the other plain tests go without (#478)",
+]
 
 [tool.ruff]
 line-length = 120

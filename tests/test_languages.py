@@ -191,6 +191,52 @@ def test_russian_progress_takes_the_form_of_its_number():
     assert ru.progress("stopped", done=10, total=27) == "Остановила: разобрала 10 из 27 страниц. Файл сохранён."
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("ru", {
+            1: ("Буду напоминать о 1 счёте, 1 из них уже оплачен за ноябрь", "1 дату", "1 день рождения"),
+            3: ("Буду напоминать о 3 счетах, 3 из них уже оплачены за ноябрь", "3 даты", "3 дня рождения"),
+            8: ("Буду напоминать о 8 счетах, 8 из них уже оплачены за ноябрь", "8 дат", "8 дней рождения"),
+            21: ("Буду напоминать о 21 счёте, 21 из них уже оплачен за ноябрь", "21 дату", "21 день рождения"),
+        }),
+        ("uk", {
+            1: ("Нагадуватиму про 1 рахунок, 1 з них уже сплачений за листопад", "1 дату", "1 день народження"),
+            3: ("Нагадуватиму про 3 рахунки, 3 з них уже сплачені за листопад", "3 дати", "3 дні народження"),
+            8: ("Нагадуватиму про 8 рахунків, 8 з них уже сплачені за листопад", "8 дат", "8 днів народження"),
+        }),
+        ("sr", {
+            1: ("Podsećaću na 1 račun, 1 od njih je već plaćen za novembar", "1 datum", "1 rođendan"),
+            3: ("Podsećaću na 3 računa, 3 od njih su već plaćena za novembar", "3 datuma", "3 rođendana"),
+            8: ("Podsećaću na 8 računa, 8 od njih je već plaćeno za novembar", "8 datuma", "8 rođendana"),
+        }),
+        ("en", {
+            1: ("I will remind of 1 bill, 1 of them is paid for November already", "1 date", "1 birthday"),
+            8: ("I will remind of 8 bills, 8 of them are paid for November already", "8 dates", "8 birthdays"),
+        }),
+    ],
+)  # fmt: skip
+def test_the_catchups_counts_take_the_form_of_their_number(code, expected):
+    """#680: each part of the short message, as each language counts."""
+    words = load_locale(code)
+    names = [name.strip() for name in words.text("month_names").split(",")]
+    assert [words.months[n + 1][0] for n in range(12)] == [name.lower() for name in names]
+    month = words.text("catchup_month").format(month=names[10])
+    for n, (bills, dates, birthdays) in expected.items():
+        assert words.count("bills", n) + words.count("paid", n, month=month) == bills
+        assert (words.count("dates", n), words.count("birthdays", n)) == (dates, birthdays)
+
+
+def test_a_birthday_is_told_by_its_words_and_christmas_is_none():
+    from klepa_core.locale import birth_words
+
+    def named(text):
+        return any(word in text for word in birth_words())
+
+    assert all(map(named, ("день рождения ани", "день народження олі", "anin rođendan", "ann's birthday")))
+    assert not any(map(named, ("рождество", "техосмотр", "різдво", "slava")))
+
+
 def test_a_date_in_russian_words_is_backed_by_its_day_and_year(core_db):
     """Stage 3a: a date the quote writes with the month's name still backs its fact."""
     from helpers import Clock

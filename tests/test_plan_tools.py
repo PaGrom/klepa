@@ -984,10 +984,11 @@ def test_the_same_thing_at_a_night_time_not_asked_about_is_still_asked(box):
     turn(box, OWNER, "run-2", "yes", 11)
     assert remind(box, asked | {"night": True}, run_id="run-2")["status"] == "set"
     other = asked | {"time": "06:30", "night": True}
-    answer = remind(box, other, run_id="run-2")
-    assert (answer["status"], answer["quiet_hours"]) == ("already there", True)
-    with pytest.raises(ToolRefused, match="ask the person"):
-        remind(box, other | {"again": True}, run_id="run-2")
+    with pytest.raises(ToolRefused, match="ask the person"):  # a second thing beside the first, not a change (#645)
+        remind(box, other, run_id="run-2")
+    turn(box, OWNER, "run-3", "yes, that too", 12)
+    assert remind(box, other, run_id="run-3")["status"] == "set"
+    assert times_of(box) == ["06:30", "23:30"]
 
 
 def test_a_yes_allows_each_night_time_once(box):
@@ -1069,10 +1070,11 @@ def test_the_same_thing_moved_to_two_night_times_is_asked_about_both(box):
     day = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "12:00"}, {"time": "13:00"}]}
     item = call(box, "plan", day)["id"]
     night = {"text": "pill", "date": "2027-01-15", "remind": [{"time": "23:30"}, {"time": "23:50"}]}
-    assert call(box, "plan", night)["quiet_hours"] is True
-    turn(box, OWNER, "run-2", "yes, at night", 11)
+    turn(box, OWNER, "run-2", "remind me of the pill at 23:30 and 23:50", 11)
+    assert call(box, "plan", night, run_id="run-2")["quiet_hours"] is True
+    turn(box, OWNER, "run-3", "yes, at night", 12)
     moved = {"id": item, "remind": [{"time": "23:30", "night": True}, {"time": "23:50", "night": True}]}
-    assert call(box, "plan", moved, run_id="run-2")["status"] == "changed"
+    assert call(box, "plan", moved, run_id="run-3")["status"] == "changed"
 
 
 def test_two_reminders_at_the_same_night_time_are_allowed_by_one_yes(box):
@@ -2547,6 +2549,296 @@ def test_an_ended_run_never_makes_a_line_wait_longer(box):
     reminders.run_ended(OWNER, 10)
     reminders.clock = lambda: start + 120
     assert reminders.say_unsaid() == 1
+
+
+# ---- #645: one thing asked for at several times ----------------------------------------------------------------------
+OVEN = {"text": "check the oven", "date": "2027-01-15"}
+
+
+def times_of(box):
+    return [row[0] for row in rows(box[0].conn, "SELECT at_time FROM reminder WHERE state = 'active' ORDER BY at_time")]
+
+
+def test_two_times_of_one_message_are_two_reminders(box):
+    turn(box, OWNER, "run-1", "check the oven at 12:00 and at 21:00", 10)
+    assert remind(box, OVEN | {"time": "12:00"})["status"] == "set"
+    assert remind(box, OVEN | {"time": "21:00"})["status"] == "set"
+    assert remind(box, OVEN | {"time": "21:00"})["status"] == "already there"  # the same call made twice
+    assert times_of(box) == ["12:00", "21:00"]
+
+
+def test_two_parts_of_the_day_of_one_message_are_two_reminders(box):
+    turn(box, OWNER, "run-1", "pills tomorrow morning and evening", 10)
+    pills = {"text": "pills", "date": "2027-01-16"}
+    assert remind(box, pills | {"part": "morning"})["status"] == "set"
+    assert remind(box, pills | {"part": "evening"})["status"] == "set"
+    assert times_of(box) == ["09:00", "19:00"]
+
+
+def test_a_night_time_asked_beside_a_day_time_never_replaces_it(box):
+    """The issue's own case: 21:00 is set at once, 23:30 is asked about; the yes comes in the next message."""
+    turn(box, OWNER, "run-1", "check the oven at 21:00 and at 23:30", 10)
+    assert remind(box, OVEN | {"time": "21:00"})["status"] == "set"
+    assert remind(box, OVEN | {"time": "23:30"})["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes", 11)
+    assert remind(box, OVEN | {"time": "23:30", "night": True}, run_id="run-2")["status"] == "set"
+    assert times_of(box) == ["21:00", "23:30"]
+
+
+def test_a_yes_the_model_forgot_to_pass_is_not_lost(box):
+    """The second call comes without night: true: not set, but the yes and what it was about still stand."""
+    turn(box, OWNER, "run-1", "check the oven at 21:00 and at 23:30", 10)
+    remind(box, OVEN | {"time": "21:00"})
+    remind(box, OVEN | {"time": "23:30"})
+    turn(box, OWNER, "run-2", "yes", 11)
+    assert remind(box, OVEN | {"time": "23:30"}, run_id="run-2")["status"] == "not_set"
+    assert remind(box, OVEN | {"time": "23:30", "night": True}, run_id="run-2")["status"] == "set"
+    assert times_of(box) == ["21:00", "23:30"]
+
+
+def test_a_yes_after_the_first_time_has_come_still_adds_the_second(box):
+    """Review I1: the first had fired, so it was not looked at, and the second took its place."""
+    at(box, 2027, 1, 15, 20, 55)
+    turn(box, OWNER, "run-1", "check the oven at 21:00 and at 23:30", 10)
+    remind(box, OVEN | {"time": "21:00"})
+    remind(box, OVEN | {"time": "23:30"})
+    at(box, 2027, 1, 15, 21, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 1, 15, 21, 5)
+    turn(box, OWNER, "run-2", "yes", 11)
+    assert remind(box, OVEN | {"time": "23:30", "night": True}, run_id="run-2")["status"] == "set"
+    assert rows(box[0].conn, "SELECT at_time, state FROM reminder ORDER BY id") == [
+        ("21:00", "done"),
+        ("23:30", "active"),
+    ]
+
+
+def test_another_time_in_place_of_the_night_one_is_a_second_reminder_too(box):
+    """Review I2: the question's other answer, "not at night, 22:30 then"."""
+    turn(box, OWNER, "run-1", "check the oven at 21:00 and at 23:30", 10)
+    remind(box, OVEN | {"time": "21:00"})
+    remind(box, OVEN | {"time": "23:30"})
+    turn(box, OWNER, "run-2", "not at night, 22:30 then", 11)
+    assert remind(box, OVEN | {"time": "22:30"}, run_id="run-2")["status"] == "set"
+    assert times_of(box) == ["21:00", "22:30"]
+    turn(box, OWNER, "run-3", "check the oven at 20:00", 12)  # no answer to that question any more
+    assert remind(box, OVEN | {"time": "20:00"}, run_id="run-3")["status"] == "already there"
+
+
+def test_an_answer_about_another_thing_makes_no_second_one(box):
+    """Re-review N1: the night question was about the pills, and the oven's new time is a change."""
+    turn(box, OWNER, "run-1", "check the oven at 21:00, and the pills at 23:30", 10)
+    remind(box, OVEN | {"time": "21:00"})
+    remind(box, {"text": "pills", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes, and the oven at 22:00 rather", 11)
+    assert remind(box, OVEN | {"time": "22:00"}, run_id="run-2")["status"] == "already there"
+
+
+def test_of_two_the_same_the_one_at_that_time_is_meant(box):
+    turn(box, OWNER, "run-1", "check the oven at 12:00 and at 21:00", 10)
+    remind(box, OVEN | {"time": "12:00"})
+    second = remind(box, OVEN | {"time": "21:00"})
+    turn(box, OWNER, "run-2", "check the oven at 21:00", 11)
+    assert remind(box, OVEN | {"time": "21:00"}, run_id="run-2")["id"] == second["id"]
+
+
+def test_a_time_said_as_today_and_moved_on_is_one_reminder(box):
+    """No time was named, so Core chose one; the call made again minutes later is the same, not another."""
+    owner(box)
+    at(box, 2027, 1, 15, 20, 10)
+    assert remind(box, OVEN)["status"] == "set"
+    at(box, 2027, 1, 15, 20, 20)
+    assert remind(box, OVEN)["status"] == "already there"
+
+
+def test_the_copy_for_the_other_person_hides_no_other(box):
+    """#267 M5: only the first of the same things was looked at, so a third was made."""
+    turn(box, OWNER, "run-1", "pills", 10)
+    pills = {"text": "pills", "date": "2027-01-16", "time": "09:00"}
+    first = remind(box, pills)
+    second = remind(box, pills | {"for": "member"})
+    assert second["status"] == "set"
+    turn(box, OWNER, "run-2", "pills", 11)
+    assert remind(box, pills, run_id="run-2")["id"] == first["id"]
+    assert remind(box, pills | {"for": "member"}, run_id="run-2")["id"] == second["id"]
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(2,)]
+
+
+# ---- #409: a slow yes ------------------------------------------------------------------------------------------------
+def slow_yes(box, answered, wanted, asked_at=(23, 12)):
+    """Asked at 23:12 about 23:14 ("in two minutes"); the yes comes later and the model counts the time anew."""
+    at(box, 2027, 1, 15, *asked_at)
+    turn(box, OWNER, "run-1", "remind me in two minutes to check the oven", 10)
+    remind(box, OVEN | {"time": f"{asked_at[0]}:{asked_at[1] + 2:02}"})
+    at(box, 2027, 1, 15, *answered)
+    turn(box, OWNER, "run-2", "yes", 11)
+    return remind(box, OVEN | {"time": wanted, "night": True}, run_id="run-2")
+
+
+def test_a_slow_yes_allows_the_time_counted_anew(box):
+    assert slow_yes(box, (23, 25), "23:27")["status"] == "set"
+
+
+@pytest.mark.parametrize(("answered", "wanted"), [((23, 25), "23:40"), ((23, 12), "23:13")])
+def test_a_yes_allows_no_other_time(box, answered, wanted):
+    """Far from the moment asked and from now; or the moment asked is still ahead."""
+    with pytest.raises(ToolRefused, match="ask the person"):
+        slow_yes(box, answered, wanted)
+
+
+def asked_at_2312(box):
+    at(box, 2027, 1, 15, 23, 12)
+    turn(box, OWNER, "run-1", "remind me in two minutes to check the oven", 10)
+    remind(box, OVEN | {"time": "23:14"})
+    at(box, 2027, 1, 15, 23, 25)
+
+
+def test_a_question_left_unanswered_allows_nothing_else(box):
+    """Review I3: a night: true of the model's own, for another thing, near now."""
+    asked_at_2312(box)
+    turn(box, OWNER, "run-2", "remind them in 3 minutes to call", 11)
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, {"text": "call", "date": "2027-01-15", "time": "23:28", "for": "member", "night": True},
+               run_id="run-2")  # fmt: skip
+
+
+def test_a_slow_yes_is_the_first_message_after_the_question(box):
+    asked_at_2312(box)
+    turn(box, OWNER, "run-2", "no, leave it", 11)
+    turn(box, OWNER, "run-3", "in 3 minutes, the oven", 12)
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, OVEN | {"time": "23:28", "night": True}, run_id="run-3")
+
+
+def test_a_slow_yes_stands_while_another_night_is_asked_about(box):
+    """Another night question in the turn of the yes drops no moment the yes still answers."""
+    at(box, 2027, 1, 15, 23, 12)
+    turn(box, OWNER, "run-1", "remind me in two minutes to check the oven", 10)
+    remind(box, OVEN | {"time": "23:14"})
+    at(box, 2027, 1, 15, 23, 25)
+    turn(box, OWNER, "run-2", "yes, and at 5 wake me", 11)
+    assert (
+        remind(box, {"text": "wake up", "date": "2027-01-16", "time": "05:00"}, run_id="run-2")["status"] == "not_set"
+    )
+    assert remind(box, OVEN | {"time": "23:27", "night": True}, run_id="run-2")["status"] == "set"
+
+
+def test_a_yes_an_hour_later_allows_nothing(box):
+    at(box, 2027, 1, 15, 23, 2)
+    turn(box, OWNER, "run-1", "remind me in two minutes to check the oven", 10)
+    remind(box, OVEN | {"time": "23:04"})
+    at(box, 2027, 1, 16, 0, 10)
+    turn(box, OWNER, "run-2", "yes", 11)
+    with pytest.raises(ToolRefused, match="ask the person"):
+        remind(box, OVEN | {"date": "2027-01-16", "time": "00:12", "night": True}, run_id="run-2")
+
+
+# ---- #208: a null inside a field is one left out ---------------------------------------------------------------------
+def test_a_null_inside_a_field_is_as_if_left_out(box):
+    owner(box)
+    answer = call(box, "plan", {
+        "text": "rent", "date": "2027-01-20",
+        "repeat": {"kind": "monthly", "every": None, "weekdays": None, "day": 20, "month": None},
+        "remind": [{"days_before": None, "time": None, "part": None, "for": None, "night": None,
+                    "comes_again": {"every": None, "times": None, "until_done": None}}],
+    })  # fmt: skip
+    assert answer["reminders"][0]["status"] == "set"
+    assert rows(box[0].conn, "SELECT at_time, days_before, again_every, again_times FROM reminder") == [
+        ("09:00", 0, "hour", 3)
+    ]
+
+
+def test_until_done_is_yes_or_no(box):
+    """#204: a word there was taken for no, and the reminder stopped after three times."""
+    owner(box)
+    with pytest.raises(ToolRefused, match="until_done"):
+        remind(box, {"text": "rent", "date": "2027-01-20", "comes_again": {"until_done": "yes"}})
+
+
+# ---- #267: minors of the matters tools -------------------------------------------------------------------------------
+def test_a_member_moves_an_item_with_the_owners_reminder_when_others_are_off(box):
+    """M1: the check took the caller for the reminder's author."""
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    remind(box, {"text": "rent", "date": "2027-01-20", "time": "09:00", "matter": "m1"})
+    box[0].reminders.for_others = False
+    turn(box, MEMBER, "run-2", "move the rent", 11)
+    assert call(box, "plan", {"id": "i1", "date": "2027-01-21"}, run_id="run-2")["status"] == "changed"
+
+
+def test_an_item_that_reminds_another_stays_out_of_a_personal_thing(box):
+    """M2: the other one would get reminders they no longer see."""
+    owner(box)
+    remind(box, {"text": "rent", "date": "2027-01-20", "time": "09:00", "for": "both"})
+    call(box, "matter", {"title": "Mine", "private": True})
+    with pytest.raises(ToolRefused, match="reminds someone else"):
+        call(box, "plan", {"id": "i1", "matter": "m1"})
+    assert rows(box[0].conn, "SELECT space_id, matter_id FROM item") == [("shared", None)]
+    answer = call(box, "plan", {"id": "i1", "matter": "m1", "remind": [{"time": "09:00"}]})  # for the person alone
+    assert answer["status"] == "changed"
+
+
+def test_a_repeat_needs_its_first_day(box):
+    """M4: the repeat was dropped in silence."""
+    owner(box)
+    with pytest.raises(ToolRefused, match="repeat needs its date"):
+        call(box, "plan", {"text": "vitamins", "repeat": {"kind": "daily"}})
+    call(box, "plan", {"text": "vitamins"})
+    with pytest.raises(ToolRefused, match="repeat needs its date"):
+        call(box, "plan", {"id": "i1", "repeat": {"kind": "daily"}})
+
+
+def test_a_thing_is_closed_without_its_title(box):
+    """M6."""
+    owner(box)
+    call(box, "matter", {"title": "Trip"})
+    assert call(box, "matter", {"id": "m1", "close": True})["status"] == "closed"
+    assert rows(box[0].conn, "SELECT title, state FROM matter") == [("Trip", "closed")]
+    with pytest.raises(ToolRefused, match="title"):
+        call(box, "matter", {"notes": "x"})
+
+
+def test_a_past_day_closed_says_what_to_do_with_a_later_receipt(box):
+    """N2: next_open came with no word of what it is for."""
+    owner(box)
+    call(box, "plan", {"text": "rent", "date": "2026-12-20", "repeat": {"kind": "monthly", "day": 20}})
+    box[0].conn.execute("UPDATE item SET created_at = 1")
+    answer = call(box, "done", {"id": "i1"})
+    if "next_open" in answer:
+        assert "next_open" in answer["say"]
+    else:
+        pytest.fail(f"no next_open: {answer}")
+
+
+# ---- #257: what waits for its mark -----------------------------------------------------------------------------------
+def test_a_moved_repeats_open_day_still_waits(box):
+    """Its day is still to be done, whatever its new time."""
+    owner(box)
+    remind(box, {"text": "rent", "date": "2027-01-15", "time": "10:00", "repeat": {"kind": "monthly", "day": 15}})
+    at(box, 2027, 1, 15, 10, 0, 1)
+    box[0].reminders.fire_due()
+    call(box, "plan", {"id": "i1", "time": "12:00"})
+    assert loose(box)[0]["waits_done"] == "2027-01-15"
+
+
+def test_a_change_that_names_the_thing_it_is_in_already_passes(box):
+    """Review M1: only a move into a personal thing is looked at."""
+    owner(box)
+    call(box, "matter", {"title": "Mine", "private": True})
+    call(box, "plan", {"text": "rent", "date": "2027-01-20", "matter": "m1", "remind": [{}]})
+    box[0].conn.execute('UPDATE reminder SET recipients = \'["owner", "member"]\'')
+    assert call(box, "plan", {"id": "i1", "matter": "m1", "text": "the rent"})["status"] == "changed"
+
+
+def test_a_moved_one_off_waits_for_no_old_mark(box):
+    """Its old time is over: only the new one comes."""
+    owner(box)
+    remind(box, {"text": "rent", "date": "2027-01-15", "time": "10:00"})
+    at(box, 2027, 1, 15, 10, 0, 1)
+    box[0].reminders.fire_due()
+    assert loose(box)[0]["waits_done"] == "2027-01-15"
+    call(box, "plan", {"id": "i1", "date": "2027-01-20"})
+    assert loose(box)[0]["waits_done"] is None
 
 
 # ---- #267: events past their day ------------------------------------------------------------------------------------
