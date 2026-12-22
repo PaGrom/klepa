@@ -422,6 +422,8 @@ async def test_what_the_plugin_is_told_of_the_waits(stand):
     [wait] = stand.linking.waiting()
     assert wait == {
         "chat": MEMBER,
+        "since": int(NOW),
+        "asked": int(NOW),
         "until": int(NOW + WAIT_SECONDS),
         "late": int(NOW + WAIT_SECONDS + LATE_SECONDS),
         "pattern": "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}",

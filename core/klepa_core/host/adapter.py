@@ -326,6 +326,8 @@ class AdapterServer:
             answer = handler(boot_id, message)
             if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
                 answer = await answer
+            if kind in ("heartbeat", "turn_reply", "turn_end"):
+                answer = {**answer, "waits": self._waits()}
         except Exception as exc:  # the plugin sends a run's reply and end again, and spools a message
             if self._rejected(f"failed:{kind}"):  # a resend every 2 s must not fill the log with it
                 log.warning("handling the adapter's %s failed: %s", kind, type(exc).__name__, exc_info=True)
@@ -388,6 +390,12 @@ class AdapterServer:
         """The member's Telegram id in a hook's context, None for any other id (spec 4.5)."""
         member = as_id(value)
         return member if member in self.queue.members else None
+
+    def _waits(self) -> dict[str, Any]:
+        """#635: who was asked for a secret, and what the plugin says of one that comes while Core is down. The ask is a
+        turn's own reply, so the end of that turn already tells of it."""
+        linking = None if self.modules is None else self.modules.linking
+        return {"text": self.locale.text("link_held"), "chats": [] if linking is None else linking.waiting()}
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)

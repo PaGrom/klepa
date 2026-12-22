@@ -1543,6 +1543,24 @@ async def test_the_heartbeat_answer_carries_the_spooled_text(channel):
     assert answer["spooled_text"] == adapter_server.locale.text("spooled")
 
 
+async def test_waits_are_in_the_three_answers(channel):
+    """#635: the plugin holds back a secret itself while Core is down, so it knows who was asked for one."""
+    adapter_server, adapter, _, _ = channel
+    text = adapter_server.locale.text("link_held")
+    asked = [("heartbeat", {"registrations": []}), ("turn_reply", {"run_id": "r", "error": False}), ("turn_end", {})]
+    for kind, fields in asked:
+        _, answer = await adapter.send(kind, **fields)
+        assert answer["waits"] == {"text": text, "chats": []}
+    wait = {"chat": 7, "since": 1, "asked": 1, "until": 2, "late": 3, "pattern": "[a-z]{4}"}
+    adapter_server.modules = SimpleNamespace(linking=SimpleNamespace(waiting=lambda: [wait]))
+    for kind, fields in asked:
+        _, answer = await adapter.send(kind, **fields)
+        assert answer["waits"]["chats"] == [wait]
+    adapter_server.modules = SimpleNamespace(linking=None)
+    _, answer = await adapter.send("turn_end")
+    assert answer["waits"]["chats"] == []
+
+
 def closes(conn):
     return [
         json.loads(row[0])["outcome"] for row in conn.execute("SELECT data FROM event_log WHERE kind = 'turn_closed'")

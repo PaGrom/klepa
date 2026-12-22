@@ -44,6 +44,7 @@ TEXT_KEYS = (
     "link_gone",
     "link_not_taken",
     "link_delete_it",
+    "link_held",
     "conversation_reset",
     "skipped",  # #323: what waited through a long pause is not answered
     "original_failed",

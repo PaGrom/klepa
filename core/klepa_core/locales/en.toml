@@ -26,6 +26,7 @@ link_late = "That came too late, so I did not use it. Ask me to link the account
 link_gone = "{title} is off for you now, so I did not keep what you sent."
 link_not_taken = "I could not take that. Send it again in a few minutes."
 link_delete_it = "I could not delete your message: please delete it yourself."
+link_held = "I could not take that message just now. Please delete it and send it again in a few minutes."
 conversation_reset = "I didn't get to answer this message, and I started our conversation afresh. Please send it again."
 skipped = "I was away for more than a day, so I haven't answered your older messages. If something still matters, please write to me again."
 original_failed = "I couldn't send the file {name}. Please ask me again a bit later."

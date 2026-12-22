@@ -109,6 +109,8 @@ class Linking:
                 found.append(
                     {
                         "chat": int(wait["chat_id"]),
+                        "since": math.floor(wait["since"]),
+                        "asked": math.floor(wait["asked_at"]),
                         "until": math.floor(_end(wait)),
                         "late": math.floor(late),
                         "pattern": _secret(wait).pattern,

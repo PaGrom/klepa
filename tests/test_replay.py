@@ -118,6 +118,15 @@ def stand(core_db, tmp_path):
     return Stand(core_db, spool)
 
 
+async def test_a_waits_file_is_no_spooled_message(stand):
+    """#635: the plugin's own file in the same folder."""
+    for name in ("waits.state", ".waits.0a1b2c.tmp"):
+        (stand.spool / name).write_text("{}")
+        os.utime(stand.spool / name, (1, 1))
+    assert await stand.replay.drain() == 0
+    assert sorted(path.name for path in stand.spool.iterdir()) == [".waits.0a1b2c.tmp", "waits.state"]
+
+
 async def test_a_spooled_secret_is_taken_and_never_replayed(stand):
     """#635: what the linking claims leaves no row, and its entry goes."""
     seen = []

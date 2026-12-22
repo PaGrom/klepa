@@ -90,6 +90,7 @@ const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py), whose se
 export const RESTART_SOURCE = "restart";
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
 export const UNREACHABLE = "Klepa Core did not answer. Please try again in a few minutes.";
+export const NOT_TAKEN = "Klepa could not take that message. Please send it again in a few minutes."; // no text of Core's
 
 type HookName = (typeof HOOKS)[number] | (typeof CHANNEL_HOOKS)[number];
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -411,6 +412,7 @@ export class CoreLink {
   private readonly config: AdapterConfig;
   private readonly post: Post;
   private readonly boot: Boot;
+  heard: ((answer: Answer) => void) | undefined; // every answer Core gave to a message it took
 
   constructor(config: AdapterConfig, post: Post = postUnix, boot: Boot = processBoot()) {
     this.config = config;
@@ -461,6 +463,7 @@ export class CoreLink {
     }
     if (again && reply.status === 409 && answer.error === "repeat") return answer; // Core has it; "stale" it never took
     if (reply.status !== 200) throw new Refused(reply.status, answer.error);
+    this.heard?.(answer);
     return answer;
   }
 }
@@ -688,6 +691,90 @@ export class Spool {
     return /^-?\d+$/.test(id) && /^\d+$/.test(message) && SPOOL_NAME.test(name) ? name : undefined;
   }
 }
+
+interface Wait {
+  chat: string;
+  since: number; // whole seconds, as Core's own (modules/link.py)
+  asked: number;
+  until: number;
+  late: number;
+  pattern: string;
+}
+
+/**
+ * The chats whose person was asked for a secret (#635), as Core last said. Core takes the secret before anything of it
+ * is written; while Core is down the plugin holds the same messages back, so none lands in the spool. Kept in a file
+ * of Core's folder, as the gateway may restart with Core down. No file: nobody was asked. One that cannot be read:
+ * anybody may have been, and every text is held back until Core answers.
+ */
+export class Waits {
+  private readonly path: string | undefined;
+
+  constructor(dir: string | undefined) {
+    this.path = dir === undefined ? undefined : join(dir, "waits.state");
+  }
+
+  /** Core's word on the waits; an answer without it changes nothing. */
+  keep(said: unknown): void {
+    if (this.path === undefined || !isRecord(said) || !Array.isArray(said.chats)) return;
+    if (said.chats.length === 0) {
+      if (existsSync(this.path)) unlinkSync(this.path);
+      return;
+    }
+    const whole = JSON.stringify({ text: said.text, chats: said.chats });
+    try {
+      if (readFileSync(this.path, "utf8") === whole) return;
+    } catch {} // none yet, or not readable: written anew
+    const temporary = join(dirname(this.path), ".waits.tmp");
+    writeFileSync(temporary, whole, { mode: 0o600 });
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, this.path);
+  }
+
+  /** What to tell the person of a message Core would have taken as the secret; undefined for any other. */
+  holds(facts: Record<string, Json | undefined>): string | undefined {
+    if (this.path === undefined || typeof facts.text !== "string" || facts.media === true) return undefined;
+    let said: string;
+    let waits: Wait[];
+    try {
+      if (!existsSync(this.path)) return undefined;
+      [said, waits] = Waits.read(JSON.parse(readFileSync(this.path, "utf8")));
+    } catch {
+      return NOT_TAKEN;
+    }
+    const wait = waits.find((one) => one.chat === facts.chat_id);
+    return wait !== undefined && Waits.claims(wait, facts.text, facts.date) ? said : undefined;
+  }
+
+  private static read(kept: unknown): [string, Wait[]] {
+    if (!isRecord(kept) || typeof kept.text !== "string" || !Array.isArray(kept.chats)) throw new Error("not the waits");
+    const waits = kept.chats.map((one: unknown): Wait => {
+      if (!isRecord(one) || !Number.isInteger(one.chat) || typeof one.pattern !== "string") throw new Error("not a wait");
+      const [since, asked, until, late] = [one.since, one.asked, one.until, one.late].map((at) => {
+        if (typeof at !== "number") throw new Error("not a wait");
+        return at;
+      }) as [number, number, number, number];
+      return { chat: String(one.chat), since, asked, until, late, pattern: one.pattern };
+    });
+    return [kept.text, waits];
+  }
+
+  /** Core's own rule (Linking._kind), but for a cancel word, which is no secret. */
+  private static claims(wait: Wait, written: string, date: unknown): boolean {
+    const line = written.trim();
+    const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
+    const ascii = /^[\x20-\x7e]+$/.test(line);
+    let whole = true; // a pattern this side cannot read: anything may be it
+    try {
+      whole = ascii && new RegExp(`^(?:${wait.pattern})$`).test(line);
+    } catch {}
+    if (whole) return wait.since <= sent && sent <= wait.late;
+    const mistyped = ascii && line.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
+    return mistyped && wait.asked <= sent && sent <= wait.until;
+  }
+}
+
+const MISTYPED_CHARS = 100; // modules/link.py's
 
 /** Warn at most once a minute per reason: a Core outage must not flood the gateway's log. */
 export function quietLogger(logger: Logger, now: () => number = Date.now): (reason: string) => void {
@@ -2293,6 +2380,7 @@ function sharedApprovals(): Approvals {
 export interface Keeping {
   retries?: Retries; // the run's messages Core must hear
   spool?: Spool; // the messages Core did not take
+  waits?: Waits; // who was asked for a secret, which is never spooled
   approvals?: Approvals; // what OpenClaw may send a person
   masker?: Masker; // what the model provider never sees
   render?: Render | null; // OpenClaw's renderer, the last check of a reply's defused text
@@ -2306,6 +2394,14 @@ export function hookHandlers(
 ) {
   const retries = keeping.retries ?? new Retries(warn);
   const spool = keeping.spool ?? new Spool(undefined);
+  const waits = keeping.waits ?? new Waits(undefined);
+  link.heard = (answer) => {
+    try {
+      waits.keep(answer.waits);
+    } catch (error) {
+      warn(`waits: ${why(error)}`);
+    }
+  };
   const approvals = keeping.approvals ?? sharedApprovals();
   const masker = keeping.masker ?? processMasker();
   const witness = keeping.witness ?? processWitness();
@@ -2357,6 +2453,12 @@ export function hookHandlers(
         try {
           answer = await link.send("dispatch", facts);
         } catch (error) {
+          const said = waits.holds(facts);
+          if (said !== undefined) {
+            warn(`dispatch: ${why(error)}`);
+            approvals.issued(said, bare(ctx?.conversationId));
+            return { handled: true, text: said };
+          }
           // Core replays it once back, and its turn says so (#293): only when the spool kept it
           let kept = false;
           try {
@@ -2628,7 +2730,7 @@ export function hookHandlers(
         leaves();
         return result;
       }
-      const given = blocked?.[1];
+      const given = blocked?.[1] ?? (typeof final === "string" ? final : undefined); // #635: a held secret's is unwrapped
       if (given !== undefined && approvals.wasIssued(given, chat)) {
         approvals.approve(chat, given);
         leaves();
@@ -2933,7 +3035,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     if (at >= 0) registrations.splice(at, 1);
   };
   const render = lazyRenderer(process.argv[1], unrendered);
-  const handlers = hookHandlers(link, warn, { retries: processRetries(warn), spool, render });
+  const handlers = hookHandlers(link, warn, { retries: processRetries(warn), spool, waits: new Waits(config.spoolDir), render });
   for (const name of [...HOOKS, ...CHANNEL_HOOKS]) {
     try {
       api.on(name, handlers[name as HookName] as (event: never, ctx: never) => unknown);
