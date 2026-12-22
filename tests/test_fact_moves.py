@@ -2,7 +2,7 @@
 item's creator with a "Put back" button (design 2026-12-21-klepa-bills-and-summaries-design.md)."""
 
 import json
-from datetime import time
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -12,7 +12,7 @@ from helpers import item_for
 from klepa_core import periods
 from klepa_core.events import EventLog
 from klepa_core.fact_moves import FactMoves
-from klepa_core.recurrence import Rule
+from klepa_core.recurrence import Rule, occurrences
 from klepa_core.reminders import Reminders
 from test_tools import NOW
 
@@ -148,8 +148,6 @@ def test_a_repeating_items_rows_follow(scene):
 
 
 def periods_today():
-    from datetime import datetime
-
     return datetime.fromtimestamp(NOW, ZONE).date()
 
 
@@ -179,6 +177,200 @@ def test_a_repeat_moved_across_a_month_end_lands_on_the_new_day(scene):
     assert Rule.from_json(item(scene)["rule"]) == Rule("monthly", day=3)
     rules = {row[0] for row in scene.conn.execute("SELECT rule FROM reminder WHERE state = 'active'")}
     assert {Rule.from_json(rule) for rule in rules} == {Rule("monthly", day=3)}  # the day; its lead is a day
+
+
+def fact(scene, value, repeat, version=2):
+    scene.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, repeat, source_kind, quote, "
+        "status, created_by, created_at, derived_under_external) VALUES ('fact:x', ?, 'shared', 's', 'date:due', ?, ?, "
+        "'message', 'q', 'confirmed', 'owner', 1, 0)",
+        (version, value, repeat),
+    )
+
+
+def rules(scene):
+    """The item's rule and its active reminders', all of them."""
+    rows = scene.conn.execute("SELECT rule FROM reminder WHERE item_id = ? AND state = 'active'", (scene.item,))
+    return {Rule.from_json(item(scene)["rule"])} | {Rule.from_json(row[0]) for row in rows}
+
+
+def repeating_item(scene, rule, anchor, start):
+    scene.conn.execute("UPDATE reminder SET rule = ?, start_date = ? WHERE item_id = ?",
+                       (rule.to_json(), start, scene.item))  # fmt: skip
+    scene.conn.execute("UPDATE item SET rule = ?, on_date = ?, kind = 'due' WHERE id = ?",
+                       (rule.to_json(), anchor, scene.item))  # fmt: skip
+
+
+def test_a_day_a_short_month_lacks_stays_the_repeats_day(scene):
+    """#469: the rent moves to the 31st in January's last week: February has it on the 28th, March on the 31st."""
+    monthly_item(scene, 5, "2027-01-05", "2027-01-04")
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert rules(scene) == {Rule("monthly", day=31)}
+    assert (item(scene)["on_date"], starts(scene)) == ("2027-02-28", ["2027-02-27", "2027-02-27"])
+
+
+def test_a_leap_day_stays_the_repeats_day(scene):
+    """#472: a birthday on 29 February comes on the 28th only in the years without one."""
+    repeating_item(scene, Rule("yearly", day=5, month=3), "2027-03-05", "2027-03-04")
+    fact(scene, "--02-29", "yearly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert rules(scene) == {Rule("yearly", day=29, month=2)}
+
+
+def test_a_new_day_that_falls_on_the_same_date_this_month_moves_the_rule(scene):
+    """The 28th and the 31st are one date in February: the repeat still takes the new day, and it is told."""
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    monthly_item(scene, 28, "2027-01-28", "2027-01-27")
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert rules(scene) == {Rule("monthly", day=31)}
+    assert len(sent(scene)) == 1
+
+
+def test_an_invoice_on_a_short_months_last_day_leaves_the_repeat(scene):
+    """February's invoice of a bill due on the 31st says the 28th: that is its day in February, no new day."""
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    monthly_item(scene, 31, "2027-01-31", "2027-01-30")
+    fact(scene, "2027-02-28", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert rules(scene) == {Rule("monthly", day=31)}
+    assert item(scene)["fact_version"] == 2
+    assert sent(scene) == []
+
+
+def test_a_repeats_first_full_date_gives_its_day(scene):
+    """A repeat known by its first date, 31 January: in February it is the 28th, and its day is still the 31st."""
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    monthly_item(scene, 5, "2027-01-05", "2027-01-04")
+    fact(scene, "2027-01-31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert rules(scene) == {Rule("monthly", day=31)}
+
+
+def test_put_back_keeps_the_day_a_short_month_lacks(scene):
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    monthly_item(scene, 31, "2027-01-31", "2027-01-30")
+    fact(scene, "---05", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-05")
+    assert rules(scene) == {Rule("monthly", day=5)}
+    assert press(scene)
+    assert rules(scene) == {Rule("monthly", day=31)}
+    assert item(scene)["on_date"] == "2027-02-28"
+
+
+def test_put_back_keeps_the_day_of_a_repeat_every_few_months(scene):
+    """Such a rule has its day from its first date alone: put back on 28 February it must still reach 31 May."""
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    rule = Rule("months", 3)
+    repeating_item(scene, rule, "2026-08-31", "2026-08-30")
+    fact(scene, "2027-03-10", None)
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-03-10")
+    assert press(scene)
+    first = date.fromisoformat(item(scene)["on_date"])
+    after = datetime(2027, 2, 4, tzinfo=ZONE)
+    days = [found.date().isoformat() for found in
+            occurrences(rule, first, time(9), ZONE, after, datetime(2027, 6, 30, tzinfo=ZONE))]  # fmt: skip
+    assert days == ["2027-02-28", "2027-05-31"]
+    assert starts(scene) == [(first - timedelta(days=1)).isoformat()] * 2
+
+
+def test_put_back_after_a_change_that_shows_the_same_date(scene):
+    """The review's I1: 28 to 31 in February and back: the button says it is put back, so it must be."""
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    monthly_item(scene, 28, "2027-01-28", "2027-01-27")
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert press(scene)
+    assert rules(scene) == {Rule("monthly", day=28)}
+
+
+def test_a_change_that_shows_the_same_date_leaves_a_paid_month_paid(scene):
+    """The review's 3 and 4: only the days after it are new, and the message names the first of them."""
+    scene.moves.clock = scene.moves.reminders.clock = lambda: NOW + 20 * 86400  # 4 February
+    monthly_item(scene, 28, "2027-01-28", "2027-01-27")
+    scene.conn.execute(
+        "INSERT INTO item_done(item_id, occurrence, done_by, done_at) VALUES (?, '2027-02-28', 'owner', 1)",
+        (scene.item,),
+    )
+    periods.ensure_rows(scene.conn, date(2027, 2, 4), ZONE, NOW + 20 * 86400)
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert scene.conn.execute("SELECT occurrence FROM item_done").fetchall()[0][0] == "2027-02-28"
+    february = scene.conn.execute("SELECT state FROM due_period WHERE cycle = '2027-02-28'").fetchone()
+    assert february[0] == "done"
+    told = scene.locale.text("fact_moved").format(text="pay tax", date="31.03.2027")
+    assert [line for _, line in sent(scene)] == [told]
+
+
+def test_a_change_that_shows_the_same_date_moves_the_reminders_after_it(scene):
+    """February's reminder came already (a day before): the next is a day before 31 March, not before the 28th."""
+    now = datetime(2027, 2, 27, 12, tzinfo=ZONE)
+    scene.moves.clock = scene.moves.reminders.clock = now.timestamp
+    monthly_item(scene, 28, "2027-01-28", "2027-01-27")
+    scene.conn.execute("UPDATE reminder SET fired_until = ?, next_due = ?",
+                       (now.timestamp() - 3600, datetime(2027, 3, 27, 9, tzinfo=ZONE).timestamp()))  # fmt: skip
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    due = {row[0] for row in scene.conn.execute("SELECT next_due FROM reminder")}
+    assert due == {datetime(2027, 3, 30, 9, tzinfo=ZONE).timestamp()}
+
+
+def test_a_change_that_shows_the_same_date_keeps_a_reminder_the_night_holds(scene):
+    """February's came at 23:30 and waits for the morning: it still comes then, not a month later."""
+    now, morning = datetime(2027, 2, 27, 23, 45, tzinfo=ZONE), datetime(2027, 2, 28, 8, tzinfo=ZONE)
+    scene.moves.clock = scene.moves.reminders.clock = now.timestamp
+    monthly_item(scene, 28, "2027-01-28", "2027-01-27")
+    scene.conn.execute("UPDATE reminder SET at_time = '23:30', fired_until = ?, next_due = ?",
+                       (datetime(2027, 1, 28, 8, tzinfo=ZONE).timestamp(), morning.timestamp()))  # fmt: skip
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert {row[0] for row in scene.conn.execute("SELECT next_due FROM reminder")} == {morning.timestamp()}
+    scene.moves.reminders.clock = lambda: morning.timestamp() + 1
+    assert scene.moves.reminders.fire_due() == 2
+    assert [row[0] for row in scene.conn.execute("SELECT missed FROM reminder_firing")] == [0, 0]  # none was missed
+
+
+def test_the_invoice_after_a_short_month_shows_a_real_move(scene):
+    """The re-review's 3: February's said the 28th, the 31st's own day there; March's says the 28th: it did move."""
+    monthly_item(scene, 31, "2027-01-31", "2027-01-30")
+    fact(scene, "2027-02-28", "monthly")
+    fact(scene, "2027-03-28", "monthly", version=3)
+    scene.conn.execute("UPDATE item SET fact_version = 2 WHERE id = ?", (scene.item,))
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-01-28")
+    assert rules(scene) == {Rule("monthly", day=28)}
+
+
+def test_the_invoice_after_a_short_month_leaves_a_day_the_person_chose(scene):
+    """Put back on the 25th, or moved there by words: the same day of the month in the next invoice says nothing."""
+    monthly_item(scene, 25, "2027-01-25", "2027-01-24")
+    fact(scene, "2027-02-28", "monthly")
+    fact(scene, "2027-03-28", "monthly", version=3)
+    scene.conn.execute("UPDATE item SET fact_version = 2 WHERE id = ?", (scene.item,))
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-01-28")
+    assert rules(scene) == {Rule("monthly", day=25)}
+    assert item(scene)["fact_version"] == 3
+    assert sent(scene) == []
+
+
+def test_an_invoice_read_after_a_short_months_last_day_leaves_the_repeat(scene):
+    """The review's 8: February's invoice read in March: its 28th is the 31st's own day in February."""
+    scene.moves.clock = scene.moves.reminders.clock = datetime(2027, 3, 1, 9, tzinfo=ZONE).timestamp
+    monthly_item(scene, 31, "2027-01-31", "2027-01-30")
+    fact(scene, "2027-02-28", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-03-28")
+    assert rules(scene) == {Rule("monthly", day=31)}
+    assert item(scene)["fact_version"] == 2
+    assert sent(scene) == []
+
+
+def test_an_older_put_back_button_still_works(scene):
+    """A button sent before #469 names no day: the date's own is taken."""
+    monthly_item(scene, 10, "2027-01-10", "2027-01-09")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-15")
+    scene.conn.execute("UPDATE button_action SET action = ?", (f"fact_back:{scene.item}:2027-02-10",))
+    assert press(scene)
+    assert rules(scene) == {Rule("monthly", day=10)}
 
 
 def test_a_reminder_that_would_come_after_the_new_day_goes_and_is_told(scene):
@@ -225,10 +417,10 @@ def test_one_item_that_fails_leaves_the_others_theirs(scene, monkeypatch):
     )
     real = scene.moves._shift
 
-    def shift(row, old, target):
+    def shift(row, *rest):
         if int(row["id"]) == scene.item:
             raise RuntimeError("cut")
-        return real(row, old, target)
+        return real(row, *rest)
 
     monkeypatch.setattr(scene.moves, "_shift", shift)
     assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 1

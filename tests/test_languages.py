@@ -404,6 +404,16 @@ def test_private_keywords_of_every_language(make_config, code, caption, private)
         ("15. mart", "--03-15"),
         ("Рођен 15. марта", "--03-15"),
         ("до 1 декабря", "--12-01"),
+        ("15марта", "--03-15"),
+        ("15-го марта", "--03-15"),
+        ("15marta", "--03-15"),
+        ("1, 15 и 20 марта", "--03-01"),
+        ("5-го и 15-го марта", "--03-05"),
+        ("Каждый март платим страховку до 15 числа", "--03-15"),
+        ("5, 15 березня", "--03-05"),
+        ("5, 15. i 25. marta", "--03-05"),
+        ("Marta rođena 15. travnja 1990", "1990-04-15"),
+        ("You may pay by 15 März 2027", "2027-03-15"),
     ],
 )
 def test_a_yearless_date_is_backed_by_a_month_word_in_each_language(quote, value):

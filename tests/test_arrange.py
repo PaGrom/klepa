@@ -83,9 +83,183 @@ def test_grouping_again_makes_nothing_twice(conn):
     vault_photo(conn, "a", 1000)
     vault_photo(conn, "b", 1001)
     assert arrange.group(conn, lambda: NOW) == 1
-    vault_photo(conn, "c", 1002)  # a later import: the group was made already, and a photo alone makes none
+    vault_photo(conn, "alone", 2000)
     assert arrange.group(conn, lambda: NOW) == 0
     assert groups(conn) == [("shared", "owner", "queued", ("a", "b"))]
+
+
+# ---- #420: pages imported later join their document -----------------------------------------------------------------
+def made_pdf(conn, *photos, state="done"):
+    """A draft of a group's turn, made of these photos."""
+    draft = conn.execute(
+        "INSERT INTO draft(chat_id, person_id, state, revision, created_at, updated_at, imported) "
+        "VALUES (1, 'owner', ?, 1, 1, 1, 1)",
+        (state,),
+    ).lastrowid
+    conn.executemany(
+        "INSERT INTO draft_page(draft_id, revision, position, evidence_id) VALUES (?, 1, ?, ?)",
+        [(draft, n, photo) for n, photo in enumerate(photos)],
+    )
+
+
+def core_pdf(conn, record_id, *photos):
+    """A PDF Core made of these photos, with no draft of it (it came back from its card)."""
+    vault_photo(conn, record_id, 5000, kind="file", mime="application/pdf")
+    conn.execute(
+        "UPDATE evidence SET channel = 'core', derived_from = ? WHERE id = ?", (json.dumps(list(photos)), record_id)
+    )
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "done", "failed", "cancelled"])
+def test_a_page_imported_later_joins_a_group_that_made_no_document(conn, state):
+    vault_photo(conn, "a", 1000)
+    vault_photo(conn, "c", 1050)
+    arrange.group(conn, lambda: NOW)
+    message = conn.execute(
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES ('reading', 1, 1, 1, 1, 1)"
+    ).lastrowid
+    conn.execute("UPDATE import_group SET state = ?, host_message_id = ?", (state, message))
+    made_pdf(conn, "a", "c", state="failed")  # it could not be drawn: no document
+    vault_photo(conn, "b", 1020)  # its file was broken at the first import
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn) == [("shared", "owner", "queued", ("a", "b", "c"))]
+    assert conn.execute("SELECT answered_at FROM host_message").fetchone()[0] is not None
+    assert arrange.group(conn, lambda: NOW) == 0
+
+
+def test_pages_imported_later_around_two_groups_make_one(conn):
+    for record_id, at in (("a", 1000), ("b", 1010), ("d", 1120), ("e", 1130)):
+        vault_photo(conn, record_id, at)
+    assert arrange.group(conn, lambda: NOW) == 2
+    vault_photo(conn, "c", 1065)
+    vault_photo(conn, "f", 1190)  # near the second group only
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn) == [("shared", "owner", "queued", ("a", "b", "c", "d", "e", "f"))]
+
+
+@pytest.mark.parametrize("how", ["draft", "restored"])
+def test_a_group_whose_document_is_made_stays_and_a_late_page_makes_no_other(conn, how):
+    vault_photo(conn, "a", 1000)
+    vault_photo(conn, "b", 1001)
+    arrange.group(conn, lambda: NOW)
+    conn.execute("UPDATE import_group SET state = 'done'")
+    if how == "draft":
+        made_pdf(conn, "a", "b")
+    else:
+        core_pdf(conn, "pdf", "a", "b")
+    vault_photo(conn, "c", 1002)
+    vault_photo(conn, "d", 1003)
+    assert arrange.group(conn, lambda: NOW) == 0
+    assert groups(conn) == [("shared", "owner", "done", ("a", "b"))]
+
+
+def test_a_late_page_of_another_person_or_space_joins_nothing(conn):
+    vault_photo(conn, "a", 1000)
+    vault_photo(conn, "b", 1001)
+    arrange.group(conn, lambda: NOW)
+    vault_photo(conn, "m", 1002, person="member")
+    vault_photo(conn, "p", 1002, space="personal:owner")
+    assert arrange.group(conn, lambda: NOW) == 0
+    assert groups(conn) == [("shared", "owner", "queued", ("a", "b"))]
+
+
+def test_a_photo_a_restore_brought_back_with_no_date_is_grouped_by_when_it_came(conn):
+    vault_photo(conn, "a", None)
+    vault_photo(conn, "b", None)
+    conn.execute("UPDATE evidence SET received_at = '2024-05-01T10:00:0' || (id = 'b') || '.500+00:00'")
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn) == [("shared", "owner", "queued", ("a", "b"))]
+    assert conn.execute("SELECT message_date FROM evidence WHERE id = 'b'").fetchone()[0] == 1714557601
+
+
+@pytest.mark.parametrize("sent", [5, 50_002])  # the chat's record is far older, or as new as another group
+@pytest.mark.parametrize("merged", ["a", "b"])
+def test_a_page_merged_into_a_chats_record_keeps_its_place_when_its_group_is_made_anew(conn, merged, sent):
+    vault_photo(conn, "a", 1000)
+    vault_photo(conn, "b", 1001)
+    for n in (20_000, 50_000):  # other groups: never drawn in
+        vault_photo(conn, f"x{n}", n)
+        vault_photo(conn, f"y{n}", n + 1)
+    arrange.group(conn, lambda: NOW)
+    conn.execute(
+        "UPDATE evidence SET channel = 'telegram', authenticated_subject = 'member', message_date = ? WHERE id = ?",
+        (sent, merged),
+    )
+    vault_photo(conn, "late", 1002)
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert [group[3] for group in groups(conn)] == [("x20000", "y20000"), ("x50000", "y50000"), ("a", "b", "late")]
+    vault_photo(conn, "later", 1003)
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn)[-1][3] == ("a", "b", "late", "later")
+
+
+def test_an_import_does_not_look_through_the_archive_for_each_photo(conn):
+    for n in range(40):  # twenty groups of two, and forty photos alone
+        vault_photo(conn, f"g{n}", 100_000 + (n // 2) * 1000 + n % 2)
+        vault_photo(conn, f"alone{n}", 900_000 + n * 1000)
+    assert arrange.group(conn, lambda: NOW) == 20
+    asked: list[str] = []
+    conn.set_trace_callback(asked.append)
+    assert arrange.group(conn, lambda: NOW) == 0
+    conn.set_trace_callback(None)
+    assert len(asked) < 10
+
+
+def test_the_odd_photo_of_a_long_run_does_not_arrange_it_again_at_every_import(conn, monkeypatch):
+    monkeypatch.setattr(arrange, "MAX_PAGES", 3)
+    for n in range(7):
+        vault_photo(conn, f"p{n}", 1000 + n)
+    assert arrange.group(conn, lambda: NOW) == 2
+    conn.execute("UPDATE import_group SET state = 'done'")
+    assert arrange.group(conn, lambda: NOW) == 0
+    assert [state for _, _, state, _ in groups(conn)] == ["done", "done"]
+    vault_photo(conn, "p7", 1007)
+    assert arrange.group(conn, lambda: NOW) == 3
+    assert sorted(page for *_, pages in groups(conn) for page in pages) == [f"p{n}" for n in range(8)]
+
+
+# ---- #422: photos that changed space since they were grouped --------------------------------------------------------
+@pytest.mark.parametrize(
+    ("moved", "issued", "group"),
+    [
+        (("a", "b", "c"), "personal:owner", ("personal:owner", "owner", "running", ("a", "b", "c"))),
+        (("b",), "shared", ("shared", "owner", "running", ("a", "c"))),
+        (("a", "b"), "personal:owner", ("personal:owner", "owner", "running", ("a", "b"))),
+    ],
+)
+def test_a_group_is_arranged_in_the_space_its_photos_are_in(worker, moved, issued, group):
+    reader, conn, _ = worker
+    for n, record_id in enumerate("abc"):
+        vault_photo(conn, record_id, 1000 + n, text=record_id)
+    arrange.group(conn, lambda: NOW)
+    conn.executemany("UPDATE evidence SET space_id = 'personal:owner' WHERE id = ?", [(r,) for r in moved])
+    asyncio.run(reader.step())
+    assert groups(conn) == [group]
+    arranging = [s for s in ("shared", "personal:owner") if reader.current_kind(reader_of(s)) == "arrange"]
+    assert arranging == [issued]
+
+
+def test_a_group_with_no_two_photos_in_one_space_is_over(worker):
+    reader, conn, _ = worker
+    for n, record_id in enumerate("ab"):
+        vault_photo(conn, record_id, 1000 + n, text=record_id)
+    arrange.group(conn, lambda: NOW)
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'b'")
+    asyncio.run(reader.step())
+    reader.recover()  # it stays so
+    assert groups(conn) == [("shared", "owner", "cancelled", ("a", "b"))]
+    assert reader.current_kind(reader_of("shared")) != "arrange"
+
+
+def test_a_group_whose_every_page_was_merged_away_is_over(worker):
+    reader, conn, _ = worker
+    vault_photo(conn, "a", 1000, text="a")
+    vault_photo(conn, "b", 1001, text="b")
+    arrange.group(conn, lambda: NOW)
+    conn.execute("DELETE FROM import_group_page")
+    asyncio.run(reader.step())
+    assert groups(conn) == [("shared", "owner", "cancelled", ())]
 
 
 # ---- readiness and the turn's text ----------------------------------------------------------------------------------
@@ -144,6 +318,13 @@ def turn(d):  # noqa: F811
     )
     d.box = box
     return d
+
+
+def test_a_turn_whose_group_went_back_to_the_queue_is_told_it_is_over(turn):
+    """#423: not that a summary is."""
+    turn.conn.execute("UPDATE import_group SET state = 'queued', host_message_id = NULL")
+    with pytest.raises(ToolRefused, match="this background turn is over"):
+        make_pdf(turn, {"add": ["a", "b"]})
 
 
 def make_pdf(turn, params, call="c1"):

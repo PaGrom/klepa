@@ -129,6 +129,23 @@ def test_merge_points_every_reference_at_the_kept_record(conn):
     assert json.loads(derived) == ["ev-a", "ev-x"]
 
 
+def test_merge_keeps_the_matters_of_a_twin(conn):
+    """#261: the twin's place in a matter is the kept record's, once."""
+    original(conn, "ev-a", at="2026-11-01T10:00:00Z")
+    original(conn, "ev-b", at="2026-11-02T10:00:00Z")
+    conn.execute(
+        "INSERT INTO matter(id, space_id, title, state, created_by, created_at, updated_at) "
+        "VALUES (1, 'shared', 'house', 'open', 'owner', 1, 1), (2, 'shared', 'car', 'open', 'owner', 1, 1)"
+    )
+    conn.execute(
+        "INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) "
+        "VALUES (1, 'ev-b', 'owner', 1), (2, 'ev-a', 'owner', 1), (2, 'ev-b', 'owner', 2)"
+    )
+    assert merge.merge_records(conn, ["ev-a", "ev-b"]) == "ev-a"
+    rows = conn.execute("SELECT matter_id, evidence_id, added_at FROM matter_record ORDER BY matter_id").fetchall()
+    assert [tuple(row) for row in rows] == [(1, "ev-a", 1), (2, "ev-a", 1)]
+
+
 def test_merge_records_what_it_removed(conn):
     original(conn, "ev-a", at="2026-11-01T10:00:00Z")
     original(conn, "ev-b", at="2026-11-02T10:00:00Z")

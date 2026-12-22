@@ -709,6 +709,28 @@ class Reminders:
         self.wake.set()
         return first, int(row["version"]) + 1
 
+    def reanchor(self, reminder: int, start: date, rule: Rule | None) -> None:
+        """A repeat's later days changed and not the one it stands on (#469: from the 28th to the 31st, in February):
+        its rule (None: as it is) and first day, and its next time by them. What came or was done stays; a time already
+        due comes."""
+        row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
+        old, now = Rule.from_json(row["rule"]), self._now()
+        rule = old if rule is None else rule
+        stood, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+        lead, due, fired = int(row["days_before"]), row["next_due"], float(row["fired_until"])
+        came = next_occurrence(old, stood, at, self.zone, self._local(fired), lead)
+        if came is not None and came <= now:  # due, or held by the quiet hours: it still comes, from its own day
+            start = stood if rule.kind != "months" else start
+            fired = came.timestamp() - 1  # the new rule's days before it were never due: none was missed
+        elif due is not None and float(due) != row["first_at"]:
+            following = next_occurrence(rule, start, at, self.zone, now, lead)
+            due = due if following is None else following.timestamp()
+        self.conn.execute(
+            "UPDATE reminder SET start_date = ?, rule = ?, next_due = ?, fired_until = ? WHERE id = ?",
+            (start.isoformat(), rule.to_json(), due, fired, reminder),
+        )
+        self.wake.set()
+
     def planned(
         self, person: str, reminder: int, start: date, at: time_of_day | None, exact: bool | None,
         new: Rule | None = None,
