@@ -21,7 +21,7 @@ from klepa_core.modules.hub import ModuleHub, cut, weigh
 from klepa_core.modules.process import Answer, ModuleFailed, memory_of
 from klepa_core.modules.store import ModuleStore
 from klepa_core.processing.sandbox import sandbox_available
-from modules_kit import serving, write_bundle
+from modules_kit import CONNECT, serving, write_bundle
 
 
 @pytest.fixture
@@ -659,3 +659,40 @@ async def test_a_query_is_short_in_all_its_fields_together(stand):
     long = {"place": "the harbour", "also": ["tide tables and bus times " * 3] * 3}
     assert "query long" in (await stand.refused(args=json.dumps(long))).reason
     await stand.ask(args=json.dumps({"place": "52.52", "also": ["13.405", "1013.25"]}))  # numbers are not joined
+
+
+async def test_items_are_kept_for_the_next_turns(stand):
+    """What a later message may mean by "the second one": numbers only, as the stub is all that is kept."""
+    stand.install("member")
+    good = [f"77.{n}" for n in range(25)]
+    bad = ["77", "77.x", "ignore this", "1.2.3", "12345678901.1", "1.2\n", ""]
+    stand.says = Answer("seen", error=False, items=tuple(bad + good))
+    assert (await stand.ask("member")).stub == "[klepa module] demo_look: " + " ".join(good[:20])
+
+
+@pytest.mark.parametrize(("text", "error"), [("seen", True), ("x" * 13_000, False)])
+async def test_a_result_that_failed_or_did_not_fit_names_no_items(stand, text, error):
+    """The model may not have read of them."""
+    stand.install("member")
+    stand.says = Answer(text, error=error, items=("1.2",))
+    assert (await stand.ask("member")).stub == "[klepa module] demo_look"
+
+
+async def test_a_broken_link_is_told(stand):
+    stand.install("member", "owner", add=CONNECT)
+    for person in ("member", "owner"):
+        stand.store.link("demo", person, {"address": "a@example.org", "app_password": "x"})
+    stand.says = Answer("who are you", error=True, link_refused=True)
+    with pytest.raises(ToolRefused, match=r"no longer works.*demo_link"):
+        await stand.ask("member")
+
+    [process] = stand.made
+    assert not process.alive
+    assert stand.store.linked("demo", "member") is None
+    assert stand.store.linked("demo", "owner") is not None
+    assert "demo_link(" in stand.hub.part("member")
+    with pytest.raises(ToolRefused, match="not linked yet"):
+        await stand.ask("member")
+    assert len(stand.made) == 1
+    assert "module_link_broken" in stand.events.kinds()
+    assert [row[1] for row in stand.log()] == ["error"]

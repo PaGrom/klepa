@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import time
 import unicodedata
@@ -41,6 +42,9 @@ LOOK_SECONDS = 2.0  # how often what runs is looked at
 RESULT_CHARS = 12_000  # of one result: OpenClaw writes one over 16,000 to a file of its own
 TURN_BYTES = 45_000  # of outside text one turn may read: 15,000 tokens
 MEMORY_BYTES = 512 << 20
+# the names of what a result was of, all that a later turn may know of it: numbers, so that nothing else gets in
+ITEM = re.compile(r"[0-9]{1,10}\.[0-9]{1,10}")
+MAX_ITEMS = 20
 DATA_BYTES = MODULE_FILE_BYTES
 DATA_FILES = 10_000
 
@@ -216,6 +220,14 @@ class ModuleHub:
             log("failed")
             self.events.log("module_failed", {"module": module.id, "kind": failed.kind})
             raise ToolRefused(NO_ANSWER, reason=f"module {failed.kind}") from None
+        if answer.link_refused and module.connect is not None:
+            given = checked
+            log("error")
+            self.events.log("module_link_broken", {"module": module.id, "person": person_id})
+            self.store.unlink(module.id, person_id)  # it opens nothing any more
+            await self.drop(module.id, person_id)
+            text = f"The link no longer works: the service refused it. Tell the person, and offer {module.id}_link."
+            raise ToolRefused(text, reason="module link")
         text, short = cut(clean(answer.text), RESULT_CHARS)
         left = self._left(run_id)  # asked again: another call of this turn may have read since; no await until the log
         if left <= 0:
@@ -225,7 +237,9 @@ class ModuleHub:
             text, short = text.encode()[:left].decode("utf-8", "ignore"), True
         given = checked
         log("error" if answer.error else "cut" if short else "ok", len(text.encode()))
-        return Outside(f"[klepa module] {tool}", HEAD + text + (CUT if short else ""), error=answer.error)
+        items = [] if short or answer.error else [one for one in answer.items if ITEM.fullmatch(one)][:MAX_ITEMS]
+        stub = f"[klepa module] {tool}" + (f": {' '.join(items)}" if items else "")
+        return Outside(stub, HEAD + text + (CUT if short else ""), error=answer.error)
 
     def _left(self, run_id: str) -> int:
         return TURN_BYTES - self.store.run_bytes(run_id)

@@ -52,6 +52,7 @@ class Answer:
     text: str
     error: bool
     link_refused: bool = False  # the service no longer takes what the person linked
+    items: tuple[str, ...] = ()  # what it says its text is of, for a later call to name
 
 
 class ModuleProcess:
@@ -124,8 +125,14 @@ class ModuleProcess:
         parts = [_text(part) for part in content] if isinstance(content, list) else []
         text = "\n".join(part for part in parts if part is not None)
         more = message["result"].get("structuredContent")
-        refused = isinstance(more, dict) and more.get("link") == "refused"
-        return Answer(text, error=message["result"].get("isError") is True, link_refused=refused)
+        more = more if isinstance(more, dict) else {}
+        items = more.get("items")
+        return Answer(
+            text,
+            error=message["result"].get("isError") is True,
+            link_refused=more.get("link") == "refused",
+            items=tuple(one for one in items if isinstance(one, str)) if isinstance(items, list) else (),
+        )
 
     async def stop(self) -> None:
         """The process first, then its way out."""

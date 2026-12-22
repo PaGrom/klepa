@@ -78,3 +78,7 @@ platform = "darwin"
 strict = true
 mypy_path = "core"
 files = ["core/klepa_core"]
+
+[[tool.mypy.overrides]]  # the mail module's own files, which its process finds beside its server.py
+module = ["mail_box", "mail_text"]
+ignore_missing_imports = true
