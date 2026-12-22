@@ -3639,27 +3639,27 @@ flowchart LR
   - truncated and stalled downloads;
   - redelivered updates.
 - **The plain suite's seams.** The plain suite runs without OpenClaw, Node or a model, through these seams:
-  - **The channel feed** (`tests/channelfeed.py`): `build_feed` makes the channel intake on a `core.db` as `app.py`
-    does, and hands it what the plugin's `before_dispatch` would, built from fake-Telegram updates: the gatekeeper,
-    the file loop and the replay run on their own path, with no run around them.
+  - **The channel feed** (`tests/channelfeed.py`) builds, from fake-Telegram updates, the facts the plugin's hooks
+    send Core; a test holds their names to `index.ts`.
   - **The launchd host seam** (`tests/channelcore.py`): `ChannelCore` runs the real `run_service` with the factories
     that reach OpenClaw stubbed (`_gateway`, `_channel`, `_agent_rpc`, `_agent_probes`, `_raw_updates`, the forgets);
-    the fake adapter plugin connects over the real signed socket and beats. `channel_run_until` and `channel_kill_at`
-    are the run-level helpers; `model_turns` and `file_turns` read what went to the model from the ledger.
+    the fake adapter plugin connects over the real signed socket and beats. The gate holds it to the reference table,
+    as it holds the real one (#564). A Core that broke down, a hand-over without a 200, a heartbeat Core failed on,
+    or a call that would have reached OpenClaw's command line fails the test at its end. `channel_run_until` and `channel_kill_at` are the
+    run-level helpers; `model_turns` and `file_turns` read what went to the model from the ledger.
   - **The scripted plugin**: with `relay` on, `ChannelCore` plays OpenClaw's poll of the fake Telegram (members'
     private messages and presses only, an album's parts in one dispatch, a redelivery again), so a scenario written
-    against Telegram runs unchanged. A restore's hold runs first with no socket (`start_running=False`): its own poller
-    reads the fake Telegram, as Core's does on a family.
+    against Telegram runs unchanged. With `open_door` it lets the messages of strangers and groups through, and Core's
+    own refusal is what is tested. It hands over again after a restart, which is harder than production: OpenClaw
+    keeps its offset. A restore's hold runs first with no socket (`start_running=False`): its own poller reads the fake
+    Telegram, as Core's does on a family.
 
 ```mermaid
 flowchart LR
-    subgraph feed["tests/channelfeed.py"]
-        tg1["fake Telegram<br/>updates (never served)"] --> facts["the plugin's<br/>before_dispatch facts"]
-        facts --> intake["ChannelIntake<br/>gatekeeper · files · replay"]
-    end
     subgraph run["tests/channelcore.py"]
         tg2["fake Telegram<br/>(served)"] --> poll["scripted plugin:<br/>OpenClaw's poll"]
-        poll --> sock["signed socket<br/>(fake adapter)"]
+        poll --> facts["tests/channelfeed.py:<br/>the hooks' facts"]
+        facts --> sock["signed socket<br/>(fake adapter)"]
         sock --> rs["run_service<br/>(real)"]
         stubs["stubbed factories:<br/>_gateway · _channel · _agent_rpc<br/>_agent_probes · _raw_updates"] --> rs
         tg2 -. "restore hold only:<br/>Core's own poller" .-> rs
