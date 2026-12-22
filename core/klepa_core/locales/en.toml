@@ -10,6 +10,7 @@ big_file_downloading = "Got a big file, I'm downloading it: this takes a few min
 too_large_local = "This file is larger than 2 GB, and Telegram does not give such files even to my own server. Please send it another way: in parts or compressed."
 failed = "I couldn't get this file from Telegram. Please send it again."
 hold = "I'm under maintenance right now. I saved your message and will answer later."
+closed_channel = "I'm not available right now. I'll see your message and answer when I'm back. If a day goes by, please write again."
 turn_failed = "I couldn't answer just now: something broke on my side, and the owner knows. Please ask again a bit later."
 turn_failed_owner = "I couldn't answer just now: something broke on my side. I've sent you the details as a System message. Please ask again a bit later."
 spooled = "I saved your message and will answer as soon as I can."

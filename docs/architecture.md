@@ -2037,6 +2037,15 @@ never reaches the model:
   so after a long outage with a busy family the owner's newer press may lie past them until OpenClaw polls again
   (`service_peek_full` is logged); and the peek asks only for messages and presses, which for that call narrows the
   kinds Telegram keeps (OpenClaw names its own on every poll).
+- **A message while the channel is closed (#557).** In one-bot mode the same peek also sees that somebody of the family
+  has written meanwhile. Once the channel has been closed for two minutes (the Mac's sleep not counted, so what came
+  in the night gets its answer after the start and no word before it) and the message is as old, the person gets one
+  fixed line (`closed_channel`: not available now, will see it and answer, write again if a day goes by), as a reply in
+  the message's own tab; again only for a newer message and at most every ten minutes (`HostQueue.closed_reply`; event
+  `closed_channel_told`). Core takes nothing: the message stays at Telegram, unconfirmed, and OpenClaw gets it when the
+  channel opens, which Telegram allows for a day. No word for a pin or a new tab, nor for a message the journal knows:
+  OpenClaw had it, and only its next poll would have confirmed it. With a service bot of its own Core does not peek,
+  and the member waits in silence.
 - **A restore (#279).** After a restore Core starts into the hold, whose own intake polls the family bot. In channel
   mode a gateway that outlived Core may still hold the token. So the hold first deletes the token file and stops
   Core's gateway (`restore_gateway_stopped`, or `restore_gateway_stop_unconfirmed` while its process still runs; a
