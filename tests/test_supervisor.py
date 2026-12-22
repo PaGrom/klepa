@@ -699,12 +699,15 @@ class SlowStop(FakeControl):
 
 
 async def test_a_pause_during_a_repair_wins(make):
-    """Final review C1."""
-    control = SlowStop()
-    supervisor, _, _ = make(control=control, timing=repairing())
+    """Final review C1. On a clock of its own, so the repair starts only when the test says so (#443)."""
+    control, mono = SlowStop(), Clock(1000.0)
+    supervisor, _, _ = make(control=control, mono=mono, timing=repairing())
     async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        mono.advance(0.3)  # past the first heartbeat's wait
         await wait_until(lambda: control.stops == 1 and supervisor.state is GatewayState.STOPPED)
         control.stopping = False
+        mono.advance(0.1)  # past the repair's delay
         await wait_until(lambda: control.stopping)  # the repair's stop is under way
         supervisor.pause()
         control.release.set()
@@ -735,17 +738,22 @@ async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make
 
 
 async def test_a_new_failure_waits_its_own_delay(make):
-    """Final review I2: held for silence, then stopped by a bad heartbeat: the stop's delay counts from the stop."""
-    control = FakeControl()
-    supervisor, _, _ = make(control=control, timing=repairing(hold_after=0.3, hold_repair_after=0.4, repair_delay=1.0))
+    """Final review I2: held for silence, then stopped by a bad heartbeat: the stop's delay counts from the stop. On a
+    clock of its own: real naps ran out of order on a slow runner (#443)."""
+    control, mono = FakeControl(), Clock(1000.0)
+    timing = repairing(first_heartbeat=30.0, hold_after=180.0, hold_repair_after=300.0, repair_delay=120.0)
+    supervisor, _, _ = make(control=control, mono=mono, timing=timing)
     async with running(supervisor):
         await gate(supervisor)
+        mono.advance(181)
         await wait_until(lambda: supervisor.state is GatewayState.HOLD)
-        await asyncio.sleep(0.2)
+        mono.advance(119)
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL | {"plugin_sha256": "xyz"})
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
-        await asyncio.sleep(0.6)
+        mono.advance(119)  # past 120 s of the hold, not of the stop
+        await asyncio.sleep(0.1)  # some turns of the loop
         assert control.starts == 1
+        mono.advance(2)
         await wait_until(lambda: control.starts == 2)
 
 
