@@ -296,7 +296,8 @@ def test_back_whose_leave_fails_says_to_run_back_again(world, capsys):
     world.deps.botapi_leave = lambda cfg: 1
     cutover.back(load_config(world.config_path), world.deps)
     said = capsys.readouterr().out
-    assert "run move --back again" in said
+    assert "to try again:\n" in said
+    assert " move --back --config " in said
     assert "botapi leave again" not in said
 
 
