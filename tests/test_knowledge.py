@@ -51,14 +51,14 @@ def test_a_fact_with_its_quote_in_the_source_is_remembered_and_recalled(memory):
 
 
 def test_a_quote_not_in_the_source_is_refused(memory):
-    with pytest.raises(Refused, match=r"^the quote is not in the source$"):
+    with pytest.raises(Refused, match=r"^the quote is not in the source"):
         permit(memory, DOC, "Valid until 07.11.2030", "2030-11-07")
 
 
 def test_a_number_the_quote_does_not_hold_is_refused(memory):
     knowledge = memory[0]
     source = MessageSource(42, 8, "please remember the passport number")
-    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+    with pytest.raises(Refused, match=r"^the value is not in the quote"):
         knowledge.remember(
             person="owner",
             space="shared",
@@ -77,7 +77,7 @@ def test_a_date_needs_its_day_and_year_in_the_quote(memory):
     worded = RecordSource("ev3", 1, "It is valid until 7 November 2026 and no longer.")
     assert permit(memory, worded, "valid until 7 November 2026", "2026-11-07").status == "remembered"
     vague = RecordSource("ev4", 1, "It is valid until November 2026.")
-    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+    with pytest.raises(Refused, match=r"^the value is not in the quote"):
         permit(memory, vague, "valid until November 2026", "2026-11-07")
 
 
@@ -167,7 +167,7 @@ def test_a_new_habit_of_a_kind_supersedes_the_old(memory):
 
 def test_a_habit_quote_must_be_in_the_message(memory):
     knowledge, _, _ = memory
-    with pytest.raises(Refused, match=r"^the quote is not in the source$"):
+    with pytest.raises(Refused, match=r"^the quote is not in the source"):
         knowledge.learn_habit(
             person="owner", kind="tone", value="formal", quote="be formal", source=MessageSource(42, 3, "hello")
         )
@@ -232,7 +232,7 @@ def test_a_persons_word_confirms_an_extracted_fact_of_the_same_value(memory):
 def test_a_number_in_the_statement_must_be_in_the_quote(memory):
     """I3: a number never rides in the statement past the quote."""
     knowledge = memory[0]
-    with pytest.raises(Refused, match=r"^the statement holds a number the quote does not$"):
+    with pytest.raises(Refused, match=r"^the statement holds a number the quote does not"):
         knowledge.remember(
             person="owner",
             space="shared",
@@ -295,7 +295,7 @@ def test_a_habit_value_must_be_backed_by_its_quote(memory):
     knowledge = memory[0]
     own = MessageSource(42, 13, "please answer short from now on")
     assert knowledge.learn_habit(person="owner", kind="length", value="short", quote="answer short", source=own)
-    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+    with pytest.raises(Refused, match=r"^the value is not in the quote"):
         knowledge.learn_habit(person="owner", kind="tone", value="formal", quote="answer short", source=own)
 
 
@@ -314,7 +314,7 @@ def test_a_habit_value_is_one_plain_line(memory, value):
 def test_a_dates_month_written_in_numbers_must_match(memory):
     """The final review's M1: 07.12.2026 does not back 2026-11-07; a month written in words is not checked."""
     wrong = RecordSource("ev5", 1, "Valid until 07.12.2026.")
-    with pytest.raises(Refused, match=r"^the value is not in the quote$"):
+    with pytest.raises(Refused, match=r"^the value is not in the quote"):
         permit(memory, wrong, "Valid until 07.12.2026", "2026-11-07")
     assert permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07").status == "remembered"
     day_is_month = RecordSource("ev6", 1, "Valid until 11.11.2026.")
@@ -749,3 +749,76 @@ def test_a_changed_bill_day_asks_to_move_its_reminder(memory):
     moved = day_of(memory, newer, "rent is due on the 10th", "---10", repeat="monthly", entity="the rent", kind="date")
     assert moved.status == "updated"
     assert seen == [(first.key, 1, first.key, 2, "2027-02-10")]
+
+
+# ---- #624: the same number and the same words, written another way ---------------------------------------------------
+
+
+def taken(memory, text, quote, value, *, statement="the sum is known", kind="number"):
+    knowledge = memory[0]
+    return knowledge.remember(person="owner", space="shared", statement=statement, source=RecordSource("ev1", 1, text),
+                              quote=quote, entity="the bill", entity_type="document", field_kind=kind,
+                              field_value=value, external=True)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Total: 1.234,56 EUR", "1234.56"),
+        ("Total: 1 234,56", "1234,56"),
+        ("Total: 1\u00a0234.00", "1234"),
+        ("Total: 850", "850.00"),
+        ("Account 12 345 678", "12345678"),
+        ("Account 12345678", "12 345 678"),
+        ("IBAN DE89 3704 0044 0532 0130 00", "DE89370400440532013000"),
+        ("Phone (030) 123-45-67", "0301234567"),
+    ],
+)
+def test_a_number_grouped_another_way_is_the_same_number(memory, quote, value):
+    assert taken(memory, quote, quote, value, statement=f"it is {value}").status == "remembered"
+
+
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Total: 1.234,56 EUR", "34.56"),  # a part of a number is not the number
+        ("Items 12, 34", "1234"),  # a list
+        ("Room 12 has 34 seats", "1234"),
+        ("Total: 1.234,56 EUR", "1235.56"),
+        ("Account 12345678", "345678"),
+        ("Total: 850", "850.50"),
+    ],
+)
+def test_another_number_is_not_in_the_quote(memory, quote, value):
+    with pytest.raises(Refused, match=r"^the value is not in the quote"):
+        taken(memory, quote, quote, value)
+    with pytest.raises(Refused, match=r"^the statement holds a number the quote does not"):
+        taken(memory, quote, quote, None, statement=f"it is {value}", kind=None)
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        ("The insur-\nance ends on 5 May.", "The insurance ends on 5 May"),
+        ("The e-\nmail is known.", "the e-mail is known"),
+        ("**Total due:** 850 | EUR", "Total due: 850 EUR"),
+        ("the \u201cold\u201d house \u2013 sold", 'the "old" house - sold'),
+        ("insu\u00adrance paid", "insurance paid"),
+    ],
+)
+def test_words_broken_or_marked_another_way_are_the_same_words(memory, text, quote):
+    assert taken(memory, text, quote, None, kind=None).status == "remembered"
+
+
+@pytest.mark.parametrize(
+    ("text", "quote"),
+    [
+        ("Paid: 1,5 EUR", "Paid: 15 EUR"),
+        ("It is not paid.", "It is paid"),
+        ("Total 850. Due 5 May.", "Total due 5 May"),
+        ("anything", "\u2014"),
+    ],
+)
+def test_words_left_out_or_changed_are_not_in_the_source(memory, text, quote):
+    with pytest.raises(Refused, match=r"^the quote is not in the source"):
+        taken(memory, text, quote, None, kind=None)

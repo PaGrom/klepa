@@ -37,6 +37,11 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
 _MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
 _WORDS = re.compile(r"\w+")
+# #624: what may stand between two groups of one number's digits: "1.234,56", "12 345 678", "(030) 123-45-67"
+_GROUPS = re.compile(r"\d+(?:(?:[ \u00a0\u202f.,'\u2019/\-]|\) ?| ?\()\d+)*")
+_ZERO_CENTS = re.compile(r"[.,]00(?!\d)")
+_TOKENS = re.compile(r"\d+(?:[.,:/\-]\d+)*|[^\W_]+")  # a number whole, so 1,5 is not 15
+_BROKEN = re.compile(r"(?<=\w)-\s*\n\s*(?=\w)")  # a word broken at a line's end
 _WORD = re.compile(r"\w+")
 
 
@@ -106,6 +111,45 @@ def _numbers(text: str) -> set[str]:
     return {run.lstrip("0") or "0" for run in _DIGITS.findall(text)}
 
 
+def _spelled(text: str) -> set[str]:
+    """The numbers of a text, each group of digits by itself and the groups beside it joined: "1.234,56" is 1, 234,
+    56, 1234 and more (#624), as a model writes 1234.56 or an account's digits without their spaces."""
+    found = set()
+    for chain in _GROUPS.findall(text):
+        runs = _DIGITS.findall(chain)
+        for start in range(len(runs)):
+            for end in range(start + 1, len(runs) + 1):
+                found.add("".join(runs[start:end]).lstrip("0") or "0")
+    return found
+
+
+def numbers_held(text: str, quote: str, more: Collection[str] = ()) -> bool:
+    """Every number of the text is in the quote, however either groups its digits (whole amounts with or without
+    ",00"), or among `more`."""
+    held = _spelled(quote).union(more)
+    for chain in _GROUPS.findall(_ZERO_CENTS.sub("", text)):
+        joined = "".join(_DIGITS.findall(chain)).lstrip("0") or "0"
+        if joined not in held and not _numbers(chain) <= held:
+            return False
+    return True
+
+
+def quoted_in(quote: str, text: str) -> bool:
+    """The quote is in the text word for word: as it stands, or by its words and numbers in their order, whatever
+    the marks between them, a word broken at a line's end made whole (#624)."""
+    if not normalize(quote):
+        return False
+    if normalize(quote) in normalize(text):
+        return True
+    wanted = _tokens(quote)
+    return bool(wanted) and any(wanted in _tokens(form) for form in (text, _BROKEN.sub("", text)))
+
+
+def _tokens(text: str) -> str:
+    words = _TOKENS.findall(fold(text).replace("\u00ad", "").casefold())
+    return f" {' '.join(words)} " if words else ""
+
+
 def _date_numbers(value: str | None) -> set[str]:
     """A date's numbers as a statement may write them (7 for 07): its value's own digits, without leading zeros."""
     return set() if value is None else _numbers(value)
@@ -136,9 +180,8 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
         words = month_words()
         named = {words[word] for word in _WORDS.findall(quote.lower()) if word in words}
         return month in written | named
-    numbers = _numbers(value)
-    if numbers:
-        return numbers <= _numbers(quote)
+    if _numbers(value):
+        return numbers_held(value, quote)
     return normalize(value) in normalize(quote)
 
 
@@ -212,11 +255,13 @@ class Knowledge:
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
-            raise Refused("a field needs its value")  # the final review's I5
+            raise Refused("a field needs its value: give value too, or no field")  # the final review's I5
         if field_value is not None and not _backs(quote, field_kind, field_value):
-            raise Refused("the value is not in the quote")
-        if not _numbers(statement) <= _numbers(quote) | _numbers(field_value or "") | _date_numbers(field_value):
-            raise Refused("the statement holds a number the quote does not")  # the final review's I3
+            raise Refused("the value is not in the quote: quote the words that hold it, or give it as they write it")
+        if not numbers_held(statement, quote, _numbers(field_value or "") | _date_numbers(field_value)):
+            raise Refused(  # the final review's I3
+                "the statement holds a number the quote does not: quote the words with it, or leave it out"
+            )
         status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
         with transaction(self.conn):
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
@@ -442,8 +487,8 @@ class Knowledge:
     def _check_quote(quote: str, source: Source) -> None:
         if len(quote) > QUOTE_MAX:
             raise Refused(f"the quote is longer than {QUOTE_MAX} characters")
-        if not normalize(quote) or normalize(quote) not in normalize(source.text):
-            raise Refused("the quote is not in the source")
+        if not quoted_in(quote, source.text):
+            raise Refused("the quote is not in the source: copy one unbroken stretch of it, word for word")
 
     # ---- entities ---------------------------------------------------------------------------------------------------
     def entity_id(self, name: str, type: str, space: str) -> str:
