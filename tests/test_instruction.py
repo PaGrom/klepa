@@ -1,15 +1,6 @@
-import math
-
 from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, OFFER_ANSWERS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
-
-TOKEN_BUDGET = 10_000  # spec 10: instruction plus tools (owner: 7000 on 2026-12-04, 8000 on 2026-12-07, 10,000 on
-# 2026-12-22, for web search and modules)
-
-
-def tokens(text: str) -> int:
-    """An upper bound that holds for any tokenizer of English text worth using: one token per three bytes."""
-    return math.ceil(len(text.encode()) / 3)
+from klepa_core.modules.budget import TOKEN_BUDGET, WEB_SEARCH_TOOL_TOKENS, tokens
 
 
 def test_the_instruction_is_english_and_short_in_every_language_of_the_install():
@@ -51,9 +42,6 @@ def test_the_instruction_and_the_tools_stay_within_the_token_budget():
     shown = {*TOOLS, *REMINDER_TOOLS}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
     assert tokens(instruction("en")) + tokens(described) <= TOKEN_BUDGET
-
-
-WEB_SEARCH_TOOL_TOKENS = 600  # #63: what OpenClaw's web_search says of itself, at most
 
 
 def test_the_searchers_prompt_stays_in_the_budget():

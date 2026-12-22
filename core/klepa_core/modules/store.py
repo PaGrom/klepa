@@ -1,0 +1,183 @@
+"""What Core keeps of modules (#635): `module` and `module_person` in core.db, each module's files and its people's
+folders below `modules/<id>/`, and the log of its calls.
+
+A snapshot holds the rows and not the files: a restored Core names modules it does not have, and the owner installs
+them again (modules/hub.py tells them).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from ..db import transaction
+from ..processing.jobs import remove as remove_folder
+from ..signing import canonical_json
+from .bundle import Bundle, copy_bundle
+
+CALL_LOG_SECONDS = 30 * 86_400.0
+REQUESTS = "_requests"  # no module's id starts so
+RUNNING = "_running"
+
+
+@dataclass(frozen=True)
+class Installed:
+    id: str
+    version: str
+    title: str
+    hint: str
+    sha256: str
+    tools: Mapping[str, Mapping[str, Any]]  # as the owner approved them: class, description, schema
+    bundle: Path
+
+
+class ModuleStore:
+    def __init__(self, conn: sqlite3.Connection, root: Path, *, clock: Callable[[], float] = time.time) -> None:
+        self.conn = conn
+        self.root = root
+        self.clock = clock
+        for folder in (root, root / REQUESTS, root / RUNNING):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def all(self) -> list[Installed]:
+        return [self._installed(row) for row in self.conn.execute("SELECT * FROM module ORDER BY id")]
+
+    def get(self, module_id: str) -> Installed | None:
+        row = self.conn.execute("SELECT * FROM module WHERE id = ?", (module_id,)).fetchone()
+        return None if row is None else self._installed(row)
+
+    def of(self, person_id: str) -> list[Installed]:
+        rows = self.conn.execute(
+            "SELECT m.* FROM module m JOIN module_person p ON p.module_id = m.id WHERE p.person_id = ? ORDER BY m.id",
+            (person_id,),
+        )
+        return [self._installed(row) for row in rows]
+
+    def people(self, module_id: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT person_id FROM module_person WHERE module_id = ? ORDER BY person_id", (module_id,)
+        )
+        return [str(row["person_id"]) for row in rows]
+
+    def data_dir(self, module_id: str, person_id: str) -> Path:
+        return self.root / module_id / "data" / person_id
+
+    def stage(self, bundles: Sequence[Bundle]) -> None:
+        """Copies each bundle beside its place, checked against its hash; `install` puts them in. Slow: in a thread."""
+        for bundle in bundles:
+            home = self.root / bundle.id
+            home.mkdir(mode=0o700, exist_ok=True)
+            remove_folder(home / "next")
+            copy_bundle(bundle, home / "next")
+
+    def install(self, new: Sequence[tuple[Bundle, Mapping[str, Any]]], people: Sequence[str]) -> None:
+        """All of `new`, or none of it. Who has a module already keeps it."""
+        moved: list[tuple[Path, Path]] = []
+        try:
+            with transaction(self.conn):
+                for bundle, tools in new:
+                    self._write(bundle, tools)
+                    for person_id in people:
+                        self._give(bundle.id, person_id)
+                    home = self.root / bundle.id
+                    remove_folder(home / "old")
+                    if os.path.lexists(home / "bundle"):
+                        _move(home / "bundle", home / "old", moved)
+                    _move(home / "next", home / "bundle", moved)
+        except BaseException:
+            for source, target in reversed(moved):
+                os.rename(target, source)
+            raise
+        for bundle, _ in new:
+            with contextlib.suppress(OSError):  # it is not used, and the next install removes it
+                remove_folder(self.root / bundle.id / "old")
+
+    def turn_on(self, module_id: str, person_id: str) -> None:
+        with transaction(self.conn):
+            self._give(module_id, person_id)
+
+    def turn_off(self, module_id: str, person_id: str) -> None:
+        with transaction(self.conn):
+            self.conn.execute("DELETE FROM module_person WHERE module_id = ? AND person_id = ?", (module_id, person_id))
+
+    def remove(self, module_id: str) -> None:
+        """Its rows, its files and what it kept for each person. What it was asked stays in the log for its 30 days."""
+        with transaction(self.conn):
+            self.conn.execute("DELETE FROM module_person WHERE module_id = ?", (module_id,))
+            self.conn.execute("DELETE FROM module WHERE id = ?", (module_id,))
+        remove_folder(self.root / module_id)
+
+    def log(
+        self,
+        module_id: str,
+        person_id: str,
+        run_id: str,
+        tool: str,
+        cls: str,
+        args: Mapping[str, Any],
+        outcome: str,
+        size: int,
+    ) -> None:
+        said = canonical_json(dict(args))
+        self.conn.execute(
+            "INSERT INTO module_call(module_id, person_id, run_id, tool, args_sha256, args, outcome, bytes, at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                module_id,
+                person_id,
+                run_id,
+                tool,
+                hashlib.sha256(said).hexdigest(),
+                said.decode() if cls == "query" else None,
+                outcome,
+                size,
+                self.clock(),
+            ),
+        )
+
+    def run_bytes(self, run_id: str) -> int:
+        """How much outside text a turn has read from modules."""
+        row = self.conn.execute("SELECT COALESCE(SUM(bytes), 0) FROM module_call WHERE run_id = ?", (run_id,))
+        return int(row.fetchone()[0])
+
+    def forget_old(self) -> int:
+        return self.conn.execute("DELETE FROM module_call WHERE at < ?", (self.clock() - CALL_LOG_SECONDS,)).rowcount
+
+    def _installed(self, row: sqlite3.Row) -> Installed:
+        return Installed(
+            id=str(row["id"]),
+            version=str(row["version"]),
+            title=str(row["title"]),
+            hint=str(row["hint"]),
+            sha256=str(row["sha256"]),
+            tools=json.loads(row["tools"]),
+            bundle=self.root / str(row["id"]) / "bundle",
+        )
+
+    def _write(self, bundle: Bundle, tools: Mapping[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT INTO module(id, version, title, hint, sha256, tools, needs, by_itself, installed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, '{}', 1, ?) ON CONFLICT(id) DO UPDATE SET version=excluded.version, "
+            "title=excluded.title, hint=excluded.hint, sha256=excluded.sha256, tools=excluded.tools, "
+            "installed_at=excluded.installed_at",
+            (bundle.id, bundle.version, bundle.title, bundle.hint, bundle.sha256, json.dumps(tools), self.clock()),
+        )
+
+    def _give(self, module_id: str, person_id: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO module_person(module_id, person_id, since) VALUES (?, ?, ?)",
+            (module_id, person_id, self.clock()),
+        )
+
+
+def _move(source: Path, target: Path, moved: list[tuple[Path, Path]]) -> None:
+    os.rename(source, target)
+    moved.append((source, target))
