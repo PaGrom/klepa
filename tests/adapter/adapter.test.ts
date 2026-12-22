@@ -2162,18 +2162,6 @@ test("the model's own message is stored as it came: a signed thinking block repl
   }
 });
 
-test("OpenClaw's own copy of an answer it sent holds the real names again, and is stored with stand-ins (#723)", () => {
-  const { hooks, cleanup } = persisting([ROW]);
-  try {
-    const copy = { role: "assistant", provider: "openclaw", model: "delivery-mirror", content: [{ type: "text", text: "Quaxley paid" }] };
-    assert.deepEqual(hooks.before_message_write({ message: copy }, {}), {
-      message: { ...copy, content: [{ type: "text", text: "Surname1 paid" }] },
-    });
-  } finally {
-    cleanup();
-  }
-});
-
 test("Core's tool result is stored with stand-ins", () => {
   const { hooks, cleanup } = persisting([ROW]);
   try {

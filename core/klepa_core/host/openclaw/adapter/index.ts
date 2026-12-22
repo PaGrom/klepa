@@ -1814,10 +1814,9 @@ function isStored(value: unknown): value is Stored {
 /** #494 part C (spec 6.4): a message as OpenClaw stores it, its content masked; its role, ids and order as they
  *  were. The same object when nothing changed. The model's own message is kept as it came: the model wrote it from
  *  masked input, and its thinking carries the provider's signature, which a changed word would break on replay (the
- *  review of PR C). Every other role is masked, an unknown one too, and so is what OpenClaw wrote itself: its copy of
- *  an answer it sent is made after the real names were put back (#723). */
+ *  review of PR C). Every other role is masked, an unknown one too. */
 export function maskStored(message: Stored, masker: Masker): Stored {
-  if (message.role === "assistant" && message.provider !== "openclaw") return message;
+  if (message.role === "assistant") return message;
   let out: Stored = message;
   for (const field of STORED_TEXT) {  // #518: a tool result's details and error text too, not its ids
     if (!(field in message)) continue;

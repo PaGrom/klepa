@@ -1799,8 +1799,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   characters, whole lines.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
   OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
-  would break the replay). An answer that Core's own run sends into Klepa's tab leaves a copy by OpenClaw under the
-  tab's own session, made after the real names were put back: OpenClaw wrote that one, so it is masked too (#723). And `tool_result_persist` masks Core's tool results; their `content`, `details` and
+  would break the replay), and `tool_result_persist` masks Core's tool results; their `content`, `details` and
   `errorMessage` are masked, their role and ids stay. Without the mask table, or for a message of no known shape,
   nothing is stored raw: a write is blocked, a tool result held (#518). Two things stay outside the hooks: the routing
   fields OpenClaw keeps beside a message (`__openclaw.senderId`, `requesterOrigin`, `idempotencyKey`,

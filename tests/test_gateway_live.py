@@ -2876,15 +2876,18 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
         assert "send_cancelled" not in events(live.cfg)
 
 
-async def test_channel_openclaws_copy_of_an_answer_in_the_tab_holds_no_last_name(stand_args, fake_model, tmp_path):
-    """#723: a file's turn is Core's run on the chat's session, and its answer goes into the tab. OpenClaw files a copy
-    of the sent text under the tab's own session, after the plugin put the real name back."""
+async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(stand_args, fake_model, tmp_path):
+    """#723: what is known to be stored with a member's real last name, so that a change of OpenClaw's shows. Its copy
+    of an answer that Core's own run sent into the tab is made from the sent text and passes no hook. No request to the
+    model holds it."""
 
     def script(request):
         if reading_of(request):
             return read_the_page(request)
         name = re.search(r"Surname\d+", request.human)
-        return fakemodel.Say(f"FILED for {name.group(0)}" if name and "record ev" in request.human else "OK")
+        if name is None:
+            return fakemodel.Say("OK")
+        return fakemodel.Say(f"{'FILED' if 'record ev' in request.human else 'SAID'} for {name.group(0)}")
 
     fake_model.script = script
     stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", "first_name": "Zorka", "last_name": "Quaxley"}
@@ -2892,23 +2895,30 @@ async def test_channel_openclaws_copy_of_an_answer_in_the_tab_holds_no_last_name
         await channel_open(live)
         thread = seed_chat_topic(live)
         topic = {"message_thread_id": thread, "is_topic_message": True}
+        await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab
         live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), caption="a receipt of Quaxley", **topic)
         await wait_until(lambda: "FILED for Quaxley" in live.sent(), timeout=180)  # the person reads the real name
+        live.telegram.add_text(MEMBER, "a note of Quaxley")  # and a turn of OpenClaw's own
+        await wait_until(lambda: "SAID for Quaxley" in live.sent(), timeout=90)
         await asyncio.sleep(5)
-        stored = {}
+        real, texts = set(), 0
         for path in (reference.layout_of(live.cfg).host_dir / "state" / "agents").glob("*/agent/openclaw-agent.sqlite"):
             with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-                for key, event in conn.execute(
-                    "SELECT n.session_key, t.event_json FROM session_nodes n JOIN transcript_events t "
-                    "ON t.session_id = json_extract(n.entry_json, '$.sessionId') WHERE t.message_role = 'assistant' "
-                    "AND t.event_json IS NOT NULL"
-                ):
-                    stored.setdefault(key, []).append(json.dumps(json.loads(event)["message"]["content"]))
-        copies = [said for key, texts in stored.items() if f":thread:{MEMBER}:{thread}" in key for said in texts]
-        assert any("FILED for" in said for said in copies), (
-            stored
-        )  # else OpenClaw keeps none, and this test proves nothing
-        assert not [said for texts in stored.values() for said in texts if "Quaxley" in said], stored
+                for key, session in conn.execute(
+                    "SELECT session_key, json_extract(entry_json, '$.sessionId') FROM session_nodes"
+                ).fetchall():
+                    rows = conn.execute(
+                        "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ?", (session,)
+                    ).fetchall()
+                    for event in stored_events(rows):
+                        message = event.get("message") or {}
+                        texts += bool(message)
+                        if "Quaxley" in json.dumps(message.get("content")):
+                            place = "tab" if key.endswith(f":thread:{MEMBER}:{thread}") else "chat"
+                            real.add((place, message["role"], message.get("provider"), message.get("model")))
+        assert texts > 3
+        assert real == {("tab", "assistant", "openclaw", "automation-result")}
+        assert not [raw for raw in fake_model.raw if b"Quaxley" in raw]
 
 
 async def test_channel_a_failed_turn_gives_the_person_cores_words_and_nothing_of_openclaws(stand_args, fake_model):
