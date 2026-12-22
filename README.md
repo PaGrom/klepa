@@ -187,7 +187,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 | v3 | OpenClaw as a service: Telegram through OpenClaw's own channel, every message through Core first (channel mode, the only one since #442) | done |
 | Bills | Bills from documents linked to payments, a morning nudge until paid, one month and one week summary of what awaits (no reminder times) | done |
 | 6 | Move from the old Klepa: `setup --move-from`, `move`, `move --back` | done; the old Klepa is removed after the rollback week |
-| Modules | New abilities as separate modules, each person with their own (mail, spreadsheets, a proactive look twice a day). Built in: [web search](docs/architecture.md#web-search), for the people the owner names. [Modules](docs/architecture.md#modules): the owner allows each by a card, it runs in a sandbox, and [anyone can write one](docs/modules.md); `weather` comes with Klepa | web search and the module hub built; mail next |
+| Modules | New abilities as separate modules, each person with their own (mail, spreadsheets, a proactive look twice a day). Built in: [web search](docs/architecture.md#web-search), for the people the owner names. [Modules](docs/architecture.md#modules): the owner allows each by a card, it runs in a sandbox, and [anyone can write one](docs/modules.md); `weather` and [`mail`](docs/architecture.md#mail) (Gmail and Yandex, read only) come with Klepa | web search, the module hub and mail built; a proactive look next |
 | 7–11 | Maintenance agent, setup dialog (install.sh already runs a guided setup), metrics, Hermes, code generation | planned |
 
 Stages 1–5 must pass their acceptance scenarios before any real family data is migrated.
