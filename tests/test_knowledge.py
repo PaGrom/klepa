@@ -637,6 +637,46 @@ def test_a_monthly_day_is_backed_by_its_number():
     assert not _backs("Rent is due monthly", "date", "---05")
 
 
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Rent 12 EUR due 15 March", "--12-15"),
+        ("Rent 12 EUR due 15 March 2027", "2027-12-15"),
+        ("You may pay by the 15th", "--05-15"),
+        ("Jan Novak, 15", "--01-15"),
+        ("Due on the 45th", "---45"),
+        ("Due on 30 February", "--02-30"),
+        ("Due on 15 March 2027", "2027-00-15"),
+    ],
+)
+def test_a_date_the_quote_does_not_say_is_refused(quote, value):
+    """#472: a stray number is no month beside a month word, a name or a verb is none away from the day."""
+    from klepa_core.knowledge import _backs
+
+    assert not _backs(quote, "date", value)
+
+
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Rent 12 EUR due 15 March", "--03-15"),
+        ("Rent 12 EUR due 15 March 2027", "2027-03-15"),
+        ("Born on the 15th day of March", "--03-15"),
+        ("Every year in March, on the 15th", "--03-15"),
+        ("Open 15-20 March", "--03-15"),
+        ("You may pay by 15.03.", "--03-15"),
+        ("Jan Novak 15.03.2027", "2027-03-15"),
+        ("Jan Novak 15 03 2027", "2027-03-15"),
+        ("15mar2027", "2027-03-15"),
+        ("11.11.", "--11-11"),
+    ],
+)
+def test_a_date_the_quote_says_is_backed_whatever_stands_beside_it(quote, value):
+    from klepa_core.knowledge import _backs
+
+    assert _backs(quote, "date", value)
+
+
 def test_every_locale_names_twelve_months():
     from klepa_core.locale import available_locales, load_locale, month_words
 
