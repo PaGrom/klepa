@@ -71,7 +71,8 @@ def test_the_members_keep_their_agents_and_the_numbers_go_on(core_db, tmp_path):
     keptgateway.restore_agents(keptgateway.KeptGateway("l", {}, None, Path(), {}, tests=3, masks=masks), fresh)
     assert standins.assign(new, cfg.members, taken={1, 2}) == first  # the folders on the disk would push them on
     new.execute(
-        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) VALUES ('text', 1, 1, 1, 1, 1)"
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES ('text', 1, 1, 1, 1, 1)"
     )
     assert new.execute("SELECT id FROM host_message").fetchone()[0] == 30_001  # OpenClaw runs `job-1` once
 
