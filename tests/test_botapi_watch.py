@@ -143,6 +143,31 @@ def test_take_again_changes_nothing_for_a_bot_already_on_the_own_server(make_con
     assert calls[-1] == "getMe"
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_take_again_writes_nothing_and_never_blames_the_keys(make_config, answers):
+    """#569, P2: the server took the bot with these keys before, so another failure is not theirs; and the mode it has
+    already is not set again, which would also forget how long the last fallback lasted."""
+    cfg = _local_cfg(make_config)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")
+    events = "SELECT COUNT(*) FROM event_log WHERE kind = 'botapi_mode'"
+    before = conn.execute(events).fetchone()[0]
+
+    def http(url, *, method="GET", timeout=10.0):
+        return (200, '{"ok": true, "result": {}}') if answers or "/bot" not in url else (502, "")
+
+    if answers:
+        botapi.take(cfg, http=http, wait=0)
+    else:
+        with pytest.raises(botapi.BotApiError) as info:
+            botapi.take(cfg, http=http, wait=0)
+        assert not isinstance(info.value, botapi.BotRefused)
+        assert info.value.why == "server_silent"
+    assert conn.execute(events).fetchone()[0] == before
+    conn.close()
+
+
 def test_a_bot_already_on_the_own_server_waits_for_it_after_a_restart_and_never_asks_the_cloud(make_config):
     """Re-review of #567, N1: setup's botapi step restarts the server's agent just before the take; a server that
     does not listen yet must not send a bot that core.db says is on it back to the cloud's logOut."""

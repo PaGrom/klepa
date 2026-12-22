@@ -35,6 +35,15 @@ def test_missing_prerequisites_are_named():
     ]
 
 
+def test_without_homebrew_its_programs_are_missing_and_nothing_breaks():
+    def run(argv, **kw):
+        if argv[0] == "brew":
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    assert botapi.missing(run, which=lambda tool: None) == (["cmake", "gperf", "openssl@3"], False)
+
+
 def test_the_build_runs_pinned_cmake_steps(tmp_path):
     run = Runner()
     binary = botapi.build(tmp_path, run)

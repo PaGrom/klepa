@@ -54,7 +54,7 @@ flowchart TD
     S -->|two bots| ST2["the second bot's token,<br/>then the owner connects its chat"] --> MO
     MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later),<br/>then one of the models the account offers"] --> R
     R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
-    BA["botapi (required)<br/>api_id and api_hash from my.telegram.org (hidden),<br/>the server built (10 to 20 minutes) and started,<br/>the family bot moved onto it from the cloud"] --> P
+    BA["botapi (required)<br/>what the build lacks installed from Homebrew,<br/>what the server is for, then api_id and api_hash<br/>from https://my.telegram.org (hidden),<br/>the server built (10 to 20 minutes) and started,<br/>the family bot moved onto it from the cloud"] --> P
     P["paper<br/>the signing key's lines, to write on paper"] --> ST
     ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
 ```
@@ -72,13 +72,17 @@ flowchart TD
   server if needed, moves the family bot onto it and starts Core again.
   Run it under 0.3.65: the versions after it refuse such a config, so an upgrade straight past 0.3.65 rolls back
   ([the README](../README.md#upgrading) has the two steps).
-- The botapi step is required. It asks for the `api_id` and `api_hash` from my.telegram.org (hidden; kept in
-  `keys/`), builds Telegram's server and starts its launchd agent, then moves the family bot: the cloud lets it go
+- The botapi step is required. It first says what the server gives (files up to 2 GB; Telegram's cloud gives a bot
+  up to 20 MB) and costs (one build, one more service), and where the keys come from. Then it asks for the `api_id`
+  and `api_hash` from https://my.telegram.org (the owner's, not the bot's; hidden; kept in `keys/`), builds Telegram's server and starts its launchd agent, then moves the family bot: the cloud lets it go
   (`logOut`) only once the own server answers, and the own server must take it (`getMe`). Telegram gives a bot back
   to the cloud only ten minutes after it left, so from then on setup asks the own server about the family bot, never
-  the cloud (`--from bot`, `--from members`).
-- The build needs Homebrew's `cmake`, `gperf` and `openssl@3` and Xcode's command line tools; a Mac that lacks one
-  fails the step with what to install, and setup goes on at that step when run again. Run again, the step changes
+  the cloud (`--from bot`, `--from members`; after a move also `--from old-bot`, `--from old-members`). If it has to
+  ask the cloud while the bot is still away, it says so, not that the token is wrong.
+- The build needs Homebrew's `cmake`, `gperf` and `openssl@3`, which the step installs, and Xcode's command line
+  tools and Homebrew itself, which the person installs: the step stops with what to run before it asks for anything,
+  and setup goes on at that step when run again. What goes wrong here is said in the Mac's language, with the
+  program's own words after it. Run again, the step changes
   nothing for a bot already on the own server. If the own server refuses the bot after the cloud let it go (most
   likely a mistyped `api_id` or `api_hash`), the next run asks the keys again and does not ask the cloud: it would
   refuse for ten minutes. `--from bot` with another bot's token lets the old bot leave the own server and moves the
