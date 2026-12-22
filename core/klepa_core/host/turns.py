@@ -22,6 +22,7 @@ TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
+NEXT_ATTEMPT_SECONDS = 120.0  # OpenClaw's next attempt of a run that said nothing comes at once: well within this
 
 
 def say_key(host_message_id: int) -> str:
@@ -82,7 +83,16 @@ class TurnRegistry:
         self.queue = queue
         self.clock = clock
         self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
-        self._quiet: set[str] = set()  # runs that closed their message by their end alone, with no reply yet
+        # runs that closed their message by their end alone, with no reply yet, and when: those of a Core that stopped
+        # between two attempts of one too
+        self._quiet: dict[str, float] = {
+            str(row[0]): float(row[1])
+            for row in conn.execute(
+                "SELECT r.run_id, r.ended_at FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+                "WHERE r.succeeded = 1 AND r.reply_sent_at IS NULL AND r.ended_at > ? AND m.answered_at IS NOT NULL",
+                (clock() - NEXT_ATTEMPT_SECONDS,),
+            )
+        }
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
 
@@ -94,7 +104,8 @@ class TurnRegistry:
             self.conn.execute("DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?", (before,))
             self.conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")
             self.conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (before,))
-        self._quiet.clear()  # a run of an hour ago makes no more attempts
+        late = self.clock() - NEXT_ATTEMPT_SECONDS
+        self._quiet = {run_id: at for run_id, at in self._quiet.items() if at > late}
 
     def prompt_built(self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None) -> None:
         """OpenClaw builds a prompt for each attempt of a run: `prompt_built_at` is the attempt's, and with it the key
@@ -152,7 +163,7 @@ class TurnRegistry:
                 if message["answered_at"] is not None and not goes_on:
                     return Turn(False, "answered")
                 if goes_on:
-                    self._quiet.discard(run_id)
+                    del self._quiet[run_id]
                     self.conn.execute(
                         "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?",
                         (run["host_message_id"], run["host_message_id"]),
@@ -186,23 +197,26 @@ class TurnRegistry:
             return Turn(True, "registered", int(message["id"]))
 
     def _taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None, answers: int | None) -> int | None:
-        """Which waiting message a turn answers. The one the plugin knows the prompt by, and no other when that one does
-        not wait: OpenClaw's prompt is not always the message's text (a forward has a header before it), and two
-        messages may have one text. Else, nothing serves an open row again, so a run takes the row whose text its
-        prompt is, wherever it stands. Never an older row only because Core forgot its digest in a restart (the final
-        review of 1b-2, C1): the digest comes back from the journal. Else the newest, which a prompt OpenClaw joined
-        from several texts most likely answers; but not a prompt no longer than one of the texts, which is another
-        message's (one whose dispatch Core missed), and never a spooled row, which is its own message's or the
-        replay's (1b-2b review)."""
+        """Which waiting message a turn answers. The one the plugin knows the prompt by: OpenClaw's prompt is not always
+        the message's text (a forward has a header before it), and two messages may have one text. When that one does
+        not wait, only a row of the very text: OpenClaw may never have run the one the plugin means, which was told
+        lost since, and the person sent it again. Else, nothing serves an open row again, so a run takes the row whose
+        text its prompt is, wherever it stands. Never an older row only because Core forgot its digest in a restart
+        (the final review of 1b-2, C1): the digest comes back from the journal. Else the newest, which a prompt
+        OpenClaw joined from several texts most likely answers; but not a prompt no longer than one of the texts,
+        which is another message's (one whose dispatch Core missed), and never a spooled row, which is its own
+        message's or the replay's (1b-2b review)."""
         if answers is not None:
-            return next((index for index, row in enumerate(waiting) if row["message_id"] == answers), None)
+            named = next((index for index, row in enumerate(waiting) if row["message_id"] == answers), None)
+            if named is not None:
+                return named
         longest = 0
         for index, row in enumerate(waiting):
             digests = self.queue.channel_digests(row)
             if prompt is not None and any(sha == prompt.sha256 for sha, _ in digests):
                 return index
             longest = max([longest, *(units for _, units in digests)])
-        if prompt is not None and prompt.units <= longest:
+        if answers is not None or (prompt is not None and prompt.units <= longest):
             return None
         loose = [index for index, row in enumerate(waiting) if row["spooled_at"] is None]
         return loose[-1] if loose else None
@@ -270,6 +284,11 @@ class TurnRegistry:
             "ended_at = NULL, succeeded = NULL",  # asked for again, its first call failed
             (run_id, boot_id, now, now + TURN_TTL_SECONDS, host_message_id),
         )
+
+    def failed(self, run_id: str) -> bool:
+        """The run ended without an answer: it was blocked, or failed."""
+        row = self.conn.execute("SELECT ended_at, succeeded FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None and row["ended_at"] is not None and row["succeeded"] == 0
 
     def ended(self, run_id: str) -> None:
         """The run is over, whatever it did; a blocked one is no longer live for its row (1b-2b)."""
@@ -416,9 +435,9 @@ class TurnRegistry:
             (now, message, message),
         ).rowcount
         if quiet and closed:
-            self._quiet.add(run_id)
+            self._quiet[run_id] = now
         elif not quiet:
-            self._quiet.discard(run_id)
+            self._quiet.pop(run_id, None)
         return message
 
     def _service_topic(self, session_key: object, chat_id: int) -> bool:

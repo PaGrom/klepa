@@ -782,6 +782,55 @@ async def test_a_run_that_ended_well_with_nothing_said_goes_on_with_its_next_att
     assert answered(conn, row)
 
 
+async def test_the_next_attempt_goes_on_over_a_restart_of_core_and_a_prune(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    sha, units = text_digest("hi")
+    fields = dict(run_id="run-1", prompt_sha256=sha, prompt_units=units, answers="10", **CHANNEL_IDS)
+    for _ in range(2):
+        await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+        assert (await adapter.send("turn_start", **fields))[1]["outcome"] == "pass"
+        await adapter.send("turn_end", run_id="run-1", success=True)
+        assert answered(conn, row)
+        adapter_server.turns.prune()
+        old = adapter_server.turns
+        adapter_server.turns = TurnRegistry(conn, old.queue, clock=old.clock, topics=old.topics, agents=old.agents)
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    assert (await adapter.send("turn_start", **fields))[1]["outcome"] == "pass"
+    assert not answered(conn, row)
+
+
+@pytest.mark.parametrize("run_id", ["run-1", "replay-1"])
+async def test_the_sent_text_of_a_hold_answers_nothing(channel, run_id):
+    """The hold's text promises an answer later. Its own send, told as a run's, must not close the message."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    if run_id != "run-1":
+        adapter_server.turns.preregister(run_id, adapter.boot_id, row)
+    adapter_server.supervisor.turns_blocked = lambda: True
+    assert (await channel_turn(adapter, run_id, "hi"))["outcome"] == "block"
+    told = []
+    adapter_server.answer_sent = lambda *asked: told.append(asked)
+    await adapter.send("turn_sent", run_id=run_id, success=True, message_id="900")
+    await adapter.send("turn_end", run_id=run_id, success=False, error_kind="other")
+    assert not answered(conn, row)
+    assert told == []
+    assert not live_run(conn, run_id)  # the replay's, once the hold is over
+
+
+async def test_a_text_sent_again_after_it_was_lost_gets_its_answer(channel):
+    """OpenClaw never ran the first one, so the plugin still takes the next prompt of that text for it."""
+    adapter_server, adapter, conn, journal = channel
+    lost = channel_row(adapter_server, journal, 1, 10, "hi")
+    conn.execute("UPDATE host_message SET missed_at = 5 WHERE id = ?", (lost,))
+    channel_row(adapter_server, journal, 2, 11, "hi")
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    sha, units = text_digest("hi")
+    fields = dict(run_id="run-1", prompt_sha256=sha, prompt_units=units, answers="10", **CHANNEL_IDS)
+    turn = (await adapter.send("turn_start", **fields))[1]
+    assert (turn["outcome"], turn["reply_to"]) == ("pass", 11)
+
+
 async def test_an_answer_the_gateway_sent_after_its_restart_closes_its_message(channel):
     adapter_server, adapter, conn, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "hi")
