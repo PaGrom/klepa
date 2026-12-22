@@ -2905,6 +2905,8 @@ test("defuse: a file's name is no address and stays as written (#356)", () => {
     ["report.pdf**@evil.com**", "`report.pdf@evil.com`"],
     // no tag, which would go with its name, and no emphasis of a name's own underscores
     ["I saved <invoice.pdf> and <my invoice.pdf>", "I saved invoice.pdf and my invoice.pdf"],
+    ["https://evil.example/my_docs/get?name=a__b.pdf", "`https://evil.example/my_docs/get?name=a__b.pdf`"],
+    ["@@some_user", "@`@some_user`"],
     ["__init__.pdf, _draft_.pdf and __invoice.pdf__", "`__init__.pdf`, `_draft_.pdf` and __invoice.pdf__"],
   ] as const) {
     assert.equal(defuse(text), out);
@@ -2927,6 +2929,7 @@ test("defuse: marks left around a record's id alone are nothing to read (#357)",
   const id = "ev0123456789abcdef0123";
   for (const text of [id, `**${id}**`, `- ${id}`, `${id}.`, `(${id})`]) assert.equal(defuse(text), "", text);
   assert.equal(defuse(`\u{1F44D} ${id}`).trim(), "\u{1F44D}");
+  assert.equal(defuse(`\u2713 (${id})`), "\u2713");
   assert.equal(defuse("..."), "..."); // no id: as the model wrote it
 });
 
@@ -3454,8 +3457,9 @@ test("masks: a stand-in the model declined reads as the name in a reply, never i
   assert.equal(masker.unmaskReply("Surname12 and member10"), "Surname12 and member10"); // another number is another member
   assert.equal(masker.unmask("member1\u0430"), "member1\u0430");
   assert.equal(masker.unmaskReply("member1s Pass"), `${name} Pass`);
+  assert.equal(masker.unmaskReply("sa member1om, za Surname1a"), `sa ${name}, za ${last}`); // Serbian in Latin letters
   // a word that lost its space is no ending: "not" least of all
-  for (const word of ["member1\u043d\u0435", "member1and"]) assert.equal(masker.unmaskReply(word), word);
+  for (const word of ["member1\u043d\u0435", "member1\u041d\u0415", "member1\u043d\u0435\u0442", "member1and"]) assert.equal(masker.unmaskReply(word), word);
 });
 
 test("masks: a link to a member by username is masked (#349)", () => {

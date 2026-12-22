@@ -1290,9 +1290,10 @@ const EDGE_BEFORE = "(?<![\\p{L}\\p{N}_])"; // a letter boundary for any script:
 const EDGE_AFTER = "(?![\\p{L}\\p{N}_])";
 const STEM_FROM = 5; // a last name this long or longer is matched by its stem, which Russian declension keeps
 const ENDING = "\\p{L}{0,3}";
-// after a stand-in, which is Latin with a number: a German genitive's s, or a case ending of another script. Not the
-// Russian and Ukrainian words for "not" (U+043D and a vowel): with the space before them lost, they would go unseen
-const DECLINED = `(?:s|(?!\\u043d[\\u0435\\u0438\\u0456]${EDGE_AFTER})(?:(?!\\p{Script=Latin})\\p{L}){0,3})`;
+// after a stand-in, which is Latin with a number: an English or German s, a Serbian case ending, or one of another script.
+// Not the Russian and Ukrainian words for "not" and "no" (U+043D, a vowel, and U+0442), in either case: with the space
+// before them lost, they would go unseen
+const DECLINED = `(?:s|[aeiu]|[oe]m|ov[aeiu]|(?![\\u043d\\u041d][\\u0435\\u0415\\u0438\\u0418\\u0456\\u0406][\\u0442\\u0422]?${EDGE_AFTER})(?:(?!\\p{Script=Latin})\\p{L}){0,3})`;
 
 const PATTERNS = new Map<string, RegExp>();
 
@@ -1472,7 +1473,7 @@ const ADDRESS_SOURCE = [
   `(?<![${W}.-])${HOST}/[^\\s<>\`*]{0,2048}`,
   `(?<![${W}.-])\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?(?:/[^\\s<>\`*]{0,2048})?`,
   `(?<![${W}.+-])[${L}.+-]{1,64}@(?:${LABEL}\\.){1,10}${LABEL}`,
-  `(?<![${W}@])@[a-z0-9_]{4,32}(?![${W}@])`,
+  `(?<![${W}])@[a-z0-9_]{4,32}(?![${W}@])`, // also after another @
   `(?<![${W}.@/-])${HOST}(?![${W}@/-])(?!\\.[${W}-])`,
   `(?<![${W}])(?:tg|mailto):[^\\s<>\`*]{1,2048}`,
 ].join("|");
@@ -1480,7 +1481,7 @@ const ADDRESS = new RegExp(ADDRESS_SOURCE, "giu");
 // what may be live, looser than ADDRESS: a scheme, www., an @mention, a dot between a letter and a word of two
 // letters or more wherever it stands (xhttp://…, a.b@c.d), or an IP address; the last checks and the flat form use it
 const LIVE = new RegExp(
-  `(?:https?|tg|ftp)://|www\\.|(?<![${W}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${W}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
+  `(?:https?|tg|ftp)://|www\\.|(?<![${W}/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${W}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
   "iu",
 );
 // a file's own name (report.pdf) is no address, though it is shaped as a host's: none of these endings is a top-level
@@ -1635,8 +1636,12 @@ function defusedPart(part: string): string {
   const escaped = part
     .replaceAll("\\", "\\\\")
     .replace(ANGLED_FILE, "$1")
-    // Markdown would read a name's own underscores as emphasis: __init__.pdf, _draft_.pdf; not _report.pdf_, which is
-    .replace(FILES, (name, at: number, whole: string) => (/^_|__/.test(name) && whole[at + name.length] !== "_" ? coded(name) : name));
+    // Markdown would read a name's own underscores as emphasis: __init__.pdf, _draft_.pdf; not _report.pdf_, which is,
+    // nor a name inside an address (?name=a__b.pdf), which is coded whole
+    .replace(FILES, (name, at: number, whole: string) => {
+      const alone = (at === 0 || /[\s(["'\u00ab\u201c\u201e]/.test(whole[at - 1] as string)) && whole[at + name.length] !== "_";
+      return alone && /^_|__/.test(name) ? coded(name) : name;
+    });
   const defined = escaped.replace(REFERENCE, (_all, words: string, address: string) => shown(words, address));
   // an address split by emphasis (leak.**invalid**/x, _evil.example_) is joined first, or Telegram would see it whole
   const joined = defined.replace(/\S+/g, (token) => {
@@ -1647,7 +1652,7 @@ function defusedPart(part: string): string {
       return whole !== null && whole.index === 0 && whole[0].length === word.length && !FILE.test(word);
     };
     // the word without the punctuation around it: (@user_name), "evil.example".
-    const lead = /^[(\["'«“]+/u.exec(token)?.[0] ?? "";
+    const lead = /^(?:[(\["'«“]|@(?=@))+/u.exec(token)?.[0] ?? "";
     const rest = token.slice(lead.length);
     const bare = rest.replace(/[.,;:!?)\]»"'”]+$/u, "");
     if (isAddress(bare)) return token; // __init__.py, @user_name as written
@@ -1724,7 +1729,7 @@ export function defuse(value: string, render?: Render | null): string {
   const shownText = decoded(lines.replace(RECORD_ID, "")).replace(ESCAPED, "");
   const normal = shownText.replace(RECORD_ID, "");
   // an id alone in bold or as a list's one item leaves marks and nothing to read
-  if ((normal !== shownText || lines.search(RECORD_ID) !== -1) && !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(normal)) return "";
+  if ((normal !== shownText || lines.search(RECORD_ID) !== -1) && !/[\p{L}\p{N}\p{So}\p{Extended_Pictographic}]/u.test(normal)) return "";
   if (render === null || (render !== undefined && normal.length > RENDER_LIMIT)) return flattened(normal);
   const out = codeParts(normal)
     .map((part, index) => (index % 2 === 1 ? part : defusedPart(part)))
