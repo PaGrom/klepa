@@ -163,6 +163,7 @@ def gateway_env(runtime: Runtime, layout: HostLayout) -> dict[str, str]:
         "OPENCLAW_SERVICE_REPAIR_POLICY": "external",
         "OPENCLAW_NO_RESPAWN": "1",
         "OPENCLAW_CONFIG_READONLY": "1",
+        "OPENCLAW_TRAJECTORY": "0",  # its debug recorder keeps tool calls and results past the masks (#644)
         "DO_NOT_TRACK": "1",
         "NO_COLOR": "1",
     }
