@@ -62,6 +62,7 @@ def make(core_db):
                 tick=0.01,
                 model_retries=(0.05, 0.05),
                 probe_again=0.02,
+                probe_fair=1.0,
             ),
             on_hold=on_hold,
             channel=channel or FakeChannel(),
@@ -85,6 +86,7 @@ def managed(**changes):
     """Timings for Core's own gateway: its process is checked at every step."""
     timing = {"first_heartbeat": 1.0, "probe": 1.0, "probe_after_exit": 1.0, "model_probe": 1.0, "process_check": 0.01}
     timing["tick"] = 0.01
+    timing["probe_fair"] = 1.0
     timing["model_retries"] = (0.05,)
     return HostTiming(**(timing | changes))
 
@@ -974,6 +976,8 @@ class AgentProbes:
 
     def __init__(self, answer=None, model_error=None, refusals=()):
         self.refusals = list(refusals)  # how OpenClaw refuses the next runs, whichever probe's
+        self.refusing = asyncio.Event()  # cleared: it takes its time to
+        self.refusing.set()
         self.keys = []
         self.forgotten = []
         self.answer = answer
@@ -983,6 +987,7 @@ class AgentProbes:
     async def run(self, key, budget):
         self.keys.append(key)
         if self.refusals:
+            await self.refusing.wait()
             raise HostRuntimeError(self.refusals.pop(0))
         if self.model_error is not None and ":klepa-modelprobe:" in key:
             raise HostRuntimeError(self.model_error)
@@ -1162,6 +1167,37 @@ async def test_a_probe_openclaw_keeps_refusing_stops_the_host_by_that_name(make)
     assert supervisor.reason == "probe_refused"
     assert alerts.raised == [("host_failed", {"reason": "probe_refused"})]  # never "the model is gone"
     assert 2 < len(probes.keys) < 10
+
+
+@pytest.mark.parametrize("asked", ["the hooks", "the model"])
+async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called_silent(make, asked):
+    """On a slow Mac the last try had begun and had no answer yet when the time was up: that was read as silence, and
+    the owner was told that the model is gone, or silent."""
+    mono = Clock(1000.0)
+    timing = managed(probe=10.0, probe_after_exit=10.0, model_probe=10.0, probe_again=3.0, probe_fair=5.0)
+    supervisor, _, _ = make(mono=mono, timing=timing)
+    supervisor.model_offered = lambda: False
+    probes = AgentProbes(refusals=[NOT_ADMITTED] if asked == "the hooks" else [])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        if asked == "the model":
+            await wait_until(lambda: supervisor.probe_key is not None)
+            probes.refusals = [NOT_ADMITTED]
+            supervisor.on_probe_turn(supervisor.probe_id)
+            supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.events.kinds().count("probe_refused") == 1)
+        tries = len(probes.keys)
+        probes.refusals = [NOT_ADMITTED] * 99
+        probes.refusing.clear()
+        mono.advance(11)  # the wait took longer than the time there was
+        await wait_until(lambda: len(probes.keys) == tries + 1)
+        await asyncio.sleep(0.2)
+        assert supervisor.state is GatewayState.STARTING
+        probes.refusing.set()
+        # the model is asked for one more round, after a pause
+        await wait_until(lambda: mono.advance(0.5) or supervisor.state is GatewayState.STOPPED, timeout=10)
+    assert supervisor.reason == "probe_refused"
 
 
 async def test_a_probe_refused_for_a_model_that_is_gone_is_known_as_that(make):

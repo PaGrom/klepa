@@ -99,6 +99,7 @@ class HostTiming:
     # process's lease on its interrupted send runs out; its owner record goes stale after 90 s.
     probe_after_exit: float = 150.0
     probe_again: float = 3.0  # a probe OpenClaw refused is made again after this, then twice as long (PROBE_AGAIN_MOST)
+    probe_fair: float = 20.0  # what one made again gets at the least: only then is no answer the hooks' silence
     # The model probe: OpenClaw itself retries a busy provider for about 80 s within one turn before it reports the
     # error, so the probe waits longer, and asks once more after a pause when the model erred or was silent.
     model_probe: float = 150.0
@@ -770,7 +771,8 @@ class Supervisor:
         """The hook probe: the plugin saw its turn, and blocked it. One OpenClaw refused is made again, soon, within the
         same time (#706). False when the start ended here: it failed, or the state or the boot changed."""
         budget = self.timing.probe_budget(self.reason)
-        deadline, again = self.mono() + budget, self.timing.probe_again
+        until, again = self.mono() + budget, self.timing.probe_again  # no probe is begun after it
+        deadline = until  # the present one's
         others = 0  # refusals that may be the model's: not of a run whose session was not there
         offered: bool | None = None  # whether the account's list has the model, once it was read
         run = self._issue_probe("probe", budget)
@@ -787,12 +789,12 @@ class Supervisor:
                 if refusal is not None:
                     self.events.log("probe_refused", {"probe": "hook", "reason": refusal})
                     others += refusal == "other"
-                    over = over or self.mono() + again >= deadline  # no time for another
+                    over = self.mono() + again >= until  # no time for another
                 # a second refusal, or none that tells why: the list may tell. The first may be a call that only failed
                 if unseen and refusal != "not_admitted" and offered is None and (over or others == 2):
                     asked = self.mono()
                     offered = await self._model_offered()
-                    deadline += self.mono() - asked  # the list may take a minute: not the probe's time
+                    until += self.mono() - asked  # the list may take a minute: not the probe's time
                     if self.state is not GatewayState.STARTING or self.boot_id != boot:
                         return False
                     if offered is False:
@@ -808,7 +810,8 @@ class Supervisor:
                     return False
                 again = min(2 * again, PROBE_AGAIN_MOST)
                 self._end_probe("probe", run)
-                run = self._issue_probe("probe", max(1.0, deadline - self.mono()))
+                deadline = max(until, self.mono() + self.timing.probe_fair)
+                run = self._issue_probe("probe", deadline - self.mono())
             return True
         finally:
             self._end_probe("probe", run)
@@ -826,26 +829,28 @@ class Supervisor:
         """One model probe: "ok", the kind of the model's error, "silent" after the probe's budget, "refused" when
         OpenClaw took none of its runs, or None when the state or the boot changed meanwhile."""
         self._model_reply = None
-        deadline, again = self.mono() + self.timing.model_probe, self.timing.probe_again
+        until, again = self.mono() + self.timing.model_probe, self.timing.probe_again  # no probe is begun after it
+        deadline = until  # the present one's
         run = self._issue_probe("model_probe", self.timing.model_probe)
         try:
             while self._model_reply is None:
                 if self.state is not GatewayState.STARTING or self.boot_id != boot:
                     return None
-                if self.mono() >= deadline:
-                    return "silent"
                 if _refusal(run) == "not_admitted":  # the model was never asked (#706)
                     self.events.log("probe_refused", {"probe": "model", "reason": "not_admitted"})
-                    if self.mono() + again >= deadline:
+                    if self.mono() + again >= until:
                         return "refused"
                     if not await self._pause(again, boot):
                         return None
                     again = min(2 * again, PROBE_AGAIN_MOST)
                     self._end_probe("model_probe", run)
-                    run = self._issue_probe("model_probe", max(1.0, deadline - self.mono()))
+                    deadline = self.mono() + self.timing.model_probe  # the model gets its whole time to answer
+                    run = self._issue_probe("model_probe", self.timing.model_probe)
                     continue
                 if run.done():  # the RPC answered before the plugin told how the turn ended
                     return _model_outcome(run.result())
+                if self.mono() >= deadline:
+                    return "silent"
                 await asyncio.sleep(_GATE_STEP_SECONDS)
             ok, kind = self._model_reply
             return "ok" if ok else kind
