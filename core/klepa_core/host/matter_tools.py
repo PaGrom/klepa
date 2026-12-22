@@ -1331,14 +1331,18 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, list[str]] | None:
-    """The item's text, with those of every open item the person sees."""
+    """The item's text, with those of every open item the person sees and of what this turn has dropped: the list as
+    the person had it when they wrote."""
     ident = _ident(params["id"], "i")
-    seen = {
-        int(row["id"]): str(row["text"])
-        for row in box.conn.execute("SELECT * FROM item WHERE state = 'open'")
-        if matters.item_visible(box.conn, caller.person_id, row)
-    }
-    return (seen[ident], list(seen.values())) if ident in seen else None
+    rows = box.conn.execute(
+        "SELECT * FROM item WHERE state = 'open' OR (state = 'cancelled' AND updated_at >= "
+        "(SELECT registered_at FROM host_run WHERE run_id = ?))",
+        (caller.run_id,),
+    )
+    seen = {int(row["id"]): row for row in rows if matters.item_visible(box.conn, caller.person_id, row)}
+    if ident not in seen or seen[ident]["state"] != "open":
+        return None
+    return str(seen[ident]["text"]), [str(row["text"]) for row in seen.values()]
 
 
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:

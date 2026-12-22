@@ -43,8 +43,8 @@ def test_a_word_is_known_in_another_form_and_an_acronym_by_itself(box):  # noqa:
 
 
 def test_at_most_five_named_items_go_in_one_message(box):  # noqa: F811
-    turn(box, OWNER, "run-1", "remove everything about the garage", 10)
-    ids = items(box, *(f"{what} the garage" for what in ("Paint", "Sweep", "Lock", "Rent", "Heat", "Sell")))
+    turn(box, OWNER, "run-1", "remove the garage, the oven, the piano, the garden, the tyres and the fridge", 10)
+    ids = items(box, *(f"Check the {what}" for what in ("garage", "oven", "piano", "garden", "tyres", "fridge")))
     for item in ids[:5]:
         call(box, "drop", {"id": item})
     with pytest.raises(ToolRefused, match="One removal per message"):
@@ -65,6 +65,7 @@ def test_at_most_five_named_items_go_in_one_message(box):  # noqa: F811
         ("remove the gym and the vet", "Bread and milk"),
         ("remove all my payments", "Monthly payments to the club"),
         ("cancel everything on Monday", "Monday meeting"),
+        ("remove the gym and the vet", "CALL MOM AND DAD"),
     ],
 )
 def test_a_vague_request_names_no_item(said, what):
@@ -89,7 +90,7 @@ def test_a_thing_said_by_its_word_is_named(said, what):
 def test_a_word_many_items_share_is_a_kind_of_thing_and_no_name(box):  # noqa: F811
     """ "Remove all birthdays" is as vague as "remove all": six of them go one by one, two go at once."""
     turn(box, OWNER, "run-1", "remove all birthdays and the swimming", 10)
-    ids = items(box, *(f"Birthday of {who}" for who in ("Ann", "Bob", "Kim", "Lee", "Max", "Zoe", "Tom")))
+    ids = items(box, *(f"Birthday of {who}" for who in ("Ann", "Bob", "Kim", "Lee", "Max", "Zoe")))
     swims = items(box, "Swimming lesson", "Pay for swimming")
     call(box, "drop", {"id": ids[0]})
     with pytest.raises(ToolRefused, match="One removal per message"):

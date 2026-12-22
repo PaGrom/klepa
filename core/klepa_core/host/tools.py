@@ -1006,6 +1006,7 @@ def names(said: str, what: str) -> set[str]:
     locales' `common`) name nothing, so "cancel all I have" names no item (the review of #655)."""
     words, beginnings = _common()
     spoken = {word.casefold() for word in _plain(said)}
+    shouted = what.upper() == what  # all in capitals: no word of it stands out as an acronym
     found = set()
     for original in _plain(what):
         word = original.casefold()
@@ -1014,7 +1015,7 @@ def names(said: str, what: str) -> set[str]:
         if len(word) >= 5:
             if any(other.startswith(_beginning(word)) for other in spoken):
                 found.add(word)
-        elif word in spoken and (len(word) == 4 or (len(word) >= 2 and original.isupper())):
+        elif word in spoken and (len(word) == 4 or (len(word) >= 2 and original.isupper() and not shouted)):
             found.add(word)
     return found
 
