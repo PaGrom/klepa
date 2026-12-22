@@ -464,6 +464,38 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
         assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
 
 
+async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, fake_model):
+    """The counterpart of the test above, and why Core asks for a reset of its own after a forget (#627): the one
+    OpenClaw makes each night keeps the end of the talk. When this fails, OpenClaw has changed that."""
+    fake_model.script = lambda request: fakemodel.Say("OK")
+    async with stand(stand_args, fake_model) as live:
+        await ready(live)
+        live.telegram.add_text(MEMBER, "the bike lock code is ZEBRA42")
+        await wait_until(lambda: live.sent().count("OK") == 1, timeout=90)
+        key = member_session(live.cfg, MEMBER)
+        agents = reference.layout_of(live.cfg).state_dir / "agents"
+        store = agents / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
+        read = "SELECT current_session_id FROM session_nodes WHERE session_key = ?"
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+            before = conn.execute(read, (key,)).fetchone()[0]
+        os.kill(live.agent().process.pid, signal.SIGKILL)  # it keeps the session's row in memory
+        started = int((time.time() - 2 * 86_400) * 1000)
+        with contextlib.closing(sqlite3.connect(store, timeout=30)) as conn, conn:
+            moved = conn.execute(
+                "UPDATE session_nodes SET session_started_at = ?, "
+                "entry_json = json_set(entry_json, '$.sessionStartedAt', ?) WHERE session_key = ?",
+                (started, started, key),
+            ).rowcount
+        assert moved == 1
+        await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=240)
+        asked = len(fake_model.requests)
+        live.telegram.add_text(MEMBER, "what is new?")
+        await wait_until(lambda: live.sent().count("OK") == 2, timeout=120)
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+            assert conn.execute(read, (key,)).fetchone()[0] != before  # OpenClaw did begin a new session
+        assert any("ZEBRA42" in request.body for request in fake_model.requests[asked:])
+
+
 async def test_openclaws_first_run_ritual_and_persona_never_reach_the_model(stand_args, fake_model):
     """An OpenClaw that ran before stage 2 left BOOTSTRAP.md in the workspace: Core removes it at the start, so no
     turn's prompt tells the model to follow it, and no persona file is in the prompt either."""
