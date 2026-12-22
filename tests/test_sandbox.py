@@ -228,7 +228,6 @@ def test_an_installations_sandbox_hides_its_private_folders_and_reads_what_reade
         sandbox.readable
     )
     assert {processing.pdfseparate, processing.pdfunite} <= set(sandbox.readable)  # #126: cutting pages out
-    assert processing.tessdata not in sandbox.readable  # no OCR since stage 2c-2
     assert processing.whisper.parent not in sandbox.readable  # the program, not its folder
     assert Path(klepa_core.__file__).resolve().parents[1] in sandbox.readable  # Core's reader of spreadsheets
     assert sandbox.executable is not None
@@ -439,9 +438,9 @@ def test_a_reader_gets_cores_five_variables_and_its_steps_own_alone(tmp_path, mo
     job.mkdir(parents=True)
     code = "import json, os; print(json.dumps(sorted(os.environ)))"
     sandbox = Sandbox(hidden=(tmp_path / "home",))
-    result = asyncio.run(sandbox.run([PYTHON, "-c", code], job, timeout=30, env={"TESSDATA_PREFIX": "/nowhere"}))
+    result = asyncio.run(sandbox.run([PYTHON, "-c", code], job, timeout=30, env={"READER_DATA": "/nowhere"}))
     names = [name for name in json.loads(result.stdout) if name != "__CF_USER_TEXT_ENCODING"]  # macOS adds it
-    assert names == ["HOME", "LANG", "LC_ALL", "PATH", "TESSDATA_PREFIX", "TMPDIR"]
+    assert names == ["HOME", "LANG", "LC_ALL", "PATH", "READER_DATA", "TMPDIR"]
 
 
 def test_a_folder_counts_what_it_takes_and_not_what_it_says(tmp_path):

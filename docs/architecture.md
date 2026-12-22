@@ -526,16 +526,16 @@ sequenceDiagram
 **The sandbox** (spec 8). Every reader runs under `sandbox-exec`:
 - no network;
 - it writes only in its job's folder, `<data_dir>/jobs/<job>/`;
-- it reads nothing in the hidden folders but its job's folder and what the readers need. Hidden: the home folder, every home (`/Users`), the other disks (`/Volumes`), the shared temporary folders (`/private/tmp`, `/private/var/tmp`), the logs, the user's own temporary folders in `/private/var/folders/`, and Core's data and documents folders wherever they are. What the readers need: the programs and the speech model (the files, not their folders), the OCR languages, and Core's interpreter and environment. Of the folders above these it sees each folder's own entry, never a listing: a framework build of Python, Homebrew's, resolves its environment's folder when it starts;
-- Core's data and documents folders are hidden again after what readers may read, so no readable folder reopens them, and the job's folder is allowed last. Core refuses to read anything, and tells the owner, when a readable folder is or holds a hidden one, or when the speech model or the OCR languages are kept inside Core's own folders;
+- it reads nothing in the hidden folders but its job's folder and what the readers need. Hidden: the home folder, every home (`/Users`), the other disks (`/Volumes`), the shared temporary folders (`/private/tmp`, `/private/var/tmp`), the logs, the user's own temporary folders in `/private/var/folders/`, and Core's data and documents folders wherever they are. What the readers need: the programs and the speech model (the files, not their folders), and Core's interpreter and environment. Of the folders above these it sees each folder's own entry, never a listing: a framework build of Python, Homebrew's, resolves its environment's folder when it starts;
+- Core's data and documents folders are hidden again after what readers may read, so no readable folder reopens them, and the job's folder is allowed last. Core refuses to read anything, and tells the owner, when a readable folder is or holds a hidden one, or when the speech model is kept inside Core's own folders;
 - it may start only the readers: Homebrew's programs, the configured ones, macOS's `textutil` and Core's interpreter. It may signal no process but its own;
 - it reaches none of macOS's services that open files, apps or addresses (LaunchServices), nor the pasteboard, Apple events, the keychain, the window server or the Dock, and launchd starts no job for it;
-- only whisper's step, on the GPU, may also use Metal's shader cache, which every app of the user shares: whisper starts in under a second with it and compiles its shaders for twenty seconds without, and it reads only the WAV that ffmpeg made. The parsers of what people send (ffmpeg, pdftotext, Ghostscript under ocrmypdf, tesseract) never get it;
-- its job's folder is its home, its working directory and its temporary directory, and its environment is those three, `PATH` and the locale, with what its step adds (tesseract's languages): never Core's own;
+- only whisper's step, on the GPU, may also use Metal's shader cache, which every app of the user shares: whisper starts in under a second with it and compiles its shaders for twenty seconds without, and it reads only the WAV that ffmpeg made. The parsers of what people send (ffmpeg, pdftotext, pdftoppm) never get it;
+- its job's folder is its home, its working directory and its temporary directory, and its environment is those three, `PATH` and the locale, with what its step adds: never Core's own;
 - it gets a copy of the original, never the incoming folder: a reader broken by a planted file must not reach the other originals. The copy keeps the original's suffix only when it is letters and digits;
 - what it prints goes to files in its folder, and Core reads their ends: a reader that floods its output cannot fill Core's memory;
 - `rlimit`: no core dumps, which would hold the file's content, and no file over 1 GiB;
-- each step has a time limit, and a watchdog stops a reader whose folder passes 2 GiB or 10,000 files; a reader stopped either way is killed with every process it started. ocrmypdf runs two workers, not one per core, so that several large pages are not held in memory at once;
+- each step has a time limit, and a watchdog stops a reader whose folder passes 2 GiB or 10,000 files; a reader stopped either way is killed with every process it started;
 - the job's folder goes when the job ends, off the event loop. A reader may have taken the owner's rights on what it wrote or marked it unchangeable: Core gives them back first. At start Core removes whatever a crash left there, and moves aside a jobs folder it cannot remove (`jobs.stale-<time>`) rather than stop.
 
 The profile names real paths: `/var` is `/private/var` on macOS, and a rule for `/var` matches nothing. macOS enforces no memory limit; the limits on pages, pixels, minutes and seconds bound memory instead. Without `sandbox-exec` (anywhere but macOS) nothing is read, and the owner is told.
@@ -731,6 +731,23 @@ flowchart TD
 - the daily full path failed, naming the step (below);
 - a member blocked the family bot (Delivery), once a day at most.
 
+**A dead service bot (#228).** With two bots each tells of the other. The service bot cannot report itself, so the
+family bot writes to the owner in their own chat: a fixed text, no model, once a day per reason
+(`servicebot.tell_dead`, `alert_state` class `service_bot_dead:<reason>`). The watchdog sends with the service
+bot's token too, so when Telegram refuses it the text says that its word is lost as well. With one bot there is no other bot to say it.
+
+```mermaid
+flowchart LR
+    P[the service bot's getUpdates, every minute while it fails] --> E{what does Telegram say?}
+    E -->|Unauthorized or Not Found: a revoked token, or none at all| R[refused: told at once]
+    E -->|Conflict: another program polls it| C{four in a row?}
+    C -->|no: Core's own dropped poll| P
+    C -->|yes| K[taken: only its buttons and /status are dead, alerts still go out]
+    F[at start: no usable token file] --> U[unread, or same: it holds the family bot's token]
+    R & K & U --> D{told in the last day?}
+    D -->|no| O[the family bot, in the owner's own chat]
+```
+
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
   is not cancelled, and has no turn that ended normally. Any answer counts, the interim one included. A turn that
@@ -828,8 +845,8 @@ leaving it (a send aging out of its 48 hours, one file read again) tells nothing
 was last told (`attention`) and each item told (`attention_item:<digest of the item>`). At most 20 items, the rest
 counted; nothing sent or marked while the owner's service chat is not bound. A time not as Core writes it shows as "?",
 never stopping the list. Sending a file again reads it again, which takes it off the list. A file that can never be
-read (damaged, password-protected) is taken off by the list's button "Stop listing these files", shown when the list
-shows an unread original. The button carries the records the list showed, and only those get
+read (damaged, password-protected) is taken off by the list's button "Stop listing these files". The button and the
+line on sending a file again come only when the list has room for an unread original: undelivered messages go first. The button carries the records the list showed, and only those get
 `evidence.unread_set_aside_at`, so they leave the list and the line's count; a file whose reading failed after the list
 went is not touched. They stay kept. Another file that fails later is listed, and so is a set-aside file sent again
 whose reading fails again: the new reading clears the mark (#401).
@@ -942,7 +959,7 @@ and `full_path` (its configured time, last).
 
 **Fault isolation.** Only family intake can stop Core; launchd then starts it again. The service bot, the scheduler,
 the snapshot copier and the start-up probe restart themselves after a failure, and a broken service bot token turns
-only the service bot off.
+only the service bot off, which the family bot then tells the owner (Service bot and health).
 
 ## Instances
 
@@ -979,12 +996,12 @@ flowchart LR
 flowchart LR
     subgraph unnamed["config without instance (test Klepa)"]
         A1["klepa.core<br/>klepa.watchdog<br/>klepa.gateway<br/>klepa.botapi"]
-        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi, tessdata<br/>(and uv/, shared by all)"]
+        A2["~/Library/Application Support/Klepa/<br/>python, venv, openclaw, botapi<br/>(and uv/, shared by all)"]
         A3["its data_dir, bots, ports"]
     end
     subgraph named["config with instance = &quot;family&quot;"]
         B1["klepa.family.core<br/>klepa.family.watchdog<br/>klepa.family.gateway<br/>klepa.family.botapi"]
-        B2["~/Library/Application Support/Klepa/family/<br/>python, venv, openclaw, botapi, tessdata"]
+        B2["~/Library/Application Support/Klepa/family/<br/>python, venv, openclaw, botapi"]
         B3["its data_dir, bots, ports"]
     end
     LA["~/Library/LaunchAgents"] --> A1
@@ -1038,12 +1055,17 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
 - **The offer.** Once a day, at `schedule.release_check_at`, the service bot reads GitHub's latest release. Drafts and
   pre-releases are skipped. A version newer than Core's is offered once, with «Upgrade» and «Not now» buttons that
   stay valid for 14 days. That the offer was made is kept in `alert_state` as `release_offer:<version>`, so «Not
-  now» waits for the next version.
+  now» waits for the next version. The offer names the version and links the release's page. The release's notes are
+  not quoted: they are English and say how to install by hand (#223).
 - **The press.** «Upgrade» writes and loads a one-shot launchd agent, `klepa[.<name>].upgrade`. It runs `klepa_core
   upgrade --config C --to X --report` from Core's own python, and its output goes to `logs/upgrade.out.log`. Its plist
   is in `data_dir/launchd/`, never in LaunchAgents: launchd would run it again at every login, a failed upgrade too.
   The job outlives Core, which it stops and replaces. With `--report`, a failure before anything changed is told as
   well, for example the download or the lock.
+- **«Upgrading…» never comes after the outcome (#189).** Core puts the line into its outbox before it loads the job,
+  held until the job has started; a job that does not start withdraws it. If it is still unsent when the upgrade has
+  stopped Core, or is about to tell an outcome, the upgrade withdraws it (`withdraw_starting`). That is before the
+  copy aside, so a rollback does not bring it back.
 - **One at a time.** A press while `upgrade.lock` is held starts nothing and says an upgrade is running. A press on
   one offer spends the buttons of every other offer. `service uninstall` boots out the upgrade agent first.
 - **Pressed late.** A press for a version that is installed already starts nothing. A press after 14 days only gets
@@ -1081,8 +1103,28 @@ a newer release (the installer design, section 6).
   because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
-  instance's folder never matches.
-- **Concurrency.** `upgrade.lock` refuses a second upgrade.
+  instance's folder never matches. A failure here is only logged: the owner was told the upgrade is done.
+- **Old runtimes (#115).** The gateway's Node and OpenClaw folders of versions before the two kept ones go too, about
+  600 MB per change of OpenClaw (`prune_runtimes`). A folder of a version after the running one stays: live tests of a
+  version to come build into the test install's folder. The same OpenClaw with another lockfile goes by when it was
+  made. A running gateway loads parts of its OpenClaw late, so this comes
+  only after the gate, and in doubt nothing goes until the next upgrade:
+
+```mermaid
+flowchart TD
+    G[the gate has passed] --> D{the runtime folder is the install's own,<br/>and no other install's config names it?}
+    D -->|no, or a config cannot be read| K[all stay]
+    D -->|yes| N{both kept versions name their folders?}
+    N -->|no| K
+    N -->|yes| C["candidates: node-v&lt;d.d.d&gt; and openclaw-&lt;d.d.d&gt;-&lt;12 hex&gt;, real folders only;<br/>not a kept version's, not named by the klepa-openclaw wrapper,<br/>not of a version after the current one"]
+    C --> P{does any process on the Mac name a candidate,<br/>or can ps not tell?}
+    P -->|yes| K
+    P -->|no| R[each renamed to *.removing, then removed]
+```
+- **Concurrency.** `upgrade.lock` refuses a second upgrade. `install.sh` at the Mac takes the same lock before it builds
+  the new venv, since two builds would write into one folder (#190), and reads the installed version again under it. It
+  lets go just before it starts `klepa_core upgrade`, which takes the lock itself. With `--build-venv` it takes none:
+  the upgrade that runs it holds the lock already.
 
 ```mermaid
 sequenceDiagram
@@ -1095,18 +1137,21 @@ sequenceDiagram
     S->>GH: daily: releases/latest
     S->>O: «Klepa X is out» [Upgrade] [Not now]
     O->>S: Upgrade
+    S->>S: queue «upgrading…», held
     S->>L: load klepa.upgrade (one-shot job)
+    S->>O: «upgrading…», once the job has started
     L->>U: klepa_core upgrade --to X
     U->>GH: install.sh + SHA256SUMS of vX
     U->>U: install.sh --root R --build-venv → R/venv-X
     U->>L: bootout watchdog, core (wait for core.lock)
+    U->>U: withdraw «upgrading…» if still unsent
     U->>U: copy core.db, inbound.db (+ host state if OpenClaw changed) aside
     U->>L: venv-X python: [host install], service install
     L->>C: start
     C-->>U: brief: core_version X, beat, host RUNNING
     alt gate passed within 10 min
         U->>O: upgrade_done
-        U->>U: prune old venvs and copies
+        U->>U: prune old venvs, copies and gateway runtimes
     else no gate
         U->>L: bootout, copies back, old venv: [host install], service install
         U->>O: upgrade_rolled_back (version, since when, log)
@@ -2170,15 +2215,27 @@ it:
   all the same: the files wait in OpenClaw's folder until Core takes them from the spool.
 - **The parts.** Each file is a part of its own: the first keeps the message's update id, and the others get
   synthetic ids at `message_id + i·2³²`. The caption rides on the first. OpenClaw's envelope (`[Telegram …] Name:`)
-  is no caption. Several files share one `media_group_id`. A message whose files were all refused is answered
-  "unsupported".
+  is no caption. An album's parts share Telegram's own `media_group_id`, read from the raw update, so a part OpenClaw
+  hands over later, in a dispatch of its own, still joins its album, and its private caption moves the whole album
+  (#560). When the raw update cannot be read (its row gone, or Core was down and the message came from the spool), the
+  files of one dispatch, two or more, get a key of their own, `channel:<chat>:<message id>`: a part that comes in a
+  later dispatch is then not known for theirs, and its private caption moves only itself (#657). A message whose files
+  were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one
+  over the server's limit, it is told under that id and the saved files go under the last part that was saved.
+- **A restart in the middle (#559).** A part whose file the store took before Core stopped is still journaled `new`.
+  Its file is gone from `channel-files/`, but the store knows its message: the part goes on as kept, and the album's
+  turn has all its files.
 - **The name and the size the person sent (#353, #364).** OpenClaw's hook facts keep a file's path, type and kind,
   not its own name nor why a file was not saved, and its saved name has `_` for each space. At dispatch Core reads
   the raw update from OpenClaw's `channel_ingress_events` (`host/ingress.read_update`, read-only, by the update id
   zero-padded to 16 digits): the row is completed, and its payload dropped, only after the dispatch. A single file
-  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself
-  and no album's; an album's parts, or a message whose row is gone, keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
-  with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
+  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself. An
+  album's files (#388) take theirs from its parts' raw updates (`read_album`: OpenClaw completes each part's row only
+  after the album's dispatch). OpenClaw leaves out a part it could not fetch, so each file is matched to the next part
+  whose name it was saved under and whose size it has. With no match, or no row, the saved name stays. A message with
+  media and no saved file whose raw `file_size` is over 2000 MB is journaled with a document `oversize:<update id>`,
+  and the gatekeeper answers it `too_large_local` and keeps its record; so is each such part of an album, under its
+  own message, whether or not the album's other files came. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
   turned off.
 
 ```mermaid
@@ -2192,8 +2249,11 @@ sequenceDiagram
     G->>G: download ≤ 2000 MB, save Passport_scan---uuid.pdf
     G->>C: before_dispatch {media, files}
     C->>DB: read_update(update id), read-only
-    alt one saved file
-        C->>C: the part keeps file_name "Passport scan.pdf"
+    opt the update has a media_group_id
+        C->>DB: read_album(chat, media_group_id), read-only
+    end
+    alt saved files
+        C->>C: each part keeps its file_name, an album its media_group_id
     else no saved file, file_size > 2000 MB
         C->>C: document oversize:<id> → gatekeeper: too_large_local
     end
@@ -3373,7 +3433,7 @@ flowchart LR
     keep --> done
 ```
 
-**Pages cut out of a long PDF** (#126, `klepa_core/host/cut.py`). "Send me the ticket" about a 40-page travel package: the model calls `klepa__cut_pdf` with the package's record, the pages in the order wanted (`"2-3"`, `"5, 1"`; each once, at most 50) and a title. Core copies the pages as they are, by poppler's `pdfseparate` and `pdfunite` in the readers' sandbox, so nothing is redrawn and the text stays text. The cut is a record of its own that Core made from the package (`derived_from`, as a PDF from photos): it takes the package's space, is withheld where the package is, and moves with it. Its pages' texts are copied from the package's; a page not read yet is queued for reading on the cut too. Like every record Core makes, it is never queued for extraction: the facts stay on the package. Its key names the package and the pages (`cut:<id>:<pages>`), so the same cut asked again is the record already made, sent again. A cut over the bot's upload limit (50 MiB), a PDF not counted yet, and a locked or broken PDF are refused with a line the model passes on.
+**Pages cut out of a long PDF** (#126, `klepa_core/host/cut.py`). "Send me the ticket" about a 40-page travel package: the model calls `klepa__cut_pdf` with the package's record, the pages in the order wanted (`"2-3"`, `"5, 1"`; each once, at most 50) and a title. Core copies the pages as they are, by poppler's `pdfseparate` and `pdfunite` in the readers' sandbox, so nothing is redrawn and the text stays text. The cut is a record of its own that Core made from the package (`derived_from`, as a PDF from photos): it takes the package's space, is withheld where the package is, and moves with it. Its pages' texts are copied from the package's; a page not read yet is queued for reading on the cut too. Like every record Core makes, it is never queued for extraction: the facts stay on the package. Its key names the package and the pages (`cut:<id>:<pages>`), so the same cut asked again is the record already made, sent again under the name it has, which the model is told when it asked for another. A cut another person made that is still in their own space is not shared by that: the asker gets one of their own. A merge of the package into its twin takes the key along. Two cuts are made at once at most; a third waits within its own 25 seconds. A cut over the bot's upload limit (50 MiB, never read into memory), a PDF not counted yet or never to be, and a locked or broken PDF are refused with a line the model passes on.
 
 ```mermaid
 flowchart LR
@@ -3626,7 +3686,7 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token, which the family bot tells the owner; a failing service loop; the service token never on disk.
 - **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), on a `ChannelCore` with the fake adapter plugin (`tests/fakeadapter.py`):
   - S14 — unsigned or foreign adapter messages change nothing;
   - Pause and Resume from the service bot: the hold's reply, then the replay of what waited as an agent run in the person's session;
@@ -3717,9 +3777,11 @@ flowchart LR
     failure raises naming its method, and callers log only its kind; the script itself, with a stub SDK, answers
     through whatever the SDK prints and ends with a handle left open, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
     sent; without the raw update the saved name stays; a file over 2000 MB is answered too large with its record,
-    one not over it stays unsupported, a raw update of another message or an album names nothing, a too-large video
-    keeps its kind, type and caption, #353, #364), `tests/test_ingress.py` (`read_update` by id, none once completed
-    or without the table), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
+    one not over it stays unsupported, a raw update of another message names nothing, a too-large video
+    keeps its kind, type and caption, #353, #364; an album's files keep their names, a part not fetched gives its name
+    to no other, a later part joins its album, its too-large files are told, #388, #560; a part the store has already
+    goes on, #559), `tests/test_ingress.py` (`read_update` by id, none once completed
+    or without the table; `read_album` by chat and group), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
     on a button used a second ago is told nothing, one after 3 s is, #377); live: the passport's name with its space
     in both modes, and a 3 GB file answered too large once, with no turn.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.

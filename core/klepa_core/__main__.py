@@ -28,6 +28,7 @@ from .config import (
     ConfigError,
     brave_key_stored,
     load_config,
+    log_gone,
     read_service_token,
     set_web_search,
 )
@@ -482,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
+        log_gone(cfg)
         return _serve(cfg)
     except (ConfigError, KeyFileError) as exc:
         print(f"klepa: {exc}", file=sys.stderr)
