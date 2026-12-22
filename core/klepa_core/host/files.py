@@ -26,6 +26,7 @@ from typing import Any
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, message_of, thread_of
+from ..topics import tab_of
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
 from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
@@ -68,6 +69,10 @@ class FileTurns:
         self.clock = clock
         self.mono = mono
         self.zone = zone
+        self.release: Callable[[int], Awaitable[None]] | None = None  # the replay runs a held text now (Replay.press)
+        self.waits: Callable[[sqlite3.Row], bool] = lambda row: (
+            False
+        )  # for another file (ChannelIntake.waits_for_files)
         self._ready_since: tuple[str, float] | None = None  # the boot, and when it became ready (monotonic)
         self._started = clock()
         self._refused: set[str] = set()  # runs whose start's call failed, though the gateway may have taken them
@@ -87,7 +92,8 @@ class FileTurns:
             if message is None:  # the batch is gone: the texts held for it go on alone (M1)
                 self.conn.execute("UPDATE host_message SET joined_to = NULL WHERE joined_to = ?", (row["id"],))
                 continue
-            await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
+            if await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot):
+                await self._release_held(row)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
@@ -143,6 +149,29 @@ class FileTurns:
         ]
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 
+    async def _release_held(self, batch: sqlite3.Row) -> None:
+        """#718: what the person asked in the other place of the same conversation while the files were read has a turn
+        of its own, for its answer goes there. It starts now: the gateway runs it right behind the files' turn, before
+        anything they write after it."""
+        if self.release is None:
+            return
+        held = self.conn.execute(
+            "SELECT m.* FROM host_message m WHERE m.kind = 'text' AND m.chat_id = ? AND m.sender_id = ? "
+            "AND m.message_id > ? AND m.spooled_at IS NOT NULL AND m.answered_at IS NULL AND m.missed_at IS NULL "
+            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND m.replayed_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) ORDER BY m.message_id",
+            (batch["chat_id"], batch["sender_id"], int(batch["message_id"]) % PART_STRIDE),
+        ).fetchall()
+        for row in held:
+            if self.of_one_talk(batch, row) and not self.waits(row):
+                await self.release(int(row["source_update_id"]))
+
+    def of_one_talk(self, one: sqlite3.Row, other: sqlite3.Row) -> bool:
+        """Both are of one conversation: Klepa's tab and the chat itself are (#718)."""
+        tab = tab_of(self.journal.conn, int(one["chat_id"]))
+        first, second = (None if thread == tab else thread for thread in map(self.intake_thread, (one, other)))
+        return first == second
+
     def intake_thread(self, row: sqlite3.Row) -> int | None:
         return thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
 
@@ -169,7 +198,7 @@ class FileTurns:
              self._started - REPORT_SECONDS, now - ENDED_GRACE_SECONDS),
         ).fetchall()  # fmt: skip
 
-    async def _start(self, row: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> None:
+    async def _start(self, row: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> bool:
         row_id = int(row["id"])
         source = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         self.turns.preregister(run_id, boot, row_id)
@@ -182,8 +211,9 @@ class FileTurns:
             self.turns.give_up(run_id)
             self._refused.add(run_id)
             self.events.log("file_turn_failed", {"error": type(exc).__name__})
-            return
+            return False
         self.events.log("file_turn_started", {"chat_id": int(row["chat_id"])})
+        return True
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

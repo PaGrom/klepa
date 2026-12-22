@@ -31,8 +31,10 @@ from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gate
 from ..journal import InboundJournal, message_of, thread_of
 from ..topics import tab_of, topic_purpose
 from .adapter import as_id
+from .agents import Agents
 from .answers import PRESS_SPOOLED_AGO
 from .queue import PART_STRIDE, HostQueue
+from .turns import REPLAY_PREFIX
 
 # A message's own update id when OpenClaw gave none: negative, so it never meets one of Telegram's, and one per message.
 SYNTHETIC_BASE = 2**62
@@ -123,6 +125,7 @@ class ChannelIntake:
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
         # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
         self.pressed: Callable[[int], Coroutine[Any, Any, None]] | None = None
+        self.agents = Agents()  # whose key a chat's session has (#494)
         self.running_time: Callable[[], float] = clock  # the replay's: the gateway's running time
         self._held_from: dict[int, float] = {}  # row id: the running time its hold for a file was first asked about
         self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
@@ -232,7 +235,9 @@ class ChannelIntake:
                     (self.clock(), row["id"]),
                 )
                 return True
-            if self._stray(facts.get("session_key"), chat):
+            if self._replaying(row):
+                return True  # handed over again while Core's own turn of it is on: that turn answers it
+            if self._stray(facts.get("session_key"), chat, thread):
                 # Klepa's tab is not bound to the chat's session just now (a start, a forget): OpenClaw's own turn would
                 # open a second conversation. Core's runs it on the one there is, and answers in the tab (#718)
                 self.gatekeeper.events.log("tab_message_joined", None)
@@ -245,10 +250,19 @@ class ChannelIntake:
             self.queue.handed_over(int(row["id"]), text)
             return False
 
-    def _stray(self, session_key: object, chat: int) -> bool:
-        """The message came on a session of the tab's own, though the tab belongs to the chat's conversation."""
-        thread = thread_of_session(session_key, chat)
-        return thread is not None and thread == tab_of(self.journal.conn, chat)
+    def _replaying(self, row: sqlite3.Row) -> bool:
+        live = self.queue.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND expires_at > ? "
+            "AND substr(run_id, 1, ?) = ?",
+            (row["id"], self.clock(), len(REPLAY_PREFIX), REPLAY_PREFIX),
+        ).fetchone()
+        return live is not None
+
+    def _stray(self, session_key: object, chat: int, thread: int | None) -> bool:
+        """A message in Klepa's tab that did not come on the chat's session: on one of the tab's own, or on that of an
+        agent the person had before."""
+        in_tab = thread is not None and thread == tab_of(self.journal.conn, chat)
+        return in_tab and session_key != self.agents.person_key(chat)
 
     def _talk(self, chat: int, thread: int | None) -> int | None:
         """The conversation of a chat and topic: Klepa's own tab and the chat itself are one (#718)."""

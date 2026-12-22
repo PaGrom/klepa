@@ -399,19 +399,32 @@ async def test_a_question_in_all_waits_for_the_file_in_the_tab_and_is_answered_w
         await stand.intake.process_files()
         for _ in range(5):
             await asyncio.sleep(0)
+    stand.files.release, stand.files.waits = replay.press, stand.intake.waits_for_files
     read["over"] = True
     await stand.files.tick()
-    [turn] = stand.calls
+    await stand.files.tick()  # never twice
+    turn, asked = stand.calls  # the question right behind the file, so nothing written later overtakes it
+    chat = f"agent:main:telegram:direct:{MEMBER}"
     assert "what is the number?" not in turn["message"]
-    assert (turn["sessionKey"], turn.get("threadId")) == (f"agent:main:telegram:direct:{MEMBER}", file_in)
-    assert replay.due() == []  # the file's turn is live
-    [batch] = stand.conn.execute("SELECT id FROM host_message WHERE kind = 'attachment'").fetchone()
-    stand.turns.close(f"replay-{batch}")
-    stand.later(SPOOL_GRACE_SECONDS + 1)
-    await replay.tick()
-    asked = stand.calls[-1]
+    assert (turn["sessionKey"], turn.get("threadId")) == (chat, file_in)
     assert "what is the number?" in asked["message"]
-    assert (asked["sessionKey"], asked.get("threadId")) == (f"agent:main:telegram:direct:{MEMBER}", text_in)
+    assert (asked["sessionKey"], asked.get("threadId")) == (chat, text_in)
+
+
+async def test_a_question_in_all_waits_for_every_file_before_it(stand, monkeypatch):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.turns.agents.tab_of = lambda chat: 77
+    replay = stand.replay()
+    stand.files.release, stand.files.waits = replay.press, stand.intake.waits_for_files
+    first = await stand.photo(message_id=10, thread_id="77")
+    await stand.photo(message_id=11, thread_id="77")
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: row["id"] == first)
+    assert await stand.text("which is newer?", message_id=12) is True
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    assert ["which is newer?" in call["message"] for call in stand.calls] == [False, False, True]
 
 
 async def test_a_held_text_is_not_replayed_while_its_file_is_read_and_is_once_the_batch_is_cancelled(

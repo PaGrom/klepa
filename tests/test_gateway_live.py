@@ -1525,6 +1525,45 @@ async def test_channel_the_tab_and_the_chat_are_one_conversation(stand_args, fak
         assert "tabs_unbound" not in events(live.cfg)
 
 
+@pytest.mark.parametrize("file_in", ["tab", "chat"])
+async def test_channel_questions_right_after_a_file_go_behind_it_and_are_answered_where_they_were_asked(
+    stand_args, fake_model, tmp_path, file_in
+):
+    """#718: the file waits to be read, so its turn is Core's own, and so is the first question's. The chat's session
+    remembers the other place as its last one: the answer goes to the question's all the same."""
+
+    turns = []
+    of_files = file_turns_script(turns)
+    questions = ["what is the number?", "and the date?"]
+
+    def script(request):
+        asked = next((words for words in questions if request.human.endswith(words)), None)
+        return of_files(request) if asked is None else fakemodel.Say(f"ANSWER to {asked}")
+
+    fake_model.script = script
+    stand_args[2].has_topics_enabled = True
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        thread = chat_topic(live) or seed_chat_topic(live)
+        tab = {"message_thread_id": thread, "is_topic_message": True}
+        file_place, text_place = (tab, {}) if file_in == "tab" else ({}, tab)
+        await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab
+        live.telegram.add_photo(MEMBER, page_photo("policy 4512", "red"), **file_place)
+        await wait_until(lambda: query(live.cfg, "SELECT 1 FROM evidence"), timeout=60)  # Core has it, unread yet
+        live.telegram.add_text(MEMBER, questions[0], **text_place)
+        await wait_until(lambda: any(r.human.endswith(questions[0]) for r in fake_model.requests), timeout=180)
+        live.telegram.add_text(MEMBER, questions[1], **text_place)
+        await wait_until(lambda: all(answers_to(live, words) for words in questions), timeout=120)
+        await asyncio.sleep(15)  # nothing is answered again
+        said = [text for text in live.sent() if text.startswith(("ANSWER to", "FILE TURN"))]
+        assert said == ["FILE TURN 1", *(f"ANSWER to {words}" for words in questions)]
+        [answer] = [item for item in live.telegram.sent if item["params"].get("text") == "FILE TURN 1"]
+        assert answer["params"].get("message_thread_id") == file_place.get("message_thread_id")
+        assert [place_of(live, words) for words in questions] == [text_place.get("message_thread_id")] * 2
+        assert "FILE TURN 1" in json.dumps(last_request(fake_model, questions[0]).messages)
+        [_] = await talks(live)
+
+
 @pytest.mark.parametrize("after", ["the weekly forget", "the gateway died"])
 async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversation(stand_args, fake_model, after):
     """#718: a forget takes the binding with the session, and after a start the first message may come before the first

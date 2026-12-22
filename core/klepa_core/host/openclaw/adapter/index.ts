@@ -2528,30 +2528,61 @@ export class Tabs {
   /** Bind what is not bound as Core says: `{ topic: "<chat>:topic:<id>", session }`, one for each tab. */
   async keep(rows: unknown): Promise<void> {
     if (!Array.isArray(rows) || this.busy) return;
+    const tabs = rows.flatMap((row) => {
+      const [topic, session] = isRecord(row) ? [text(row.topic), text(row.session)] : [];
+      return topic === undefined || session === undefined ? [] : [{ topic, session }];
+    });
     this.busy = true;
-    let problem: string | undefined;
+    const problems: string[] = [];
     try {
-      const service = await this.load();
-      for (const row of rows) {
-        const [topic, session] = isRecord(row) ? [text(row.topic), text(row.session)] : [undefined, undefined];
-        if (topic === undefined || session === undefined) continue;
-        const conversation = { channel: "telegram", accountId: "default", conversationId: topic } as const;
-        const now = await service.inspectByConversationAsync(conversation);
-        if (now.status !== "available") problem = "unavailable"; // the channel is stopped, or just starts
-        else if (now.binding?.targetSessionKey !== session) {
-          // for good: a binding ends by itself after an idle day else
-          const metadata = { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 };
-          await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
+      if (tabs.length > 0) {
+        const service = await within(this.load());
+        for (const { topic, session } of tabs) {
+          try {
+            const problem = await within(this.bind(service, topic, session));
+            if (problem !== undefined) problems.push(problem);
+          } catch (error) {
+            problems.push(why(error)); // the next person's tab all the same
+          }
         }
       }
     } catch (error) {
-      problem = why(error);
-      this.warn(`tabs: ${problem}`);
+      problems.push(why(error));
     } finally {
+      const problem = problems[0];
+      if (problem !== undefined && problem !== this.problem && problem !== UNAVAILABLE) this.warn(`tabs: ${problem}`);
       this.problem = problem;
       this.busy = false;
     }
   }
+
+  /** Why the tab is not bound after this, or undefined. */
+  private async bind(service: TopicBindings, topic: string, session: string): Promise<string | undefined> {
+    const conversation = { channel: "telegram", accountId: "default", conversationId: topic } as const;
+    const bound = async () => {
+      const found = await service.inspectByConversationAsync(conversation);
+      if (found.status !== "available") return UNAVAILABLE; // the channel is stopped, or just starts
+      return found.binding?.targetSessionKey === session ? undefined : "not bound";
+    };
+    const now = await bound();
+    if (now !== "not bound") return now;
+    // for good: a binding ends by itself after an idle day else
+    const metadata = { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 };
+    await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
+    return bound();
+  }
+}
+
+const UNAVAILABLE = "unavailable";
+
+/** A call of OpenClaw's that must not hold up the next heartbeat's for ever. */
+function within<T>(call: Promise<T>, ms = 10_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("OpenClaw did not answer")), ms);
+    timer.unref();
+  });
+  return Promise.race([call, late]).finally(() => clearTimeout(timer));
 }
 
 /** OpenClaw's binding service, from the installation the gateway runs. */

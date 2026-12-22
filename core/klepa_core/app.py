@@ -1295,9 +1295,12 @@ async def run_service(
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.running_time = host.adapter.replay.running_time
+                    host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
+                    host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
+                    host.adapter.files.waits = host.adapter.intake.waits_for_files
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
                         cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)

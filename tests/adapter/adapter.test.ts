@@ -3441,26 +3441,45 @@ test("a tab is bound to its chat's session for good, again after its session wen
   assert.equal(calls.length, 3);
 });
 
-test("a tab that cannot be bound is told to Core, and tried again", async () => {
+test("a tab that cannot be bound is told to Core, tried again, and holds up no other", async () => {
   const warned: string[] = [];
+  const bound = new Map<string, string>();
   let how = "gone";
+  let loads = 0;
+  const service: TopicBindings = {
+    inspectByConversationAsync: async (topic) => ({
+      status: how === "unavailable" ? how : "available",
+      binding: { targetSessionKey: bound.get(topic.conversationId) },
+    }),
+    bind: async (input) => {
+      if (how === "refused" && input.conversation.conversationId === "1:topic:2") throw new Error("refused");
+      if (how !== "idle") bound.set(input.conversation.conversationId, input.targetSessionKey);
+    },
+  };
   const tabs = new Tabs(
     async () => {
+      loads += 1;
       if (how === "gone") throw new Error("no getSessionBindingService");
-      return { inspectByConversationAsync: async () => ({ status: how, binding: null }), bind: async () => ({}) };
+      return service;
     },
     (reason) => warned.push(reason),
   );
-  const rows = [{ topic: "1:topic:2", session: "agent:main:telegram:direct:1" }];
-  await tabs.keep(rows);
-  assert.equal(tabs.problem, "no getSessionBindingService");
-  assert.deepEqual(warned, ["tabs: no getSessionBindingService"]);
-  how = "unavailable"; // the channel is stopped
-  await tabs.keep(rows);
-  assert.equal(tabs.problem, "unavailable");
-  how = "available";
-  await tabs.keep(rows);
-  assert.equal(tabs.problem, undefined);
+  await tabs.keep([]); // no tabs, no trouble: an OpenClaw without the service is nobody's then
+  assert.deepEqual([tabs.problem, loads], [undefined, 0]);
+  const rows = [1, 3].map((chat) => ({ topic: `${chat}:topic:2`, session: `agent:main:telegram:direct:${chat}` }));
+  for (const [now, problem, ones] of [
+    ["gone", "no getSessionBindingService", []],
+    ["unavailable", "unavailable", []], // the channel is stopped
+    ["idle", "not bound", []], // the call came back, and nothing is bound
+    ["refused", "refused", ["3:topic:2"]],
+    ["fine", undefined, ["3:topic:2", "1:topic:2"]],
+  ] as const) {
+    how = now;
+    await tabs.keep(rows);
+    await tabs.keep(rows);
+    assert.deepEqual([tabs.problem, [...bound.keys()]], [problem, ones], now);
+  }
+  assert.deepEqual(warned, ["tabs: no getSessionBindingService", "tabs: not bound", "tabs: refused"]); // each once
 });
 
 test("OpenClaw's own package has the binding service", { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {

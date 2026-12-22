@@ -2121,7 +2121,8 @@ never reaches the model:
   (`plugin-sdk/conversation-binding-runtime`), without the usual end after an idle day. The answer goes where the
   question was, for OpenClaw takes the topic from the message, and Core's own turns name it. Core's keys follow
   (`Agents.person_key`, `topics.tab_of`): files, replays, quick answers, the forget. A question in one place waits for a
-  file still read in the other, and then has a turn of its own behind the file's. The System tab, and any topic Klepa
+  file still read in the other. It has a turn of its own then, for its answer goes there, and Core starts it together
+  with the file's (`FileTurns.release`), so nothing written later overtakes it. The System tab, and any topic Klepa
   did not make for the conversation, keep a session of their own.
   - **When the tab is not bound**: OpenClaw stores bindings, and reads them before it takes messages, so a restart needs
     nothing. Deleting or resetting the session takes its bindings with it, until the next heartbeat (5 s); so does the
@@ -2129,7 +2130,8 @@ never reaches the model:
     the chat's session (`tab_message_joined`), and no second conversation opens.
   - **When it cannot be bound** for two minutes with the gateway running, for instance after an OpenClaw update without
     that service, the owner hears once (`tabs_unbound`). It stays one conversation, by the replay alone.
-  - The tab's own session from before is not used any more; the weekly forget takes it as any other.
+  - The tab's own session from before is not used any more, so what was said there before the update drops out of the
+    model's view once. The weekly forget takes that session as any other.
 
 ```mermaid
 sequenceDiagram

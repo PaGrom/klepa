@@ -12,6 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.agents import Agents
 from klepa_core.host.answers import PRESS_SPOOLED_AGO
 from klepa_core.host.intake import ChannelIntake, synthetic_update_id
 from klepa_core.host.queue import HostQueue
@@ -619,3 +620,23 @@ async def test_a_message_of_the_chats_session_or_of_another_thread_is_openclaws_
     topic_table(channel.journal.conn, (MEMBER, "chat", 77))
     key = SESSION if thread == "77" else f"{SESSION}:thread:{MEMBER}:{thread}"
     assert await channel.dispatch(facts(thread_id=thread) | {"session_key": key}) is False
+
+
+async def test_a_tab_bound_to_an_agent_the_person_had_before_is_not_theirs(intake):
+    channel, _, _, _ = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    channel.agents = Agents({MEMBER: "m2"})
+    assert await channel.dispatch(facts(thread_id="77")) is True  # it came on main's session, whose run Core refuses
+    mine = facts(thread_id="77", message_id=11, update_id="5002")
+    assert await channel.dispatch(mine | {"session_key": SESSION.replace("main", "m2")}) is False
+
+
+async def test_a_message_handed_over_again_while_cores_turn_of_it_is_on_is_that_turns(intake):
+    channel, conn, queue, _ = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    stray = facts(thread_id="77") | {"session_key": f"{SESSION}:thread:{MEMBER}:77"}
+    assert await channel.dispatch(stray) is True
+    [row] = conn.execute("SELECT id FROM host_message").fetchone()
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
+    turns.preregister(f"replay-{row}", "boot-1", row)
+    assert await channel.dispatch(facts(thread_id="77")) is True  # the tab is bound by now
