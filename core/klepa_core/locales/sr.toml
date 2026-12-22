@@ -278,6 +278,7 @@ alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pok
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
+alert_tabs_unbound = "⚠️ OpenClaw mi više ne dozvoljava da spojim moju karticu i ostatak četa u jedan razgovor. Za mene je to i dalje jedan razgovor, ali u mojoj kartici odgovori stižu malo kasnije. Ništa se ne gubi."
 alert_host_update_unread = "⚠️ Host je predao nešto što Core nije mogao da pročita ({shape}), pa niko nije odgovorio. Možda je ažuriranje gateway-a promenilo format četova."
 alert_host_model_auth = "⚠️ Model nije prihvatio prijavu: dok ponovo ne proradi, ljudi dobijaju fiksni odgovor. Pokreni\n{klepa} host login --config {config}\nnovi setup-token za Claude, ili se ponovo prijavi na ChatGPT. Ako je host zaustavljen, pritisni Resume."
 alert_host_model_unavailable = "⚠️ Model nije odgovorio na početnu proveru ({reason}). Host ipak radi: na svaku poruku ljudi dobijaju izvinjenje dok model ponovo ne odgovori."

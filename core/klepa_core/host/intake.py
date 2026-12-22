@@ -19,7 +19,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Collection, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,9 +29,12 @@ from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal, message_of, thread_of
-from ..topics import topic_purpose
+from ..topics import tab_of, topic_purpose
 from .adapter import as_id
+from .agents import Agents
+from .answers import PRESS_SPOOLED_AGO
 from .queue import PART_STRIDE, HostQueue
+from .turns import REPLAY_PREFIX
 
 # A message's own update id when OpenClaw gave none: negative, so it never meets one of Telegram's, and one per message.
 SYNTHETIC_BASE = 2**62
@@ -121,10 +124,13 @@ class ChannelIntake:
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
         # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
-        self.pressed: Callable[[int], Coroutine[Any, Any, None]] | None = None
+        self.pressed: Callable[[int], Coroutine[Any, Any, object]] | None = None
+        self.starting: Collection[int] = ()  # the chats whose files' turn is being started (FileTurns.starting)
+        self.boot: Callable[[], str | None] = lambda: None  # the gateway's now: a run of another died with it
+        self.agents = Agents()  # whose key a chat's session has (#494)
         self.running_time: Callable[[], float] = clock  # the replay's: the gateway's running time
         self._held_from: dict[int, float] = {}  # row id: the running time its hold for a file was first asked about
-        self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
+        self._replays: set[asyncio.Task[object]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
         # #388, #560: the raw messages of an album's parts, by its chat and Telegram's media_group_id (read_album)
@@ -231,22 +237,55 @@ class ChannelIntake:
                     (self.clock(), row["id"]),
                 )
                 return True
+            if self._replaying(row):
+                return True  # handed over again while Core's own turn of it is on: that turn answers it
+            if self._stray(facts.get("session_key"), chat, thread):
+                # Klepa's tab is not bound to the chat's session just now (a start, a forget): OpenClaw's own turn would
+                # open a second conversation. Core's runs it on the one there is, and answers in the tab (#718)
+                self.gatekeeper.events.log("tab_message_joined", None)
+                self.queue.conn.execute(
+                    "UPDATE host_message SET spooled_at = ? WHERE id = ?", (self.clock() - PRESS_SPOOLED_AGO, row["id"])
+                )
+                self._replay_now(update_id)
+                return True
             # the run's prompt is this text: its digest pairs the run with this row
             self.queue.handed_over(int(row["id"]), text)
             return False
 
-    def waits_for_files(self, row: sqlite3.Row) -> bool:
-        """#342 (v2's #198): a text whose sender's file, sent before it in that chat and topic, is not yet the model's:
+    def _replaying(self, row: sqlite3.Row) -> bool:
+        live = self.queue.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND expires_at > ? AND boot_id = ? "
+            "AND substr(run_id, 1, ?) = ?",
+            (row["id"], self.clock(), self.boot(), len(REPLAY_PREFIX), REPLAY_PREFIX),
+        ).fetchone()
+        return live is not None
+
+    def _stray(self, session_key: object, chat: int, thread: int | None) -> bool:
+        """A message in Klepa's tab that did not come on the chat's session: on one of the tab's own, or on that of an
+        agent the person had before."""
+        in_tab = thread is not None and thread == tab_of(self.journal.conn, chat)
+        return in_tab and session_key != self.agents.person_key(chat)
+
+    def _talk(self, chat: int, thread: int | None) -> int | None:
+        """The conversation of a chat and topic: Klepa's own tab and the chat itself are one (#718)."""
+        return None if thread is not None and thread == tab_of(self.journal.conn, chat) else thread
+
+    def waits_for_files(self, row: sqlite3.Row, *, started: bool = False) -> bool:
+        """#342 (v2's #198): a text whose sender's file, sent before it in that conversation, is not yet the model's:
         taken and still journaled 'new' (until the batcher makes its batch), or a batch not yet issued. It waits for
         the file's turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on
-        alone."""
+        alone. Klepa's tab and the chat itself are one conversation (#718): a text in one waits for a file in the other,
+        and then has a turn of its own behind the file's, for its answer goes where it was asked. So does any text while
+        the files' turn is being started, which takes seconds; `started`: it was."""
         if row["kind"] != "text" or self._hold_over(row):
             return False
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
-        thread = self._thread(row["source_update_id"])
+        if chat in self.starting and not started:
+            return True
+        talk = self._talk(chat, self._thread(row["source_update_id"]))
         for _, update in self.journal.pending():
             message = update.get("message") or {}
-            if taken_at_dispatch(update) and self._before(message, chat, sender, message_id, thread):
+            if taken_at_dispatch(update) and self._before(message, chat, sender, message_id, talk):
                 return True
         for batch in self.queue.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.sender_id = ? "
@@ -256,7 +295,7 @@ class ChannelIntake:
         ):
             if (
                 int(batch["message_id"]) % PART_STRIDE < message_id
-                and self._thread(batch["source_update_id"]) == thread
+                and self._talk(chat, self._thread(batch["source_update_id"])) == talk
             ):
                 return True
         return False
@@ -275,12 +314,12 @@ class ChannelIntake:
     def _thread(self, update_id: object) -> int | None:
         return thread_of(message_of(self.journal.get(update_id))) if isinstance(update_id, int) else None
 
-    @staticmethod
-    def _before(message: dict[str, Any], chat: int, sender: int, message_id: int, thread: int | None) -> bool:
-        """The journaled file's message is the sender's, in that chat and topic, and came before the text."""
+    def _before(self, message: dict[str, Any], chat: int, sender: int, message_id: int, talk: int | None) -> bool:
+        """The journaled file's message is the sender's, in that chat's conversation, and came before the text."""
         mine = (message.get("chat") or {}).get("id") == chat and (message.get("from") or {}).get("id") == sender
         part = message.get("message_id")
-        return mine and isinstance(part, int) and part % PART_STRIDE < message_id and thread_of(message) == thread
+        before = mine and isinstance(part, int) and part % PART_STRIDE < message_id
+        return before and self._talk(chat, thread_of(message)) == talk
 
     def _unread(self, what: str, missing: list[str], facts: dict[str, Any]) -> None:
         """#331: OpenClaw handed over a message or a press Core cannot read, so nobody answers it. The log keeps which
@@ -341,9 +380,7 @@ class ChannelIntake:
             if self.journal.state(update_id) == "new":
                 await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
         if self.pressed is not None:  # in the background: the gateway call outlasts the plugin's 5 s for the answer
-            task = asyncio.create_task(self.pressed(update_id))
-            self._replays.add(task)
-            task.add_done_callback(self._replays.discard)
+            self._replay_now(update_id)
         return True
 
     async def settle(self) -> None:
@@ -487,10 +524,15 @@ class ChannelIntake:
             if self.holding() or self.queue.held() or self.waits_for_files(row):
                 return True
         if self.pressed is not None:  # in the background: the gateway call outlasts the plugin's 5 s for the answer
+            self._replay_now(update_id)
+        return True
+
+    def _replay_now(self, update_id: int) -> None:
+        """The replay runs the message at once; without one yet, its ticks take it."""
+        if self.pressed is not None:
             task = asyncio.create_task(self.pressed(update_id))
             self._replays.add(task)
             task.add_done_callback(self._replays.discard)
-        return True
 
     def _drop_quoted(self, quoted: list[Any], *, first: bool) -> None:
         """Keep a quoted message's files out of the turn (#550). A copy OpenClaw saved in its folder is removed: never

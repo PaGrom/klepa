@@ -219,3 +219,62 @@ def test_no_table_until_core_db_gave_the_indexes(tmp_path: Path, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         asyncio.run(masks.refresh())
     assert masks.table() is None
+
+
+def _known(conn: sqlite3.Connection, *members: Member) -> None:
+    """core.db's rows of these people, as db.seed writes them; nothing removes one."""
+    for m in members:
+        conn.execute("INSERT INTO member VALUES (?, ?, ?, ?)", (m.person_id, m.telegram_id, m.name, m.role))
+    conn.commit()
+
+
+def test_a_member_who_left_stays_masked_after_the_current_ones(tmp_path: Path):
+    """#703: old texts name them still. Telegram is not asked about them, and their names go as forms read before, so
+    a current member's name wins where both have it."""
+    conn = _db()
+    _known(conn, OWNER, MEMBER)
+    standins.assign(conn, [MEMBER])
+    standins.see(conn, "p-member", "Quaxley", "bobq", 1.0)
+    api = Api(chats())
+    masks = Masks([OWNER], api, Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    rows = masks.table() or []
+    assert [row["id"] for row in rows] == ["111111", "22222"]
+    assert rows[1] == {
+        "id": "22222",
+        "stand_in": "member1",
+        "name": "Member",
+        "last_name": "",
+        "username": "",
+        "last_names": ["Quaxley"],
+        "usernames": ["bobq"],
+    }
+    assert [params["chat_id"] for _, params in api.calls] == [111111]
+    assert conn.execute("SELECT retired_at FROM member_mask WHERE person_id = 'p-member'").fetchone()[0] is None
+    asyncio.run(masks.refresh())
+    assert masks.table() == rows
+
+
+def test_one_who_left_before_the_stored_indexes_gets_one_of_their_own(tmp_path: Path):
+    """#703: their id stands in the sources of facts; no name of theirs was ever stored."""
+    conn = _db()
+    _known(conn, OWNER, MEMBER)
+    standins.assign(conn, [OWNER])
+    (tmp_path / "agents" / "m2").mkdir(parents=True)
+    for _ in range(2):  # and keeps it at the next start
+        masks = Masks([OWNER], Api(chats()), Events(), conn=conn, roots=(tmp_path,))
+        asyncio.run(masks.refresh())
+        assert {row["id"]: row["stand_in"] for row in masks.table() or []} == {"111111": "member1", "22222": "member3"}
+
+
+def test_a_member_who_returns_is_read_again(tmp_path: Path):
+    conn = _db()
+    _known(conn, OWNER, MEMBER)
+    api = Api(chats())
+    asyncio.run(Masks([OWNER, MEMBER], api, Events(), conn=conn, roots=(tmp_path,)).refresh())
+    asyncio.run(Masks([OWNER], api, Events(), conn=conn, roots=(tmp_path,)).refresh())
+    api.chats[22222]["last_name"] = "Newname"
+    masks = Masks([OWNER, MEMBER], api, Events(), conn=conn, roots=(tmp_path,))
+    asyncio.run(masks.refresh())
+    rows = [row for row in masks.table() or [] if row["id"] == "22222"]
+    assert [(row["stand_in"], row["last_name"]) for row in rows] == [("member1", "Newname")]
