@@ -80,7 +80,7 @@ def missing(run: Runner = _run, *, which: Callable[[str], object] = shutil.which
     """What the build needs and this Mac lacks: Homebrew's programs, and whether Xcode's command line tools are."""
     programs = [tool for tool in ("cmake", "gperf") if not which(tool)]
     try:
-        openssl = run(["brew", "--prefix", "openssl@3"]).returncode == 0
+        openssl = run(["brew", "--prefix", "--installed", "openssl@3"]).returncode == 0
     except FileNotFoundError:  # no Homebrew here
         openssl = False
     if not openssl:
@@ -433,8 +433,11 @@ class BotRefused(BotApiError):
 
 
 def _silent(cfg: Config) -> BotApiError:
-    look = cfg.locale.run("botapi status")
-    return BotApiError(f"the own Bot API server does not answer; check its log and\n{look}", "server_silent")
+    logs = str(cfg.data_dir / "logs")
+    return BotApiError(
+        f"the own Bot API server does not answer for the bot: see its logs, {logs}/botapi*.log", "server_silent",
+        logs=logs,
+    )  # fmt: skip
 
 
 def on_own_server(cfg: Config) -> bool:
