@@ -2225,12 +2225,16 @@ async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args,
     fake_model.script = lambda request: fakemodel.Say(body.format(request.human[-8:]))
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
-        live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=3)
+        live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=20)
         sent = live.telegram.add_text(MEMBER, "a question")["message"]
+        await wait_until(lambda: "turn_reopened" in events(live.cfg), timeout=120)
+        refused = 20 - len(live.telegram.failures.pop("sendMessage"))
+        assert refused == 1  # no second try, no plain text, no word of OpenClaw's own
         await wait_until(lambda: live.telegram.sent, timeout=120)
-        await asyncio.sleep(15)  # nothing answers it again
-        assert len(live.telegram.sent) == 1, live.sent()
-        assert "turn_reopened" in events(live.cfg)
+        await asyncio.sleep(40)  # nothing answers it again, OpenClaw's own queue included (5 s, then 25 s)
+        [text] = live.sent()
+        assert "<b>Bold</b>" in text, text
+        assert text.endswith("for question"), text
         assert events(live.cfg).count("message_replayed") == 1
         row = query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0]
         assert row["answered_at"] is not None
@@ -2257,7 +2261,8 @@ async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_ag
         hang["on"] = True
         live.telegram.add_text(MEMBER, "said just before")
         await wait_until(lambda: hang["seen"], timeout=60)
-        os.kill(live.agent().process.pid, signal.SIGKILL)  # within the plugin's 5 s for Core's answer: nothing spooled
+        os.kill(live.agent().process.pid, signal.SIGKILL)  # within the plugin's 5 s for Core's answer
+        assert not list(live.cfg.spool_dir.glob("*.json"))  # or the spool brings it, and this proves nothing
         hang["on"] = False
         await wait_until(lambda: answers_to(live, "said just before"), timeout=300)
         await asyncio.sleep(20)
@@ -2292,7 +2297,14 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
         live.telegram.add_text(MEMBER, "written meanwhile", **topic)
         hold = live.cfg.locale.text("hold")
         await wait_until(lambda: hold in live.sent(), timeout=60)
+        [held] = [item["params"] for item in live.telegram.sent if item["params"].get("text") == hold]
+        assert str(held["message_thread_id"]) == str(thread)
         assert not answers_to(live, "written meanwhile")
+        with (
+            contextlib.closing(sqlite3.connect(live.cfg.db_path)) as conn,
+            conn,
+        ):  # a pause longer than the ledger waits
+            conn.execute("UPDATE host_message SET created_at = created_at - 660, spooled_at = spooled_at - 660")
         await press(live.cfg.locale.service_text("resume_button"))
         await wait_until(lambda: answers_to(live, "written meanwhile"), timeout=180)
         await asyncio.sleep(15)
