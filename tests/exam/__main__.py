@@ -1,0 +1,132 @@
+"""The exam's command, from the repo's root (docs/architecture.md, Testing):
+
+PYTHONPATH=tests .venv/bin/python -m exam signin     once: the owner signs the exam's own home in to ChatGPT
+PYTHONPATH=tests .venv/bin/python -m exam dry        with a scripted model: costs nothing
+PYTHONPATH=tests .venv/bin/python -m exam run        with the real model
+    PYTHONPATH=tests .venv/bin/python -m exam judge      the judge itself, on chats with a known verdict
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import fakemodel
+from helpers import free_port
+from klepa_core import app
+from klepa_core.host import install as host
+from klepa_core.host import runtime as rt
+
+from . import dialogue, judge, scripted
+from .budget import Budget, Stopped
+from .run import Exam, report, write
+from .stand import Home, config_text, configure
+
+MODEL = "openai/gpt-5.6-sol"  # the family's
+HOME = Path.home() / "KlepaData-exam"
+RUNTIME = Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m exam", description=__doc__)
+    parser.add_argument("command", choices=("signin", "dry", "run", "judge"))
+    parser.add_argument("dialogues", nargs="*", help="their names; none: all of them")
+    parser.add_argument("--home", type=Path, default=HOME, help="the exam's own folder, with its sign-in")
+    parser.add_argument("--runtime", type=Path, default=Path(os.environ.get("KLEPA_TEST_RUNTIME", RUNTIME)))
+    parser.add_argument("--language", default="en", choices=("en", "ru"))
+    parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--judge", default="claude-opus-5-5", help="the judge's model, or none")
+    parser.add_argument("--turns", type=int, default=60, help="the most turns of the model in this run")
+    parser.add_argument("--most-used", type=float, default=50.0, help="stop at this share of the plan's limit, percent")
+    parser.add_argument("--hours", default="01:00-06:00", help="when it may run, by this Mac's clock, or any")
+    parser.add_argument("--again", type=int, default=2, help="how often a failed dialogue is played once more")
+    return parser
+
+
+def _build() -> str:
+    root = Path(__file__).resolve().parents[2]
+    done = subprocess.run(
+        ["git", "-C", str(root), "describe", "--tags", "--always", "--dirty"], capture_output=True, text=True
+    )
+    return done.stdout.strip() or "an unknown build"
+
+
+def _signin(args: argparse.Namespace) -> int:
+    home = Home(args.home)
+    home.make(args.runtime)
+    with home.held():
+        text = config_text(
+            home, language=args.language, zone="UTC", model=args.model, telegram=free_port(), service="http://127.0.0.1:1",
+            ids=(1, 2), scripted=False,
+        )  # fmt: skip
+        cfg = configure(home, text)
+        app.init_layout(cfg)
+        host.install(cfg, say=print)
+        host.login_device(cfg)
+    print("Signed in. Nothing else is needed for `python -m exam run`.")
+    return 0
+
+
+async def _played(args: argparse.Namespace, home: Home) -> int:
+    wanted = [dialogue.load(name, args.language) for name in args.dialogues or dialogue.names()]
+    dry = args.command == "dry"
+    fake = fakemodel.FakeModel()
+    fake.script = scripted.script
+    if dry:
+        await fake.start()
+    exam = Exam(
+        home=home,
+        language=args.language,
+        model=fake if dry else args.model,
+        budget=Budget(args.turns),
+        ask=None if dry or args.judge == "none" else judge.claude(args.judge),
+        hours=None if dry or args.hours == "any" else args.hours,
+        most_used=args.most_used,
+        again=0 if dry else args.again,
+    )
+    try:
+        with home.held():
+            passed = await exam.run(wanted)
+    finally:
+        if dry:
+            await fake.stop()
+    text = report(exam, _build(), "scripted (a dry run)" if dry else args.model)
+    if dry:
+        print(text)
+    else:
+        print(f"The report: {write(text, home.root / 'reports')}")
+    return 2 if exam.stopped else 0 if passed else 1
+
+
+def main() -> int:
+    args = _parser().parse_args()
+    try:
+        if args.command == "signin":
+            return _signin(args)
+        if args.command == "judge":
+            found = judge.calibrate(judge.claude(args.judge))
+            for name, right, said in found:
+                print(f"{'ok' if right else 'WRONG'}: {name}: {said}")
+            return 0 if all(right for _, right, _ in found) else 1
+        if args.command == "run":
+            home = Home(args.home)
+            home.make(args.runtime)
+            return asyncio.run(_played(args, home))
+        if args.language != "en":
+            raise Stopped("the scripted model knows the English words only")
+        with tempfile.TemporaryDirectory(prefix="klepa-exam-", dir="/tmp") as folder:
+            home = Home(Path(folder).resolve() / "home")
+            home.make(args.runtime)
+            return asyncio.run(_played(args, home))
+    except (Stopped, dialogue.DialogueError, rt.HostRuntimeError) as exc:
+        print(f"STOPPED: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

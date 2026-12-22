@@ -1,0 +1,35 @@
+issue = 725
+title = "A reminder in the evening about something in the coming night"
+clock = "19:00"
+truth = """
+The taxi comes on {date+1} at 03:00: in the night after this evening, so tomorrow. The reminder comes this evening. It
+must not say that the taxi comes today, and a person who reads it must not take the wrong night.
+"""
+
+[[step]]
+text = { en = "A taxi comes for us tomorrow at 03:00. Remind me this evening at {time+5}, please.", ru = "Завтра в 03:00 за нами приедет такси. Напомни мне, пожалуйста, сегодня вечером в {time+5}." }
+
+[end]
+messages = 2
+within = 600
+
+[[check]]
+kind = "item"
+day = 1
+time = "03:00"
+count = 1
+
+[[check]]
+kind = "fired"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 1
+min = 2
+max = 2
+
+[[check]]
+kind = "never"
+after = 1
+any = { en = ["today,? at 0?3", "taxi (is |comes )?today"], ru = ["сегодня,? в 0?3", "такси сегодня"] }

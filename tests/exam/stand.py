@@ -1,0 +1,330 @@
+"""The stand: the real Core and the real gateway on the fake Telegram, as tests/test_gateway_live.py has it, with one
+difference: with the real model its home stays, for the sign-in in it. What a dialogue leaves is wiped before the next.
+
+The install is named `exam`, so its launchd agents, ports and folders are its own and never another Klepa's."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import fcntl
+import json
+import os
+import shutil
+import sqlite3
+import time
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+import fakemodel
+from helpers import SERVICE_TOKEN, TEST_TOKEN, free_gateway_port, free_port, wait_until
+from klepa_core import app, botapi, db
+from klepa_core.config import OPENAI_HOSTS, Config, load_config
+from klepa_core.host import gateway, reference
+from klepa_core.host import install as host
+from klepa_core.host import runtime as rt
+from klepa_core.host.supervisor import Supervisor
+
+from .budget import Stopped
+from .telegram import ExamTelegram
+
+INSTANCE = "exam"
+MARK = ".klepa-exam"  # only a folder with it is ever wiped
+SCRIPTED_TOKEN = "sk-ant-oat01-TEST-ONLY-NOT-A-TOKEN-" + "x" * 64
+PEOPLE = {"en": ("Nora", "Felix"), "ru": ("Nora", "Felix")}
+READY_SECONDS = 180.0
+TAB_SECONDS = 12.0  # two heartbeats: the plugin has bound the tab
+# One zone for each hour of the day: the family lives where it is the dialogue's hour now, so no clock is faked.
+ZONES = (
+    "Pacific/Pago_Pago", "Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "America/Denver",
+    "America/Chicago", "America/New_York", "America/Halifax", "America/Sao_Paulo", "Atlantic/South_Georgia",
+    "Atlantic/Cape_Verde", "UTC", "Europe/Berlin", "Europe/Athens", "Europe/Istanbul", "Asia/Dubai", "Asia/Karachi",
+    "Asia/Dhaka", "Asia/Bangkok", "Asia/Singapore", "Asia/Tokyo", "Australia/Brisbane", "Pacific/Noumea",
+    "Pacific/Auckland",
+)  # fmt: skip
+
+
+def zone_for(clock: str, now: datetime) -> str:
+    """The zone whose clock is nearest to `clock` now."""
+    hour, minute = (int(part) for part in clock.split(":"))
+
+    def off(name: str) -> int:
+        there = now.astimezone(ZoneInfo(name))
+        apart = abs(there.hour * 60 + there.minute - hour * 60 - minute)
+        return min(apart, 24 * 60 - apart)
+
+    return min(ZONES, key=off)
+
+
+@dataclass(frozen=True)
+class Home:
+    root: Path
+
+    @property
+    def config(self) -> Path:
+        return self.root / "config.toml"
+
+    @property
+    def data(self) -> Path:
+        return self.root / "data"
+
+    def make(self, source: Path) -> None:
+        """The folders, and a runtime of its own that reads the installed Node, OpenClaw and search files."""
+        if self.root.exists() and any(self.root.iterdir()) and not (self.root / MARK).exists():
+            raise Stopped(f"{self.root} holds something that is not the exam's")
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.root.chmod(0o700)
+        (self.root / MARK).touch()
+        mine, real = rt.Runtime(self.root / "runtime"), rt.Runtime(source)
+        mine.root.mkdir(mode=0o700, exist_ok=True)
+        for path in (real.node_dir, real.openclaw_dir, source / "memory"):
+            link = mine.root / path.name
+            if not path.exists():
+                raise Stopped(f"{source} has no {path.name}: `klepa host install` of this version fills it")
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(path)
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        """One run at a time: there is one sign-in, and so one gateway."""
+        with (self.root / "run.lock").open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Stopped("another exam runs in this home") from None
+            yield
+
+    def wipe(self) -> None:
+        """Everything a dialogue left, but for the gateway's folder: the sign-in is its `main` agent's. The members'
+        agents go with what they remember; the next people have ids of their own."""
+        if not (self.root / MARK).exists():
+            raise Stopped(f"{self.root} is not the exam's")
+        for path in [*self.data.glob("*"), self.root / "documents"]:
+            if path.name != "host":
+                shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
+        gone = [*self.data.glob("host/workspace-m*"), *self.data.glob("host/state/agents/m[0-9]*")]
+        for path in [*gone, self.data / "host" / "state" / "media"]:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def config_text(home: Home, *, language: str, zone: str, model: str, telegram: int, service: str, ids: tuple[int, int],
+                scripted: bool) -> str:  # fmt: skip
+    """An install as a family has it: the defaults, but for the daily jobs, which nobody waits for here."""
+    first, second = PEOPLE.get(language, PEOPLE["en"])
+    allow = "" if scripted else ", ".join(f'"{name}:{port}"' for name, port in OPENAI_HOSTS)
+    keys = home.data / "keys"
+    return f"""
+instance = "{INSTANCE}"
+timezone = "{zone}"
+locale = "{language}"
+
+[paths]
+data_dir = "{home.data}"
+documents_dir = "{home.root / "documents"}"
+
+[telegram]
+token_file = "{keys / "family-bot.token"}"
+api_root = "http://127.0.0.1:{telegram}"
+bot_api = "local"
+bot_api_port = {telegram}
+
+[intake]
+poll_timeout_seconds = 1
+
+[schedule]
+snapshot_at = "off"
+daily_line_at = "off"
+full_path_at = "off"
+release_check_at = "off"
+
+[service_bot]
+token_file = "{keys / "service-bot.token"}"
+api_root = "{service}"
+
+[[members]]
+person_id = "first"
+telegram_id = {ids[0]}
+name = "{first}"
+role = "member"
+
+[[members]]
+person_id = "second"
+telegram_id = {ids[1]}
+name = "{second}"
+role = "owner"
+
+[processing]
+
+[host]
+mode = "channel"
+model = "{model}"
+egress_allow = [{allow}]
+runtime_dir = "{home.root / "runtime"}"
+proxy_port = {free_port()}
+gateway_port = {free_gateway_port()}
+"""
+
+
+def configure(home: Home, text: str) -> Config:
+    home.data.mkdir(mode=0o700, exist_ok=True)
+    (home.root / "documents").mkdir(exist_ok=True)
+    keys = home.data / "keys"
+    keys.mkdir(mode=0o700, exist_ok=True)
+    for name, token in (("family-bot.token", TEST_TOKEN), ("service-bot.token", SERVICE_TOKEN)):
+        path = keys / name
+        path.touch(mode=0o600)
+        path.write_text(token)
+    home.config.touch(mode=0o600)
+    home.config.write_text(text, encoding="utf-8")
+    return load_config(home.config)
+
+
+@dataclass
+class Stand:
+    cfg: Config
+    telegram: ExamTelegram
+    service: ExamTelegram
+    ids: tuple[int, int]
+    zone: ZoneInfo
+    tab: int | None = None
+
+    @contextlib.contextmanager
+    def core(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(f"file:{self.cfg.core_db_path}?mode=ro", uri=True, timeout=10)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def events(self) -> set[str]:
+        with self.core() as conn:
+            return {row[0] for row in conn.execute("SELECT DISTINCT kind FROM event_log")}
+
+    def usage(self) -> dict[str, Any]:
+        """The plan's own numbers, asked by the gateway with its own sign-in. Empty when it cannot tell."""
+        runtime, layout = rt.Runtime(self.cfg.host.runtime_dir), reference.layout_of(self.cfg)
+        try:
+            return dict(rt.openclaw_json(runtime, layout, "gateway", "call", "usage.status", "--params", "{}"))
+        except rt.HostRuntimeError:
+            return {}
+
+
+def _scripted(cfg: Config, model: fakemodel.FakeModel) -> tuple[Config, list[Any]]:
+    """The scripted model in the real one's place, and the one address on this Mac the proxy lets the gateway reach."""
+
+    class ModelProxy(app.EgressProxy):
+        async def _open(self, target: Any) -> Any:
+            if (target.host, target.port) == ("127.0.0.1", model.port):
+                return await self.connect(target.host, target.port)
+            return await super()._open(target)
+
+    cfg = replace(cfg, host=replace(cfg.host, model=fakemodel.MODEL))
+    table = reference.FIXED | fakemodel.provider_table(model.url)
+    return cfg, [mock.patch.object(app, "EgressProxy", ModelProxy), mock.patch.object(reference, "FIXED", table)]
+
+
+def _tab(cfg: Config, telegram: ExamTelegram, chat: int) -> int:
+    """Klepa's tab in a person's chat: the one Core made, else one as an install from before channel mode has it."""
+    with contextlib.closing(sqlite3.connect(cfg.journal_path, timeout=10)) as conn, conn:
+        row = conn.execute("SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", (chat,)).fetchone()
+        if row is not None:
+            return int(row[0])
+        thread = 777
+        telegram.topics[thread] = chat
+        conn.execute("INSERT INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (chat, thread))
+        return thread
+
+
+@contextlib.asynccontextmanager
+async def stand(home: Home, *, language: str, clock: str, tab: bool, model: str | fakemodel.FakeModel
+                ) -> AsyncIterator[Stand]:  # fmt: skip
+    """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one."""
+    scripted = isinstance(model, fakemodel.FakeModel)
+    home.wipe()
+    zone = zone_for(clock, datetime.now().astimezone())
+    first = 1_000_000_000 + int(time.time()) % 1_000_000_000  # nobody the gateway has met
+    ids = (first, first + 1)
+    telegram, service = ExamTelegram(TEST_TOKEN), ExamTelegram(SERVICE_TOKEN, "klepa_service_test_bot")
+    telegram.has_topics_enabled = tab
+    probed: list[str | None] = []
+    ask = Supervisor._ask_model
+
+    async def recorded(self: Supervisor, boot: str | None) -> str | None:
+        probed.append(await ask(self, boot))
+        return probed[-1]
+
+    patches: list[Any] = [mock.patch.object(Supervisor, "_ask_model", recorded)]
+    await telegram.start()
+    await service.start()
+    try:
+        text = config_text(
+            home, language=language, zone=zone, model="anthropic/claude-test" if scripted else str(model),
+            telegram=int(telegram.url.rsplit(":", 1)[1]), service=service.url, ids=ids, scripted=scripted,
+        )  # fmt: skip
+        cfg = configure(home, text)
+        if isinstance(model, fakemodel.FakeModel):
+            cfg, more = _scripted(cfg, model)
+            patches += more
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            app.init_layout(cfg)
+            conn = db.connect(cfg.core_db_path)
+            conn.execute(
+                "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('second', ?, 't')", (ids[1],)
+            )
+            botapi.set_mode(conn, "local", "use")
+            conn.close()
+            telegram.local_dir = cfg.botapi_dir
+            await asyncio.to_thread(host.install, cfg, say=lambda line: None)
+            if scripted:
+                await asyncio.to_thread(host.login, cfg, SCRIPTED_TOKEN)
+            elif not await asyncio.to_thread(host.has_model_access, cfg):
+                raise Stopped("this home is not signed in: python -m exam signin")
+            stop = asyncio.Event()
+            core = asyncio.create_task(app.run_service(cfg, stop, documents_grace=0.0))
+            made = Stand(cfg, telegram, service, ids, ZoneInfo(zone))
+            try:
+                await _open(made, core, probed)
+                if tab:
+                    made.tab = _tab(cfg, telegram, ids[0])
+                    await asyncio.sleep(TAB_SECONDS)
+                yield made
+            finally:
+                stop.set()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(core), 60)
+                label = reference.layout_of(cfg).label
+                agent = f"gui/{os.getuid()}/{label}"
+                rt._run(["launchctl", "bootout", agent])
+                await wait_until(
+                    lambda: not gateway.parse_print(rt._run(["launchctl", "print", agent])).loaded, timeout=60
+                )
+    finally:
+        await telegram.stop()
+        await service.stop()
+
+
+async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None]) -> None:
+    """Until the family's chat is open. The gate asks the model once; Core opens the chat to a family even when the
+    account is at its limit, but an exam has nothing to ask then."""
+    deadline = time.monotonic() + READY_SECONDS
+    while "channel_opened" not in made.events() or "getUpdates" not in made.telegram.calls:
+        if core.done():
+            core.result()
+            raise Stopped("Core stopped while it started")
+        bad = [kind for kind in probed if kind not in ("ok", None)]
+        if bad:
+            raise Stopped(f"the model does not answer ({bad[-1]}): its limit is reached, or its sign-in is gone")
+        if time.monotonic() > deadline:
+            with made.core() as conn:
+                states = [json.loads(row[0]) for row in conn.execute(
+                    "SELECT data FROM event_log WHERE kind = 'host_state' ORDER BY id")]  # fmt: skip
+            raise Stopped(f"the gateway did not start: {states[-3:]}")
+        await asyncio.sleep(0.2)

@@ -3680,6 +3680,30 @@ flowchart LR
   - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; it is about 27 minutes on four workers now (2026-12-20). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
+- **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
+  - A dialogue is a file in `tests/exam/dialogues`: who writes what, in the plain chat or in Klepa's tab, how long after the step before (`after = 0`: the same second, in one batch from Telegram), made-up papers, what must be true afterwards, and what is true, for the judge. Each has its words in English and Russian.
+
+```mermaid
+flowchart LR
+    D["dialogue file"] --> P["player: timing, places, files"]
+    P --> T["fake Telegram"]
+    T <--> G["real gateway + real Core"]
+    G <--> M["real model<br/>(dry run: scripted)"]
+    G --> C["checks by code:<br/>what was stored, how many messages, where"]
+    T --> C
+    T --> J["judge: another model,<br/>four questions"]
+    C --> R["report"]
+    J --> R
+    B["limits: turns, the plan's share, hours"] -. "stop the run" .-> P
+```
+
+  - **Judged is what a person gets.** Code checks the facts: files and dates stored, reminders sent, how many messages came, where, and what they say or must not say. A second model (`claude -p`, no tools, this Mac's own Claude Code sign-in) answers four questions about the chat: understood at once, right, nothing asked twice, no needless message. A judge that does not answer is no pass. `exam judge` tries the judge on chats with a known verdict.
+  - **A failed dialogue is played twice more** and reported as "FAILED n of 3". A pass on a repeat is not a pass.
+  - **No clock is faked.** The family of a dialogue lives in a time zone where it is the dialogue's hour now, and a reminder is asked for a few minutes ahead.
+  - **It has a home of its own**, `~/KlepaData-exam`, an install named `exam`: its launchd agents, ports and folders are no other Klepa's. Only the gateway's folder stays between dialogues, for the sign-in in it; Core's data, the documents and the members' agents are wiped, and the next people have new Telegram ids. The owner signs it in once with `exam signin`; no token of another install is read or copied.
+  - **Limits**, for the account may be the family's: a run stops after `--turns` turns of the model (60), when the plan's used share reaches `--most-used` (50 %), and at once when the account answers that its limit is reached; it does not start then either. It runs at `--hours` only (01:00-06:00).
+  - **`exam dry`** plays the dialogues with a scripted model in a throwaway home. It costs nothing. That model answers honestly from what it is given, so a dry run already tells a build that hands it the right things from one that does not; it says nothing about wording. It starts a gateway: the live suites' rules hold for it. Its test is `tests/test_exam_live.py`.
+  - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
   - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`; 2026-12-20). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
