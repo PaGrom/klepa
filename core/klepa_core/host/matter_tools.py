@@ -29,7 +29,7 @@ from ..recurrence import (
     quiet_end,
     smallest_gap,
 )
-from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, past_end
+from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, item_end, past_end
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 
@@ -295,9 +295,14 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     if following is not None and rule.kind != "once" and item["end_date"] is not None:
         following = None if following > date.fromisoformat(str(item["end_date"])) else following  # #586
     shown = []
+    end = item_end(box.conn, item["id"])
     for row in box.conn.execute(
         "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY days_before DESC, id", (item["id"],)
     ):
+        due = None if row["next_due"] is None else reminders._local(float(row["next_due"]))
+        soon = row["first_at"] is not None and row["next_due"] == row["first_at"]  # it comes, for a day in its lead
+        if due and end and not soon and past_end(due, int(row["days_before"]), end, reminders.zone):
+            due = None  # it ends there instead (#586, #588)
         shown.append(
             {
                 "days_before": int(row["days_before"]),
@@ -306,7 +311,7 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
                 "comes_again": {"every": row["again_every"], "times": row["again_times"]}
                 if row["until_done"]
                 else None,
-                "next": None if row["next_due"] is None else reminders.moment(reminders._local(float(row["next_due"]))),
+                "next": None if due is None else reminders.moment(due),
             }
         )
     view: dict[str, Any] = {"id": f"i{item['id']}", "text": str(item["text"])}
@@ -460,6 +465,7 @@ class _Entry:
     night_key: str | None = None  # the asked moment the person's answer allows it by (#571)
     rule: Rule | None = None  # a moved reminder's rule, anchored on its new day
     new_rule: Rule | None = None  # another repeat, which a moved reminder takes as it is (#597)
+    only_soon: bool = False  # it comes soon and never again: the rule's next is past the item's end (#588)
 
     def key(self) -> tuple[object, ...]:
         return (self.days_before, self.at.strftime("%H:%M"), self.exact, tuple(sorted(self.recipients)))
@@ -537,9 +543,12 @@ def _entries(
     return entries
 
 
-def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry: _Entry) -> None:
+def _checked(
+    reminders: Reminders, caller: Caller, text: str, rule: Rule, entry: _Entry, until: date | None = None
+) -> None:
     """Every check the reminder's making would make, now; a time in quiet hours is marked on the entry and settled
-    for the whole call by _nights_settled."""
+    for the whole call by _nights_settled. One whose first time comes after the item's last day (`until`) would never
+    come: refused, not promised (#588)."""
     try:
         entry.first = reminders.prepare(
             caller.person_id,
@@ -563,7 +572,16 @@ def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry:
         entry.night_ok = entry.night_key is not None
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    return None
+    if until is None or rule.kind == "once" or entry.first is None:
+        return
+    lead, today = entry.days_before, reminders.zone_now().date()
+    entry.only_soon = entry.first_at is not None and past_end(entry.first, lead, until, reminders.zone)
+    if entry.first_at is not None:  # it comes soon, for the day whose lead today is in (#265)
+        over = occurrence_for(rule, entry.start, lead, today) > until
+    else:
+        over = past_end(entry.first, lead, until, reminders.zone)
+    if over:
+        raise ToolRefused(f"that comes after its last day, {until}: give a time still ahead, or a later until")
 
 
 def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
@@ -650,7 +668,7 @@ def _add(
     answer = {"status": "set", "reminder": created.id, "when": reminders.moment(created.first),
               "for": reminders.names(entry.recipients),
               "comes_again": {"every": entry.every, "times": entry.times} if entry.until_done else None}  # fmt: skip
-    if entry.first is not None and created.first != entry.first:  # its first time today, then the rule's
+    if entry.first is not None and created.first != entry.first and not entry.only_soon:  # today, then the rule's
         answer["then"] = reminders.moment(entry.first)
     return answer
 
@@ -736,13 +754,14 @@ def _owner(box: ToolBox) -> str:
     return next(person for person, member in members.items() if member.role == "owner")
 
 
-def _filed(box: ToolBox, caller: Caller, kind: str, item: int, row: int | None, line: str | None = None) -> None:
+def _filed(box: ToolBox, caller: Caller, kind: str, item: int, row: int | None, line: str | None = None) -> int:
     """What a filing did (bills PR 2a), for its notice and the catch-up's message."""
     assert caller.filing is not None
-    box.conn.execute(
+    made = box.conn.execute(
         "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (caller.filing[0], kind, item, row, line, box.clock()),
     )
+    return int(made.lastrowid or 0)
 
 
 def _filing_space(caller: Caller, matter: sqlite3.Row | None) -> str:
@@ -754,14 +773,14 @@ def _filing_space(caller: Caller, matter: sqlite3.Row | None) -> str:
 
 
 def _filing_entries(
-    reminders: Reminders, caller: Caller, text: str, rule: Rule, entries: list[_Entry]
+    reminders: Reminders, caller: Caller, text: str, rule: Rule, entries: list[_Entry], until: date | None
 ) -> tuple[list[_Entry], list[dict[str, Any]]]:
     """A filing's reminders: one whose moment has passed or falls in the quiet hours is skipped, not refused, and the
     item is made all the same; no night question is ever asked."""
     kept, skipped = [], []
     for entry in entries:
         try:
-            _checked(reminders, caller, text, rule, entry)
+            _checked(reminders, caller, text, rule, entry, until)
         except ToolRefused as exc:
             skipped.append({"status": "skipped", "days_before": entry.days_before, "reason": str(exc)})
             continue
@@ -832,10 +851,10 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return answer
     skipped: list[dict[str, Any]] = []
     if caller.filing is not None:
-        entries, skipped = _filing_entries(reminders, caller, text, rule, entries)
+        entries, skipped = _filing_entries(reminders, caller, text, rule, entries, until)
     else:
         for entry in entries:
-            _checked(reminders, caller, text, rule, entry)
+            _checked(reminders, caller, text, rule, entry, until)
         stop = _nights_settled(reminders, caller, entries)
         if stop is not None:
             return stop
@@ -856,16 +875,15 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matter_id=None if matter is None else int(matter["id"]),
             nudge=int(bool(params.get("nudge", False))), in_summary=int(bool(params.get("in_summary", True))),
         )  # fmt: skip
+        added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
     planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers, "say": SAID_SET,
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if "period" in params:  # bills PR 2a: the period a document gave
-        planned["period"] = _period(box, caller, item, params["period"])
-    if caller.filing is not None:
-        placed = planned.get("period", {})
-        _filed(box, caller, "added", item, int(placed["row"][1:]) if placed.get("status") in ("adopted", "added")
-               else None)  # fmt: skip
+        placed = planned["period"] = _period(box, caller, item, params["period"])
+        if added is not None and placed.get("status") in ("adopted", "added"):
+            box.conn.execute("UPDATE filing_effect SET row_id = ? WHERE id = ?", (int(placed["row"][1:]), added))
     return planned
 
 
@@ -955,7 +973,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
         entry.rule, entry.new_rule = anchored, new_rule
-        _checked(reminders, caller, text, anchored, entry)
+        _checked(reminders, caller, text, anchored, entry, until)
         moves.append((reminder, entry))
     if day is not None and day != old_day and new_rule is None:  # a new repeat names its own days
         rule = _anchor(rule, day)
@@ -969,10 +987,16 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused(f"{refused}; or name its reminders anew with remind in the same call")
     ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
     for entry in plan["new"]:
-        _checked(reminders, caller, text, rule, entry)
-    stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
-    if stop is not None:
-        return stop
+        _checked(reminders, caller, text, rule, entry, until)
+    if caller.filing is not None:  # nobody answers in the reader's chat (#602); a night allowed before stays allowed
+        nights = [entry for reminder, entry in moves if entry.quiet and not reminder["night_ok"]]
+        if nights or any(entry.quiet for entry in plan["new"]):
+            raise ToolRefused("a filing asks no night question: a reminder would come at night with this date or time; "
+                              "make the other changes without it")  # fmt: skip
+    else:
+        stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
+        if stop is not None:
+            return stop
     now = box.clock()
     fields: dict[str, object] = {"text": text, "todo": int(todo), "rule": None if day is None else rule.to_json()}
     fields |= {"on_date": None if day is None else day.isoformat(),
@@ -1013,7 +1037,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             following = None if entry.rule is None else next_occurrence(
                 entry.rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before
             )  # fmt: skip
-            if entry.first_at is not None and first == entry.first_at and following is not None:
+            if first == entry.first_at and following is not None and not entry.only_soon:
                 moved["then"] = reminders.moment(following)  # its first time today, then the rule's: say both
             answers.append(moved)
         if todo != bool(row["todo"]) and wanted is None:  # to do or not: how its reminders come again follows
@@ -1293,9 +1317,9 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: its latest day up to today, else its next; date names another of its days, row one of its periods (p12) "
-    "instead; evidence is the record that shows it. A day already done answers already done. undo opens Klepa's own "
-    "mark again.",
+    "repeat: the day its last reminder was for, else its latest day, else its next; date names another day, row one "
+    "of its periods (p12); evidence: the record that shows it. undo opens "
+    "Klepa's own mark again.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},

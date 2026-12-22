@@ -34,13 +34,13 @@ from ..fact_moves import FactMoves
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import HostQueue
 from ..locale import Locale, available_locales, load_locale
-from ..notices import NO_ACTION, PAY_ACTION, Notices
+from ..notices import PAY_ACTION, Notices
 from ..nudges import NUDGE_ACTION, Nudges
 from ..processing.jobs import Jobs
 from ..reminders import ACTION as REMIND_ACTION
 from ..reminders import DONE as REMINDER_DONE
 from ..reminders import LATER as REMINDER_LATER
-from ..reminders import Reminders
+from ..reminders import NO_ACTION, Reminders
 from ..workflow_buttons import ACTION as WORKFLOW_ACTION
 from ..workflow_buttons import WorkflowButtons
 from .intake import Classified

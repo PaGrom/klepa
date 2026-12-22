@@ -530,3 +530,111 @@ def test_a_long_catchup_message_keeps_whole_lines_under_the_limit(scene):
     lines = text.splitlines()
     shown = [line for line in lines if line.endswith("x" * 250)]
     assert lines[-1] == scene.locale.text("filed_more").format(n=30 - len(shown))
+
+
+# ---- #602: what the final review of the bills left -------------------------------------------------------------------
+
+
+def both_told(scene):
+    """A household bill the member sent: both have its notice with "Not needed"."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member"), "added", item, row)
+    scene.notices.send_due()
+    confirm(scene)
+    return item
+
+
+def test_a_bill_brought_back_by_words_is_told_to_the_other_person(scene):
+    """M3 (R5.5): "bring it back" said nothing to the other person: a bill has no reminders."""
+    item = both_told(scene)
+    scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    before = len(messages(scene))
+    scene.notices.reminders.drop_item("owner", item, undo=True)
+    line = scene.locale.text("bill_restored_by").format(who="Owner", text="pay heating")
+    assert messages(scene)[before:] == [(MEMBER, line, [])]
+
+
+def test_a_bill_dropped_by_words_is_told_to_the_other_person_and_by_the_button_is_not(scene):
+    item = both_told(scene)
+    before = len(messages(scene))
+    scene.notices.no_pressed(button(scene, MEMBER, NO_ACTION), "member")  # the other copy is marked instead
+    assert len(messages(scene)) == before
+    scene.notices.reminders.drop_item("member", item, undo=True)
+    scene.clock.now += 60
+    scene.notices.reminders.drop_item("member", item, undo=False)
+    keys = ("bill_restored_by", "bill_dropped_by")
+    lines = [scene.locale.text(key).format(who="Member", text="pay heating") for key in keys]
+    assert messages(scene)[before:] == [(OWNER, line, []) for line in lines]
+
+
+def test_a_persons_own_bill_dropped_by_words_is_told_to_nobody(scene):
+    item, _ = bill(scene, space="personal:member", creator="member")
+    scene.notices.reminders.drop_item("member", item, undo=False)
+    assert messages(scene) == []
+
+
+def test_a_bill_made_personal_since_is_told_to_nobody_who_cannot_see_it(scene):
+    """The review's I1: whoever once had its button heard its new private name."""
+    item = both_told(scene)
+    before = len(messages(scene))
+    matters.update_item(scene.conn, item, NOW, space_id="personal:owner", text="a private loan")
+    scene.notices.reminders.drop_item("owner", item, undo=False)
+    scene.notices.reminders.drop_item("owner", item, undo=True)
+    assert messages(scene)[before:] == []
+
+
+def test_a_bill_dropped_before_its_notice_is_told_to_nobody(scene):
+    """The review's M1: the owner heard that a bill they had never heard of was gone."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member", ended=NOW - 10), "added", item, row)
+    scene.notices.reminders.drop_item("member", item, undo=False)
+    assert messages(scene) == []
+
+
+def test_no_cut_short_after_the_drop_spends_every_copy_on_the_next_press(scene):
+    """The review's M2: the item is gone and the buttons still there; the other copy's button goes too."""
+    item = both_told(scene)
+    scene.notices.reminders.drop_item("owner", item, undo=False, tell_bill=False)  # and Core stopped here
+    assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    retired = scene.conn.execute("SELECT chat_id FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchall()
+    assert {row[0] for row in retired} == {OWNER, MEMBER}
+    ticked = {
+        chat
+        for chat, payload in scene.conn.execute(
+            "SELECT chat_id, payload FROM outbound WHERE method = 'editMessageReplyMarkup'"
+        )
+        if "\u2713" in json.dumps(json.loads(payload), ensure_ascii=False)
+    }
+    assert ticked == {OWNER}  # the member pressed nothing
+
+
+def test_no_cut_short_before_the_drop_leaves_a_button_that_still_answers(scene, monkeypatch):
+    """M7: the buttons were spent first, so a stop left the bill open and nobody able to refuse it."""
+    item = both_told(scene)
+    drop = scene.notices.reminders.drop_item
+
+    def stopped(*args, **kwargs):
+        raise SystemExit
+
+    monkeypatch.setattr(scene.notices.reminders, "drop_item", stopped)
+    with pytest.raises(SystemExit):
+        scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    monkeypatch.setattr(scene.notices.reminders, "drop_item", drop)
+    assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    assert scene.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "cancelled"
+
+
+def test_a_step_that_keeps_failing_is_logged_once_and_when_it_is_well_again(scene, monkeypatch):
+    def broken():
+        raise ValueError
+
+    works = scene.notices.lapse
+    broken.__name__ = "lapse"
+    monkeypatch.setattr(scene.notices, "lapse", broken)
+    for _ in range(3):
+        scene.notices.tick()
+    monkeypatch.setattr(scene.notices, "lapse", works)
+    scene.notices.tick()
+    scene.notices.tick()
+    kinds = [row[0] for row in scene.conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'notices_%' ORDER BY id")]
+    assert kinds == ["notices_failed", "notices_well"]

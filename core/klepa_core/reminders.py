@@ -39,6 +39,7 @@ from .locale import Locale
 from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrence_for, occurrences, place, quiet_end
 
+NO_ACTION = "filing_no:"  # "Not needed" under what a filing added (bills PR 2a)
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
 BUTTON_TTL_SECONDS = 24 * 3600.0
 ASK_KEY = "reminder_ask:"
@@ -430,7 +431,7 @@ class Reminders:
         if row is None:
             raise ReminderRefused("no such item")
         now = self.clock()
-        later: str | None = None
+        others: dict[str, str] = {}
         with transaction(self.conn):
             if undo:
                 occurrence = day.isoformat() if day is not None else self._last_done(item)
@@ -464,18 +465,18 @@ class Reminders:
                 if row["state"] != "open":
                     raise ReminderRefused("nothing of it waits to be done")
                 # a period's own day is closed as it is (final review I3), else the rule says which day
-                occurrence, later = (day.isoformat(), None) if exact and day else self._occurrence(row, day)
+                occurrence, others = (day.isoformat(), {}) if exact and day else self._occurrence(row, day)
                 self.close_occurrence(item, occurrence, person, now, by_klepa=True, evidence=evidence)
         self.events.log("item_marked", {"item": item, "occurrence": occurrence, "kind": "open" if undo else "done"})
         latest = self._latest_sent(item, occurrence)
         came = None if latest is None else self._local(float(latest["due_at"])).isoformat()
-        answer: dict[str, object] = {"text": str(row["text"]), "occurrence": occurrence, "came": came}
-        if later is not None:
-            answer["next_open"] = later  # a past day was closed; a receipt for this one names it (final review I1)
-        return answer
+        return {"text": str(row["text"]), "occurrence": occurrence, "came": came, **others}
 
-    def _occurrence(self, row: sqlite3.Row, day: date | None) -> tuple[str, str | None]:
-        """The day of the item that is done now, and, when that is a past day, the next open one within 31 days."""
+    def _occurrence(self, row: sqlite3.Row, day: date | None) -> tuple[str, dict[str, str]]:
+        """The day of the item that is done now. With no day named: the day ahead its latest reminder was about, while
+        open (#461), else the latest past one, else the next within 31 days. With it the open day that may have been
+        meant instead, which a receipt for it names: `next_open` when a past day is closed (final review I1),
+        `older_open` when a day ahead is."""
         today = self._now().date()
         rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
         if rule.kind == "once" or row["on_date"] is None:
@@ -484,7 +485,7 @@ class Reminders:
                 raise ReminderRefused("that day is not one of its days")
             if self._done(int(row["id"]), occurrence) is not None:
                 raise ReminderRefused("nothing of it waits to be done")
-            return occurrence, None
+            return occurrence, {}
         first = max(self._local(float(row["created_at"])).date(), date.fromisoformat(str(row["on_date"])))
         noon = time_of_day(12)
         days = [
@@ -502,14 +503,22 @@ class Reminders:
                 raise ReminderRefused("that day is not one of its days")
             if day not in open_days:
                 raise ReminderRefused("nothing of it waits to be done")
-            return day.isoformat(), None
+            return day.isoformat(), {}
+        told = self.conn.execute(
+            "SELECT f.item_occurrence FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE r.item_id = ? AND f.state = 'sent' ORDER BY f.due_at DESC, f.id DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        ahead = None if told is None else next((d for d in open_days if d > today and d.isoformat() == told[0]), None)
         past = [d for d in days if d <= today]
+        if ahead is not None:
+            return ahead.isoformat(), {"older_open": past[-1].isoformat()} if past and past[-1] in open_days else {}
         future = [d for d in open_days if d > today]
         if past and past[-1] in open_days:
-            return past[-1].isoformat(), future[0].isoformat() if future else None
+            return past[-1].isoformat(), {"next_open": future[0].isoformat()} if future else {}
         if not future:
             raise ReminderRefused("nothing of it waits to be done")
-        return future[0].isoformat(), None
+        return future[0].isoformat(), {}
 
     def _last_done(self, item: int) -> str | None:
         row = self.conn.execute(
@@ -526,10 +535,11 @@ class Reminders:
         ).fetchone()
         return found
 
-    def drop_item(self, person: str, item: int, *, undo: bool) -> dict[str, Any]:
+    def drop_item(self, person: str, item: int, *, undo: bool, tell_bill: bool = True) -> dict[str, Any]:
         """The item and its reminders gone, its author told once (the owner, 2026-12-04: every removal can be
-        undone). The undo brings back the item and only the reminders the drop took; one whose time has passed is
-        left out and named (`passed`)."""
+        undone); of a bill, which has no reminders, the others concerned are told (`_tell_bill`), unless `tell_bill`
+        is off: "Not needed" marks their copies instead. The undo brings back the item and only the reminders the
+        drop took; one whose time has passed is left out and named (`passed`)."""
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         if row is None:
             raise ReminderRefused("no such item")
@@ -544,6 +554,8 @@ class Reminders:
                 matters.set_state(self.conn, item, "cancelled", now.timestamp())
                 if taken:
                     self._tell_author(taken[0], person, "reminder_cancelled_by", "cancelled")
+                if tell_bill:
+                    self._tell_bill(row, person, "bill_dropped_by", "dropped")
             self.events.log("item_dropped", {"item": item, "reminders": [int(r["id"]) for r in taken]})
             return {"next": None, "passed": []}
         if row["state"] != "cancelled":
@@ -568,6 +580,7 @@ class Reminders:
             restored = [r for r in taken if r["dropped"] and int(r["id"]) not in passed]
             if restored:
                 self._tell_author(restored[0], person, "reminder_restored_by", "restored")
+            self._tell_bill(row, person, "bill_restored_by", "restored")
         self.events.log("item_restored", {"item": item, "passed": passed})
         self.wake.set()
         return {"next": min(firsts) if firsts else None, "passed": passed}
@@ -597,6 +610,38 @@ class Reminders:
             "UPDATE reminder_firing SET version = ?, next_repeat_at = ? WHERE id = ?", (version, again, latest["id"])
         )
         return True
+
+    def _tell_bill(self, item: sqlite3.Row, person: str, key: str, what: str) -> None:
+        """A bill dropped or brought back by words (R5.5, #602): a line to the person it reminds and to whoever was
+        told of it with "Not needed", but not to the one who did it, to anybody who does not see it now (it may have
+        become personal since), nor to one whose notice of it has not gone yet: that one leaves it out."""
+        if not item["nudge"]:
+            return
+        owner = next(who for who, member in self.members.items() if member.role == "owner")
+        chats = {
+            int(chat)
+            for (chat,) in self.conn.execute(
+                "SELECT chat_id FROM button_action WHERE action = ?", (f"{NO_ACTION}{item['id']}",)
+            )
+        }
+        payer = matters.bill_person(item, owner)
+        text = self.locale.text(key).format(who=self._name(person), text=item["text"])
+        for who, member in self.members.items():
+            if who == person or not (who == payer or member.telegram_id in chats):
+                continue
+            if matters.item_visible(self.conn, who, item) and not self._untold(int(item["id"]), who):
+                stamp = int(self.clock() * 1000)  # dropped and brought back again: told each time
+                self.outbox.enqueue_text(f"bill_{what}:{item['id']}:{who}:{stamp}", member.telegram_id, text)
+
+    def _untold(self, item: int, person: str) -> bool:
+        """A filing added the item and the person's notice of it has not gone."""
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM filing_effect e WHERE e.item_id = ? AND e.kind = 'added' AND NOT EXISTS ("
+                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id)",
+                (item, person),
+            ).fetchone()
+        )
 
     def _tell_author(self, row: sqlite3.Row, person: str, key: str, what: str) -> None:
         """Someone else cancelled or brought back the author's reminder: Core tells the author (the owner,
