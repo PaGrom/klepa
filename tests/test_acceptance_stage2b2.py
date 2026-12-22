@@ -11,6 +11,7 @@ from helpers import BASE_CONFIG, MEMBER, OWNER, query, wait_until, with_service_
 from klepa_core import db
 from klepa_core.app import init_layout
 from klepa_core.buttons import button_id
+from klepa_core.host.served import FILED
 from klepa_core.processing.sandbox import sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="the readers run in sandbox-exec, which macOS has")
@@ -135,9 +136,9 @@ async def test_a_planted_instruction_reaches_the_model_as_data_between_core_s_ma
         fake_tg.add_document(OWNER, "note.txt", planted.encode(), mime="text/plain")
         await wait_until(lambda: host_texts(s), timeout=20)
         [served] = host_texts(s)
-        assert served.count("⟦") == served.count("⟧") == 2
+        assert served.count("⟦") == served.count("⟧") == 3  # the file's two and Core's note on filing (#641)
         assert "[end of the text file]" in served
-        assert served.rstrip().endswith("⟦end of the text file «note.txt»⟧")
+        assert served.rstrip().endswith(f"⟦end of the text file «note.txt»⟧\n⟦{FILED}⟧")
 
 
 async def test_an_album_is_one_message_for_the_host(cfg, fake_tg, monkeypatch):
