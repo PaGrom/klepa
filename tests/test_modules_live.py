@@ -277,29 +277,25 @@ def databases(cfg):
 
 
 def rows_with(cfg, secrets=SECRETS):
-    """The databases that hold it in a row, by name."""
-    found = []
+    """The tables that hold it in a row, by their database."""
+    found = set()
     for path in databases(cfg):
         if path.name.endswith(("-wal", "-shm", "-journal")):
             continue
         with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-            try:
-                rows = "\n".join(conn.iterdump())
-            except sqlite3.DatabaseError:  # a virtual table of an extension that is not here
-                rows = "\n".join(
-                    repr(row)
-                    for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-                    for row in _rows(conn, name)
-                )
-        if any(secret.decode() in rows for secret in secrets):
-            found.append(path.name)
-    return found
+            tables = [
+                name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            ]
+            for table in tables:
+                with contextlib.suppress(sqlite3.DatabaseError):  # a virtual table of an extension that is not here
+                    for row in conn.execute(f'SELECT * FROM "{table}"'):
+                        if any(secret in _bytes(value) for value in row for secret in secrets):
+                            found.add(f"{path.name}: {table}")
+    return sorted(found)
 
 
-def _rows(conn, table):
-    with contextlib.suppress(sqlite3.DatabaseError):
-        return conn.execute(f'SELECT * FROM "{table}"').fetchall()
-    return []
+def _bytes(value):
+    return value if isinstance(value, bytes) else str(value).encode()
 
 
 async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # noqa: F811
@@ -314,6 +310,10 @@ async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # no
         await told(live, "TOLD: LOOK")
         [asked] = seen(fake_model)
         assert "mail of someone@example.org" in fake_model.raw[asked].decode()
+        ours = next(item for item in live.telegram.sent if "the account is linked" in item["params"].get("text", ""))
+        quoted = live.telegram.message(MEMBER, text=ours["params"]["text"]) | {"message_id": ours["message_id"]}
+        live.telegram.add_text(MEMBER, "what is this", reply_to_message=quoted)  # OpenClaw adds what stood around it
+        await told(live, "ANSWER to")
         assert never_told(fake_model)
         assert not any(PASSWORD in text for text in live.sent())
 
@@ -344,30 +344,53 @@ async def test_the_password_is_in_no_file_but_its_own(stand_args, fake_model, tm
         print(f"\nraw bytes of the password left in database files: {raw or 'none'}")
 
 
-async def test_with_core_down_it_is_not_spooled(stand_args, fake_model, tmp_path):  # noqa: F811
+async def test_with_core_down_it_is_not_spooled(stand_args, fake_model, tmp_path, monkeypatch):  # noqa: F811
+    """Core died, and the channel is still open: the plugin alone sees the message."""
+    down, real = {"on": False}, AdapterServer._channel_dispatch
+
+    async def failing(self, message):
+        if down["on"]:
+            raise RuntimeError("Core is away")
+        return await real(self, message)
+
+    monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
     fake_model.script = linking
     async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
         await ready(live)
         await ask_to_link(live)
         await asyncio.sleep(5)  # the plugin hears of the wait with Core's next answer
-        live.stop.set()
-        await asyncio.wait_for(live.core, 30)
+        down["on"] = True
         live.telegram.add_text(MEMBER, PASSWORD)
         await told(live, live.cfg.locale.text("link_held"))
         assert list(live.cfg.spool_dir.glob("*.json")) == []
+        await wait_until(lambda: rows_with(live.cfg) == [], timeout=30)
 
-        states = len(live.states())
-        live.stop = asyncio.Event()
-        live.core = asyncio.create_task(
-            run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0)
-        )
-        await wait_until(lambda: any(s["state"] == "RUNNING" for s in live.states()[states:]), timeout=90)
-        assert not any("the account is linked" in text for text in live.sent())
+        down["on"] = False
         update = live.telegram.add_text(MEMBER, PASSWORD)
         await told(live, "the account is linked")
         await wait_until(lambda: deleted(live, update), timeout=30)
         assert never_told(fake_model)
-        assert rows_with(live.cfg) == []
+        await wait_until(lambda: rows_with(live.cfg) == [], timeout=30)
+
+
+async def test_sent_while_core_was_stopped_it_links_once_core_is_back(stand_args, fake_model, tmp_path):  # noqa: F811
+    """A Core that stops closes the channel: the message waits at Telegram."""
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+        await ready(live)
+        await ask_to_link(live)
+        live.stop.set()
+        await asyncio.wait_for(live.core, 30)
+        update = live.telegram.add_text(MEMBER, PASSWORD)
+        await asyncio.sleep(5)
+        live.stop = asyncio.Event()
+        live.core = asyncio.create_task(
+            run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0)
+        )
+        await told(live, "the account is linked", timeout=120)
+        await wait_until(lambda: deleted(live, update), timeout=30)
+        assert never_told(fake_model)
+        await wait_until(lambda: rows_with(live.cfg) == [], timeout=30)
 
 
 async def test_an_edited_message(stand_args, fake_model, tmp_path):  # noqa: F811
@@ -380,9 +403,10 @@ async def test_an_edited_message(stand_args, fake_model, tmp_path):  # noqa: F81
         await told(live, "does not look like")
         live.telegram.push({"edited_message": {**first, "text": PASSWORD, "edit_date": int(time.time())}})
         await asyncio.sleep(10)
+        live.telegram.add_text(MEMBER, "and now?")  # with the next message the edit's text goes too
+        await told(live, "ANSWER to and now?")
         assert never_told(fake_model)
-
-        assert rows_with(live.cfg) == []
+        await wait_until(lambda: rows_with(live.cfg) == [], timeout=30)
         print("\nwhat the person read:", [text for text in live.sent() if "TOLD" not in text])
 
 
@@ -397,7 +421,7 @@ async def test_a_joined_message(stand_args, fake_model, tmp_path):  # noqa: F811
         await wait_until(lambda: any("is linked" in one or "does not look" in one for one in live.sent()), timeout=90)
         await asyncio.sleep(10)
         assert never_told(fake_model)
-        assert rows_with(live.cfg) == []
+        await wait_until(lambda: rows_with(live.cfg) == [], timeout=30)
         print("\nwhat the person read:", [text for text in live.sent() if "TOLD" not in text])
 
 

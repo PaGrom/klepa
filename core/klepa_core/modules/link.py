@@ -127,6 +127,14 @@ class Linking:
 
     # --- the message ---
 
+    def took(self, facts: Mapping[str, Any]) -> bool:
+        """The message was claimed already."""
+        row = self.conn.execute(
+            "SELECT 1 FROM module_secret_message WHERE chat_id = ? AND message_id = ?",
+            (as_id(facts.get("chat_id")), as_id(facts.get("message_id"))),
+        ).fetchone()
+        return row is not None
+
     async def claim(self, facts: Mapping[str, Any]) -> bool:
         """True: this message was the secret's, and nothing else may see it. An error before that is known is the
         caller's: Core then has not taken the message at all."""
@@ -134,9 +142,7 @@ class Linking:
         person_id = self.people.get(as_id(facts.get("sender_id")) or 0)
         if chat is None or message_id is None or person_id is None or not isinstance(text, str):
             return False
-        if self.conn.execute(
-            "SELECT 1 FROM module_secret_message WHERE chat_id = ? AND message_id = ?", (chat, message_id)
-        ).fetchone():
+        if self.took(facts):
             return True  # OpenClaw brings it again
         wait = self._wait(person_id)
         if wait is None or wait["chat_id"] != chat or facts.get("media") is True or facts.get("files"):

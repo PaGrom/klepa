@@ -4183,6 +4183,61 @@ test("a pattern this side cannot read holds back every text of its chat", async 
   rmSync(dir, { recursive: true });
 });
 
+const CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets");
+
+/** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.16). */
+function messageCache(texts: Record<string, string>) {
+  const messages = new Map(Object.entries(texts).map(([id, said]) => [`scope:default:${id}`, { sourceMessage: { text: said } }]));
+  const deleted: string[] = [];
+  const persistentStore = { delete: async (key: string) => (deleted.push(key), true) };
+  (globalThis as unknown as Record<symbol, unknown>)[CACHE] = new Map([["plugin-state", { messages, persistentStore }]]);
+  return { messages, deleted, left: () => [...messages.keys()].map((key) => key.slice("scope:default:".length)) };
+}
+
+test("a secret leaves OpenClaw's own memory of the chat, and nothing else does", async () => {
+  const cache = messageCache({ "222222:9": "abcd efgh", "222222:20": "abcd efgh", "222222:21": "done", "222222:19": "hello", "111111:21": "done" });
+  let secret = true;
+  const core = fakeCore((message) => (message.type === "dispatch" ? { ok: true, handled: true, ...(secret ? { secret } : {}) } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  const warned: string[] = [];
+  const hooks = hookHandlers(one, (reason) => warned.push(reason));
+  const say = (messageId: string, content: string) =>
+    hooks.before_dispatch({ messageId, senderId: "222222", sessionKey: MEMBER_SESSION, content }, { conversationId: "222222" });
+
+  await say("21", "abcd efgh\ndone"); // two messages OpenClaw joined: the last one's id
+  assert.deepEqual(cache.left(), ["222222:9", "222222:19", "111111:21"]);
+  assert.deepEqual(cache.deleted, ["scope:default:222222:20", "scope:default:222222:21"]);
+
+  secret = false;
+  cache.messages.set("scope:default:222222:20", { sourceMessage: { text: "abcd efgx" } }); // an edit brings it back
+  await say("22", "hello");
+  assert.deepEqual(cache.left(), ["222222:9", "222222:19", "111111:21"]);
+  assert.deepEqual(warned, []);
+
+  // Klepa's own answer quotes the message, and Telegram gives OpenClaw the quote's text
+  cache.messages.set("scope:default:222222:23", { sourceMessage: { text: "ok", reply_to_message: { message_id: 21, text: "done" } } } as never);
+  await say("24", "hello");
+  assert.deepEqual(cache.left(), ["222222:9", "222222:19", "111111:21"]);
+
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+  secret = true;
+  await say("25", "abcd efgh"); // another OpenClaw may keep it elsewhere: said, not passed over
+  assert.match(warned.join(), /message cache/);
+  assert.ok(!warned.join().includes("abcd"));
+  cleanup();
+});
+
+test("a secret held back with Core down leaves OpenClaw's memory too", async () => {
+  const dir = spoolDir();
+  const cache = messageCache({ "222222:9001": "abcd efgh" });
+  await waiting(dir, chatWaits(), async ({ say }) => {
+    assert.equal((await say("abcd efgh"))?.handled, true);
+    assert.deepEqual(cache.left(), []);
+  });
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+  rmSync(dir, { recursive: true });
+});
+
 test("the push of the spool leaves the waits alone", async () => {
   const dir = spoolDir();
   await waiting(dir, chatWaits(), async ({ state, hooks }) => {

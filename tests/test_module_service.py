@@ -97,7 +97,7 @@ async def test_a_person_links_an_account_with_core_running(fake_tg, channel_conf
 
         update = fake_tg.add_text(MEMBER, password)
         status, answer = await core.send(update)
-        assert (status, answer["handled"]) == (200, True)
+        assert (status, answer["handled"], answer["secret"]) == (200, True, True)  # the plugin wipes its traces
 
         await wait_until(lambda: any("linked" in text for text in core.sent()))
         assert fake_tg.deleted == [(MEMBER, update["message"]["message_id"])]

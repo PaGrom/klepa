@@ -401,6 +401,16 @@ class FakeTelegram:
         }
         if params.get("message_thread_id") is not None:  # as Telegram says it: OpenClaw checks the topic it landed in
             message.update(message_thread_id=int(params["message_thread_id"]), is_topic_message=True)
+        reply = params.get("reply_parameters") or {}
+        quoted = reply.get("message_id", params.get("reply_to_message_id"))
+        for update in self.updates:  # Telegram answers with the quoted message, its text too
+            told = update.get("message") or {}
+            if (
+                quoted is not None
+                and told.get("message_id") == int(quoted)
+                and told["chat"]["id"] == int(params["chat_id"])
+            ):
+                message["reply_to_message"] = told
         self.sent.append({"params": params, "message": message})
         return message
 

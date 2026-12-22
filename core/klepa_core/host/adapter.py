@@ -432,7 +432,11 @@ class AdapterServer:
         return {"handled": False}
 
     async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
-        return {"handled": await self.intake.dispatch(message)}
+        handled = await self.intake.dispatch(message)
+        linking = None if self.modules is None else self.modules.linking
+        if handled and linking is not None and linking.took(message):
+            return {"handled": True, "secret": True}  # #635: the plugin clears it from OpenClaw's own message cache
+        return {"handled": handled}
 
     def _press(self, boot_id: str, message: dict[str, Any]) -> Any:
         """A press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""
