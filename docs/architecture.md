@@ -2030,7 +2030,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   bound yet, a question held behind a file), it is made once more, after the same two minutes and as
   `replay-<row>-again`, behind the files of that chat whose turn died with it. When that one died too, nothing brings an
   answer any more, and the person is told as soon as the two minutes are over (`Replay.gone`): a message that takes the
-  gateway down with it must not do so for ever.
+  gateway down with it must not do so for ever. Until they are over, and while the new gateway's channel is not open yet,
+  nobody is told lost. An answer can come twice in one case, as after any gateway's death: it was sent, and Core heard
+  neither the reply nor the run's end, for it was down itself at that moment.
 
 ```mermaid
 flowchart TD

@@ -386,6 +386,8 @@ class Replay:
         whose first turn died with its gateway: the file loop starts it once more."""
         if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
             return True
+        if not self._window_over() and self._dead_run(row):
+            return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
         boot = self.boot()
         if row["kind"] == "attachment" and row["replayed_at"] is None and self._files_again(row):
             return True
@@ -405,14 +407,27 @@ class Replay:
             is not None
         )
 
-    def _files_again(self, row: sqlite3.Row) -> bool:
-        """As FileTurns._unanswered takes it."""
+    def _dead_run(self, row: sqlite3.Row) -> bool:
+        """A run of the row died with its gateway, and may still be answered (`due`)."""
+        boot = self.boot()
         found = self.conn.execute(
-            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND boot_id != ? "
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND (? IS NULL OR boot_id != ?) "
             "AND registered_at > ?",
-            (row["id"], self.boot(), self._started - REPORT_SECONDS),
+            (row["id"], boot, boot, self._started - REPORT_SECONDS),
         ).fetchone()
         return found is not None
+
+    def _files_again(self, row: sqlite3.Row) -> bool:
+        """The file loop starts the batch once more, for its turn died: as FileTurns._unanswered takes it, whose limit
+        of a day counts here too, or a text would wait for a batch nobody takes."""
+        now = self.clock()
+        found = self.conn.execute(
+            "SELECT 1 FROM host_update u WHERE u.host_message_id = ? AND u.issued_at > ? "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = u.host_message_id "
+            "AND (r.succeeded = 1 OR (r.ended_at IS NULL AND r.expires_at > ? AND r.boot_id = ?)))",
+            (row["id"], now - LOOKBACK_SECONDS, now, self.boot()),
+        ).fetchone()
+        return found is not None and self._dead_run(row)
 
     def _retries(self) -> list[sqlite3.Row]:
         """The replays to ask for again now, whose run did not come after all."""

@@ -123,7 +123,7 @@ class Ledger:
                 self._first_seen.pop(int(row["id"]), None)
                 continue
             seen = self._first_seen.setdefault(int(row["id"]), mono)
-            if self.gone(row):
+            if not row["live"] and self.gone(row):
                 self._miss(row, now)
                 missed += 1
                 continue

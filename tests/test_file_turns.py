@@ -317,6 +317,24 @@ async def test_a_question_whose_turn_died_with_its_files_starts_again_behind_the
     assert [call["idempotencyKey"] for call in stand.calls][2:] == [f"replay-{batch}-again", f"replay-{question}-again"]
 
 
+async def test_a_text_does_not_wait_for_files_nobody_starts_any_more(stand):
+    """Their turn died over a day ago, and the gateway was away since."""
+    replay = stand.replay()
+    await stand.photo(message_id=10)
+    await stand.files.tick()
+    stand.boot, stand.ready = None, False
+    stand.later(25 * 3600)
+    stand.boot, stand.ready = "boot-newer-1", True
+    await stand.text("hello?", message_id=11)
+    question = stand.conn.execute("SELECT id FROM host_message WHERE message_id = 11").fetchone()[0]
+    assert await replay.press(5011) is True
+    stand.boot = "boot-newer-2"
+    await replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls][1:] == [f"replay-{question}", f"replay-{question}-again"]
+
+
 async def test_an_answered_file_turn_is_never_started_again(stand):
     row_id = await stand.photo()
     await stand.files.tick()

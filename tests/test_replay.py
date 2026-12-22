@@ -525,6 +525,47 @@ async def test_a_person_whose_second_replay_died_too_is_told_soon(stand, core_db
     assert ledger.sweep() == 1
 
 
+@pytest.mark.parametrize("last", ["", "-again"], ids=["its own run", "its second replay"])
+async def test_nobody_hears_lost_before_the_new_gateway_had_its_time(stand, core_db, last):
+    """The ledger's ten minutes are over, and the gateway is back before it looked: first its channel is not open yet,
+    then OpenClaw may still send what the dead one left."""
+    row_id = await stand.message()
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    ledger.sweep()
+    stand.later(700)
+    if last:
+        stand.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (stand.clock() - 650, row_id))
+        stand.run(f"replay-{row_id}", row_id, boot="boot-older-1")
+    stand.run(f"replay-{row_id}{last}" if last else "run-1", row_id)
+    stand.boot, stand.ready = "boot-newer-1", False
+    ledger.running = lambda: True
+    for _ in range(6):
+        await stand.replay.tick()
+        assert ledger.sweep() == 0
+        stand.later(5)
+    stand.ready = True
+    for _ in range(int(RESUME_WINDOW_SECONDS / 5)):
+        await stand.replay.tick()
+        assert ledger.sweep() == 0
+        stand.later(5)
+    await stand.replay.tick()
+    assert ledger.sweep() == (1 if last else 0)
+    assert len(stand.calls) == (0 if last else 1)
+
+
+async def test_a_live_run_keeps_a_row_from_lost_even_when_its_second_replay_died(stand, core_db):
+    row_id = await stand.message()
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    stand.run(f"replay-{row_id}-again", row_id, boot="boot-older-1")
+    stand.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (stand.clock(), row_id))
+    await stand.replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    stand.run("run-2", row_id)
+    assert ledger.sweep() == 0
+
+
 async def test_a_second_replay_whose_call_failed_is_asked_for_again_under_its_own_key(stand):
     row_id = await replayed(stand)
     came(stand, f"replay-{row_id}")
