@@ -796,7 +796,7 @@ const FAILURE = Symbol.for("klepa-adapter.failure");
 const SPOOLED = Symbol.for("klepa-adapter.spooled");
 const SPOOLED_TEXT = Symbol.for("klepa-adapter.spooled-text");
 const RUN_FAILURES = Symbol.for("klepa-adapter.run-failures");
-// a spooled message's turn may wait behind its session's running turn; past the replay's ten minutes it is no promise
+// a spooled message's turn may wait behind its session's running turn; past the ledger's ten minutes it is no promise
 const SPOOLED_MS = 600_000;
 
 /** #293: per session, the messages of it this plugin spooled (by message id: when), until their turns. */
@@ -2159,8 +2159,8 @@ export function hookHandlers(
           remember(internalRuns(), facts.run_id);
           return { outcome: "block" as const, reason: "klepa-internal", message: "" };
         }
+        internalRuns().delete(facts.run_id); // a resumed run is named by its message's id, which each chat counts alone
         if (answer.outcome === "pass") {
-          internalRuns().delete(facts.run_id); // a resumed run is named by its message's id, which each chat counts alone
           remember(passedRuns(), facts.run_id);
           approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;

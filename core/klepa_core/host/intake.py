@@ -43,8 +43,9 @@ RAW_SECONDS = 1.0  # for the raw message at a dispatch, which OpenClaw waits for
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
 # #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
-# ledger's ten minutes, which the replay's window shares (final review of 1b-7b, I1)
+# ledger's ten minutes (final review of 1b-7b, I1), and counted, as those are, while the gateway runs
 FILE_HOLD_SECONDS = 300.0
+KEEP_HELD = 1000
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
 _ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
@@ -121,6 +122,8 @@ class ChannelIntake:
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
         # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
         self.pressed: Callable[[int], Coroutine[Any, Any, None]] | None = None
+        self.running_time: Callable[[], float] = clock  # the replay's: the gateway's running time
+        self._held_from: dict[int, float] = {}  # row id: the running time its hold for a file was first asked about
         self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
@@ -233,7 +236,7 @@ class ChannelIntake:
         taken and still journaled 'new' (until the batcher makes its batch), or a batch not yet issued. It waits for
         the file's turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on
         alone."""
-        if row["kind"] != "text" or self.clock() - float(row["created_at"]) >= FILE_HOLD_SECONDS:
+        if row["kind"] != "text" or self._hold_over(row):
             return False
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
         thread = self._thread(row["source_update_id"])
@@ -253,6 +256,17 @@ class ChannelIntake:
             ):
                 return True
         return False
+
+    def _hold_over(self, row: sqlite3.Row) -> bool:
+        """The hold is over by the wall clock and by the gateway's running time: after the Mac's sleep the file's turn
+        has not had its time yet, and the text goes with it."""
+        if self.clock() - float(row["created_at"]) < FILE_HOLD_SECONDS:
+            self._held_from.setdefault(int(row["id"]), self.running_time())
+            return False
+        ran = self.running_time() - self._held_from.setdefault(int(row["id"]), self.running_time())
+        while len(self._held_from) > KEEP_HELD:
+            del self._held_from[next(iter(self._held_from))]
+        return ran >= FILE_HOLD_SECONDS
 
     def _thread(self, update_id: object) -> int | None:
         return thread_of(message_of(self.journal.get(update_id))) if isinstance(update_id, int) else None
