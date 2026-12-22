@@ -3325,10 +3325,22 @@ def test_a_soon_one_still_to_come_has_not_ended(box):
     owner(box)
     at(box, 2027, 1, 16, 10, 0)
     wanted = [{"days_before": 3}]
-    call(box, "plan", {"text": "class", "date": "2027-01-18", "until": "2027-01-20", "todo": False,
+    call(box, "plan", {"text": "class", "date": "2027-01-18", "until": "2027-01-18", "todo": False,
                        "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": wanted})  # fmt: skip
     assert next_at(box) == "01-16 13:00"
     assert call(box, "plan", {"id": "i1", "remind": wanted})["reminders"] == []
+
+
+def test_a_soon_one_held_past_its_last_day_has_not_ended(box):
+    """Set for 19:00 on the last day, Klepa off until 23:10: it comes at 08:00."""
+    owner(box)
+    at(box, 2027, 1, 18, 17, 30)
+    call(box, "plan", {"text": "pills", "date": "2027-01-18", "until": "2027-01-18", "todo": False,
+                       "repeat": {"kind": "daily"}, "remind": [{"part": "morning"}]})  # fmt: skip
+    fired_at(box, 2027, 1, 18, 23, 10)
+    [row] = box[0].reminders.on_item(1, ("active",))
+    assert f"{box[0].reminders.to_come(row):%d.%m %H:%M}" == "19.01 08:00"
+    assert len(fired_at(box, 2027, 1, 19, 8, 0, 1)) == 1
 
 
 def test_an_ended_one_is_named_once(box):
