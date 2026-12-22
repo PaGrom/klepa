@@ -2366,3 +2366,64 @@ def test_plan_changes_in_summary_and_keeps_the_reminders(box):
     assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(1,)]
     [item] = loose(box)
     assert item["in_summary"] is False
+
+
+# ---- a moment told is one that comes (#588, #589, #461) --------------------------------------------------------------
+
+
+def test_a_repeat_given_to_a_one_off_that_came_stays(box):
+    """#589: the reminder took the new day and put its own "once" back on the item, with no word of it."""
+    owner(box)
+    call(box, "plan", {"text": "water the plants", "date": "2027-01-20", "time": "10:00", "remind": [{}]})
+    at(box, 2027, 1, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    answer = call(box, "plan", {"id": "i1", "date": "2027-01-22", "repeat": {"kind": "daily"}})
+    assert json.loads(rows(box[0].conn, "SELECT rule FROM item")[0][0])["kind"] == "daily"
+    assert "no reminder now" in answer["say"]
+
+
+def test_a_course_whose_only_moment_has_passed_is_refused(box):
+    """#588: planned for today after its time, it answered "tomorrow", past its last day."""
+    owner(box)
+    with pytest.raises(ToolRefused, match=r"^that comes after its last day, 2027-01-15"):
+        call(box, "plan", {"text": "take the pills", "date": "2027-01-15", "until": "2027-01-15", "time": "08:00",
+                           "repeat": {"kind": "daily"}, "todo": False, "remind": [{}]})  # fmt: skip
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
+
+
+def test_a_part_of_today_that_passed_still_comes_soon_on_a_courses_last_day(box):
+    owner(box)
+    answer = call(box, "plan", {"text": "take the pills", "date": "2027-01-15", "until": "2027-01-15",
+                                "repeat": {"kind": "weekly", "weekdays": ["fri"]}, "todo": False,
+                                "remind": [{"part": "morning"}]})  # fmt: skip
+    assert answer["reminders"][0]["status"] == "set"
+    assert rows(box[0].conn, "SELECT date(next_due, 'unixepoch') FROM reminder") == [("2027-01-15",)]
+
+
+def test_a_new_time_for_an_ended_course_is_refused(box):
+    course(box)
+    at(box, 2027, 1, 22, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    at(box, 2027, 1, 23, 9, 0)
+    with pytest.raises(ToolRefused, match=r"^that comes after its last day, 2027-01-22"):
+        call(box, "plan", {"id": "i1", "time": "18:00"})
+    assert rows(box[0].conn, "SELECT at_time FROM item") == [("10:00",)]
+
+
+def test_the_matters_view_shows_no_reminder_past_a_shortened_courses_end(box):
+    course(box)
+    at(box, 2027, 1, 20, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    call(box, "plan", {"id": "i1", "until": "2027-01-20"})
+    assert [reminder["next"] for reminder in loose(box)[0]["reminders"]] == [None]
+
+
+def test_done_after_a_lead_closes_the_day_it_was_about(box):
+    """#461: an older day nobody marked was closed instead."""
+    owner(box)
+    call(box, "plan", {"text": "pay the rent", "date": "2027-01-20", "time": "10:00",
+                       "repeat": {"kind": "monthly", "day": 20}, "remind": [{"days_before": 3}]})  # fmt: skip
+    at(box, 2027, 2, 17, 10, 0, 1)
+    assert box[0].reminders.fire_due() >= 1
+    assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-02-20"
+    assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-01-20"  # and then the older one

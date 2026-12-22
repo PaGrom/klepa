@@ -476,7 +476,8 @@ class Reminders:
         return answer
 
     def _occurrence(self, row: sqlite3.Row, day: date | None) -> tuple[str, str | None]:
-        """The day of the item that is done now, and, when that is a past day, the next open one within 31 days."""
+        """The day of the item that is done now, and, when that is a past day, the next open one within 31 days. With
+        no day named: the day ahead its latest reminder was about, while open (#461), else the latest past one."""
         today = self._now().date()
         rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
         if rule.kind == "once" or row["on_date"] is None:
@@ -504,6 +505,14 @@ class Reminders:
             if day not in open_days:
                 raise ReminderRefused("nothing of it waits to be done")
             return day.isoformat(), None
+        told = self.conn.execute(
+            "SELECT f.item_occurrence FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE r.item_id = ? AND f.state = 'sent' ORDER BY f.due_at DESC, f.id DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        ahead = None if told is None else next((d for d in open_days if d > today and d.isoformat() == told[0]), None)
+        if ahead is not None:
+            return ahead.isoformat(), None
         past = [d for d in days if d <= today]
         future = [d for d in open_days if d > today]
         if past and past[-1] in open_days:

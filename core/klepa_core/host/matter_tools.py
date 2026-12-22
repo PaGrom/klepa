@@ -295,9 +295,13 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     if following is not None and rule.kind != "once" and item["end_date"] is not None:
         following = None if following > date.fromisoformat(str(item["end_date"])) else following  # #586
     shown = []
+    end = None if item["end_date"] is None else date.fromisoformat(str(item["end_date"]))
     for row in box.conn.execute(
         "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY days_before DESC, id", (item["id"],)
     ):
+        due = None if row["next_due"] is None else reminders._local(float(row["next_due"]))
+        if due is not None and end is not None and past_end(due, int(row["days_before"]), end, reminders.zone):
+            due = None  # it ends there instead (#586, #588)
         shown.append(
             {
                 "days_before": int(row["days_before"]),
@@ -306,7 +310,7 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
                 "comes_again": {"every": row["again_every"], "times": row["again_times"]}
                 if row["until_done"]
                 else None,
-                "next": None if row["next_due"] is None else reminders.moment(reminders._local(float(row["next_due"]))),
+                "next": None if due is None else reminders.moment(due),
             }
         )
     view: dict[str, Any] = {"id": f"i{item['id']}", "text": str(item["text"])}
@@ -537,9 +541,12 @@ def _entries(
     return entries
 
 
-def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry: _Entry) -> None:
+def _checked(
+    reminders: Reminders, caller: Caller, text: str, rule: Rule, entry: _Entry, until: date | None = None
+) -> None:
     """Every check the reminder's making would make, now; a time in quiet hours is marked on the entry and settled
-    for the whole call by _nights_settled."""
+    for the whole call by _nights_settled. One whose first time comes after the item's last day (`until`) would never
+    come: refused, not promised (#588)."""
     try:
         entry.first = reminders.prepare(
             caller.person_id,
@@ -563,7 +570,9 @@ def _checked(reminders: Reminders, caller: Caller, text: str, rule: Rule, entry:
         entry.night_ok = entry.night_key is not None
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    return None
+    first = entry.first_at or entry.first
+    if until is not None and first is not None and past_end(first, entry.days_before, until, reminders.zone):
+        raise ToolRefused(f"that comes after its last day, {until}: give a time still ahead, or a later until")
 
 
 def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
@@ -755,14 +764,14 @@ def _filing_space(caller: Caller, matter: sqlite3.Row | None) -> str:
 
 
 def _filing_entries(
-    reminders: Reminders, caller: Caller, text: str, rule: Rule, entries: list[_Entry]
+    reminders: Reminders, caller: Caller, text: str, rule: Rule, entries: list[_Entry], until: date | None
 ) -> tuple[list[_Entry], list[dict[str, Any]]]:
     """A filing's reminders: one whose moment has passed or falls in the quiet hours is skipped, not refused, and the
     item is made all the same; no night question is ever asked."""
     kept, skipped = [], []
     for entry in entries:
         try:
-            _checked(reminders, caller, text, rule, entry)
+            _checked(reminders, caller, text, rule, entry, until)
         except ToolRefused as exc:
             skipped.append({"status": "skipped", "days_before": entry.days_before, "reason": str(exc)})
             continue
@@ -833,10 +842,10 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return answer
     skipped: list[dict[str, Any]] = []
     if caller.filing is not None:
-        entries, skipped = _filing_entries(reminders, caller, text, rule, entries)
+        entries, skipped = _filing_entries(reminders, caller, text, rule, entries, until)
     else:
         for entry in entries:
-            _checked(reminders, caller, text, rule, entry)
+            _checked(reminders, caller, text, rule, entry, until)
         stop = _nights_settled(reminders, caller, entries)
         if stop is not None:
             return stop
@@ -955,7 +964,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
         entry.rule, entry.new_rule = anchored, new_rule
-        _checked(reminders, caller, text, anchored, entry)
+        _checked(reminders, caller, text, anchored, entry, until)
         moves.append((reminder, entry))
     if day is not None and day != old_day and new_rule is None:  # a new repeat names its own days
         rule = _anchor(rule, day)
@@ -969,7 +978,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused(f"{refused}; or name its reminders anew with remind in the same call")
     ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
     for entry in plan["new"]:
-        _checked(reminders, caller, text, rule, entry)
+        _checked(reminders, caller, text, rule, entry, until)
     timed = [*(entry for _, entry in moves), *plan["new"]]
     if caller.filing is not None and any(entry.quiet for entry in timed):  # nobody answers in the reader's chat (#602)
         raise ToolRefused("a filing asks no night question: leave the item's time and its reminders as they are")
