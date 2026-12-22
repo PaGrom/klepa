@@ -123,8 +123,9 @@ async def test_status_button_works_once_and_only_for_the_owner(running, service_
 
 
 async def test_daily_line_waits_when_a_status_went_out_lately(running):
-    bot, _, events, now = running
+    bot, outbox, events, now = running
     assert await bot.send_status("status:system-tab")  # the first start's line, 13 minutes before 09:00
+    await outbox.send_due()
     now[0] += 13 * 60
     await bot.send_daily_line("2026-10-05")
     assert not bot.queued("daily:2026-10-05")
@@ -134,10 +135,36 @@ async def test_daily_line_waits_when_a_status_went_out_lately(running):
     assert bot.queued("daily:2026-10-06")
 
 
+@pytest.mark.parametrize(("hours", "skipped"), [(12 - 1 / 3600, True), (12, False)])
+async def test_the_quiet_after_a_status_line_ends_at_twelve_hours(running, hours, skipped):
+    bot, outbox, _, now = running
+    now[0] = float(int(now[0]))
+    assert await bot.send_status("status:press:x")
+    await outbox.send_due()
+    now[0] += hours * 3600
+    await bot.send_daily_line("2026-10-05")
+    assert bot.queued("daily:2026-10-05") is not skipped
+
+
+async def test_a_status_line_that_never_arrived_does_not_silence_the_morning(running, service_tg):
+    """#252: queued at a boot without a network, it silenced the 09:00 line; the owner had seen neither."""
+    bot, outbox, _, now = running
+    service_tg.fail("sendMessage", status=400, description="Bad Request: no")
+    assert await bot.send_status("status:system-tab")
+    now[0] += 60
+    await bot.send_daily_line("2026-10-05")  # still queued
+    assert bot.queued("daily:2026-10-05")
+    await outbox.send_due()  # the first is refused, the morning's arrives
+    now[0] += 60
+    await bot.send_daily_line("2026-10-06")
+    assert not bot.queued("daily:2026-10-06")
+
+
 async def test_a_morning_line_that_needs_attention_goes_all_the_same(running):
     """#251 I2: the owner pressed Status in the evening; overnight something went wrong."""
-    bot, _, _, now = running
+    bot, outbox, _, now = running
     assert await bot.send_status("status:press:x")
+    await outbox.send_due()
     now[0] += 11 * 3600
 
     async def unwell():
@@ -149,8 +176,9 @@ async def test_a_morning_line_that_needs_attention_goes_all_the_same(running):
 
 
 async def test_a_status_from_the_future_does_not_silence_the_morning(running):
-    bot, _, _, now = running
+    bot, outbox, _, now = running
     assert await bot.send_status("status:press:x")
+    await outbox.send_due()
     now[0] -= 3600  # the wall clock went back
     await bot.send_daily_line("2026-10-05")
     assert bot.queued("daily:2026-10-05")

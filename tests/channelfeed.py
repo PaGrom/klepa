@@ -1,30 +1,16 @@
 """The channel feed (#442 PR 2): what the plugin hands Core, built from faketg-shaped updates.
 
 In channel mode OpenClaw polls the family bot, and the plugin's `before_dispatch` hands Core each message's facts over
-the signed socket (`index.ts`). The plain suite feeds Core the same facts, so it tests the gatekeeper on channel mode's
-own path. A faketg `FakeTelegram`, never started, builds the updates.
+the signed socket (`index.ts`). These build the same facts for the scripted plugin (tests/channelcore.py), so the plain
+suite tests Core on channel mode's own path.
 """
 
 from __future__ import annotations
 
-import asyncio
-import sqlite3
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from faketg import FakeTelegram
-from helpers import host_peers
-from klepa_core.events import EventLog
-from klepa_core.evidence import EvidenceStore
-from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.gatekeeper.receipts import ReceiptBatcher
-from klepa_core.gatekeeper.service import Gatekeeper
-from klepa_core.host.intake import ChannelIntake
-from klepa_core.host.queue import HostQueue
-from klepa_core.journal import InboundJournal
 
 # what OpenClaw names a saved file's kind and type, by the message's field (OpenClaw 2026.12's media facts)
 _FILES = {
@@ -101,8 +87,11 @@ def album_facts(
 
 
 def press_of(update: Mapping[str, Any]) -> dict[str, Any]:
-    """The plugin's press facts for a `callback_query` update."""
+    """The plugin's press facts for a `callback_query` update. A button from before the `klepa:` prefix comes to the
+    plugin as a text (`BARE_PRESS`), which does not say which message it was under; what is unknown is left out, as
+    JSON leaves out the plugin's `undefined`."""
     callback = update["callback_query"]
+    known = str(callback["data"]).startswith("klepa:")
     message = callback.get("message") or {}
     thread = message.get("message_thread_id")
     facts = {
@@ -110,70 +99,7 @@ def press_of(update: Mapping[str, Any]) -> dict[str, Any]:
         "data": str(callback["data"]),
         "chat_id": str((message.get("chat") or {}).get("id", callback["from"]["id"])),
         "sender_id": str(callback["from"]["id"]),
-        "message_id": str(message["message_id"]) if "message_id" in message else None,
+        "message_id": str(message["message_id"]) if known and "message_id" in message else None,
         "thread_id": str(thread) if thread is not None else None,
     }
-    return facts
-
-
-@dataclass
-class ChannelFeed:
-    """A `ChannelIntake` with its gatekeeper, fed the plugin's facts."""
-
-    intake: ChannelIntake
-    conn: sqlite3.Connection
-    journal: InboundJournal
-    queue: HostQueue
-    gatekeeper: Gatekeeper
-    outbox: Outbox
-    inbound: Path
-    tg: FakeTelegram
-    raw: dict[int, dict[str, Any]] = field(default_factory=dict)
-
-    async def send(self, update: Mapping[str, Any]) -> bool:
-        """The plugin's hand-over of one update: a press, or a message's dispatch (its raw message kept first, as
-        OpenClaw keeps it while the dispatch runs). True: Core handled it, no turn."""
-        if "callback_query" in update:
-            return await self.intake.press(press_of(update))
-        self.raw[int(update["update_id"])] = dict(update["message"])
-        return await self.intake.dispatch(facts_of(update, inbound=self.inbound, files=self.tg.files))
-
-    async def settle(self) -> None:
-        """The file loop's pass, then the batch timer (0 s here) makes the message."""
-        await self.intake.process_files()
-        for _ in range(5):
-            await asyncio.sleep(0)
-
-
-def build_feed(
-    cfg: Any,
-    conn: sqlite3.Connection,
-    journal: InboundJournal,
-    root: Path,
-    tg: FakeTelegram,
-    api: Any,
-    *,
-    clock: Any = None,
-) -> ChannelFeed:
-    """The feed on a core.db, built as Core builds the channel intake (app.py), with the evidence store. `tg` is the
-    family bot's faketg, served, and `api` Core's client of it: Core answers presses and sends through it."""
-    cfg.incoming_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # as init_layout makes it
-    events = EventLog(conn)
-    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
-    outbox = Outbox(conn, api, events)
-    batcher = ReceiptBatcher(journal, 0.0, host=queue)
-    store = EvidenceStore(conn, cfg.incoming_dir, cfg.documents_dir, b"k" * 32, cfg.timezone, events)
-    gatekeeper = Gatekeeper(cfg, api, journal, store, outbox, batcher, events, host=queue)
-    inbound = root / "host" / "state" / "media" / "inbound"
-    inbound.mkdir(parents=True)
-    kept = root / "data" / "channel-files"
-    gatekeeper.channel_files = kept
-    kw = {} if clock is None else {"clock": clock}
-    intake = ChannelIntake(gatekeeper, journal, queue, inbound=inbound, kept=kept, **kw)
-    feed = ChannelFeed(intake, conn, journal, queue, gatekeeper, outbox, inbound, tg)
-
-    async def updates(update_id: int) -> dict[str, Any] | None:
-        return feed.raw.get(update_id)
-
-    intake.updates = updates
-    return feed
+    return {name: value for name, value in facts.items() if value is not None}

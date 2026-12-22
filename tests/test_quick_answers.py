@@ -264,6 +264,7 @@ async def test_a_press_is_a_message_the_replay_takes_at_once(setup):
     await attachments.press(press(journal, markup, 1), update_id=77)
     row = conn.execute("SELECT * FROM host_message WHERE source_update_id = 77").fetchone()
     assert row["kind"] == "text"
+    assert row["message_id"] > 10  # later than the message whose turn asked: a press is the night's yes too (#409)
     assert row["spooled_at"] is not None
     assert row["spooled_at"] <= queue.clock() - 15  # no spool grace to wait out
     assert row["forwarded"] == 0

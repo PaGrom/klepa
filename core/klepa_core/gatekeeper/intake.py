@@ -141,4 +141,4 @@ def classify(update: dict[str, Any], members: dict[int, Member]) -> Classified:
             command = text.split()[0][1:].split("@")[0].lower()
             return Classified("command", text=text, command=command, **base)
         return Classified("text", text=text, **base)
-    return Classified("unsupported", reason="message_kind", **base)
+    return Classified("unsupported", reason="message_kind", caption=msg.get("caption"), **base)

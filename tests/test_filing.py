@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 
 from helpers import OWNER, reader_of, record
 from klepa_core import filing, matters
-from test_reader import Alerts, Gate, Resets, photo, states, worker  # noqa: F401 (the worker fixture)
+from test_reader import Alerts, Gate, Resets, photo, states, waiting_file, worker  # noqa: F401 (the worker fixture)
 
 NOW = 1_800_000_000.0  # 2027-01-15 08:00 UTC
 TODAY = date(2027, 1, 15)
@@ -254,6 +254,17 @@ def test_the_catchup_runs_at_ten_and_a_restore_knows_it(core_db):
     assert conn.execute("SELECT 1 FROM job_run WHERE name = 'catchup'").fetchone() is None
     _settle_daily_jobs(conn, cfg, zone, NOW + 3600 + 60)
     assert conn.execute("SELECT last_day FROM job_run WHERE name = 'catchup'").fetchone()[0] == "2027-01-15"
+
+
+def test_a_file_nobody_will_answer_holds_up_no_silent_filing(worker):  # noqa: F811
+    reader, conn, clock, _, _, _, _ = worker
+    queued_filing(conn, "s1", fresh=False, message_id=50, received=clock() - 30 * 86400)
+    waiting_file(conn, clock())
+    asyncio.run(reader.step())
+    assert filings(conn) == [("s1", 0, "queued")]
+    conn.execute("UPDATE host_message SET missed_at = ? WHERE kind = 'attachment'", (clock(),))
+    asyncio.run(reader.step())
+    assert filings(conn) == [("s1", 0, "running")]
 
 
 def test_silent_filings_keep_the_archive_pace(worker):  # noqa: F811

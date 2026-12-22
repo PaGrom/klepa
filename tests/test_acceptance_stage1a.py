@@ -4,6 +4,8 @@ import errno
 import random
 import unicodedata
 
+import pytest
+
 from channelcore import channel_kill_at, channel_run_until, file_turn_sizes, file_turns, model_turns
 from helpers import MEMBER, OWNER, STRANGER, copied_count, evidence_rows, pdf, query
 from klepa_core import evidence as evidence_module
@@ -79,6 +81,7 @@ async def test_s3_core_killed_mid_save_keeps_one_record_each(fake_tg, monkeypatc
     assert len(stored_files(cfg)) == 3
 
 
+@pytest.mark.flushes  # one whole path of Core's with its real flushes (#478)
 async def test_s3_crash_between_the_file_and_its_row_keeps_one_file(fake_tg, monkeypatch, channel_config):
     cfg = channel_config()
     fake_tg.add_document(OWNER, "a.pdf", pdf(1))
@@ -186,13 +189,13 @@ async def test_s14_strangers_groups_and_other_updates_are_not_stored(fake_tg, ch
     fake_tg.push({"channel_post": {"message_id": 1, "chat": {"id": -1001, "type": "channel"}}})
     fake_tg.push({"business_message": {"message_id": 1}})
     fake_tg.add_text(OWNER, "control message")
-    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    # OpenClaw's allowlist and group policy drop all four before the plugin; `open_door`: Core refuses the two that
+    # are messages on its own (a channel's post and a business message are no dispatch)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)), open_door=True)
     assert model_turns(cfg) == [(OWNER, None)]  # channel mode: the control message is the model's
     assert "getFile" not in fake_tg.calls
     assert evidence_rows(cfg) == []
-    # channel mode: OpenClaw's allowlist and group policy drop all four before the plugin; Core's own refusal of a
-    # stranger that got past is test_channel_intake's test_a_strangers_message_is_handled_and_makes_no_row
-    assert len(query(cfg, "SELECT id FROM event_log WHERE kind IN ('update_rejected','update_ignored')")) == 0
+    assert len(query(cfg, "SELECT id FROM event_log WHERE kind IN ('update_rejected','update_ignored')")) == 2
 
 
 NAMES = [

@@ -2,6 +2,7 @@
 family bot's System tab in the owner's chat. The family poller hands it what is its own: a message in that tab, a
 reply to one of its messages, a press of its buttons. The model never sees any of it."""
 
+import asyncio
 import sqlite3
 from contextlib import closing
 
@@ -50,13 +51,14 @@ def journal_notes(cfg):
 
 
 async def test_the_daily_line_comes_into_the_system_tab(fake_tg, make_config, channel_config, monkeypatch):
+    from klepa_core import servicebot
+
+    monkeypatch.setattr(
+        servicebot, "DAILY_LINE_QUIET_SECONDS", 0
+    )  # the first start's line does not stand for it (#251)
     cfg = one_bot_cfg(channel_config)
-
-    def morning_done():  # the first start's line, then the daily one, or its skip when all is well (#251)
-        skipped = query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'daily_line_skipped'")[0][0]
-        return len(lines(fake_tg)) == 2 or (len(lines(fake_tg)) == 1 and skipped == 1)
-
-    await channel_run_until(cfg, monkeypatch, fake_tg, morning_done)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(lines(fake_tg)) == 2)
+    assert query(cfg, "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'daily:%'")[0][0] == 1
     assert {line["params"]["message_thread_id"] for line in lines(fake_tg)} == {system_tab(fake_tg)}
     assert [name for _, name in fake_tg.created_topics] == ["System"]
     assert [icon for _, _, icon in fake_tg.topic_icons] == ["c2"]
@@ -245,8 +247,6 @@ async def test_the_system_tab_comes_with_a_status_line_once(fake_tg, make_config
 
 async def test_the_first_status_line_waits_for_the_gateway():
     """The review's I1: queued while the gateway starts, the line would say "Needs attention"."""
-    import asyncio
-
     from klepa_core.app import _first_status
     from klepa_core.host.supervisor import GatewayState
 
@@ -276,8 +276,6 @@ async def test_the_first_status_line_waits_for_the_gateway():
 
 async def test_the_first_status_line_waits_for_the_tabs():
     """Family trial 2026-12-14: sent before the tabs started, the line landed in the plain chat."""
-    import asyncio
-
     from klepa_core.app import _first_status
     from klepa_core.host.supervisor import GatewayState
 
@@ -304,10 +302,44 @@ async def test_the_first_status_line_waits_for_the_tabs():
     assert bot.sent == ["status:system-tab"]
 
 
+async def test_the_first_status_line_goes_out_when_the_tabs_never_start():
+    """#252: Telegram never answered about the tabs; after its patience the line goes all the same."""
+    from klepa_core.app import _first_status
+    from klepa_core.host.supervisor import GatewayState
+
+    class Bot:
+        supervisor = type("S", (), {"state": GatewayState.RUNNING})()
+
+        def __init__(self):
+            self.sent = []
+
+        async def send_status(self, key):
+            self.sent.append(key)
+            return True
+
+        def queued(self, key):
+            return key in self.sent
+
+    tabs = type("T", (), {"started": False})()
+    bot = Bot()
+    await asyncio.wait_for(_first_status(bot, tabs, tick=0.01, patience=0.05)(asyncio.Event()), 2)
+    assert bot.sent == ["status:system-tab"]
+
+
+async def test_the_first_status_line_comes_without_a_tab_when_tabs_are_refused(
+    fake_tg, make_config, channel_config, monkeypatch
+):
+    """#252: a refusal is an answer: the line does not wait out its patience, and carries the mark."""
+    fake_tg.fail("setMySettings", status=400, description="Bad Request: method is not available")
+    cfg = one_bot_cfg(channel_config, daily_line_at="off")
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(lines(fake_tg)))
+    [line] = lines(fake_tg)
+    assert line["params"]["text"].startswith(EN.service_text("service_mark"))
+    assert "message_thread_id" not in line["params"]
+
+
 async def test_a_slow_service_part_holds_up_nothing_and_runs_once(fake_tg, make_config, monkeypatch, channel_config):
     """#232 M1, M2: the poller hands the service part its update without waiting, and only one loop takes it."""
-    import asyncio
-
     from klepa_core.servicebot import ServiceBot
 
     cfg = one_bot_cfg(channel_config, daily_line_at="off")
@@ -393,8 +425,6 @@ def test_queued_reads_the_outbox(make_config):
 
 async def test_the_service_parts_answers_keep_their_order(fake_tg, make_config, monkeypatch, channel_config):
     """The review of #232: a slow status line first, a quick answer second: they come in that order."""
-    import asyncio
-
     from klepa_core.servicebot import ServiceBot
 
     cfg = one_bot_cfg(channel_config, daily_line_at="off")
@@ -467,8 +497,8 @@ async def test_one_bot_mode_tabs_only_the_owner(fake_tg, make_config, channel_co
 
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: answered() == {OWNER, MEMBER} and bool(lines(fake_tg)))
     assert {chat for chat, _ in fake_tg.created_topics} == {OWNER}
-    to_member = [item for item in fake_tg.sent if item["params"]["chat_id"] == MEMBER]
-    assert all(item["params"].get("message_thread_id") is None for item in to_member)
+    assert (MEMBER, None) in model_turns(cfg)  # the member's turn is the plain chat's
+    assert [item for item in fake_tg.sent if item["params"]["chat_id"] == MEMBER] == []  # and Core says nothing there
 
 
 async def test_a_members_plain_chat_goes_to_the_model(fake_tg, make_config, channel_config, monkeypatch):
