@@ -1288,6 +1288,7 @@ class Reminders:
             "late_minutes": int(late // 60) if late >= LATE_MARK_SECONDS else 0,
             "missed": missed,
             "thing": thing,
+            "due": self._local(self._due_of(firing)).date().isoformat(),
         }
         self.conn.execute(
             "INSERT OR IGNORE INTO reminder_words(firing_id, repeat_n, person_id, buttons, later, fallback, facts, "
@@ -1381,6 +1382,8 @@ class Reminders:
         now = self.zone_now()  # as the turn reads it: midnight may have passed since the firing
         if facts.get("thing"):
             lines.append(f"When it is: {_said_when(facts['thing'], now)}")
+        elif facts.get("due"):  # the day its own words count from, also when it comes again or late
+            lines.append(f"First due: {_said_when({'day': facts['due'], 'last': None, 'time': None}, now)}")
         if facts["set_by"]:
             lines.append(f"Set by: {facts['set_by']}")
         else:
@@ -1570,6 +1573,9 @@ class Reminders:
             self.events.log("reminder_day_unread", {"error": type(exc).__name__})
             return None
 
+    def _due_of(self, firing: int) -> float:
+        return float(self.conn.execute("SELECT due_at FROM reminder_firing WHERE id = ?", (firing,)).fetchone()[0])
+
     def _day_of(self, row: sqlite3.Row, firing: int) -> dict[str, str | None] | None:
         """A one-off is on its item's day as it stands now: a document may have moved it, and the reminder's own day and
         lead stay where they were. A repeat is on the occurrence's; a bill on the due day a document gave that one."""
@@ -1580,16 +1586,20 @@ class Reminders:
             "LEFT JOIN fact t ON t.key = i.fact_key AND t.version = i.fact_version WHERE f.id = ?",
             (row["item_id"], firing),
         ).fetchone()
-        if found is None or found["on_date"] is None or found["source"] == "import":
-            return None  # an old Klepa's reminder: its item's day is only the day it comes
+        if found is None or found["on_date"] is None:
+            return None
+        own_day = not row["days_before"] and found["at_time"] in (None, row["at_time"])
+        if found["source"] == "import" and own_day:
+            return None  # an old Klepa's reminder, not given a day since: its item's is only the day it comes
         rule = Rule("once") if found["rule"] is None else Rule.from_json(found["rule"])
         day, last = date.fromisoformat(found["on_date"]), None
         if rule.kind != "once":
             anchor, day = day, date.fromisoformat(found["item_occurrence"])
             due = day if found["due_on"] is None else date.fromisoformat(found["due_on"])
-            if abs((due - day).days) <= half_gap(rule, anchor, day, self.zone):  # else an extra bill in a free row
+            # a document may move a bill far ahead; one far before its row is an extra bill in a later month's free row
+            if (day - due).days <= half_gap(rule, anchor, day, self.zone):
                 day = due
-        elif found["source"] == "workflow" and found["field_value"] != found["on_date"]:
+        elif found["source"] == "workflow" and own_day and found["field_value"] != found["on_date"]:
             return None  # its deadline was past, and its item is on the day it comes
         elif found["end_date"] is not None and date.fromisoformat(found["end_date"]) > day:
             last = str(found["end_date"])

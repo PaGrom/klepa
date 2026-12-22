@@ -1,11 +1,12 @@
 """#725: a reminder often comes before the thing itself, so its message says when the thing is, not when it comes."""
 
 import json
-from datetime import datetime
+from datetime import date, datetime, time
 
 import pytest
 
 from klepa_core.host.instruction import reminder_instruction
+from klepa_core.recurrence import Rule
 from test_plan_tools import ZONE, at, call, owner
 from test_plan_tools import box as box
 from test_plan_tools import mem as mem
@@ -214,7 +215,8 @@ def test_the_turn_is_told_to_go_by_the_things_own_day():
     assert "When it is" in text
     assert "never call it today unless that line does" in text
     assert '("call tomorrow") is from the day it was written: go by that line' in text
-    assert '("tomorrow is bin day") stands' in text
+    assert '("tomorrow is bin day") counts from the day in that line' in text
+    assert '"First due" says which day the reminder is from' in text
 
 
 # the review: what a message must not say
@@ -250,14 +252,55 @@ def test_the_evening_before_asked_for_at_night_names_the_right_day(box):
     assert core.splitlines()[1] == "When: 18.01 09:00"
 
 
-def test_a_reminder_moved_from_the_old_klepa_names_no_day(box):
-    """Its text is the old instruction ("tomorrow is bin day") and its day is the reminder's own."""
+def moved_in(box, text, *, rule=None):
+    """As `move/apply.py` makes it: the old instruction as its text, its day the reminder's own, daily until done."""
     owner(box)
-    call(box, "plan", {"text": "tomorrow is bin day", "date": "2027-01-17", "time": "19:00", "remind": [{}]})
-    box[0].conn.execute("UPDATE item SET source = 'import'")
+    box[0].reminders.create(creator="owner", recipients=["owner"], text=text, rule=rule or Rule("once"),
+                            start=date(2027, 1, 17), at=time(19), exact=True, night_ok=True, private=False,
+                            run_id=None, again_every="day", again_times=None, source="import")  # fmt: skip
+
+
+def first_due(text):
+    return [line.removeprefix("First due: ") for line in text.splitlines() if line.startswith("First due: ")]
+
+
+def test_a_reminder_moved_from_the_old_klepa_names_no_day(box):
+    """Its text is the old instruction and its day is the reminder's own: a day word in it counts from there."""
+    moved_in(box, "tomorrow is bin day")
     [(text, core)] = fire(box, 2027, 1, 17, 19, 0, 1)
-    assert told(text) is None
+    assert (told(text), first_due(text)) == (None, ["today, Sunday 17 January"])
     assert core == "Reminder: tomorrow is bin day"
+    again = fire(box, 2027, 1, 18, 19, 0, 1)[-1][0]
+    assert (told(again), first_due(again)) == (None, ["yesterday, Sunday 17 January"])
+
+
+def test_one_moved_from_the_old_klepa_that_comes_late_says_from_when(box):
+    moved_in(box, "flight tomorrow at 13:00")
+    [(text, _)] = fire(box, 2027, 1, 18, 9, 0, 1)
+    assert first_due(text) == ["yesterday, Sunday 17 January"]
+
+
+def test_one_moved_from_the_old_klepa_given_a_day_names_it(box):
+    """The person said when it is since then."""
+    moved_in(box, "flight")
+    call(box, "plan", {"id": "i1", "date": "2027-01-20", "time": "10:30", "remind": EVENING_BEFORE})
+    [(text, core)] = fire(box, 2027, 1, 19, 19, 0, 1)
+    assert (told(text), first_due(text)) == ("tomorrow, Wednesday 20 January, at 10:30", [])
+    assert core == "Reminder: flight\nWhen: 20.01 10:30"
+
+
+def test_a_bill_a_document_moved_far_names_its_new_day(box):
+    """By more than half a month: it is this month's bill all the same."""
+    owner(box)
+    call(box, "plan", {"text": "internet", "date": "2027-01-18", "kind": "due",
+                       "repeat": {"kind": "monthly", "day": 18}, "remind": EVENING_BEFORE})  # fmt: skip
+    conn = box[0].conn
+    conn.execute("DELETE FROM due_period")
+    conn.execute("INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
+                 "VALUES (1, '2027-01-18', '2027-02-05', 'open', 'filing', 0, 0)")  # fmt: skip
+    [(text, core)] = fire(box, 2027, 1, 17, 19, 0, 1)
+    assert told(text) == "in 19 days, Friday 5 February"
+    assert core == "Reminder: internet\nWhen: 05.02"
 
 
 def test_a_bills_extra_period_does_not_name_another_months_day(box):
@@ -294,6 +337,14 @@ def test_a_workflows_reminder_names_only_the_date_of_its_record(box, value, when
     # fmt: on
     conn.execute("UPDATE item SET source = 'workflow', fact_key = 'fact:x', fact_version = 1")
     assert told(fire(box, 2027, 1, 17, 9, 0, 1)[0][0]) == when
+
+
+def test_a_workflows_reminder_given_another_day_names_that(box):
+    """The person moved it, with a lead of its own."""
+    owner(box)
+    call(box, "plan", {"text": "bill.pdf: due", "date": "2027-01-18", "remind": EVENING_BEFORE})
+    box[0].conn.execute("UPDATE item SET source = 'workflow', fact_key = 'fact:none', fact_version = 1")
+    assert told(fire(box, 2027, 1, 17, 19, 0, 1)[0][0]) == "tomorrow, Monday 18 January"
 
 
 @pytest.mark.parametrize(("column", "value"), [("end_date", "2027-1-9x"), ("at_time", "half past"), ("on_date", "?")])
