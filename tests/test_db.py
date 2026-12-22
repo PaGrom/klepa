@@ -488,8 +488,8 @@ def test_v42_adds_repeat_columns(tmp_path):
 
 
 def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back(tmp_path, monkeypatch, make_config):
-    """#750: an older Klepa put January's second bill in February's place. Its mark is 0 after the upgrade, its row and
-    whoever paid it stay as they were, and the first daily work after knows it by its days."""
+    """#750: an older Klepa put January's second bill in February's place. It has no mark after the upgrade, its row
+    and whoever paid it stay as they were, and the first daily work after judges it by its days."""
     conn = db.connect(tmp_path / "core.db")
     monkeypatch.setattr(db, "_v53", lambda conn: None)
     db.migrate(conn)
@@ -509,7 +509,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
         matters.close(conn, item, cycle, "owner", now)
     assert db.migrate(conn) == 53
     shown = "SELECT cycle, due_on, state, extra FROM due_period ORDER BY cycle, id"
-    before = [("2027-01-10", "2027-01-10", "done", 0), ("2027-02-10", "2027-01-12", "done", 0)]
+    before = [("2027-01-10", "2027-01-10", "done", None), ("2027-02-10", "2027-01-12", "done", None)]
     assert [tuple(row) for row in conn.execute(shown)] == before
     periods.ensure_rows(conn, date(2027, 1, 13), zone, now)
     assert [tuple(row) for row in conn.execute(shown)] == [

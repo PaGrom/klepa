@@ -1266,11 +1266,9 @@ def _v51(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (51)")
 
 
-# A second bill of one month (#750): a period that stands for no day of its item's rule (periods.py). One an older
-# Klepa made keeps 0; the daily work knows it by its days and sets it aside.
-SCHEMA_V53: tuple[str, ...] = (
-    "ALTER TABLE due_period ADD COLUMN extra INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))",
-)
+# A second bill of one month (#750): a period that stands for no day of its item's rule (periods.py). Empty in the rows
+# from before: the first daily work judges each by its days, once.
+SCHEMA_V53: tuple[str, ...] = ("ALTER TABLE due_period ADD COLUMN extra INTEGER CHECK (extra IN (0, 1))",)
 
 
 def _v53(conn: sqlite3.Connection) -> None:
