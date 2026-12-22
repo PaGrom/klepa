@@ -3188,10 +3188,43 @@ def test_an_ended_course_named_anew_says_it_has_ended(box):
     call(box, "plan", {"text": "pills", "date": "2027-01-18", "until": "2027-01-20",
                        "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{}]})  # fmt: skip
     fired_at(box, 2027, 1, 18, 9, 0, 1)
+    call(box, "done", {"id": "i1"})
     at(box, 2027, 1, 28, 10, 0)
     assert call(box, "plan", {"id": "i1", "remind": [{}]})["reminders"] == [{"status": "ended", "reminder": 1}]
     answer = call(box, "plan", {"id": "i1", "remind": [{}], "until": "2027-03-01"})
     assert [entry["status"] for entry in answer["reminders"]] == ["rearmed"]
+
+
+def ended_pills(box, **extra):
+    owner(box)
+    call(box, "plan", {"text": "pills", "date": "2027-01-18", "until": "2027-01-20",
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{}]} | extra)  # fmt: skip
+    fired_at(box, 2027, 1, 18, 9, 0, 1)
+
+
+def test_the_last_one_that_still_comes_again_has_not_ended(box):
+    """The last look's: "ended" was said, and it came again within the hour."""
+    ended_pills(box)
+    at(box, 2027, 1, 18, 9, 10)
+    assert call(box, "plan", {"id": "i1", "remind": [{}]})["reminders"] == []
+    call(box, "done", {"id": "i1"})
+    assert [entry["status"] for entry in call(box, "plan", {"id": "i1", "remind": [{}]})["reminders"]] == ["ended"]
+
+
+def test_an_ended_one_is_named_once(box):
+    ended_pills(box)
+    call(box, "done", {"id": "i1"})
+    answer = call(box, "plan", {"id": "i1", "remind": [{"comes_again": {"every": "day", "times": 2}}]})
+    assert len(answer["reminders"]) == 1
+
+
+def test_a_one_time_reminder_that_came_is_set_again_when_named_anew(box):
+    owner(box)
+    call(box, "plan", {"text": "call", "date": "2027-01-18", "todo": False, "remind": [{}]})
+    fired_at(box, 2027, 1, 18, 9, 0, 1)
+    at(box, 2027, 1, 18, 10, 0)
+    assert [entry["status"] for entry in call(box, "plan", {"id": "i1", "remind": [{}]})["reminders"]] == ["set"]
+    assert next_at(box) == "01-18 13:00"
 
 
 def test_two_that_come_soon_for_different_people_both_come(box):
@@ -3548,16 +3581,18 @@ def test_a_reminder_taken_off_is_told_whatever_comes_of_its_item(box, then):
     assert [line[1] for line in to_send(box)] == ["Member cancelled your reminder: rent"]
 
 
-def test_a_drop_is_told_to_each_author(box):
+def test_a_drop_is_told_to_the_other_author_whoever_was_first(box):
+    """The first reminder is the member's own: the owner's was not told of."""
     owner(box)
     call(box, "matter", {"title": "House"})
-    call(box, "plan", {"text": "rent", "date": "2027-01-20", "time": "09:00", "matter": "m1", "remind": [{}]})
-    turn(box, MEMBER, "run-2", "me too, then drop it", 11)
-    both = [{"for": "owner"}, {"days_before": 1, "for": "me"}]
-    call(box, "plan", {"id": "i1", "remind": both}, run_id="run-2")
-    box[0].conn.execute("UPDATE reminder SET next_due = next_due - 1 WHERE created_by = 'member'")
-    call(box, "drop", {"id": "i1"}, run_id="run-2")
+    call(box, "plan", {"text": "rent", "date": "2027-01-20", "matter": "m1", "remind": []})
+    turn(box, MEMBER, "run-2", "remind me", 11)
+    call(box, "plan", {"id": "i1", "remind": [{"for": "me"}]}, run_id="run-2")
+    turn(box, OWNER, "run-3", "and me", 12)
+    call(box, "plan", {"id": "i1", "remind": [{"for": "member"}, {"days_before": 1, "for": "me"}]}, run_id="run-3")
+    assert [row[0] for row in box[0].conn.execute("SELECT created_by FROM reminder ORDER BY id")] == ["member", "owner"]
+    turn(box, MEMBER, "run-4", "drop it", 13)
+    call(box, "drop", {"id": "i1"}, run_id="run-4")
     assert [line[:2] for line in to_send(box)] == [(OWNER, "Member cancelled your reminder: rent")]
-    turn(box, MEMBER, "run-3", "bring it back", 12)
-    call(box, "drop", {"id": "i1", "undo": True}, run_id="run-3")
+    call(box, "drop", {"id": "i1", "undo": True}, run_id="run-4")
     assert [line[1] for line in to_send(box, "reminder_restored")] == ["Member brought back your reminder: rent"]

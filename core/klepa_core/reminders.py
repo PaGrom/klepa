@@ -310,6 +310,17 @@ class Reminders:
         ).fetchall()
         return rows
 
+    def still_again(self, reminder: int) -> bool:
+        """Its last occurrence, not marked done, is to come again."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+                f"WHERE r.id = ? AND f.next_repeat_at IS NOT NULL AND {FIRING_OPEN}",
+                (reminder,),
+            ).fetchone()
+            is not None
+        )
+
     def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
         """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
         times or until done, or never. Its latest occurrence nobody marked done takes the new way at once, even one
@@ -756,8 +767,8 @@ class Reminders:
     def tell_authors(self, before: sqlite3.Row, person: str, touched: Sequence[sqlite3.Row]) -> None:
         """Someone else changed an item's reminders: each author of those is told once, whatever the number (#266):
         when the next one comes, that they changed, or that theirs are gone. At once, so it is true when it is sent.
-        `before` and `touched`: the item and its reminders as they were. Nothing of an item the author did not see; of one
-        they no longer see, only that their reminder is gone, by its old name."""
+        `before` and `touched`: the item and its reminders as they were. Nothing of an item the author did not see; of
+        one they no longer see, only that their reminder is gone, by its old name."""
         item = int(before["id"])
         after = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         for author in dict.fromkeys(str(row["created_by"]) for row in touched):
