@@ -376,7 +376,7 @@ async def test_an_upload_remembers_its_file_id(fake_tg, api, outbox_factory, tmp
     assert outbox.conn.execute("SELECT sent_file_id FROM evidence WHERE id = 'ev-1'").fetchone()[0] == sent_id
 
 
-async def test_a_by_id_send_whose_tab_is_gone_twice_uploads_nothing(fake_tg, api, outbox_factory, tmp_path):
+async def test_a_by_id_send_refused_for_its_tab_uploads_nothing(fake_tg, api, outbox_factory, tmp_path):
     """#229: the id is good, the tab is not; an upload would go into the same tab, with two more sends."""
     original = tmp_path / "x.pdf"
     original.write_bytes(b"%PDF original")

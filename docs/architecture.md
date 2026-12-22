@@ -598,7 +598,7 @@ health, below).
   chat (checked live: no tab strip, no "All"); Klepa writes there without a thread, and what the member writes goes
   to the model as a message outside the tabs. A tab made in a member's chat before this is left in Telegram
   (deleting it would delete its messages), only no longer used: Core forgets its id at start, so a message there is
-  one of the plain chat. In two-bot mode every member's chat is tabbed, as
+  one of the plain chat, and a later change to two bots makes a new tab beside it. In two-bot mode every member's chat is tabbed, as
   before.
 - **Names and icons.** The names come from the locale and carry no emoji. Telegram draws an icon before every tab's
   name, so Core picks it from Telegram's own set (`getForumTopicIconStickers`): 💬 for Klepa, 🤖 for System (the

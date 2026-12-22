@@ -42,6 +42,12 @@ def topic_purpose(conn: sqlite3.Connection, chat_id: int, thread_id: int) -> str
     return str(row[0]) if row is not None else None
 
 
+def _no_chat(exc: BadRequest) -> bool:
+    """The bot has no chat with the person yet: nothing is wrong with the tabs."""
+    description = exc.description.lower()
+    return "chat not found" in description or "peer_id_invalid" in description
+
+
 class Topics:
     def __init__(
         self,
@@ -70,6 +76,7 @@ class Topics:
         self._next_start = 0.0
         self._told_to_wait = 0.0  # Telegram's own "not before": the start's retries on their own keep it too
         self._start_lock = asyncio.Lock()
+        self._make_after: dict[int, float] = {}  # chat -> when Telegram lets a tab be asked for again
         self._chat_locks: dict[int, asyncio.Lock] = {}
         self._icons: dict[str, str] | None = None  # emoji -> custom emoji id, read once a run (once it answers)
         self.renaming: asyncio.Task[None] | None = None  # the start's renames, in the background
@@ -215,6 +222,9 @@ class Topics:
         ).fetchone()
         if row is not None:
             return int(row[0])
+        wait = self._make_after.get(chat_id, 0.0) - self.clock()
+        if wait > 0:  # asked again by every line that waits, Telegram may name a longer wait
+            raise TooManyRequests("createForumTopic", 429, "waiting for the tab", wait)
         params: dict[str, object] = {"chat_id": chat_id, "name": self.names[purpose]}
         icon = await self._icon(purpose)
         if icon is not None:
@@ -222,11 +232,13 @@ class Topics:
         try:
             made = await self.api.call("createForumTopic", params, timeout=30)
         except (NotSent, TooManyRequests) as exc:
+            if isinstance(exc, TooManyRequests):
+                self._make_after[chat_id] = self.clock() + (exc.retry_after or 1.0)
             self.events.log("topic_create_failed", {"purpose": purpose, "error": type(exc).__name__})
             raise
         except (TelegramError, Ambiguous) as exc:  # a blocked bot, say: the send goes without a topic
             self.events.log("topic_create_failed", {"purpose": purpose, "error": type(exc).__name__})
-            if isinstance(exc, BadRequest) and exc.code == 400 and "chat not found" not in exc.description.lower():
+            if isinstance(exc, BadRequest) and exc.code == 400 and not _no_chat(exc):
                 self._refused("tab")
             return None
         thread = made.get("message_thread_id") if isinstance(made, dict) else None

@@ -8,11 +8,12 @@ import pytest
 from channelcore import channel_run_until, model_turns
 from helpers import MEMBER, OWNER, STRANGER, TEST_TOKEN, query
 from klepa_core import db
+from klepa_core.alerts import Alerts
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
-from klepa_core.telegram.client import BadRequest, BotApi
+from klepa_core.telegram.client import BadRequest, BotApi, NotSent
 from klepa_core.topics import CHAT, SERVICE, Topics
 
 NAMES = {CHAT: "Klepa tab"}
@@ -107,7 +108,11 @@ async def test_a_refused_tab_is_told_and_the_send_goes_without_one(fake_tg, topi
 
 @pytest.mark.parametrize(
     ("status", "description"),
-    [(400, "Bad Request: chat not found"), (403, "Forbidden: bot was blocked by the user")],
+    [
+        (400, "Bad Request: chat not found"),
+        (400, "Bad Request: PEER_ID_INVALID"),
+        (403, "Forbidden: bot was blocked by the user"),
+    ],
 )
 async def test_a_chat_the_bot_cannot_write_to_is_no_refused_tab(fake_tg, topics_for, status, description):
     """Not started yet, or blocked: nothing is wrong with the tabs, and the send's own answer says it."""
@@ -124,6 +129,7 @@ async def test_a_tab_told_to_wait_holds_the_send_instead_of_dropping_it_outside(
     _, conn, _ = core_db
     api, topics = await family(fake_tg, topics_for)
     now = [1000.0]
+    topics.clock = lambda: now[0]
     outbox = Outbox(conn, api, EventLog(conn), clock=lambda: now[0])
     outbox.enqueue_text("fam:1", OWNER, "hello")
     fake_tg.fail("createForumTopic", status=429, description="Too Many Requests", retry_after=5)
@@ -132,6 +138,58 @@ async def test_a_tab_told_to_wait_holds_the_send_instead_of_dropping_it_outside(
     now[0] += 6
     assert await outbox.send_due() == 1
     assert replies(fake_tg) == [("hello", await topics.thread(OWNER))]
+
+
+async def test_a_wait_for_a_tab_is_asked_for_once(fake_tg, topics_for, core_db):
+    """Every line that waited asked for the tab again, which Telegram may answer with a longer wait."""
+    _, conn, _ = core_db
+    api, topics = await service_outbox(fake_tg, topics_for)
+    now = [1000.0]
+    topics.clock = lambda: now[0]
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ", clock=lambda: now[0])
+    for n in range(3):
+        outbox.enqueue_text(f"svc:{n}", OWNER, f"line {n}")
+    fake_tg.fail("createForumTopic", status=429, description="Too Many Requests", retry_after=30)
+    assert await outbox.send_due() == 0
+    assert fake_tg.calls.count("createForumTopic") == 1
+    now[0] += 31
+    assert await outbox.send_due() == 3
+    tab = await topics.thread(OWNER, SERVICE)
+    assert replies(fake_tg) == [(f"line {n}", tab) for n in range(3)]
+
+
+async def test_a_tab_asked_for_without_a_network_holds_the_send(fake_tg, topics_for, core_db, monkeypatch):
+    _, conn, _ = core_db
+    api, _ = await family(fake_tg, topics_for)
+    real = api.call
+
+    async def down(method, *args, **kwargs):
+        if method == "createForumTopic":
+            raise NotSent("createForumTopic: cannot connect")
+        return await real(method, *args, **kwargs)
+
+    monkeypatch.setattr(api, "call", down)
+    outbox = Outbox(conn, api, EventLog(conn))
+    outbox.enqueue_text("fam:1", OWNER, "hello")
+    await outbox.send_due()
+    assert fake_tg.sent == []
+    assert outbox.state("fam:1") == "RETRY_WAIT"
+
+
+async def test_a_refused_system_tab_is_told_once_without_a_tab(fake_tg, topics_for, core_db):
+    """The alert goes to the very tab that was refused: it must not raise itself again."""
+    cfg, conn, _ = core_db
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
+    api, topics = await service_outbox(fake_tg, topics_for)
+    outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
+    alerts = Alerts(conn, outbox, EventLog(conn), cfg.locale)
+    topics.on_refused = lambda _why: alerts.raise_("topics_unavailable")
+    fake_tg.fail("createForumTopic", status=400, description="Bad Request: no", times=100)
+    outbox.enqueue_text("svc:1", OWNER, "line")
+    for _ in range(4):
+        await outbox.send_due()
+    alert = cfg.locale.service_text("alert_topics_unavailable")
+    assert replies(fake_tg) == [("MARK line", None), (f"MARK {alert}", None)]
 
 
 async def test_a_picture_and_a_file_by_id_go_into_the_tab(fake_tg, topics_for):
@@ -356,8 +414,6 @@ async def test_keep_starting_ends_on_stop(fake_tg, topics_for):
 
 async def test_a_start_refused_at_once_holds_no_send_back(fake_tg, topics_for):
     """#251 I1: the local Bot API server was not up; once it is, the next send gets its tab, with no minute's gate."""
-    from klepa_core.telegram.client import NotSent
-
     fake_tg.topics_allowed = True
     topics = topics_for(fake_tg)
     real = topics.api.call
