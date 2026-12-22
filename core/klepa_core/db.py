@@ -1266,6 +1266,20 @@ def _v51(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (51)")
 
 
+# A second bill of one month (#750): a period that stands for no day of its item's rule (periods.py). One an older
+# Klepa made keeps 0; the daily work knows it by its days and sets it aside.
+SCHEMA_V53: tuple[str, ...] = (
+    "ALTER TABLE due_period ADD COLUMN extra INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))",
+)
+
+
+def _v53(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V53:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (53)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1592,6 +1606,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 51:
         _v51(conn)
         current = 51
+    if current < 53:  # 52 is #677's
+        _v53(conn)
+        current = 53
     return current
 
 
