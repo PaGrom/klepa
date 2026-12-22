@@ -2731,7 +2731,7 @@ flowchart LR
   Plugin -->|unmask: name| Person[the person's reply]
 ```
 
-#### What Klepa itself sent, and the files of the last hour
+#### What Klepa itself sent, and the files sent just now
 
 Code: `klepa_core/host/recent.py` (`Recent`). Core's own lines (a reminder and its repeats, its question, the week
 summary, since bills PR 2a a filing's notice, its payment question, the catch-up's message and a moved deadline, and
@@ -2742,11 +2742,13 @@ first: each one's local time, its text (whole lines, at most 400 characters) and
 any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
 "Today" needs no line: OpenClaw stamps every message with its date and time.
 
-**The files of the last hour (#718).** After them come the files the person sent in the last hour, newest last, ten at
-most: the time, what it is with its name, its record id and the words sent with it. A short question soon after a
-document ("what is the number?") means that document, and until its facts are found no search by the words of the question
-brings it, so the heading says to read it by its id first. Only what the person may see now is named, and no voice
-message, which is what they said and not a document. Names and captions are data, cleaned as in every served text.
+**The files sent just now (#718).** After them come the files the person sent, newest last, ten at most, for an hour after
+the newest: the time, what it is with its name, its record id and the words sent with it. Files with no longer gap than an
+hour between them stay together and go together, for each change of the prompt costs the provider's cache of the whole
+conversation. A short question soon after a document ("what is the number?") means that document, and until its facts are
+found no search by the words of the question brings it, so the heading says to read it by its id first. Only what the
+person may see now is named, and no voice message of their own, which is what they said and not a document. A forward is
+marked, and its words, somebody else's, are left out. Names and words are data, cleaned as in every served text.
 
 ## Core's tools
 
