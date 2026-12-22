@@ -96,6 +96,7 @@ class ProcessingConfig:
     textutil: Path = Path("/usr/bin/textutil")  # macOS's: Word, RTF, OpenDocument and HTML documents as text
     pdfseparate: Path = HOMEBREW_BIN / "pdfseparate"  # #126: poppler's, a PDF's pages copied out one by one
     pdfunite: Path = HOMEBREW_BIN / "pdfunite"  # and joined again, without drawing them
+    gone: tuple[str, ...] = ()  # keys of the OCR that is gone (#191, #480), which an older config may still have
 
 
 @dataclass(frozen=True)
@@ -368,9 +369,6 @@ def _processing(raw: object) -> ProcessingConfig | None:
     def program(key: str, default: Path) -> Path:
         return _abs_path(raw[key], f"processing.{key}") if key in raw else default
 
-    gone = [key for key in _GONE_PROCESSING if key in raw]
-    if gone:
-        log.info("the config's [processing] keys %s do nothing now and may be removed", ", ".join(gone))
     model = raw.get("whisper_model")
     poppler = program("pdftotext", HOMEBREW_BIN / "pdftotext").parent  # its other tools sit beside it
     return ProcessingConfig(
@@ -383,7 +381,15 @@ def _processing(raw: object) -> ProcessingConfig | None:
         textutil=program("textutil", Path("/usr/bin/textutil")),
         pdfseparate=program("pdfseparate", poppler / "pdfseparate"),
         pdfunite=program("pdfunite", poppler / "pdfunite"),
+        gone=tuple(key for key in _GONE_PROCESSING if key in raw),
     )
+
+
+def log_gone(cfg: Config) -> None:
+    """One line at Core's start. Not while the config is read: that comes before the log is set up."""
+    if cfg.processing is not None and cfg.processing.gone:
+        keys = ", ".join(cfg.processing.gone)
+        log.info("the config's [processing] keys %s do nothing now and may be removed", keys)
 
 
 def parse_time_of_day(text: str) -> time_of_day | None:

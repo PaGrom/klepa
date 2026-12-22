@@ -307,23 +307,19 @@ def test_poppler_cut_tools_sit_beside_pdftotext(make_config, tmp_path):
     assert processing.pdfunite == tmp_path / "poppler" / "pdfunite"
 
 
-def test_the_keys_of_the_ocr_that_is_gone_are_ignored_with_one_line(make_config, caplog):
+def test_the_keys_of_the_ocr_that_is_gone_are_ignored(make_config):
     """#191, #480: a config written before stage 2c-2 still loads after an upgrade, whatever these keys say."""
     keys = (
         'whisper = "/x/whisper"\nocr_languages = "rus;touch x"\ntesseract = "relative"\nocrmypdf = 7\ntessdata = ""\n'
     )
-    with caplog.at_level("INFO", logger="klepa_core"):
-        processing = make_config(text=BASE_CONFIG + "\n[processing]\n" + keys).processing
+    processing = make_config(text=BASE_CONFIG + "\n[processing]\n" + keys).processing
     assert processing is not None
     assert processing.whisper == Path("/x/whisper")
-    [record] = caplog.records
-    assert "ocr_languages, ocrmypdf, tessdata, tesseract" in record.getMessage()
+    assert processing.gone == ("ocr_languages", "ocrmypdf", "tessdata", "tesseract")
 
 
-def test_a_config_without_the_ocr_keys_says_nothing_of_them(make_config, caplog):
-    with caplog.at_level("INFO", logger="klepa_core"):
-        make_config(text=BASE_CONFIG + "\n[processing]\n")
-    assert caplog.records == []
+def test_a_config_without_the_ocr_keys_has_nothing_gone(make_config):
+    assert make_config(text=BASE_CONFIG + "\n[processing]\n").processing.gone == ()
 
 
 @pytest.mark.parametrize(

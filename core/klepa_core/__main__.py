@@ -19,7 +19,7 @@ import aiohttp
 
 from . import botapi, db, instance, macos, restore, setup
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
-from .config import NO_HOST, Config, ConfigError, load_config, read_service_token
+from .config import NO_HOST, Config, ConfigError, load_config, log_gone, read_service_token
 from .host import install as host
 from .host.reference import model_profile
 from .host.runtime import HostRuntimeError
@@ -401,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
+        log_gone(cfg)
         return _serve(cfg)
     except (ConfigError, KeyFileError) as exc:
         print(f"klepa: {exc}", file=sys.stderr)

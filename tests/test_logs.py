@@ -53,3 +53,27 @@ def test_run_turns_on_redacted_logging_before_core_starts(monkeypatch, make_conf
     finally:
         os.umask(previous)
     assert order == ["logging", "core"]
+
+
+def test_a_running_core_logs_the_config_keys_that_do_nothing(monkeypatch, make_config, tmp_path, capfd):
+    """#480: the config is read before the log is set up, so a line said while reading it reaches no log."""
+    make_config()
+    path = tmp_path / "config.toml"
+    path.write_text(path.read_text() + '\n[processing]\ntesseract = "/x/t"\nocr_languages = "rus+eng"\n')
+
+    async def core(cfg):
+        return 0
+
+    monkeypatch.setattr(cli, "_run_with_signals", core)
+    root = logging.getLogger()
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", logging.WARNING)
+    previous = os.umask(0o022)
+    try:
+        assert cli.main(["run", "--config", str(path)]) == 0
+    finally:
+        os.umask(previous)
+        logging.captureWarnings(False)
+    [line] = [line for line in capfd.readouterr().err.splitlines() if "do nothing now" in line]
+    assert "ocr_languages, tesseract" in line

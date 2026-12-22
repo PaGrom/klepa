@@ -158,7 +158,7 @@ Optional, macOS only. With it, Core reads what people send, in a sandbox: voice 
 | `pdfunite` | beside `pdftotext` | Poppler's: joins the copied pages into the cut's PDF (#126). |
 | `textutil` | `/usr/bin/textutil` | macOS's: Word, RTF, OpenDocument text and HTML as text. |
 
-The model reads photos and scanned pages, so there is no OCR to set up. A config that still has `ocr_languages`, `tesseract`, `ocrmypdf` or `tessdata` here loads as before: Core logs one line that they do nothing. Upgrades do not remove a `tessdata` folder made by hand in the program folder; it can be deleted.
+The model reads photos and scanned pages, so there is no OCR to set up. A config that still has `ocr_languages`, `tesseract`, `ocrmypdf` or `tessdata` here loads as before: Core logs one line at its start that they do nothing. An upgrade does not remove a `tessdata` folder left in the program folder; it can be deleted.
 
 The sandbox lets a reader read, of the home folder and the other hidden folders, only its job, the programs and the speech model themselves, and Core's interpreter and environment. Core reads nothing, and says so, when one of these is the home folder or holds Core's data or documents folder, which it would open, or when the speech model is inside Core's data or documents folder, which the readers never see. So keep the programs outside the home folder (Homebrew's are) or in the engine's environment, and the model outside Core's folders. Whatever is missing, Core says once through the service bot; the originals it would read wait and are read after a start that has it.
 
