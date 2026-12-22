@@ -211,3 +211,80 @@ def test_ensure_rows_matches_on_cycle_not_on_a_moved_due_on(conn):
     conn.execute("UPDATE due_period SET due_on = '2027-01-14' WHERE item_id = ?", (item,))
     periods.ensure_rows(conn, date(2026, 12, 25), ZONE, NOW)
     assert [row[:2] for row in rows(conn, item)] == [("2026-12-28", "2027-01-14"), ("2027-01-28", "2027-01-28")]
+
+
+# ---- a second bill in one month (#750) ------------------------------------------------------------------------------
+
+TODAY = date(2026, 12, 21)
+
+
+def with_extra(conn, extra, *, paid=("first",)):
+    """A bill of the 10th whose January has a second one due on `extra`: (item, the extra's row)."""
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    matters.update_item(conn, item, NOW, nudge=1)
+    periods.ensure_rows(conn, TODAY, ZONE, NOW)
+    status, row = periods.place_period(conn, item, extra, None, ZONE, NOW, new=True)
+    assert status == "added"
+    cycle = conn.execute("SELECT cycle FROM due_period WHERE id = ?", (row,)).fetchone()[0]
+    for each, day in (("first", "2027-01-10"), ("extra", cycle)):
+        if each in paid:
+            matters.close(conn, item, day, "owner", NOW)
+    return item, row
+
+
+@pytest.mark.parametrize("day", [10, 12, 25, 5, 24, 26])
+@pytest.mark.parametrize("paid", [("first",), ("first", "extra")])
+def test_an_extra_bill_takes_no_other_months_place(conn, day, paid):
+    """It took February's: that month's own bill was answered "paid" and never reminded of."""
+    item, extra = with_extra(conn, date(2027, 1, day), paid=paid)
+    before = [row for row in rows(conn, item) if row[0] < "2027-02-01"]
+    assert len(before) == 2
+    assert f"2027-01-{day:02}" in {row[1] for row in before}
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    assert ("2027-02-10", "2027-02-10", "open", "rule") in rows(conn, item)
+    status, row = periods.place_period(conn, item, date(2027, 2, 9), "February", ZONE, NOW, new=False)
+    assert status == "adopted"
+    assert row != extra
+    assert ("2027-02-10", "2027-02-09", "open", "filing") in rows(conn, item)
+    assert conn.execute("SELECT due_on FROM due_period WHERE id = ?", (extra,)).fetchone()[0] == f"2027-01-{day:02}"
+
+
+def test_the_next_months_paper_before_its_row_is_no_extra_bills(conn):
+    """The row of February is made 35 days ahead; its paper may come before, close to the extra one's day."""
+    item, extra = with_extra(conn, date(2027, 1, 25), paid=("first", "extra"))
+    status, row = periods.place_period(conn, item, date(2027, 2, 5), None, ZONE, NOW, new=False)
+    assert status == "added"
+    assert row != extra
+    assert ("2027-02-10", "2027-02-05", "open", "filing") in rows(conn, item)
+
+
+def test_the_extra_bills_own_paper_again_is_known(conn):
+    item, extra = with_extra(conn, date(2027, 1, 22), paid=("first", "extra"))
+    assert periods.place_period(conn, item, date(2027, 1, 22), None, ZONE, NOW, new=False) == ("paid", extra)
+    assert len(rows(conn, item)) == 2
+
+
+def test_a_third_bill_of_the_same_day_has_a_place_too(conn):
+    item, _ = with_extra(conn, date(2027, 1, 12))
+    assert periods.place_period(conn, item, date(2027, 1, 12), None, ZONE, NOW, new=True)[0] == "added"
+    assert [row[1] for row in rows(conn, item)].count("2027-01-12") == 2
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    assert ("2027-02-10", "2027-02-10", "open", "rule") in rows(conn, item)
+
+
+def test_an_extra_one_of_a_plain_item_lapses_nothing_and_lapses_with_its_month(conn):
+    item, _ = with_extra(conn, date(2027, 1, 12), paid=())
+    matters.update_item(conn, item, NOW, nudge=0)
+    periods.ensure_rows(conn, date(2027, 1, 13), ZONE, NOW)
+    assert [row[2] for row in rows(conn, item)] == ["open", "open", "open"]  # two of January and February's
+    periods.ensure_rows(conn, date(2027, 2, 10), ZONE, NOW)
+    assert [row[2] for row in rows(conn, item)][:3] == ["lapsed", "lapsed", "open"]
+
+
+def test_an_extra_one_of_an_item_of_every_day_goes_to_the_next_free_day(conn):
+    """No day between is free there; it is as before."""
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pills", on_date=TODAY,
+                            rule=Rule("daily"), todo=True, kind="due", now=NOW)  # fmt: skip
+    periods.ensure_rows(conn, TODAY, ZONE, NOW, horizon=2)
+    assert periods.place_period(conn, item, TODAY, None, ZONE, NOW, new=True)[0] == "added"
+    assert [row[:2] for row in rows(conn, item)][-1] == ("2026-12-24", "2026-12-21")
