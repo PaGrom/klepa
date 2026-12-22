@@ -1150,13 +1150,13 @@ Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-des
 - `movefile.py` drafts, loads and checks `<data_dir>/move.json` (0600) and settles it against the jobs as they are
   at the cut-over. Its messages name jobs and items, never their text; a hand edit of the wrong shape is a listed
   problem, not a crash (#397). Whatever it passes, `apply` takes, since that runs with the old Klepa stopped: a test
-  puts every wrong value into every place of a finished file and applies each one the check lets through (#449).
+  puts many wrong values into every place of a finished file and applies each one the check lets through (#449).
 - `apply.py` makes the reminders, habits and facts once: a reminder carries `move:<job id>` as its run id, a habit is
   found by its person, kind, value and file, a fact already known is "the same"; `move_applied` records what was made.
 - `cutover.py` runs the steps (login, preflight, stop_old, archive, apply, token, topics, botapi, start, report;
   the sign-in first, while the old Klepa still answers, #406)
   with a journal a rerun goes on from, and `--back`. The report (the reminders, habits and facts moved, what was
-  not, and how many documents and notes the archive has, #457) is an outbound row of the service bot, which Core's
+  not, and how many documents and notes this run read from the old workspace, #457) is an outbound row of the service bot, which Core's
   service outbox sends into the owner's System tab.
 
 ```mermaid

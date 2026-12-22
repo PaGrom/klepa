@@ -270,6 +270,16 @@ WRONG = (
 )  # fmt: skip
 
 
+def test_a_broken_character_in_the_old_notes_does_not_stop_the_move(tmp_path, make_config):
+    """`sources` is what the draft was made from, for the hand to read; the move reads the old Klepa itself."""
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    move = completed(movefile.draft(old, cfg, NOW))
+    move["sources"]["instructions:111111"] = "half a face \ud83d"
+    movefile.path(cfg).write_text(json.dumps(move), encoding="utf-8")
+    assert movefile.check(movefile.load(cfg), old, cfg, NOW) == []
+
+
 def edits(value, path=()):
     """Every place of the file: replaced with each wrong value, taken out, or given one more of its kind."""
     for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
@@ -309,11 +319,14 @@ def test_every_file_check_passes_can_be_applied(tmp_path, make_config):
     cfg = make_config()
     old = old_klepa(tmp_path)
     good = completed(movefile.draft(old, cfg, NOW))
+    good["facts"].append(good["facts"][0] | {"entity": "car", "field_kind": "text", "field_value": "blue"})  # each key
+    good["facts"].append(good["facts"][0] | {"field_value": "blue"})  # its kind forgotten
+    assert movefile.check(good, old, cfg, NOW) == []
     with closing(db.connect(tmp_path / "seed.db")) as seed:
         db.migrate(seed)
         failed, passed = [], 0
         for path, how, wrong in edits({key: value for key, value in good.items() if key != "sources"}):
-            if path[:2] == ("jobs", 1):  # of the first job's shape: half the time for nothing new
+            if path[:2] in (("jobs", 1), ("facts", 0)):  # another entry has every key of these: nothing new
                 continue
             move = edited(good, path, how, wrong)
             movefile.path(cfg).write_text(json.dumps(move), encoding="utf-8")

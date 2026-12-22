@@ -155,7 +155,8 @@ the family's own times: no quiet hours, no hourly nagging.
 
 The report lists the reminders moved (who, how often, the first time), what was not moved and why (with the old
 Klepa's last status), the jobs changed since the draft, habits and facts per person, what was left out, and how many
-minutes the family's Klepa was silent.
+minutes the family's Klepa was silent. It also says how many documents and notes were read from the old Klepa's
+folder and how many could not be. Setup has imported them once already, so "new" is mostly 0: only what came since.
 
 ## `move --back`
 

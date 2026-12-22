@@ -105,7 +105,7 @@ def load(cfg: Config) -> dict[str, Any]:
     if not isinstance(move.get("sources"), dict):
         raise MoveFileError(f"{path(cfg)}: sources must be an object")
     try:
-        json.dumps(move, ensure_ascii=False).encode()
+        json.dumps({key: move[key] for key in move if key != "sources"}, ensure_ascii=False).encode()
     except UnicodeEncodeError:  # half of a character, as "\\ud83d" alone: no database takes it (#449)
         raise MoveFileError(f"{path(cfg)}: a text holds a broken character (\\ud800 to \\udfff)") from None
     return move
@@ -227,7 +227,10 @@ def _fact_problem(fact: object, members: set[str], sources: dict[str, Any]) -> s
     if problem is not None:
         return problem
     quote, kind, value = str(fact["quote"]), fact.get("field_kind"), fact.get("field_value")
-    if kind is not None and (not isinstance(value, str) or not value.strip() or not _backs(quote, kind, value)):
+    if fact.get("entity") is not None and not isinstance(fact["entity"], str):
+        return "entity must be a text, or left out"
+    held = isinstance(value, str) and bool(value.strip()) and _backs(quote, kind, value)
+    if not held and (kind is not None or value is not None):  # the memory asks it of a value without its kind too
         return "the field's value is not in the quote"
     more = _numbers(value or "") | _date_numbers(value if isinstance(value, str) else None)
     return None if numbers_held(statement, quote, more) else "the statement holds a number the quote does not"
