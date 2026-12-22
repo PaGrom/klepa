@@ -15,7 +15,7 @@ import shutil
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from datetime import time as time_of_day
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -190,10 +190,19 @@ OLD_COPIES = (
     "state/state/*.pre-startup-migration-*.bak",
 )
 OLD_ASIDES = "before-upgrade-*/host-state"
+ASIDE_STAMP = "%Y%m%dT%H%M%SZ"  # the end of an aside's name, in UTC (`upgrade.copy_aside`)
 
 
 def _made_at(path: Path) -> float:
-    """When a copy was made. A folder removed in part looks changed today, so its birth counts, where it is known."""
+    """When a copy was made. Core's own says it in its folder's name: the copy itself carries the times of the state
+    it copies, on macOS its birth too. OpenClaw's folder removed in part looks changed today, so its birth counts,
+    where it is known."""
+    if path.match(OLD_ASIDES):
+        try:
+            made = datetime.strptime(path.parent.name.rsplit("-", 1)[-1], ASIDE_STAMP)
+        except ValueError:
+            return path.parent.stat().st_ctime
+        return made.replace(tzinfo=UTC).timestamp()
     found = path.stat()
     changed = max(found.st_mtime, found.st_ctime)
     return min(changed, getattr(found, "st_birthtime", changed)) if path.is_dir() else changed

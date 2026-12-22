@@ -308,13 +308,14 @@ BACKUPS = (
     "host/state/agents/main/agent/openclaw-agent.sqlite.pre-startup-migration-1.bak",
     "host/state/state/openclaw.sqlite.pre-startup-migration-1.bak",
 )
-ASIDE = "before-upgrade-0.3.0-20261220T000000Z/host-state"
+STAMP = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+ASIDE = f"before-upgrade-0.3.0-{STAMP}/host-state"
 OTHERS = (
     "host/state/agents/main/agent/openclaw-agent.sqlite",
     "host/state/state/openclaw.sqlite",
     "host/state/state/mine.bak",
     "host/state.update-captures/.openclaw-private-update-capture",
-    "before-upgrade-0.3.0-20261220T000000Z/core.db",
+    f"before-upgrade-0.3.0-{STAMP}/core.db",
 )
 
 
@@ -338,6 +339,26 @@ def test_copies_of_an_old_state_go_after_a_week_and_nothing_else(tmp_path):
     assert not any(path.exists() for path in copies)
     assert all(path.exists() for path in others)
     assert drop_old_copies(layout, tmp_path, time.time() + 7 * DAY) == (0, 0)
+
+
+def test_cores_own_copy_of_a_long_unchanged_state_stays_its_week(tmp_path, make_config):
+    """Review of #650: copytree gives the copy the times of the state it copies, on macOS its birth too, so the copy
+    looked weeks old on its first night. Its age is in its folder's name."""
+    import os
+
+    from klepa_core.upgrade import copy_aside
+
+    cfg = make_config()
+    layout, _, _ = old_copies(cfg.data_dir)
+    state = layout.host_dir / "state"
+    long_ago = time.time() - 60 * DAY
+    os.utime(state, (long_ago, long_ago))
+    aside = copy_aside(cfg, "0.3.72", with_host_state=True)
+    assert (aside / "host-state").is_dir()
+    drop_old_copies(layout, cfg.data_dir, time.time() + 6 * DAY)
+    assert (aside / "host-state").is_dir()
+    drop_old_copies(layout, cfg.data_dir, time.time() + 7 * DAY)
+    assert not (aside / "host-state").exists()
 
 
 def test_a_state_not_yet_made_ready_keeps_its_copies(tmp_path):
