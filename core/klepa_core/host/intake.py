@@ -38,6 +38,7 @@ SYNTHETIC_BASE = 2**62
 # i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
 log = logging.getLogger(__name__)
 
+RAW_SECONDS = 1.0  # for the raw message at a dispatch, which OpenClaw waits for only 5 s
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
 # #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
@@ -176,9 +177,14 @@ class ChannelIntake:
             oversize = _oversize(raw)
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
+        # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
+        sent_text = await self._raw(facts, chat, message_id) if facts.get("media") is not True else None
         async with self._lock:
             if self.journal.get(update_id) is None:
-                self.journal.append_batch([self._update(update_id, chat, sender, message_id, text, facts)], self._now())
+                update = self._update(update_id, chat, sender, message_id, text, facts)
+                if sent_text is not None:
+                    update["message"] |= _as_sent(sent_text)
+                self.journal.append_batch([update], self._now())
             if self.journal.state(update_id) == "new":
                 update = self.journal.get(update_id) or {}
                 if taken_at_dispatch(update):  # its files came at a dispatch before: the file loop keeps them
@@ -259,7 +265,7 @@ class ChannelIntake:
         if self.updates is None or update_id is None:
             return None
         try:
-            raw = await self.updates(update_id)
+            raw = await asyncio.wait_for(self.updates(update_id), RAW_SECONDS)
         except Exception:  # OpenClaw's table, not a contract: the message goes on as before
             log.warning("OpenClaw's raw update could not be read")
             return None
@@ -388,7 +394,7 @@ class ChannelIntake:
         forwarded, as Telegram sent them, and runs the person's turn itself, as a pressed answer's (Replay.press):
         OpenClaw runs none. The turn gets the reply chain v2's served texts got (host/replies.py)."""
         update = self._update(update_id, chat, sender, message_id, text, facts | {"media": False})
-        update["message"] |= {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"core_turn": True}
+        update["message"] |= _as_sent(raw) | {"core_turn": True}
         async with self._lock:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([update], self._now())
@@ -580,6 +586,15 @@ class ChannelIntake:
         if thread is not None:
             message |= {"message_thread_id": thread, "is_topic_message": True}
         return {"update_id": update_id, "message": message}
+
+
+def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
+    """What the hooks do not tell of a message, from Telegram's own copy of it, and that it was read there."""
+    kept = {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"as_sent": True}
+    if "forward_origin" in kept:  # that it is a forward, never whose words they were
+        origin = kept["forward_origin"]
+        kept["forward_origin"] = {"type": origin.get("type")} if isinstance(origin, dict) else {}
+    return kept
 
 
 _SHAPE_TOKENS = frozenset({"telegram", "tg", "group", "topic", "direct", "thread"})

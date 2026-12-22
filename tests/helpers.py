@@ -1,6 +1,9 @@
 """Shared test data. Synthetic members only: real names and IDs never go into the repository."""
 
 import asyncio
+import contextlib
+import os
+import random
 import socket
 import sqlite3
 from contextlib import closing
@@ -73,6 +76,26 @@ def free_ports(count: int) -> list[int]:
         for sock in held:
             sock.close()
     return ports
+
+
+GATEWAY_PORTS = 111  # OpenClaw takes some up to its own + 110, and Core's local search its own + 5
+
+
+def free_gateway_port() -> int:
+    """A gateway's port with all it takes above it free (#537). Each xdist worker has blocks of its own, below the
+    ports the system hands out, so no other stand's port lands in this one's."""
+    worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+    blocks = list(range(21_000 + worker * 3_000, 24_000 + worker * 3_000 - GATEWAY_PORTS, GATEWAY_PORTS))
+    random.shuffle(blocks)
+    for base in blocks:
+        with contextlib.ExitStack() as held:
+            try:
+                for port in range(base, base + GATEWAY_PORTS):
+                    held.enter_context(closing(socket.socket())).bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return base
+    raise AssertionError("no free block of ports for a gateway")
 
 
 class Clock:

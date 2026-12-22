@@ -166,7 +166,6 @@ async def test_one_persons_long_scan_does_not_hold_another_persons_voice_note(cf
         assert scan_states(cfg) == ["running"]
 
 
-@pytest.mark.xfail(strict=True, reason="#561: channel mode knows a forward only when its run starts")
 async def test_a_forwarded_cancel_is_someone_elses_word_and_cancels_nothing(cfg, fake_tg, monkeypatch):
     """Review 1's M6: a forwarded "cancel" is what somebody else wrote; the voice note is read, and both reach the
     model in order."""

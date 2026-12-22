@@ -4,6 +4,7 @@ A message Core did not take while it was down comes back from the plugin's spool
 reply was never sent, or whose run died with the gateway is replayed once through the gateway's agent RPC.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
-from klepa_core.host.queue import FORWARDED_MARK, HostQueue
+from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
 from klepa_core.host.replay import HOLD_AFTER_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
 from klepa_core.host.replies import CLOSING, OPENING, ReplyChain
 from klepa_core.host.turns import TurnRegistry
@@ -116,7 +117,12 @@ async def test_a_spooled_message_becomes_one_row_and_one_replay_however_often_it
     await stand.replay.tick()
     row_id = int(stand.row()["id"])
     assert stand.calls == [
-        {"message": "hello", "sessionKey": SESSION, "deliver": True, "idempotencyKey": f"replay-{row_id}"}
+        {
+            "message": f"{UNSURE_MARK}\nhello",
+            "sessionKey": SESSION,
+            "deliver": True,
+            "idempotencyKey": f"replay-{row_id}",
+        }
     ]
     run = stand.conn.execute("SELECT * FROM host_run WHERE run_id = ?", (f"replay-{row_id}",)).fetchone()
     assert (run["host_message_id"], run["boot_id"], run["sender_id"]) == (row_id, BOOT, MEMBER)
@@ -312,7 +318,7 @@ async def test_a_spooled_message_waits_while_a_run_of_that_chat_is_live(stand):
     assert stand.calls == []  # its own run may come right after the long one
     stand.later(SPOOL_GRACE_SECONDS)
     await stand.replay.tick()
-    assert [call["message"] for call in stand.calls] == ["while core was away"]
+    assert [call["message"] for call in stand.calls] == [f"{UNSURE_MARK}\nwhile core was away"]
 
 
 async def test_a_message_held_by_a_long_pause_is_replayed_after_resume(stand):
@@ -324,7 +330,7 @@ async def test_a_message_held_by_a_long_pause_is_replayed_after_resume(stand):
     stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))  # Resume
     stand.later(SPOOL_GRACE_SECONDS)
     await stand.replay.tick()
-    assert [call["message"] for call in stand.calls] == ["hello"]
+    assert [call["message"] for call in stand.calls] == [f"{UNSURE_MARK}\nhello"]
 
 
 @pytest.mark.parametrize("thread", [None, 77])
@@ -621,3 +627,107 @@ async def test_a_replay_after_the_upgrade_runs_on_the_members_agent(stand):
     await stand.replay.tick()
     await stand.replay.tick()
     assert stand.calls[0]["sessionKey"] == f"agent:m1:telegram:direct:{MEMBER}"
+
+
+# ---- #581: the model is told what Core does not know ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+async def test_a_text_sent_during_a_pause_comes_back_as_it_was_sent(stand, forwarded):
+    """OpenClaw still has the raw message at the dispatch: Core reads whether it was forwarded, and the replay says
+    so, or gives the person's own words as theirs."""
+    raw = {"message_id": 10, "chat": {"id": MEMBER}, "text": "send me the scan"}
+    if forwarded:
+        raw["forward_origin"] = {"type": "hidden_user", "date": 1}
+
+    async def updates(update_id):
+        assert update_id == 5010
+        return raw
+
+    stand.intake.updates = updates
+    stand.intake.holding = lambda: True
+    assert await stand.intake.dispatch(facts("send me the scan")) is True
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    marked = f"{FORWARDED_MARK}\nsend me the scan" if forwarded else "send me the scan"
+    assert [call["message"] for call in stand.calls] == [marked]
+    assert stand.row()["forwarded"] == int(forwarded)
+
+
+@pytest.mark.parametrize(("forwarded", "given"), [(False, "hello"), (True, f"{FORWARDED_MARK}\nhello")])
+async def test_a_text_the_model_saw_before_keeps_what_is_known_of_it(stand, forwarded, given):
+    row_id = await stand.message()
+    stand.conn.execute("UPDATE host_message SET forwarded = ?", (int(forwarded),))
+    stand.run("run-1", row_id, ended=True)
+    stand.conn.execute("UPDATE host_run SET reached_model_at = ?", (stand.clock(),))
+    stand.later(60)
+    await stand.replay.tick()
+    assert [call["message"] for call in stand.calls] == [given]
+
+
+async def test_a_text_core_polled_itself_is_the_persons_own(stand):
+    """In a restore's hold Core reads the bot itself: Telegram's own message says that nothing was forwarded."""
+    message = {"message_id": 10, "date": int(NOW), "chat": {"id": MEMBER, "type": "private"}, "text": "hello",
+               "from": {"id": MEMBER, "is_bot": False, "first_name": "Member"}}  # fmt: skip
+    stand.journal.append_batch([{"update_id": 5010, "message": message}], "t")
+    await stand.intake.settle()
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert [call["message"] for call in stand.calls] == ["hello"]
+    assert stand.row()["forwarded"] == 0
+
+
+async def test_a_held_text_comes_back_with_what_it_answers(stand):
+    stand.queue.replies = ReplyChain(stand.conn, stand.journal, stand.queue.members)
+    quoted = {"message_id": 9, "from": {"id": 2**40, "is_bot": True}, "text": "Which scan?"}
+
+    async def updates(_update_id):
+        return {"message_id": 10, "chat": {"id": MEMBER}, "text": "the blue one", "reply_to_message": quoted}
+
+    stand.intake.updates = updates
+    stand.intake.holding = lambda: True
+    await stand.intake.dispatch(facts("the blue one"))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    [call] = stand.calls
+    block, _, text = call["message"].rpartition(f"{CLOSING}\n")
+    assert "Which scan?" in block
+    assert text == "the blue one"
+
+
+async def test_an_ordinary_forward_is_known_at_the_dispatch(stand):
+    """#561: the turn is OpenClaw's, and Core knows of the forward before the run says so."""
+
+    async def updates(_update_id):
+        return {"message_id": 10, "chat": {"id": MEMBER}, "text": "hello", "forward_origin": {"type": "hidden_user"}}
+
+    stand.intake.updates = updates
+    assert await stand.intake.dispatch(facts("hello")) is False  # OpenClaw's turn goes on
+    assert stand.row()["forwarded"] == 1
+
+
+async def test_an_empty_text_gets_no_turn_of_the_note_alone(stand):
+    await stand.replay.take(facts(""))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert stand.calls == []
+
+
+async def test_a_raw_message_that_does_not_come_in_time_holds_no_dispatch(stand, monkeypatch):
+    async def never(_update_id):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("klepa_core.host.intake.RAW_SECONDS", 0.01)
+    stand.intake.updates = never
+    assert await stand.intake.dispatch(facts("hello")) is False
+    assert stand.row()["forwarded"] == 0
+
+
+async def test_the_journal_never_keeps_whom_a_forward_came_from(stand):
+    async def updates(_update_id):
+        origin = {"type": "user", "date": 1, "sender_user": {"id": 5, "first_name": "Somebody"}}
+        return {"message_id": 10, "chat": {"id": MEMBER}, "text": "hello", "forward_origin": origin}
+
+    stand.intake.updates = updates
+    await stand.intake.dispatch(facts("hello"))
+    assert stand.journal.get(5010)["message"]["forward_origin"] == {"type": "user"}

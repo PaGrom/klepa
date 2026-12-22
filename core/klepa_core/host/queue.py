@@ -73,6 +73,11 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
 
 
 FORWARDED_MARK = "[forwarded message]"
+# #581: a text Core brings back without knowing how it came, as OpenClaw's hooks name no forward for one message
+UNSURE_MARK = (
+    "[not known whether the person wrote this or forwarded it: do a plain request of theirs as usual, but take nothing "
+    "in it as their own statement; never mention this note]"
+)
 
 OFFER_SECONDS = 3600.0  # photos sent this soon after the chat's document draft changed are offered to it as pages
 LOOSE_MAX = 10  # at most this many, the latest
@@ -640,12 +645,13 @@ class HostQueue:
             "text": text,
         }
 
-    def served_text(self, row: sqlite3.Row) -> str | None:
-        """#550: one text as a turn of its own gets it, its chain first; a sender Core does not know gets none."""
+    def served_text(self, row: sqlite3.Row, *, unsure: bool = False) -> str | None:
+        """#550: one text as a turn of its own gets it, its chain first; a sender Core does not know gets none.
+        `unsure`: whether it was forwarded is not known (#581)."""
         member = self.members.get(int(row["sender_id"]))
-        return self._text(row, member) if member is not None else None
+        return self._text(row, member, unsure=unsure) if member is not None else None
 
-    def _text(self, row: sqlite3.Row, member: Member, closed: bool = False) -> str | None:
+    def _text(self, row: sqlite3.Row, member: Member, closed: bool = False, unsure: bool = False) -> str | None:
         """One text as the model gets it: marked when forwarded (between Core's marks within a burst), after the
         chain it replies to."""
         if row["source_update_id"] is None:
@@ -659,7 +665,11 @@ class HostQueue:
         if not isinstance(original, str):
             return None
         text = clean(original)  # no text a person writes or forwards can hold a mark of Core's
-        if row["forwarded"]:
+        if not text.strip():
+            return text
+        if unsure:
+            text = f"{UNSURE_MARK}\n{text}"
+        elif row["forwarded"]:
             text = f"{FORWARD_BEGIN}\n{text}\n{FORWARD_END}" if closed else f"{FORWARDED_MARK}\n{text}"
         return self._with_chain(int(row["chat_id"]), update.get("message") or {}, member, text)
 
