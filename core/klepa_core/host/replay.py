@@ -131,6 +131,7 @@ class Replay:
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
         self.held: Callable[[int | None, int | None, int | None], None] | None = None
+        self._untidy: set[str] = set()  # names of the spool folder's files that could not be read or moved
         self._failing: dict[str, tuple[int, float]] = {}  # entry name: (failed tries, monotonic time of the first)
         self._retry_at: dict[int, float] = {}  # row id: when (monotonic) a replay whose call failed is due again
         self._pruned = mono()
@@ -210,8 +211,10 @@ class Replay:
                         path.unlink()
             except FileNotFoundError:
                 continue  # the plugin renamed it meanwhile
-            except OSError:
-                log.exception("tidying the spool failed")  # looked at again at the next reading
+            except OSError as exc:  # looked at again at the next reading, in 5 s
+                if path.name not in self._untidy:
+                    self._untidy.add(path.name)
+                    log.warning("tidying the spool failed: %s", type(exc).__name__)
         if cut:
             self.events.log("spool_copy_removed", {"copies": cut})
         if removed:
