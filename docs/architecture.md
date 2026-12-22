@@ -1552,7 +1552,7 @@ stateDiagram-v2
     STOPPED --> STARTING: owner's Resume, or a boot other than the failed one
 ```
 
-Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
+Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `probe_refused` (OpenClaw refused every one); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
 
 The start gate, in order; anything that changes the state or the boot ends it, and the loop decides again:
 
@@ -1675,7 +1675,7 @@ flowchart LR
   stops with an alert, and repair takes over. Three losses of a running channel within 10 minutes do the same.
 - **The start gate's probes.** They are `agent` RPC runs (`deliver: false`), each on a session of its own that is
   deleted afterwards:
-  - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks;
+  - the hook probe, on `agent:main:klepa-probe:<random>`, which the adapter blocks. OpenClaw may refuse the call at once: seen on a gateway that had listened for four seconds (`agent turn was not durably admitted`, #706; it reads the session it just made once more, and that was not there). Core logs `probe_refused` and makes the probe again after 3, 6, 12… seconds, on a new session, within the same minute; the model probe too. A refusal of another kind may be the model's, so the account's list is asked at once;
   - the model probe, on `agent:<first member's agent>:klepa-modelprobe:<random>` (`agent:main:…` with no member agent; #494), which the adapter admits with no tool, so a start passes only if the inherited sign-in reaches the model. When the provider refuses the run, the RPC itself fails, and OpenClaw appends its failover status to the error (`… | 401`). Core reads it as the plugin reads a failed reply's reason: 401, 403 or 410 is a refused sign-in, so the start stops with `model_auth` and the owner's alert says to log in again (#540); 404 is a missing model; another status is the provider's error, so Core asks again and the host runs with the owner told. A call that answered nothing, or an error with no status, is silence (`model_silent`). Its session is deleted, not reset: a reset would make it again.
 
 ```mermaid
