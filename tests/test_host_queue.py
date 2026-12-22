@@ -450,6 +450,6 @@ def test_a_document_in_a_space_no_reader_serves_is_not_said_to_be_filed(core_db)
         record(conn, ident, chat_id=OWNER, message_id=70 + number, name="bill.pdf", mime="application/pdf")
         conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = ?", (ident,))
         job_of(conn, ident, "pdf", "done", "Pay 100 by 1 March")
-        message = queue.enqueue_attachment(OWNER, [(1, 70 + number, ident)])
-        row = conn.execute("SELECT * FROM host_message WHERE id = ?", (message,)).fetchone()
+        queue.enqueue_attachment(OWNER, [(1, 70 + number, ident)])
+        row = conn.execute("SELECT * FROM host_message ORDER BY id DESC LIMIT 1").fetchone()
         assert (FILED in queue._attachment_text(row)) is said

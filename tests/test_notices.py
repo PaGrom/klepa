@@ -688,7 +688,7 @@ def test_a_step_that_keeps_failing_is_logged_once_and_when_it_is_well_again(scen
     assert kinds == ["notices_failed", "notices_well"]
 
 
-# ---- #646: what a filing could not finish -----------------------------------------------------------------------------
+# ---- #646: what a filing could not finish ----------------------------------------------------------------------------
 def failed(scene, sender="owner", *, at="filing", name="bill.pdf", fresh=1, ended=NOW - 200, received=NOW - 3600,
            reader="pdf"):  # fmt: skip
     """A document just sent whose reading, fact finding or filing used up its attempts."""
