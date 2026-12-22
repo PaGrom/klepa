@@ -1223,7 +1223,7 @@ def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.answers is None or caller.message_id is None:
         raise ToolRefused("no buttons here")
     try:
-        box.answers.offer(caller.chat_id, caller.message_id, params["answers"])
+        box.answers.offer(caller.chat_id, caller.message_id, params["answers"], caller.run_id)
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "offered", "say": "Ask your question in your answer; the buttons go under it"}

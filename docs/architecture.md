@@ -1864,10 +1864,10 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   error no attempt follows, so it ends at once. A background job goes by the same rule. A blocked run leaves the row open and is ended
   (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
   (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The run keeps
-  the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw's Telegram
-  reply path names no run: the plugin finds the run whose reply in the same chat held the failed text (the text the
-  person is sent, Core's failure text included), among the gateway's last 50 replies of the last ten minutes, kept
-  in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
+  the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw names no
+  run when it answers an ordinary text: the plugin takes the reply it says the text of (as the person is sent it, Core's
+  failure text included) in the same chat, the oldest it was not told of yet (#355), among the gateway's last 50 replies
+  of the last ten minutes, kept in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told. The owner hears of it from the silence alert. Time with the
@@ -2113,8 +2113,10 @@ never reaches the model:
   delivery of the same update changes nothing. A peek asks Telegram under the gate's lock, and `open` takes the lock
   first, so the channel never opens while a peek runs. Limits: with no offset Telegram gives the oldest 100 updates,
   so after a long outage with a busy family the owner's newer press may lie past them until OpenClaw polls again
-  (`service_peek_full` is logged); and the peek asks only for messages and presses, which for that call narrows the
-  kinds Telegram keeps (OpenClaw names its own on every poll).
+  (`service_peek_full`, logged and told the owner once, #375; asking for presses alone would make Telegram drop the
+  messages that come meanwhile); and the peek asks only for messages and presses, which for that call narrows the
+  kinds Telegram keeps (OpenClaw names its own on every poll). Of a message too old for Telegram to say more of it, a
+  press names only the chat and the message: Core then knows the service part's by its button (#376).
 - **A message while the channel is closed (#557).** In one-bot mode the same peek also sees that somebody of the family
   has written meanwhile. Once the channel has been closed for two minutes (the Mac's sleep not counted, so what came
   in the night gets its answer after the start and no word before it) and the message is as old, the person gets one
@@ -2442,7 +2444,8 @@ Code: `QuickAnswers.attach` in `klepa_core/host/answers.py`, `AdapterServer._tur
 itself, so Core puts the offered buttons on it after it is sent, with its own edit:
 
 - **The offer.** The model calls `klepa__offer_answers` in its turn. Core keeps the labels under the
-  person's message.
+  person's message, with the run that offered them: they go on that run's answer alone, never on the one a replay
+  gives after the first was lost (#383).
 - **On the sent answer.** The plugin's `message_sent` names the Telegram message OpenClaw sent
   (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
   of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. Only the

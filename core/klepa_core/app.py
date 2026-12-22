@@ -495,7 +495,13 @@ def _ingress_watch(
 
 
 def _service_peek(
-    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, outbox: Outbox, events: EventLog
+    cfg: Config,
+    host: HostParts | None,
+    api: BotApi,
+    journal: InboundJournal,
+    outbox: Outbox,
+    events: EventLog,
+    alerts: Alerts | None = None,
 ) -> ServicePeek | None:
     """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed, and tells
     whoever has written meanwhile that Klepa is not here now (#557)."""
@@ -508,7 +514,8 @@ def _service_peek(
     queue = host.adapter.intake.queue
     tell = functools.partial(queue.closed_reply, outbox, cfg.locale.text("closed_channel"))
     return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events,
-                       members={member.telegram_id for member in cfg.members}, tell=tell)  # fmt: skip
+                       members={member.telegram_id for member in cfg.members}, tell=tell,
+                       alerts=alerts)  # fmt: skip
 
 
 async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
@@ -1381,6 +1388,7 @@ async def run_service(
                     scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
+                    host.adapter.answered_by = answers.answered_by  # #383
                     host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
                     host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:
@@ -1439,7 +1447,7 @@ async def run_service(
                     ingress = _ingress_watch(cfg, host, api, outbox, events)
                     if ingress is not None:  # #381: a big file is told while it downloads
                         side_loops.append(("ingress", ingress.run))
-                    peek = _service_peek(cfg, host, api, journal, outbox, events)
+                    peek = _service_peek(cfg, host, api, journal, outbox, events, alerts)
                     if peek is not None:  # #322: the System tab hears the owner while the channel is closed
                         side_loops.append(("service_peek", peek.run))
                 if processing is not None:

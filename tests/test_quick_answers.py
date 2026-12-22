@@ -12,7 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.answers import QuickAnswers, answer_text
+from klepa_core.host.answers import OFFER_SECONDS, QuickAnswers, answer_text
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
 from klepa_core.processing.jobs import Jobs
@@ -209,6 +209,27 @@ def test_the_offered_answers_go_on_the_sent_answer(setup):
     keys = {row[0] for row in conn.execute("SELECT outbound_key FROM button_action")}
     assert keys == {f"answers:{OWNER}:4321"}
     assert answers.attach(OWNER, 10, 4322) is False  # once: a long answer's later parts get none
+
+
+def test_an_offer_goes_only_on_the_answer_of_the_run_that_made_it(setup):
+    """#383: the first run's answer never left; the replay answers the same message and offers nothing."""
+    answers = setup[0]
+    answers.offer(OWNER, 10, ["Set it", "At 22:00"], "run-1")
+    answers.answered_by(OWNER, 10, "replay-7")
+    assert answers.attach(OWNER, 10, 4321) is False
+    answers.offer(OWNER, 10, ["Tonight"], "replay-7")
+    answers.answered_by(OWNER, 10, "replay-7")
+    assert answers.attach(OWNER, 10, 4322) is True
+
+
+def test_an_offer_whose_answer_came_too_late_is_dropped(setup, monkeypatch):
+    answers, _, queue, _, _ = setup
+    now = [queue.clock()]
+    monkeypatch.setattr(answers, "clock", lambda: now[0])
+    answers.offer(OWNER, 10, ["Set it"], "run-1")
+    now[0] += OFFER_SECONDS + 1
+    answers.answered_by(OWNER, 10, "run-1")
+    assert answers.attach(OWNER, 10, 4321) is False
 
 
 def test_nothing_is_attached_without_an_offer(setup):

@@ -332,6 +332,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_failed": ("reason",),
     "alert_host_turn_failed": ("reason", "klepa", "config"),
     "alert_host_turn_refused": ("reason",),
+    "alert_service_peek_full": ("klepa", "config"),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
     "alert_host_model_auth": ("klepa", "config"),

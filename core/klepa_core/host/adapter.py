@@ -201,6 +201,7 @@ class AdapterServer:
         self._search_runs: dict[str, str] = {}  # the runs Core offered it to, and whose they are
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
         self.answer_sent: Callable[[int, int, int | None], object] | None = None
+        self.answered_by: Callable[[int, int, str], object] | None = None  # and just before it, whose answer it is
         self.run_ended: Callable[[int, int], object] | None = None  # #548: well, perhaps with no answer to send
         self.intake: Any = None  # the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # a message Core did not take comes back here (host/replay.py)
@@ -601,6 +602,8 @@ class AdapterServer:
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)
             asked = self.turns.asked(run_id)
+            if asked is not None and self.answered_by is not None:
+                self.answered_by(*asked, run_id)
             if asked is not None and self.answer_sent is not None:
                 # 1b-8 (#350): the quick answers on it, when its id is known; #541: Core's lines
                 self.answer_sent(asked[0], asked[1], as_id(message.get("message_id")))
