@@ -1584,7 +1584,7 @@ async def test_channel_a_question_soon_after_a_document_names_it_to_the_model(st
         await channel_open(live)
         live.telegram.add_document(MEMBER, "policy.txt", b"The policy has the number 4512.", mime="text/plain")
         await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
-        [base] = await talks(live)
+        [base] = talks(live)
         runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
         assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
         live.telegram.add_text(MEMBER, "what is the number?")
