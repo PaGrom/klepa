@@ -39,8 +39,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is the target platform (F_FULLFSYNC, launchd); Linux keeps the core portable.
-        os: [macos-latest, ubuntu-latest]
+        # macOS is the target platform (F_FULLFSYNC, launchd); Linux keeps the core portable. A pull request needs both
+        # before it is merged; the push to main after it runs on Linux only, for GitHub's macOS runners are few.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["macos-latest", "ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
