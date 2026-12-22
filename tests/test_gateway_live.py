@@ -291,8 +291,8 @@ def stand(stand_args, model, *, base=None, extra="", before_start=None, **kw):
 
 
 async def ready(live):
-    await wait_until(lambda: live.state() == "RUNNING", timeout=90)
     await channel_open(live)
+    assert live.state() == "RUNNING"
 
 
 @pytest.mark.smoke
@@ -1519,7 +1519,9 @@ async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_
 
 # ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
 async def channel_open(live):
-    await wait_until(lambda: "channel_opened" in events(live.cfg), timeout=120)
+    # four gateways that start at once on a busy Mac took over 90 s (#359); one that Core stopped is not waited for
+    await wait_until(lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED", timeout=240)
+    assert "channel_opened" in events(live.cfg), live.states()
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 
 
