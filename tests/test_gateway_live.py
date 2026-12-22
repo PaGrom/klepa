@@ -3170,6 +3170,57 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
             assert str(OWNER).encode() not in raw
 
 
+async def test_what_is_only_in_the_notes_is_forgotten_by_words_and_a_press(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """#627: something no fact holds is forgotten by the person's own words, in their notes alone. It stands in more
+    lines than go by themselves, so Core asks, and the person's press lets them go."""
+    from klepa_core import forgetting
+
+    monkeypatch.setattr(forgetting, "_morning", lambda *args: None)  # the question is sent at any hour
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            lines = [line.split(":")[0].lstrip("*") for line in request.human.splitlines() if "ZEBRA42 at" in line]
+            return fakemodel.Call("klepa__drop_note_lines", {"lines": [[1, int(line), 1] for line in lines]})
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__forget", {"words": "zebra42"})
+        if request.tool_results:
+            return fakemodel.Say("TOOL: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
+        text = "".join(f"- ZEBRA42 at {n}\n" for n in range(forgetting.CAP + 1)) + "- the plumber comes on Friday\n"
+        notes = {person: live.cfg.host_dir / f"workspace-m{k}" / "MEMORY.md" for person, k in index.items()}
+        for note in notes.values():
+            note.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            note.write_text(text)
+        live.telegram.add_text(MEMBER, "FORGET-IT, that ZEBRA42")
+        states = lambda: [row["state"] for row in query(live.cfg, "SELECT state FROM note_forget")]  # noqa: E731
+        await wait_until(lambda: states() == ["asked"], timeout=180)
+        label = live.cfg.locale.text("forget_many_button").format(lines=forgetting.CAP + 1)
+        found = lambda: [  # noqa: E731
+            (sent, button)
+            for sent in live.telegram.sent
+            for row in (sent["params"].get("reply_markup") or {}).get("inline_keyboard", [])
+            for button in row
+            if button["text"] == label
+        ]
+        await wait_until(found, timeout=60)
+        assert notes["member"].read_text() == text
+        [(sent, button)] = found()
+        assert "ZEBRA42" not in sent["params"]["text"]
+        live.telegram.press(MEMBER, sent["message"], button["callback_data"])
+        await wait_until(lambda: states() == ["cleaned"], timeout=60)
+        assert notes["member"].read_text() == "- the plumber comes on Friday\n"
+        assert notes["owner"].read_text() == text
+
+
 @pytest.mark.parametrize("first", ["a plain message", "a reply", "in Klepa's tab at once"])
 async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
     stand_args, fake_model, tmp_path, monkeypatch, first

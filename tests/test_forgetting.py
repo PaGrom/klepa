@@ -1,13 +1,19 @@
 """A forgotten thing leaves the notes of every member it concerns (#627; forgetting.py): which agents, what a look shows
 the model, what goes out of a file and comes back with an undo. The model is played by the test: it names lines."""
 
+import json
+from datetime import time
+from zoneinfo import ZoneInfo
+
 import pytest
 
-from helpers import Clock
+from helpers import OWNER, Clock
 from klepa_core import db
 from klepa_core.config import Member
 from klepa_core.db import transaction
-from klepa_core.forgetting import CAP, NIGHT_SECONDS, PART_CHARS, THINGS, Forgetting
+from klepa_core.events import EventLog
+from klepa_core.forgetting import CAP, NIGHT_SECONDS, PART_CHARS, QUESTION_SECONDS, THINGS, Forgetting, Question
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.knowledge import Refused
 
 A, B, GONE = Member("p-a", 1, "Ann", "owner"), Member("p-b", 2, "Bob", "member"), Member("p-g", 7, "Gil", "member")
@@ -180,6 +186,223 @@ def test_a_cap_holds_back_the_lines_of_a_thing_that_stands_everywhere(stand):
     assert stand.conn.execute("SELECT reason FROM note_forget").fetchone()[0] == "many"
     stand.clock.now += 3 * NIGHT_SECONDS
     assert stand.begin() is None  # not tried again
+
+
+# ---- more lines than go by themselves -------------------------------------------------------------------------------
+class Asked:
+    """The stand with somebody to ask: what is sent, and the presses."""
+
+    def __init__(self, stand, chats):
+        self.stand, self.conn = stand, stand.conn
+        self.outbox = Outbox(stand.conn, None, EventLog(stand.conn), bot="family")
+        self.told = []
+        self.question = Question(
+            self.outbox, "asked {when}: {lines}", "all {lines}", chats, (time(22), time(8)), ZoneInfo("Europe/Berlin")
+        )
+        self.start()
+
+    def start(self):
+        self.stand.start()
+        self.stand.forgetting.question = self.question
+        self.stand.forgetting.unsure = lambda item, asker: self.told.append((item, asker))
+
+    def many(self, agent="m1", n=CAP + 1):
+        self.text = "".join(f"- tea {at}\n" for at in range(n))
+        return self.stand.note(agent, self.text)
+
+    def sent(self):
+        rows = self.conn.execute("SELECT chat_id, payload FROM outbound WHERE method = 'sendMessage' ORDER BY id")
+        return [(row["chat_id"], json.loads(row["payload"])["text"]) for row in rows]
+
+    def button(self):
+        return self.conn.execute("SELECT * FROM button_action ORDER BY rowid DESC LIMIT 1").fetchone()
+
+    def press(self, person=A, button=None):
+        return self.stand.forgetting.pressed(button or self.button(), person.person_id)
+
+
+@pytest.fixture
+def asked(stand):
+    return Asked(stand, {A.person_id: OWNER, B.person_id: 2})
+
+
+def test_more_lines_than_the_cap_go_after_a_press_and_come_back_with_an_undo(asked, stand):
+    path = asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+    assert (stand.states(item), path.read_text()) == ({"m1": "asked"}, asked.text)
+    [(chat, text)] = asked.sent()
+    assert (chat, text.rpartition(": ")[2]) == (OWNER, str(CAP + 1))
+    assert "tea" not in text  # else the chat would hold it again
+    path.write_text(asked.text + "- tea, noted since\n")
+    assert asked.press() is True
+    assert (stand.states(item), path.read_text()) == ({"m1": "cleaned"}, "- tea, noted since\n")
+    assert asked.press() is False  # once
+    assert asked.told == []
+    assert stand.undo(item) == CAP + 1
+
+
+def test_a_press_after_the_talk_began_anew_ends_it(asked, stand):
+    item = stand.words("tea")
+    assert stand.begin() is None  # no notes yet
+    stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"))
+    asked.many()
+    stand.look("tea")
+    assert stand.states(item) == {"m1": "asked"}
+    asked.press()
+    assert stand.states(item) == {"m1": "done"}
+
+
+def test_only_the_asker_presses(asked, stand):
+    path = asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+    assert asked.press(B) is False
+    assert stand.forgetting.pressed(asked.button(), None) is False
+    assert (stand.states(item), path.read_text()) == ({"m1": "asked"}, asked.text)
+
+
+def test_without_a_press_for_a_day_nothing_goes(asked, stand):
+    path = asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+    stand.clock.now += QUESTION_SECONDS - 1
+    assert (stand.begin(), stand.states(item)) == (None, {"m1": "asked"})
+    stand.clock.now += 2
+    assert (stand.begin(), stand.states(item)) == (None, {"m1": "failed"})
+    assert stand.forgetting.owes_reset("m1")  # the talk at least is clean
+    assert (asked.press(), path.read_text()) == (False, asked.text)
+    stand.words("dog")
+    stand.look("dog")
+    assert (asked.told, len(asked.sent())) == ([], 1)  # the question said it already, also when another look ends
+    assert stand.conn.execute("SELECT COUNT(*) FROM note_line").fetchone()[0] == 0
+    stand.clock.now += 3 * NIGHT_SECONDS
+    assert stand.begin() is None
+    stand.words("tea")  # asked for once more: another question
+    stand.look("tea")
+    assert (stand.states(item), len(asked.sent())) == ({"m1": "asked"}, 2)
+
+
+def test_a_question_at_night_waits_and_its_day_counts_from_the_morning(asked, stand):
+    from datetime import datetime
+
+    stand.clock.now = datetime(2027, 1, 15, 2, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()
+    asked.many()
+    stand.words("tea")
+    stand.look("tea")
+    morning = datetime(2027, 1, 15, 8, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()
+    assert asked.conn.execute("SELECT next_attempt_at FROM outbound").fetchone()[0] == morning
+    assert asked.button()["expires_at"] == morning + QUESTION_SECONDS
+
+
+def test_nobody_is_asked_about_another_members_notes(asked, stand):
+    path = asked.many("m2")
+    item = stand.words("tea", space="shared")
+    stand.look("tea")
+    assert stand.states(item)["m2"] == "failed"
+    assert (asked.sent(), asked.told, path.read_text()) == ([], [(item, A.person_id)], asked.text)
+
+
+def test_an_asker_without_a_chat_or_already_told_is_not_asked(asked, stand):
+    asked.many("m7")
+    left = stand.words("tea", asker=GONE)
+    stand.look("tea")
+    asked.many("m1")
+    told = stand.words("tea")
+    stand.conn.execute("UPDATE note_forget SET told_at = 1 WHERE item = ?", (told,))  # as what was hidden long ago
+    stand.look("tea")
+    assert (stand.states(left)["m7"], stand.states(told)["m1"], asked.sent()) == ("failed", "failed", [])
+
+
+def test_an_undo_takes_the_question_back(asked, stand):
+    path = asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+    assert stand.undo(item) == 0
+    assert asked.press() is False
+    assert (stand.states(item), path.read_text()) == ({"m1": "undone"}, asked.text)
+    assert asked.button()["used_at"] is not None
+    row = stand.conn.execute("SELECT state, last_error FROM outbound").fetchone()
+    assert tuple(row) == ("FAILED", "withdrawn")  # it had not left yet
+
+
+def test_a_question_outlives_a_start_of_core(asked, stand):
+    path = asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+    asked.start()
+    assert asked.press() is True
+    assert (stand.states(item), path.read_text()) == ({"m1": "cleaned"}, "")
+
+
+def test_what_another_forget_took_meanwhile_moves_no_press_to_another_line(asked, stand):
+    """Equal lines are told apart by their number: those that go before the press no longer count."""
+    head = "".join(f"- tea {at}\n" for at in range(CAP))
+    path = stand.note("m1", f"- 1234\nBike\n- 1234\nBank\n- 1234\n{head}")
+    tea, bike = stand.words("tea"), stand.words("bike")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 3, 1], *([1, 6 + at, 1] for at in range(CAP)), [1, 1, 2]])
+    stand.end(look)
+    assert (stand.states(tea), stand.states(bike)) == ({"m1": "asked"}, {"m1": "cleaned"})
+    assert path.read_text() == f"Bike\n- 1234\nBank\n- 1234\n{head}"
+    asked.press()
+    assert path.read_text() == "Bike\nBank\n- 1234\n"
+
+
+def test_a_line_another_forget_took_is_out_already_at_the_press(asked, stand):
+    head = "".join(f"- tea {at}\n" for at in range(CAP))
+    path = stand.note("m1", f"- 1234\nBank\n- 1234\n{head}")
+    stand.words("tea"), stand.words("bike")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1], *([1, 4 + at, 1] for at in range(CAP)), [1, 1, 2]])
+    stand.end(look)
+    asked.press()
+    assert path.read_text() == "Bank\n- 1234\n"
+
+
+def test_a_press_that_cannot_write_is_tried_at_night_and_told(asked, stand, monkeypatch):
+    path = asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+
+    def full(*args, **kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr("klepa_core.forgetting.replace_atomically", full)
+    assert asked.press() is True
+    assert (stand.states(item), asked.told, path.read_text()) == ({"m1": "failed"}, [(item, A.person_id)], asked.text)
+    assert stand.conn.execute("SELECT reason FROM note_forget").fetchone()[0] == "tries"
+
+
+# ---- by words --------------------------------------------------------------------------------------------------------
+def by_words(stand, words, asker=A):
+    with transaction(stand.conn):
+        return stand.forgetting.open_words(words, asker.person_id)
+
+
+def test_words_are_for_the_askers_notes_and_have_an_id_of_their_own(stand):
+    tea, dog = by_words(stand, "tea"), by_words(stand, "the dog", B)
+    assert tea != dog
+    assert (stand.states(tea), stand.states(dog)) == ({"m1": "waiting"}, {"m2": "waiting"})
+    assert by_words(stand, " TEA ") == tea
+    assert by_words(stand, "tea", B) not in (tea, dog)
+    stand.undo(tea)
+    assert by_words(stand, "tea") != tea
+
+
+def test_words_are_undone_by_their_asker_only(stand):
+    path = stand.note("m1", "- likes tea\n")
+    item = by_words(stand, "tea")
+    stand.look("tea")
+    for person, which in ((B, item), (A, "words:99")):
+        with pytest.raises(Refused), transaction(stand.conn):
+            stand.forgetting.undo_words(which, person.person_id)
+    assert path.read_text() == ""
+    with transaction(stand.conn):
+        stand.forgetting.undo_words(item, A.person_id)
+    assert path.read_text() == "- likes tea\n"
+    with pytest.raises(Refused), transaction(stand.conn):
+        stand.forgetting.undo_words(item, A.person_id)
 
 
 @pytest.mark.parametrize(

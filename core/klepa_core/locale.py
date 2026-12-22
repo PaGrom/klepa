@@ -37,6 +37,8 @@ TEXT_KEYS = (
     "conversation_reset",
     "original_failed",
     "forget_unsure",
+    "forget_many",  # #627: more lines of a forgotten thing in the notes than go by themselves
+    "forget_many_button",
     "migrated_by",
     "reminder_fire",
     "reminder_from",
@@ -174,6 +176,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "forget_many": ("when", "lines"),
+    "forget_many_button": ("lines",),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),

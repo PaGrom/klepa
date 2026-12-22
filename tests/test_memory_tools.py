@@ -6,6 +6,7 @@ import pytest
 
 from helpers import MEMBER, OWNER, host_peers, record
 from klepa_core.events import EventLog
+from klepa_core.forgetting import Forgetting
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
@@ -396,3 +397,61 @@ def test_remember_keeps_a_birthday_as_a_yearly_date(mem):
     assert tuple(row) == ("--03-15", "yearly")
     with pytest.raises(ToolRefused, match="repeat: yearly or monthly"):
         call(mem, "remember", birthday | {"repeat": "monthly"}, call_id="c2")
+
+
+# ---- forgetting what is only in the notes, by words (#627) -----------------------------------------------------------
+@pytest.fixture
+def noted(mem, tmp_path):
+    box = mem[0]
+    for k, person in enumerate(box.members.values(), start=1):
+        box.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k))
+    box.forgetting = box.knowledge.forgetting = Forgetting(
+        box.conn, tmp_path / "host", list(box.members.values()), clock=lambda: NOW
+    )
+    return mem
+
+
+def forgets(mem):
+    return [tuple(row) for row in mem[0].conn.execute("SELECT words, asker, agent, state FROM note_forget ORDER BY id")]
+
+
+def test_words_of_the_persons_message_are_forgotten_in_their_own_notes_and_undone(noted):
+    turn(noted, OWNER, "run-1", "Please forget the  Alarm code, and thanks", 7)
+    done = call(noted, "forget", {"words": "the alarm code"})
+    assert done["status"] == "hidden"
+    assert forgets(noted) == [("the alarm code", "owner", "m1", "waiting")]
+    turn(noted, MEMBER, "run-2", "undo that", 8)
+    with pytest.raises(ToolRefused):
+        call(noted, "forget", {"item": done["item"], "undo": True}, run_id="run-2")
+    call(noted, "forget", {"item": done["item"], "undo": True})
+    assert [row[3] for row in forgets(noted)] == ["undone"]
+
+
+@pytest.mark.parametrize(
+    ("said", "words", "forwarded"),
+    [
+        ("forget that", "the alarm code", False),
+        ("forget the steam engine", "tea", False),  # a part of a word is not what they said
+        ("forget the alarm code", "the alarm code", True),
+        ("forget it: 5 5", " 5 ", False),
+        ("forget it: ...", "...", False),
+    ],
+    ids=["not said", "part of a word", "forwarded", "too short", "no word"],
+)
+def test_words_the_person_did_not_say_now_are_refused(noted, said, words, forwarded):
+    turn(noted, OWNER, "run-0", "the alarm code is by the door", 6)  # an earlier message does not count
+    turn(noted, OWNER, "run-1", said, 7, forwarded=forwarded)
+    with pytest.raises(ToolRefused):
+        call(noted, "forget", {"words": words}, forwarded=forwarded)
+    assert forgets(noted) == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"item": "fact:1", "words": "tea"}, {"words": "tea", "undo": True}, {"undo": True}, {"item": "words:1"}],
+)
+def test_forget_takes_an_item_or_words(noted, params):
+    turn(noted, OWNER, "run-1", "forget tea", 7)
+    with pytest.raises(ToolRefused):
+        call(noted, "forget", params)
+    assert forgets(noted) == []
