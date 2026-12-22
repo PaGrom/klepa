@@ -77,6 +77,7 @@ export const RETRY_EVERY_MS = 2_000;
 export const RETRY_KEEP = 100;
 export const RETRY_FOR_MS = 600_000;
 export const SPOOL_PUSH = 10; // spooled messages pushed after each call that went through
+export const SPOOL_TRIES = 50; // and those Core refuses among them
 // A failed send that names no run (OpenClaw's Telegram reply path) is matched to the run whose reply held its text:
 // the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
 export const REPLIES_KEEP = 50;
@@ -477,7 +478,7 @@ interface Pending {
  * The messages Core must hear of a run, resent until it has them (#287): its reply, its end, a failed send. Each is
  * signed once, so a resend is the same message and Core acts on it once; one Core calls stale it never took, so it goes
  * once more under a new seq. The oldest go first beyond RETRY_KEEP, and none is kept past RETRY_FOR_MS: Core's ledger
- * then tells the person their message was lost. Each drop is warned of (#296).
+ * then tells the person their message was lost. Drops are warned of, with their number (#296).
  */
 export class Retries {
   private pending: Pending[] = [];
@@ -505,9 +506,8 @@ export class Retries {
     } catch (error) {
       this.warn(`${type}: ${why(error)}, sent again later`);
       this.pending.push({ link, type, fields, message, since: this.now() });
-      for (const old of this.pending.splice(0, Math.max(0, this.pending.length - RETRY_KEEP))) {
-        this.warn(`${old.type}: dropped, over ${RETRY_KEEP} messages wait for Core`);
-      }
+      const over = this.pending.splice(0, Math.max(0, this.pending.length - RETRY_KEEP));
+      this.dropped(over, `over ${RETRY_KEEP} messages wait for Core`);
       this.arm();
     }
   }
@@ -522,15 +522,21 @@ export class Retries {
 
   private async resend(): Promise<void> {
     const kept: Pending[] = [];
+    const late: Pending[] = [];
     for (const item of this.pending.splice(0)) {
-      if (this.now() - item.since > RETRY_FOR_MS) {
-        this.warn(`${item.type}: dropped, Core did not take it for ${RETRY_FOR_MS / 60_000} minutes`);
-        continue;
-      }
-      if (!(await this.taken(item))) kept.push(item);
+      if (this.now() - item.since > RETRY_FOR_MS) late.push(item);
+      else if (!(await this.taken(item))) kept.push(item);
     }
+    this.dropped(late, `Core did not take it for ${RETRY_FOR_MS / 60_000} minutes`);
     this.pending.unshift(...kept); // before any that came while these were tried
     this.arm();
+  }
+
+  /** One line for each kind: the log takes one line a minute of each reason. */
+  private dropped(items: Pending[], reason: string): void {
+    const kinds = new Map<string, number>();
+    for (const item of items) kinds.set(item.type, (kinds.get(item.type) ?? 0) + 1);
+    for (const [type, count] of kinds) this.warn(`${type} (${count}): dropped, ${reason}`);
   }
 
   /** Whether the item is done with: Core has it, or it is stale for good. */
@@ -541,7 +547,7 @@ export class Retries {
     } catch (error) {
       if (!(error instanceof Refused) || error.error !== "stale") return false;
       if (item.again === true) {
-        this.warn(`${item.type}: dropped, Core calls it stale`); // its boot was replaced: no seq of it passes
+        this.dropped([item], "Core calls it stale"); // its boot was replaced: no seq of it passes
         return true;
       }
       item.again = true;
@@ -605,7 +611,8 @@ export class Spool {
   }
 
   /** Push up to SPOOL_PUSH spooled messages, in the order they came; each Core took is deleted. One push at a time.
-   * One Core refuses stays for Core's own reading and holds no other (#447); the push then fails, once the others went. */
+   * One Core refuses stays for Core's own reading and holds no other (#447); the push then fails, once the others went.
+   * SPOOL_TRIES bounds one push whatever is refused: Core reads the folder itself. */
   push(link: CoreLink): Promise<number> {
     this.pushing ??= this.send(link).finally(() => {
       this.pushing = undefined;
@@ -620,10 +627,11 @@ export class Spool {
 
   private async send(link: CoreLink): Promise<number> {
     if (this.dir === undefined) return 0;
-    let taken = 0;
+    let [taken, tried] = [0, 0];
     let refused: Refused | undefined;
     const names = readdirSync(this.dir).filter((name) => name.endsWith(".json")).sort(byMessage);
-    for (const name of names.slice(0, SPOOL_PUSH)) {
+    for (const name of names) {
+      if (taken >= SPOOL_PUSH || tried >= SPOOL_TRIES) break;
       const path = join(this.dir, name);
       let facts: unknown;
       try {
@@ -633,6 +641,7 @@ export class Spool {
       }
       if (!isRecord(facts)) continue;
       let answer: Answer;
+      tried += 1;
       try {
         answer = await link.send("spooled", { facts: facts as Json });
       } catch (error) {
@@ -649,6 +658,12 @@ export class Spool {
     }
     if (refused !== undefined) throw refused;
     return taken;
+  }
+
+  /** Whether the message still waits here for Core. */
+  has(chat: unknown, messageId: unknown): boolean {
+    const name = this.name(chat, messageId);
+    return this.dir !== undefined && name !== undefined && existsSync(join(this.dir, `${name}.json`));
   }
 
   private name(chat: unknown, messageId: unknown): string | undefined {
@@ -726,23 +741,19 @@ function noteSpooled(sessionKey: unknown, messageId: unknown): void {
   if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
 }
 
-/** The message the plugin spooled that this session's turn is of, if any: each turn takes one mark, the oldest still
- * due. A message that got no turn of its own leaves its mark to a later turn, so Core hears whose it is (#373). */
-function takeSpooled(sessionKey: unknown): string | undefined {
-  if (typeof sessionKey !== "string") return undefined;
+/** The messages the plugin spooled in this session, still due, when a turn of it starts; the turn takes the oldest mark.
+ * A message that got no turn of its own (two joined into one run) leaves its mark behind, so a turn may take another's:
+ * Core hears of them all, and tells which still wait for an answer (#373). */
+function takeSpooled(sessionKey: unknown): string[] {
+  if (typeof sessionKey !== "string") return [];
   const sessions = spooledSessions();
   const marks = sessions.get(sessionKey);
-  if (marks === undefined) return undefined;
-  let taken: string | undefined;
-  for (const [message, at] of marks) {
-    marks.delete(message);
-    if (Date.now() - at < SPOOLED_MS) {
-      taken = message;
-      break;
-    }
-  }
+  if (marks === undefined) return [];
+  for (const [message, at] of marks) if (Date.now() - at >= SPOOLED_MS) marks.delete(message);
+  const due = [...marks.keys()];
+  if (due[0] !== undefined) marks.delete(due[0]);
   if (marks.size === 0) sessions.delete(sessionKey);
-  return taken;
+  return due;
 }
 
 /** #334: the failure text Core gave each run, by run id: the owner's differs from a member's. */
@@ -1991,7 +2002,9 @@ export function hookHandlers(
             warn(`spool: ${why(unwritten)}`); // beside why Core missed it, which is warned of below (#300)
           }
           if (kept && !files) noteSpooled(facts.session_key, facts.message_id);
-          if (!files) throw error;
+          // not kept, files or none: nobody will answer it, so the turn goes on to the gate, which refuses it and
+          // tells the person (a full disk fails Core and the spool alike)
+          if (!files || !kept) throw error;
           // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
           // file itself. Core takes the files from the spool, as they still wait in OpenClaw's folder.
           warn(`dispatch: ${why(error)}`);
@@ -2033,7 +2046,7 @@ export function hookHandlers(
     async before_agent_run(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const spooled = takeSpooled(text(ctx?.sessionKey ?? event?.sessionKey));
       // a message Core replays from the spool is answered: the person reads that, not "try again" (#297)
-      const unreachable = (spooled !== undefined && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
+      const unreachable = (spooled.length > 0 && failureStore()[SPOOLED_TEXT]) || UNREACHABLE;
       try {
         const facts = turnFacts(event, ctx);
         // Core may have answered prompt_built after this plugin gave up waiting: then the prompt lacks Core's
@@ -2047,7 +2060,9 @@ export function hookHandlers(
           warn("turn_start: no mask table from Core yet");
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
-        const mark = spooled === undefined ? {} : { spooled: true, spooled_message: spooled };
+        // a message no longer in the spool is Core's: it knows whether an answer is still to come
+        const waits = spooled.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
+        const mark = spooled.length === 0 ? {} : { spooled: true, spooled_messages: spooled, in_spool: waits };
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark });
         if (answer.outcome === "pass" && answer.internal === true) {
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report

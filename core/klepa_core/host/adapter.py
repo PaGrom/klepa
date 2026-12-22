@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import time
 from collections import deque
@@ -233,12 +234,16 @@ class AdapterServer:
         finally:
             await runner.cleanup()
 
-    def _rejected(self, reason: str) -> None:
+    def _rejected(self, reason: str) -> bool:
+        """Logged once a minute for each reason; whether it was now."""
         now = self.mono()
-        if now - self._rejected_at.get(reason, float("-inf")) >= REJECTED_LOG_SECONDS:
-            self._rejected_at[reason] = now
+        if now - self._rejected_at.get(reason, float("-inf")) < REJECTED_LOG_SECONDS:
+            return False
+        self._rejected_at[reason] = now
+        with contextlib.suppress(sqlite3.Error):  # the database may be what failed
             self.events.log("adapter_rejected", {"reason": reason})
-            log.warning("adapter message rejected: %s", reason)
+        log.warning("adapter message rejected: %s", reason)
+        return True
 
     def _reply(self, status: int, body: dict[str, Any]) -> web.Response:
         raw = json.dumps(body, ensure_ascii=False, sort_keys=True).encode()
@@ -294,8 +299,9 @@ class AdapterServer:
             answer = handler(boot_id, message)
             if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
                 answer = await answer
-        except Exception:  # the plugin sends a run's reply and end again, and spools a message
-            log.exception("handling the adapter's %s failed", kind)
+        except Exception as exc:  # the plugin sends a run's reply and end again, and spools a message
+            if self._rejected(f"failed:{kind}"):  # a resend every 2 s must not fill the log with it
+                log.warning("handling the adapter's %s failed: %s", kind, type(exc).__name__, exc_info=True)
             self.boots.forget(boot_id, seq)
             return self._reply(500, {"ok": False, "error": "failed", "boot_id": boot_id, "seq": seq})
         return self._reply(200, {**answer, "boot_id": boot_id, "seq": seq})
@@ -672,12 +678,15 @@ class AdapterServer:
         return {"outcome": "block", "message": text}
 
     def _spool_mends(self, message: dict[str, Any], turn: Turn, chat_id: int | None) -> bool:
-        """Whether the replay will answer the refused turn's message: the plugin spooled it, and Core has not settled it
-        since. A mark may be an earlier message's, one that got no turn of its own (#373)."""
+        """Whether the replay will answer the refused turn's message: the plugin spooled messages of its session, and
+        one of them still waits, in the spool or as an open row. A mark alone says nothing: it may be left of a message
+        that got no turn of its own, answered since or never to be answered (#373)."""
         if message.get("spooled") is not True or turn.reason not in SPOOL_MENDS:
             return False
-        spooled = as_id(message.get("spooled_message"))
-        return spooled is None or chat_id is None or not self.turns.settled(chat_id, spooled)
+        marks = message.get("spooled_messages")
+        if message.get("in_spool") is True or not isinstance(marks, list) or chat_id is None:
+            return True
+        return self.turns.waits(chat_id, [mark for mark in map(as_id, marks) if mark is not None])
 
     def _internal_start(self, run_id: str, kind: RunKind, message: dict[str, Any]) -> dict[str, Any]:
         """#494 part C (spec 5.6): a member agent's flush or review runs, never as a person's turn and never sending;

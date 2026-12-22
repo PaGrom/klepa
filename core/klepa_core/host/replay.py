@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import sys
@@ -51,6 +52,7 @@ SPOOL_GRACE_SECONDS = 15.0  # a spooled message's own run may still be on its wa
 HOLD_AFTER_TRIES = 3  # a spool entry the intake refuses is tried this often (every 5 s)
 HOLD_AFTER_SECONDS = 60.0  # and for this long, before it is put aside (#307): a blip must not lose a message
 TEMPORARY_SECONDS = 60.0  # a temporary copy this old is no write under way: its gateway died before the rename (#311)
+TEMPORARY_KEEP_SECONDS = 86_400.0  # and one of another day is no message to answer now
 HELD_SECONDS = 30 * 86_400.0  # an entry put aside holds a person's words: a month to look at it, then it goes (#447)
 ENDED_GRACE_SECONDS = 5.0  # a failed send is reported a little after the run's end
 RETRY_SECONDS = 30.0  # a replay whose call failed is asked for again after this
@@ -76,9 +78,10 @@ def _spool_order(path: Path) -> tuple[int, int]:
 
 
 def _whole(path: Path) -> bool:
+    """Whether the file holds a whole entry; an OSError says nothing of that, and goes up."""
     try:
         return isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
-    except (OSError, ValueError):
+    except ValueError:
         return False
 
 
@@ -173,9 +176,10 @@ class Replay:
         return taken
 
     def _tidy(self, folder: Path) -> None:
-        """What the folder holds beside its entries: a temporary copy a gateway's death left, a person's message when it
-        is whole and nothing else has it; and what was put aside a month ago."""
-        now, removed = self.clock(), 0
+        """What the folder holds beside its entries: a temporary copy a gateway's death left, taken as the entry when it
+        is whole and of the last day; and what was put aside a month ago. A copy cut short is removed: its gateway died
+        inside the dispatch, so OpenClaw still has the message and dispatches it again."""
+        now, removed, cut = self.clock(), 0, 0
         for path in list(folder.iterdir()):
             try:
                 age = now - path.lstat().st_mtime
@@ -184,14 +188,17 @@ class Replay:
                     removed += 1
                 elif (found := _TEMPORARY.fullmatch(path.name)) is not None and age > TEMPORARY_SECONDS:
                     entry = folder / f"{found[1]}.json"
-                    if entry.exists() or not _whole(path):
-                        path.unlink()
-                    else:
+                    if not entry.exists() and age <= TEMPORARY_KEEP_SECONDS and _whole(path):
                         path.rename(entry)
+                    else:
+                        cut += not entry.exists()
+                        path.unlink()
             except FileNotFoundError:
                 continue  # the plugin renamed it meanwhile
             except OSError:
-                log.exception("tidying the spool failed")
+                log.exception("tidying the spool failed")  # looked at again at the next reading
+        if cut:
+            self.events.log("spool_copy_removed", {"copies": cut})
         if removed:
             self.events.log("spool_held_removed", {"entries": removed})
 
@@ -205,8 +212,11 @@ class Replay:
         """Put an entry aside as <name>.held, kept for a look and never read again, and tell its person and the
         owner (#371); one the plugin took meanwhile is Core's, and nobody is told."""
         self._failing.pop(path.name, None)
+        held = path.with_suffix(".held")
         try:
-            path.rename(path.with_suffix(".held"))
+            path.rename(held)
+            with contextlib.suppress(OSError):
+                os.utime(held, (self.clock(), self.clock()))  # its month counts from now
         except FileNotFoundError:
             return
         except OSError:

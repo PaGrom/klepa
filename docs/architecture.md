@@ -1908,16 +1908,19 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 
 - **Nothing Core must hear is dropped.** The plugin signs a run's `turn_reply`, `turn_end` and `turn_sent` once and
   sends the same bytes again every 2 s until Core answers 200, or 409 `repeat` for that seq, which means Core has it.
-  A message Core failed on (a signed 500) is no repeat, so its resend is taken (#312). 409 `stale` (too far behind, or
-  of a replaced boot) was never taken: the plugin signs that message once more under a new seq, and drops it if that is
-  stale too (#303). It keeps at most 100, each for 10 minutes; after that the ledger tells the person. The gateway's
-  log names what was dropped (#296).
+  A message Core failed on (a signed 500) is no repeat, so its resend is taken (#312). 409 `stale` is a message too far
+  behind, or of a replaced boot, which Core cannot have taken as far as it still knows: the plugin signs it once more
+  under a new seq, and drops it if that is stale too (#303). Taken twice, a report changes nothing the second time; a
+  failed send opens its message once. The plugin keeps at most 100, each for 10 minutes; after that the ledger tells
+  the person. The gateway's log says how many of which were dropped (#296).
 - **The spool.** A `dispatch` Core does not answer (down, crashed, too slow) is written to
   `data/spool/<chat>-<message id>.json` (0600, a temporary name, then a rename), one file per message. The gate then
   refuses the turn, because Core has no row for it. The plugin pushes up to 10 entries as `spooled`, in the order the
   messages came (#308), after every call that goes through, the heartbeat included; one Core refuses stays and holds no
   other. Core also reads the folder every 5 s. A temporary copy a minute old was left by a gateway that died before the
-  rename: whole, it is taken as the entry it is; cut short, it is removed (#311). Either way the entry goes through
+  rename: whole and of the last day, it is taken as the entry it is; else it is removed (#311), as OpenClaw, which
+  died inside the dispatch, still has the message and dispatches it again. A message the spool could not keep (a full
+  disk) is not claimed, with files or without: its turn goes on to the gate, which refuses it and tells the person. Either way the entry goes through
   the channel intake like any message and is deleted, so one message is one row. A row a run already claimed is left
   to that run. An entry Core cannot take holds no other (#307): the drain goes on with the next one. One the intake
   raises on is tried again on the next reads, and is put aside only after three tries over a minute, so a busy
@@ -1927,9 +1930,10 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   `spool_held` alert, at most once an hour (#371). It holds a person's words, so it goes after 30 days (#447). An entry the plugin's push took meanwhile is Core's: nobody is told.
 - **What the person reads of a spooled message (#293, #297).** For each message the spool kept (one it could not name
   is not kept, and gets no mark), the plugin marks its session, once per message id, for ten minutes. Each of that
-  session's next turns takes one mark and says `spooled: true` and whose mark it is. A mark is left over when its
-  message got no turn of its own (OpenClaw joined two into one run); Core does not go by the mark of a message already
-  answered or told lost (#373). A turn refused for want of its row
+  session's next turns takes one mark and says `spooled: true`, with the messages of all the marks and whether one of
+  them is still in the spool. A mark is left over when its message got no turn of its own (OpenClaw joined two into one
+  run, or ran one as a command), so Core promises an answer only while one of those messages waits, in the spool or as
+  an open row (#373). A turn refused for want of its row
   (`no_issued_message`, `prompt_unmatched`, `no_prompt_build`) then gets Core's `spooled` text ("I saved your message
   and will answer as soon as I can"), not `turn_failed`, and raises no alert: the replay answers it. Any other
   refusal of it gets the failure text. With Core down at the turn, the plugin shows the `spooled_text` of Core's last heartbeat answer instead
