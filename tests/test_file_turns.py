@@ -467,13 +467,43 @@ async def test_a_text_blocked_by_a_long_pause_is_replayed_after_resume(stand):
     pause = stand.clock()
     stand.turns.ended("run-of-openclaw")
     stand.later(3 * MISS_SECONDS)
-    replay = stand.replay()
-    assert replay.due() == []
     after_pause(stand.conn, pause, stand.clock())
-    assert [row["message_id"] for row in replay.due()] == [11]
+    assert stand.conn.execute("SELECT spooled_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is not None
+    assert [row["message_id"] for row in stand.replay().due()] == [11]
 
 
-async def test_what_was_past_its_time_before_the_pause_is_not_started_after_it(stand):
+async def test_a_file_turn_that_just_failed_is_started_again_before_anybody_hears_lost(stand):
+    replay = stand.replay()
+    stand.ledger.owes = replay.owes
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS - 5)  # it waited behind a long turn
+    stand.end(row_id)
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    assert stand.ledger.sweep() == 0
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_a_text_held_for_its_file_goes_with_it_after_a_sleep_of_the_mac(stand, monkeypatch):
+    """The hold is counted while the gateway runs: after a night the file's turn has not had its time yet."""
+    replay = stand.replay()
+    stand.intake.running_time = replay.running_time
+    await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    assert replay.due() == []  # the gateway runs from now
+    await stand.text(message_id=11)
+    stand.clock.advance(8 * 3600)  # asleep: the monotonic clock stood still
+    assert replay.due() == []
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    [call] = stand.calls
+    assert call["message"].startswith("[written ")  # and it says how old it is
+    assert stand.conn.execute("SELECT joined_to FROM host_message WHERE message_id = 11").fetchone()[0] is not None
+
+
+async def test_what_was_told_lost_before_the_pause_is_not_started_after_it(stand):
     row_id = await stand.photo()
     await stand.files.tick()
     stand.end(row_id)
@@ -481,13 +511,24 @@ async def test_what_was_past_its_time_before_the_pause_is_not_started_after_it(s
     text_id = stand.conn.execute("SELECT id FROM host_message WHERE kind = 'text'").fetchone()[0]
     stand.turns.preregister("run-of-openclaw", BOOT, text_id)
     stand.turns.ended("run-of-openclaw")
+    stand.ledger.sweep()
     stand.later(MISS_SECONDS + 1)
+    assert stand.ledger.sweep() == 2
     pause = stand.clock()
     stand.later(60)
     after_pause(stand.conn, pause, stand.clock())
     await stand.files.tick()
     assert len(stand.calls) == 1
     assert stand.replay().due() == []
+
+
+async def test_a_file_turn_cut_by_a_long_absence_of_the_gateway_is_started_again(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.end(row_id)
+    stand.later(8 * 3600)  # the Mac slept: the ledger counts none of it
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
 
 
 async def test_a_text_behind_a_long_turn_is_not_replayed_for_a_pause(stand):

@@ -25,6 +25,15 @@ def test_pending_mark_and_offset(tmp_path):
     assert journal.next_offset() == 7
 
 
+def test_what_waits_is_found_without_reading_every_update(tmp_path):
+    """#366: asked at every text and every tick, over a journal of everything the family ever sent."""
+    journal = InboundJournal(tmp_path / "inbound.db")
+    plan = journal.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT update_id, raw FROM inbound_update WHERE state='new' ORDER BY update_id"
+    ).fetchall()
+    assert ["inbound_new" in row["detail"] for row in plan] == [True]
+
+
 def test_journal_survives_reopen(tmp_path):
     path = tmp_path / "inbound.db"
     journal = InboundJournal(path)

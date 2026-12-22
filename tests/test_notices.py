@@ -67,6 +67,8 @@ def effect(scene, filing, kind, item, row=None, line=None):
         "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (filing, kind, item, row, line, NOW - 250),
     )
+    if kind == "closed" and row is not None:  # as `done` leaves it
+        scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (row,))
 
 
 def question(scene, filing, item, row, person="owner", text="Paid 3 202: is it January?"):
@@ -404,23 +406,406 @@ def test_the_other_persons_copy_waits_out_their_quiet_hours(scene):
     assert [chat for chat, _, _ in messages(scene)] == [MEMBER, OWNER]
 
 
-# ---- the catch-up's one message (R2.0.4, R2.7) ----
-def test_catchup_ends_with_one_message_to_the_owner(scene):
-    gas, gas_row = bill(scene, "pay gas")
-    water, water_row = bill(scene, "pay water")
-    effect(scene, filed(scene, "owner", fresh=False, said="Added the gas bill."), "added", gas, gas_row)
-    effect(scene, filed(scene, "member", fresh=False), "closed", water, water_row)
-    filed(scene, "owner", fresh=False, state="queued", ended=None)
-    assert not scene.notices.catchup_done()  # one still waits
-    scene.conn.execute("UPDATE filing SET state = 'done' WHERE state = 'queued'")
-    assert scene.notices.catchup_done()
-    [(chat, text, buttons)] = messages(scene)
-    assert chat == OWNER
-    assert buttons == []
-    assert text.splitlines() == [scene.locale.text("catchup_header"), "Added the gas bill.",
-                                 scene.locale.text("filed_closed").format(text="pay water")]  # fmt: skip
+# ---- the catch-up's one message (R2.0.4; short since #680) ----
+def dated(scene, text, *, day=date(2027, 3, 1), rule=None, kind="event", todo=False, space="shared"):
+    """An item with a day that is no bill."""
+    return matters.new_item(scene.conn, space_id=space, created_by="owner", text=text, on_date=day,
+                            rule=rule or Rule("once"), todo=todo, kind=kind, now=NOW, source="document")  # fmt: skip
+
+
+def birthday(scene, text):
+    return dated(scene, text, day=date(2020, 5, 2), rule=Rule("yearly", day=2, month=5))
+
+
+def silent(scene, kind, item, row=None, **given):
+    effect(scene, filed(scene, "owner", fresh=False, **given), kind, item, row)
+
+
+def label(scene, row, text, *, due="2027-01-10", state="open"):
+    scene.conn.execute("UPDATE due_period SET label = ?, due_on = ?, state = ? WHERE id = ?", (text, due, state, row))
+
+
+def told(scene):
+    """The one message of the catch-up, by lines; none sent is an empty list."""
+    sent = scene.notices.catchup_done()
+    found = messages(scene)
+    assert sent == bool(found)
+    assert len(found) <= 1
+    assert all(chat == OWNER and buttons == [] for chat, _, buttons in found)
+    return found[0][1].splitlines() if found else []
+
+
+def test_the_catchup_tells_the_owner_once_in_counts(scene):
+    """#680, the owner's own shape: what it reminds of, what is paid, what waits, what else it added."""
+    bills = (("gas", "December", "done"), ("water", "december 2026", "done"),
+             ("internet", "January", "open"), ("heating", None, "open"))  # fmt: skip
+    for n, (name, period, state) in enumerate(bills):
+        item, row = bill(scene, name)
+        label(scene, row, period, due=f"2027-01-1{n}", state=state)
+        silent(scene, "added", item, row, said="A line of its own.")
+        if state == "done":
+            silent(scene, "closed", item, row)
+    for name in ("passport", "visa"):
+        silent(scene, "added", dated(scene, name))
+    silent(scene, "added", birthday(scene, "Ann's birthday"))
+    filed(scene, "owner", fresh=False)  # a document with nothing to file counts too
+    filed(scene, "owner", fresh=False, state="failed")  # one it could not file does not
+    filed(scene, "member", fresh=False, private=True)  # nor a member's own
+    waiting = filed(scene, "owner", fresh=False, state="queued", ended=None)
+    assert told(scene) == []  # one still waits
+    scene.conn.execute("UPDATE filing SET state = 'cancelled' WHERE extraction_id = ?", (waiting,))
+    assert told(scene) == [
+        "I went through the old documents: 10. I will remind of 4 bills, 2 of them are paid for December already.",
+        "Waiting to be paid: internet, January; heating, 13.01.",
+        'I also added 2 dates and 1 birthday. Say "show what you added" if you want to check.',
+    ]
     assert not scene.notices.catchup_done()  # told once
     assert scene.notices.send_due() == 0  # a silent filing is never a fresh notice
+
+
+def test_the_catchup_counts_the_documents_since_its_last_message(scene):
+    silent(scene, "added", dated(scene, "passport"))
+    assert told(scene) == ["Added: passport"]
+    scene.clock.now = NOW + 3600
+    own, own_row = bill(scene, "the member's phone", space="personal:member", creator="member")
+    effect(scene, filed(scene, "member", private=True, fresh=False, ended=NOW + 1000), "added", own, own_row)
+    filed(scene, "owner", fresh=False, ended=NOW + 1000)
+    assert not scene.notices.catchup_done()  # nothing of the owner's: no message, so the count goes on
+    scene.clock.now = NOW + 7200
+    for name in ("visa", "licence", "policy"):
+        silent(scene, "added", dated(scene, name), ended=NOW + 5000)
+    assert scene.notices.catchup_done()
+    assert messages(scene)[1][1].splitlines() == [
+        "I went through the old documents: 4.",
+        'I added 3 dates. Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_small_catchup_keeps_the_filings_own_lines(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    silent(scene, "added", gas, gas_row, said="Added the gas bill.")
+    water, water_row = bill(scene, "pay water")
+    effect(scene, filed(scene, "member", fresh=False), "closed", water, water_row)
+    assert told(scene) == ["Added the gas bill.", scene.locale.text("filed_closed").format(text="pay water")]
+
+
+def test_the_catchup_names_five_waiting_periods_at_most(scene):
+    for n in range(7):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "January", due=f"2027-01-0{7 - n}")
+        silent(scene, "added", item, row)
+    assert told(scene)[1] == (
+        "Waiting to be paid: bill 6, January; bill 5, January; bill 4, January; bill 3, January; bill 2, January; "
+        "and 2 more."
+    )
+
+
+def test_a_period_still_ahead_is_not_waiting(scene):
+    """Its day today is; tomorrow's is not."""
+    for n, due in enumerate(("2027-01-15", "2027-01-16", "2027-01-20")):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "January", due=due)
+        silent(scene, "added", item, row)
+    assert told(scene)[1] == "Waiting to be paid: bill 0, January."
+
+
+def test_paid_periods_of_several_months_name_no_month(scene):
+    """And a bill with another period waiting is not called paid then."""
+    for name, period in (("gas", "December"), ("water", "January"), ("rent", "January")):
+        item, row = bill(scene, name)
+        label(scene, row, period, state="done")
+        silent(scene, "closed", item, row)
+    periods.add_row(scene.conn, item, date(2027, 1, 12), date(2027, 1, 12), "extra", "filing", NOW)
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills, 2 of them are paid already.")
+    assert lines[1] == "Waiting to be paid: rent, extra."
+
+
+def test_a_period_with_no_month_in_its_label_names_none(scene):
+    for name, period in (("gas", None), ("water", "January"), ("rent", "January")):
+        item, row = bill(scene, name)
+        label(scene, row, period, state="done")
+        silent(scene, "closed", item, row)
+    assert told(scene)[0].endswith("I will remind of 3 bills, all paid already.")
+
+
+def test_a_lone_paid_bill_among_other_things(scene):
+    item, row = bill(scene, "gas")
+    label(scene, row, "January", state="done")
+    silent(scene, "closed", item, row)
+    for name in ("Ann's birthday", "Bob's birthday", "Cat's birth date"):
+        silent(scene, "added", birthday(scene, name))
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 1 bill, paid for January already.")
+    assert lines[1].startswith("I also added 3 birthdays.")
+
+
+def own_bill(scene, name, *, reminder=True, until=None):
+    """A repeating payment a person made, with a reminder of its own and no nudge."""
+    item, row = bill(scene, name)
+    matters.update_item(scene.conn, item, NOW, nudge=0, end_date=until)
+    if reminder:
+        scene.notices.reminders.create(
+            creator="owner", recipients=["owner"], text=f"pay {name}", rule=Rule("monthly", day=20),
+            start=date(2027, 1, 20), at=time(10), exact=False, night_ok=False, private=False, run_id=None, item=item,
+        )  # fmt: skip
+    return item, row
+
+
+def test_a_period_of_a_bill_with_its_own_reminder_is_told(scene):
+    """The review's I1: a bill a person set, given this month's period by a document."""
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}")
+        label(scene, row, "January", due="2027-01-14" if n else "2027-01-20")
+        silent(scene, "period", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 3 bills.",
+        "Waiting to be paid: rent 1, January; rent 2, January.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_bill_nothing_reminds_of_is_not_promised(scene):
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", reminder=False)
+        label(scene, row, "January", due="2027-01-20" if n else "2027-01-14")
+        silent(scene, "period", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        "Waiting to be paid: rent 0, January.",
+        "No reminder is set for: rent 1, January; rent 2, January.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_task_that_repeats_is_no_payment(scene):
+    """The re-review's R1: a repeating to-do has days too, and nobody pays for it."""
+    for name in ("the dog's pill", "water the plants", "send the meter reading"):
+        item, row = own_bill(scene, name)
+        label(scene, row, None, due="2027-01-15")
+        silent(scene, "added", item)
+    assert told(scene)[1:] == ['I added 3 dates. Say "show what you added" if you want to check.']
+
+
+@pytest.mark.parametrize(("kind", "state"), [("added", "open"), ("period", "open"), ("period", "dropped")])
+def test_a_final_bill_after_the_contracts_end_is_named(scene, kind, state):
+    """The re-review's R2: the morning's message never comes for it, so this one says so."""
+    for n in range(3):
+        item, row = bill(scene, f"gas {n}")
+        matters.update_item(scene.conn, item, NOW, end_date="2026-12-31")
+        silent(scene, kind, item, row)
+    scene.conn.execute("UPDATE due_period SET label = 'final bill', state = ?", (state,))
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        "No reminder is set for: gas 0, final bill; gas 1, final bill; gas 2, final bill.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+@pytest.mark.parametrize("kinds", [("closed", "period"), ("period", "closed")])
+def test_a_bill_nothing_reminds_of_is_told_paid_and_with_its_new_period(scene, kinds):
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", reminder=False)
+        label(scene, row, "January", state="done")
+        new = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), "February", "filing", NOW)
+        for kind in kinds:
+            silent(scene, kind, item, row if kind == "closed" else new)
+    assert told(scene)[1:3] == [
+        "No reminder is set for: rent 0, February; rent 1, February; rent 2, February.",
+        "Marked paid: rent 0; rent 1; rent 2.",
+    ]
+
+
+def test_a_final_bill_is_named_while_the_contract_still_runs(scene):
+    """The third look's T1: its last month is reminded of, its final bill after the end is not."""
+    for n in range(3):
+        item, row = bill(scene, f"power {n}")
+        matters.update_item(scene.conn, item, NOW, end_date="2027-01-31")
+        final = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), "final bill", "filing", NOW)
+        if n:  # one with its January still to come, one with January waiting, one with nothing before its end
+            label(scene, row, "January", due="2027-01-20" if n == 1 else "2027-01-14")
+        else:
+            label(scene, row, "January", state="done")
+        silent(scene, "period", item, final)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 2 bills.",
+        "Waiting to be paid: power 2, January.",
+        "No reminder is set for: power 0, final bill; power 1, final bill; power 2, final bill.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+@pytest.mark.parametrize("due", ["2027-02-03", "2027-01-14"])
+def test_a_bills_own_reminder_goes_by_the_rules_day(scene, due):
+    """The last check's F1: a document moved the last month's due day past the end; its reminder comes all the same."""
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", until="2027-01-31" if due > "2027-02" else "2027-01-20")
+        label(scene, row, "January", due=due)
+        silent(scene, "period", item, row)
+    scene.clock.now = NOW + (20 * 86400 if due > "2027-02" else 0)  # 4 February: over, and it waits
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills.")
+    assert lines[1] == "Waiting to be paid: rent 0, January; rent 1, January; rent 2, January."
+
+
+def test_a_moved_last_month_still_ahead_is_promised(scene):
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", until="2027-01-31")
+        label(scene, row, "January", due="2027-02-03")
+        silent(scene, "period", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 3 bills.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_every_new_period_nothing_reminds_of_is_named(scene):
+    """T3 and T4: each of them, beside one that waits too."""
+    for n in range(2):
+        item, row = own_bill(scene, f"rent {n}", reminder=False)
+        label(scene, row, "January", due="2027-01-14" if n else "2027-01-20", state="open" if n else "done")
+        for month, name in ((2, "February"), (3, "March")):
+            day = date(2027, month, 20)
+            silent(scene, "period", item, periods.add_row(scene.conn, item, day, day, name, "filing", NOW))
+    assert told(scene)[1:3] == [
+        "Waiting to be paid: rent 1, January.",
+        "No reminder is set for: rent 0, February; rent 0, March; rent 1, February; rent 1, March.",
+    ]
+
+
+def test_a_day_of_a_task_marked_done_makes_it_no_bill(scene):
+    """T2: `done` finds the day's own row; no document gave it."""
+    for n in range(3):
+        item, row = own_bill(scene, f"dog pill {n}")
+        silent(scene, "closed", item, row)
+        periods.add_row(scene.conn, item, date(2027, 1, 15), date(2027, 1, 15), None, "rule", NOW)
+    assert told(scene)[1:] == [
+        "Marked paid: dog pill 0; dog pill 1; dog pill 2.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_month_paid_is_told_while_the_next_one_waits(scene):
+    """The re-review's R3: a document that shows the last payment and the new bill."""
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "December", due="2026-12-20", state="done")
+        silent(scene, "closed", item, row)
+        periods.add_row(scene.conn, item, date(2027, 1, 12), date(2027, 1, 12), "January", "filing", NOW)
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills, all paid for December already.")
+    assert lines[1] == "Waiting to be paid: bill 0, January; bill 1, January; bill 2, January."
+
+
+def test_a_last_instalment_unpaid_after_its_end_is_still_a_bill(scene):
+    """The review's I2: the morning's message goes on until it is paid, so this one says so too."""
+    for n in range(4):
+        item, row = bill(scene, f"loan {n}")
+        matters.update_item(scene.conn, item, NOW, end_date="2027-01-05")
+        label(scene, row, "January", due="2027-01-05", state="done" if n == 3 else "open")
+        scene.conn.execute("UPDATE due_period SET cycle = due_on WHERE id = ?", (row,))
+        silent(scene, "added", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 4. I will remind of 3 bills.",
+        "Waiting to be paid: loan 0, January; loan 1, January; loan 2, January.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_members_receipts_for_household_bills_count(scene):
+    """The review's I3: never "0 documents"."""
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "January", state="done")
+        effect(scene, filed(scene, "member", private=True, fresh=False), "closed", item, row)
+    assert told(scene)[0].startswith("I went through the old documents: 3.")
+
+
+def test_what_is_in_a_thing_closed_since_is_left_out(scene):
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}") if n else (dated(scene, "visa"), None)
+        thing = matters.new_matter(scene.conn, space_id="shared", title=f"t{n}", notes="", created_by="owner", now=NOW)
+        matters.update_item(scene.conn, item, NOW, matter_id=thing)
+        matters.update_matter(scene.conn, thing, title=f"t{n}", notes=None, state="closed", now=NOW)
+        silent(scene, "added", item, row)
+    assert told(scene) == []
+
+
+def test_only_a_birthday_is_called_one(scene):
+    """The review's M2: by its words, in any language Core knows, on a yearly event; another yearly day is a date."""
+    for name in ("Ann's birthday", "car inspection", "wedding day"):
+        silent(scene, "added", birthday(scene, name))
+    silent(scene, "added", dated(scene, "birth certificate"))
+    assert told(scene)[1].startswith("I added 3 dates and 1 birthday.")
+
+
+def test_a_bill_that_waits_is_not_called_paid(scene):
+    """The review's M3: two periods of one month; and one month of two years is not one."""
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, f"January {2025 + n}" if n < 2 else "January", state="done")
+        silent(scene, "closed", item, row)
+    periods.add_row(scene.conn, item, date(2027, 1, 12), date(2027, 1, 12), "January 2027", "filing", NOW)
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills, 2 of them are paid already.")
+    assert lines[1] == "Waiting to be paid: bill 2, January 2027."
+
+
+def test_a_payment_undone_since_is_not_told(scene):
+    """In counts, and in a small one's own lines."""
+    for n in range(4):
+        item, row = bill(scene, f"bill {n}")
+        silent(scene, "closed", item, row)
+        label(scene, row, "January", due="2027-01-20", state="done" if n else "open")
+    assert told(scene)[0].endswith("I will remind of 3 bills, all paid for January already.")
+
+
+def test_a_small_catchup_leaves_out_a_payment_undone_since(scene):
+    item, row = bill(scene, "gas")
+    silent(scene, "closed", item, row, said="Marked the gas bill paid.")
+    label(scene, row, "January")  # open again
+    assert told(scene) == []
+
+
+def test_an_unreadable_rule_stops_no_message(scene):
+    """The review's M5: it would fail again every half a minute."""
+    for n in range(3):
+        item = dated(scene, f"thing {n}")
+        silent(scene, "added", item)
+    matters.update_item(scene.conn, item, NOW, rule="{}")
+    assert told(scene)[1].startswith("I added 3 dates.")
+
+
+def test_a_very_long_name_is_cut_and_the_message_stays_whole(scene):
+    for n in range(6):
+        item, row = bill(scene, f"{n} " + "x" * 900)
+        label(scene, row, "January")
+        silent(scene, "added", item, row)
+    lines = told(scene)
+    assert lines[1].count("…, January; ") == 5
+    assert lines[2] == 'Say "show what you added" if you want to check.'
+
+
+def test_a_closed_one_off_is_named(scene):
+    """Nothing reminds of it any more, so the family hears which."""
+    for name in ("car tax", "fine", "school fee"):
+        item = dated(scene, name, kind="due", todo=True)
+        silent(scene, "closed", item)
+        matters.set_state(scene.conn, item, "done", NOW)
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        "Marked paid: car tax; fine; school fee.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_the_catchup_leaves_out_what_was_dropped_since(scene):
+    kept = [dated(scene, name) for name in ("passport", "visa", "licence")]
+    gone, row = bill(scene, "gas")
+    for item in (*kept, gone):
+        silent(scene, "added", item, row if item == gone else None)
+    matters.set_state(scene.conn, gone, "cancelled", NOW)
+    assert told(scene)[1].startswith("I added 3 dates.")
 
 
 def test_catchup_leaves_out_a_members_own_things(scene):
@@ -430,58 +815,10 @@ def test_catchup_leaves_out_a_members_own_things(scene):
     assert messages(scene) == []
 
 
-def test_catchup_message_is_capped_at_40_lines(scene):
-    filing = filed(scene, "owner", fresh=False)
-    for n in range(45):
-        item, row = bill(scene, f"pay bill {n}")
-        effect(scene, filing, "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    lines = text.splitlines()
-    assert len(lines) == 1 + 40 + 1
-    assert lines[-1] == scene.locale.text("filed_more").format(n=5)
-
-
-def test_catchup_message_names_likely_doubles(scene):
-    """I8: things the catch-up touched, by words of letters only (a year is no shared word)."""
-    first = None
-    for title in ("Electricity bills", "Bills for electricity", "Car insurance 2026", "Tax 2026"):
-        made = matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
-        first = first or made
-    matters.new_matter(scene.conn, space_id="personal:member", title="Electricity at the cottage", notes="",
-                       created_by="member", now=NOW)  # fmt: skip
-    item, row = bill(scene)
-    matters.update_item(scene.conn, item, NOW, matter_id=first)
-    effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    pairs = scene.locale.text("catchup_doubles").format(pairs="Electricity bills / Bills for electricity")
-    assert text.splitlines()[-1] == pairs
-
-
 def test_a_catchup_that_changed_nothing_says_nothing(scene):
     filed(scene, "owner", fresh=False)
     assert not scene.notices.catchup_done()
     assert messages(scene) == []
-
-
-def test_catchup_doubles_are_capped_and_only_of_things_it_touched(scene):
-    """I8: an untouched pair is left out; at most five pairs, then "and N more"."""
-    matters.new_matter(scene.conn, space_id="shared", title="Garden fence", notes="", created_by="owner", now=NOW)
-    matters.new_matter(scene.conn, space_id="shared", title="Fence repair", notes="", created_by="owner", now=NOW)
-    filing = filed(scene, "owner", fresh=False)
-    for n in range(4):
-        one = matters.new_matter(scene.conn, space_id="shared", title=f"Water bill {n}", notes="", created_by="owner",
-                                 now=NOW)  # fmt: skip
-        item, row = bill(scene, f"pay water {n}")
-        matters.update_item(scene.conn, item, NOW, matter_id=one)
-        effect(scene, filing, "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    last = text.splitlines()[-1]
-    assert "Fence" not in last
-    assert last.count(" / ") == 5
-    assert last.endswith(scene.locale.text("filed_more").format(n=1))
 
 
 def test_a_personal_records_own_line_never_reaches_another_person(scene):
@@ -565,19 +902,6 @@ def test_a_catchup_whose_items_were_all_dropped_says_nothing(scene):
     matters.set_state(scene.conn, item, "cancelled", NOW)
     assert not scene.notices.catchup_done()
     assert messages(scene) == []
-
-
-def test_a_long_catchup_message_keeps_whole_lines_under_the_limit(scene):
-    """Re-review: lines are kept whole; the ones left out are counted in "and N more"."""
-    for n in range(30):
-        item, row = bill(scene, f"pay bill {n}")
-        effect(scene, filed(scene, "owner", fresh=False, said=f"{n:02d} " + "x" * 250), "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    assert len(text) <= 4000
-    lines = text.splitlines()
-    shown = [line for line in lines if line.endswith("x" * 250)]
-    assert lines[-1] == scene.locale.text("filed_more").format(n=30 - len(shown))
 
 
 # ---- #602: what the final review of the bills left -------------------------------------------------------------------
@@ -686,3 +1010,248 @@ def test_a_step_that_keeps_failing_is_logged_once_and_when_it_is_well_again(scen
     scene.notices.tick()
     kinds = [row[0] for row in scene.conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'notices_%' ORDER BY id")]
     assert kinds == ["notices_failed", "notices_well"]
+
+
+# ---- #646: what a filing could not finish ----------------------------------------------------------------------------
+def failed(scene, sender="owner", *, at="filing", name="bill.pdf", fresh=1, ended=NOW - 200, received=NOW - 3600,
+           reader="pdf"):  # fmt: skip
+    """A document just sent whose reading, fact finding or filing used up its attempts."""
+    from datetime import UTC, datetime
+
+    scene.n += 1
+    record = f"u{scene.n}"
+    store(scene.conn, record, sender, name, received=datetime.fromtimestamp(received, UTC).isoformat())
+    scene.conn.execute("UPDATE evidence SET message_id = ? WHERE id = ?", (500 + scene.n, record))
+    scene.conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, created_at) VALUES (?, ?, 'done', 1)", (record, reader)
+    )
+    if at == "reading":
+        scene.conn.execute(
+            "INSERT INTO reading(evidence_id, page, space_id, state, queued_at, ended_at) "
+            "VALUES (?, 1, 'shared', 'failed', 1, ?)", (record, ended))  # fmt: skip
+        return record
+    extraction = scene.conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at, ended_at) "
+        "VALUES (?, 'h', 'shared', ?, 1, ?)", (record, "failed" if at == "extraction" else "done", ended),
+    ).lastrowid  # fmt: skip
+    if at == "filing":
+        scene.conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at, ended_at) "
+            "VALUES (?, ?, ?, 'failed', 1, ?)", (extraction, record, fresh, ended))  # fmt: skip
+    return record
+
+
+def unfiled(scene):
+    return [(chat, text) for chat, text, _ in messages(scene)]
+
+
+@pytest.mark.parametrize("at", ["reading", "extraction", "filing"])
+def test_a_document_that_could_not_be_filed_is_told_once(scene, at):
+    failed(scene, at=at)
+    assert scene.notices.unfiled() == 1
+    assert unfiled(scene) == [(OWNER, scene.locale.text("unfiled_named").format(files="«bill.pdf»"))]
+    scene.clock.now += 3600
+    assert scene.notices.unfiled() == 0
+
+
+def test_an_album_that_failed_together_is_one_line_under_its_first_photo(scene):
+    for n in range(10):
+        failed(scene, name=None, reader="image", at="reading", ended=NOW - 400 + n * 10)
+    assert scene.notices.unfiled() == 1
+    assert unfiled(scene) == [(OWNER, scene.locale.text("unfiled"))]
+    payload = json.loads(scene.conn.execute("SELECT payload FROM outbound").fetchone()[0])
+    assert payload["reply_to"] == 501
+    scene.clock.now += 3600
+    assert scene.notices.unfiled() == 0
+
+
+def test_many_failed_files_are_named_up_to_three(scene):
+    for name in ("a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"):
+        failed(scene, name=name)
+    scene.notices.unfiled()
+    more = scene.locale.text("filed_more").format(n=2)
+    named = f"«a.pdf», «b.pdf», «c.pdf» {more}"
+    assert unfiled(scene) == [(OWNER, scene.locale.text("unfiled_named").format(files=named))]
+
+
+def test_each_sender_hears_of_their_own(scene):
+    failed(scene, "owner")
+    failed(scene, "member")
+    assert scene.notices.unfiled() == 2
+    assert {chat for chat, _ in unfiled(scene)} == {OWNER, MEMBER}
+
+
+def test_a_failure_is_told_when_the_rest_of_what_was_sent_is_done(scene):
+    failed(scene, ended=NOW - 100)
+    assert scene.notices.unfiled() == 0  # another may fail in a moment
+    record = failed(scene, at="extraction", ended=None)
+    scene.conn.execute("UPDATE extraction SET state = 'running' WHERE evidence_id = ?", (record,))
+    scene.clock.now = NOW + 300
+    assert scene.notices.unfiled() == 0
+    scene.clock.now = NOW + 1800  # a long scan holds it no longer
+    assert scene.notices.unfiled() == 1
+    assert len(unfiled(scene)) == 1
+
+
+@pytest.mark.parametrize("step", ["reading", "extraction", "filing", "job"])
+def test_a_document_tried_again_is_no_failure_yet(scene, step):
+    record = failed(scene, at="reading" if step == "job" else step)
+    scene.conn.execute(f"UPDATE {step} SET state = 'queued' WHERE evidence_id = ?", (record,))
+    scene.clock.now = NOW + 7200
+    assert scene.notices.unfiled() == 0
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"fresh": 0},  # the catch-up's, or the weekly retry
+        {"received": NOW - 3 * 86400},  # an old file read again
+        {"received": NOW - 3 * 86400, "at": "extraction"},
+        {"reader": "voice", "at": "extraction"},  # nobody was told that a recording is filed
+        {"ended": NOW - 90000, "received": NOW - 93600},  # yesterday's: too late to be of use
+    ],
+)
+def test_a_silent_or_an_old_failure_is_not_told(scene, fields):
+    failed(scene, **fields)
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_vaults_file_is_not_told(scene):
+    record = failed(scene)
+    scene.conn.execute("UPDATE evidence SET channel = 'vault' WHERE id = ?", (record,))
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_deleted_document_is_not_told(scene):
+    record = failed(scene)
+    scene.conn.execute("UPDATE evidence SET state = 'deleted' WHERE id = ?", (record,))
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_document_filed_though_a_page_failed_is_not_told(scene):
+    record = failed(scene, at="reading")
+    extraction = scene.conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at, ended_at) "
+        "VALUES (?, 'h', 'shared', 'done', 1, ?)", (record, NOW - 250)).lastrowid  # fmt: skip
+    scene.conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at, ended_at) "
+        "VALUES (?, ?, 1, 'done', 1, ?)", (extraction, record, NOW - 200))  # fmt: skip
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_failure_in_the_night_is_told_in_the_morning(scene):
+    from datetime import datetime
+
+    night = datetime(2027, 1, 15, 23, 30, tzinfo=ZONE).timestamp()
+    failed(scene, ended=night, received=datetime(2027, 1, 15, 0, 30, tzinfo=ZONE).timestamp())
+    scene.clock.now = night + 600
+    assert scene.notices.unfiled() == 0
+    scene.clock.now = datetime(2027, 1, 16, 8, 0, 30, tzinfo=ZONE).timestamp()
+    assert scene.notices.unfiled() == 1
+
+
+@pytest.mark.parametrize("link", ["thing", "fact", "turn"])
+def test_a_document_the_person_made_an_item_for_is_not_told(scene, link):
+    record = failed(scene)
+    thing = None
+    if link == "thing":
+        thing = scene.conn.execute(
+            "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
+            "VALUES ('shared', 'flat', 'open', 'owner', 1, 1)").lastrowid  # fmt: skip
+        scene.conn.execute("INSERT INTO matter_record VALUES (?, ?, 'owner', ?)", (thing, record, NOW))
+    item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay", on_date=date(2027, 1, 20),
+                            rule=Rule("once"), todo=True, kind="due", now=NOW - 100,
+                            source="person")  # fmt: skip
+    scene.conn.execute("UPDATE item SET matter_id = ? WHERE id = ?", (thing, item))
+    if link == "fact":
+        scene.conn.execute(
+            "INSERT INTO fact(key, version, space_id, statement, status, source_kind, source_evidence_id, quote, "
+            "derived_under_external, created_by, created_at) "
+            "VALUES ('fact:x', 1, 'shared', 's', 'extracted', 'record', ?, 'q', 0, 'owner', 1)", (record,))  # fmt: skip
+        scene.conn.execute("UPDATE item SET fact_key = 'fact:x' WHERE id = ?", (item,))
+    if link == "turn":
+        message = scene.conn.execute(
+            "INSERT INTO host_message(chat_id, sender_id, message_id, kind, date, created_at) "
+            "VALUES (?, ?, 501, 'attachment', 1, 1)", (OWNER, OWNER)).lastrowid  # fmt: skip
+        scene.conn.execute(
+            "INSERT INTO host_message_item(host_message_id, position, evidence_id) VALUES (?, 1, ?)", (message, record)
+        )
+        scene.conn.execute("INSERT INTO host_run(run_id, boot_id, host_message_id) VALUES ('run', 'b', ?)", (message,))
+        scene.notices.reminders.create(creator="owner", recipients=("owner",), text="pay", rule=Rule("once"),
+                                       start=date(2027, 1, 20), at=time(9), exact=True, night_ok=False,
+                                       private=False, run_id="run", item=item)  # fmt: skip
+    assert scene.notices.unfiled() == 0
+
+
+def answered(scene, record, *, at=NOW - 150, cancelled=None):
+    """The person's message with the document, and the turn that answered it."""
+    message = scene.conn.execute(
+        "INSERT INTO host_message(chat_id, sender_id, message_id, kind, date, created_at, cancelled_at) "
+        "VALUES (?, ?, 501, 'attachment', 1, 1, ?)", (OWNER, OWNER, cancelled)).lastrowid  # fmt: skip
+    scene.conn.execute(
+        "INSERT INTO host_message_item(host_message_id, position, evidence_id) VALUES (?, 1, ?)", (message, record)
+    )
+    scene.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, registered_at, ended_at) VALUES ('run', 'b', ?, ?, ?)",
+        (message, at, at + 60),
+    )
+
+
+@pytest.mark.parametrize(("made", "told"), [(NOW - 120, 0), (NOW - 50, 1)])
+def test_an_item_with_no_reminder_made_in_the_answering_turn_counts(scene, made, told):
+    """A bill or a plain to-do has none; one waiting for its button, not yet."""
+    answered(scene, failed(scene))
+    matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay", on_date=date(2027, 1, 20),
+                     rule=Rule("once"), todo=True, kind="due", now=made, source="person")  # fmt: skip
+    assert scene.notices.unfiled() == told
+
+
+def test_a_batch_the_person_cancelled_is_not_told(scene):
+    answered(scene, failed(scene, at="reading"), cancelled=NOW - 190)
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_text_still_to_be_looked_at_holds_the_line(scene):
+    """One page failed, the last one was read a moment ago: its extraction is queued within seconds."""
+    record = failed(scene, at="reading")
+    scene.conn.execute("INSERT INTO evidence_text VALUES (?, 2, 'pay by the 20th', 'model', ?, NULL)", (record, NOW))
+    assert scene.notices.unfiled() == 0
+    scene.clock.now = NOW + 1800  # no extraction came
+    assert scene.notices.unfiled() == 1
+
+
+def test_a_long_scans_last_page_still_holds_the_line(scene):
+    """Re-review: the hold is counted from the text, not from the page that failed long before."""
+    record = failed(scene, at="reading", ended=NOW - 2000)
+    scene.conn.execute("INSERT INTO evidence_text VALUES (?, 2, 'pay by the 20th', 'model', ?, NULL)", (record, NOW))
+    assert scene.notices.unfiled() == 0
+
+
+def test_one_records_odd_date_holds_no_other(scene):
+    odd = failed(scene)
+    scene.conn.execute("UPDATE evidence SET received_at = 't' WHERE id = ?", (odd,))
+    failed(scene, name="b.pdf")
+    assert scene.notices.unfiled() == 1
+
+
+def test_an_old_archive_costs_a_tick_nothing(scene):
+    """The look every 30 s is at what came lately, by index: no step over every filing or reading for each record."""
+    from klepa_core.notices import _UNFILED
+
+    plan = [row[3] for row in scene.conn.execute("EXPLAIN QUERY PLAN " + _UNFILED, {"since": "2027-01-12"})]
+    scans = [step for step in plan if step.startswith("SCAN") and "CONSTANT" not in step]
+    assert scans == ["SCAN e", "SCAN recent"], plan  # the records once, then the few of the last days
+
+
+def test_what_a_failed_filing_added_itself_silences_nothing(scene):
+    """It stopped halfway: the person was told nothing of what it added, nor what it left."""
+    record = failed(scene)
+    thing = scene.conn.execute(
+        "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'flat', 'open', 'owner', 1, 1)").lastrowid  # fmt: skip
+    scene.conn.execute("INSERT INTO matter_record VALUES (?, ?, 'klepa', ?)", (thing, record, NOW))
+    item, row = bill(scene)
+    scene.conn.execute("UPDATE item SET matter_id = ? WHERE id = ?", (thing, item))
+    filing = scene.conn.execute("SELECT extraction_id FROM filing WHERE evidence_id = ?", (record,)).fetchone()[0]
+    effect(scene, filing, "added", item, row)
+    assert scene.notices.unfiled() == 1

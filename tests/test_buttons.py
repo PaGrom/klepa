@@ -59,3 +59,17 @@ def test_a_press_reads_the_row_id_in_either_form() -> None:
 def test_a_button_used_seconds_ago_was_used_lately(used_at, lately):
     now = 1_800_000_000.0
     assert used_lately(used_at(now), now) is lately
+
+
+def test_names_are_cut_only_when_the_text_has_no_room_for_their_list():
+    """The one case left where a label is cut: long names, and a message with no room to number them."""
+    from klepa_core.buttons import LABEL_ROOM, named_labels
+
+    names = ["the electricity bill of the old flat", "the insurance of the family car for a year"]
+    labels, lines = named_labels("✅ {text}", None, names, 10)
+    assert lines == []
+    assert all(len(label) <= LABEL_ROOM and label.endswith("…") for label in labels)
+    assert named_labels("✅ {text}", None, names, 500) == (
+        ["✅ 1", "✅ 2"],
+        [f"{n}. {x}" for n, x in enumerate(names, 1)],
+    )
