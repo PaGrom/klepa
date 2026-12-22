@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
 import stat
-import sys
 import tempfile
 import tomllib
 from collections.abc import Sequence
@@ -54,9 +54,10 @@ PROVIDERS = ("anthropic", "openai")
 OPENAI_HOSTS = (("chatgpt.com", 443), ("auth.openai.com", 443))
 BRAVE_API = ("api.search.brave.com", 443)  # web search (#63)
 HOMEBREW_BIN = Path("/opt/homebrew/bin")
-# Scans are read in the installation's language and in English, which documents mix in most often.
-OCR_LANGUAGES = {"en": "eng", "ru": "rus+eng", "uk": "ukr+rus+eng", "sr": "srp+srp_latn+eng"}
-_OCR_LANGUAGES = re.compile(r"[a-z_]{3,16}(?:\+[a-z_]{3,16}){0,7}")
+# Keys of [processing] from before stage 2c-2, when the model began to read photos and scans: an old config still loads.
+_GONE_PROCESSING = ("ocr_languages", "ocrmypdf", "tessdata", "tesseract")
+
+log = logging.getLogger("klepa_core")
 
 
 class ConfigError(Exception):
@@ -87,21 +88,18 @@ class HostConfig:
 @dataclass(frozen=True)
 class ProcessingConfig:
     """Attachments read in a sandbox (spec 6.1 item 4, stage 2b): the programs that read them and their data. The
-    programs are installed beside Core, not by it: Homebrew's, and ocrmypdf from the engine's `processing` extra."""
+    programs are installed beside Core, not by it: Homebrew's."""
 
     whisper: Path
     whisper_model: Path | None  # without a model, voice messages are kept but not transcribed
     ffmpeg: Path
-    ffprobe: Path  # reads an image's size before tesseract reads it, and whether a video has sound
+    ffprobe: Path  # reads an image's size before it is drawn, and whether a video has sound
     pdftotext: Path
     pdftoppm: Path  # draws a PDF's page for the model (stage 2c-2)
-    tesseract: Path
-    ocrmypdf: Path
-    tessdata: Path  # the languages tesseract reads, with its own configs linked in
-    ocr_languages: str
     textutil: Path = Path("/usr/bin/textutil")  # macOS's: Word, RTF, OpenDocument and HTML documents as text
     pdfseparate: Path = HOMEBREW_BIN / "pdfseparate"  # #126: poppler's, a PDF's pages copied out one by one
     pdfunite: Path = HOMEBREW_BIN / "pdfunite"  # and joined again, without drawing them
+    gone: tuple[str, ...] = ()  # keys of the OCR that is gone (#191, #480), which an older config may still have
 
 
 @dataclass(frozen=True)
@@ -413,7 +411,7 @@ def brave_key_stored(cfg: Config) -> bool:
     return _stored(cfg.brave_key_path)
 
 
-def _processing(raw: object, locale_code: str, name: str | None = None) -> ProcessingConfig | None:
+def _processing(raw: object) -> ProcessingConfig | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
@@ -422,9 +420,6 @@ def _processing(raw: object, locale_code: str, name: str | None = None) -> Proce
     def program(key: str, default: Path) -> Path:
         return _abs_path(raw[key], f"processing.{key}") if key in raw else default
 
-    languages = raw.get("ocr_languages", OCR_LANGUAGES.get(locale_code, "eng"))
-    if not isinstance(languages, str) or not _OCR_LANGUAGES.fullmatch(languages):
-        raise ConfigError("processing.ocr_languages must be tesseract languages joined by '+', for example 'rus+eng'")
     model = raw.get("whisper_model")
     poppler = program("pdftotext", HOMEBREW_BIN / "pdftotext").parent  # its other tools sit beside it
     return ProcessingConfig(
@@ -434,14 +429,18 @@ def _processing(raw: object, locale_code: str, name: str | None = None) -> Proce
         ffprobe=program("ffprobe", HOMEBREW_BIN / "ffprobe"),
         pdftotext=program("pdftotext", HOMEBREW_BIN / "pdftotext"),
         pdftoppm=program("pdftoppm", poppler / "pdftoppm"),
-        tesseract=program("tesseract", HOMEBREW_BIN / "tesseract"),
-        ocrmypdf=program("ocrmypdf", Path(sys.executable).parent / "ocrmypdf"),
-        tessdata=program("tessdata", program_root(name) / "tessdata"),
-        ocr_languages=languages,
         textutil=program("textutil", Path("/usr/bin/textutil")),
         pdfseparate=program("pdfseparate", poppler / "pdfseparate"),
         pdfunite=program("pdfunite", poppler / "pdfunite"),
+        gone=tuple(key for key in _GONE_PROCESSING if key in raw),
     )
+
+
+def log_gone(cfg: Config) -> None:
+    """One line at Core's start. Not while the config is read: that comes before the log is set up."""
+    if cfg.processing is not None and cfg.processing.gone:
+        keys = ", ".join(cfg.processing.gone)
+        log.info("the config's [processing] keys %s do nothing now and may be removed", keys)
 
 
 def parse_time_of_day(text: str) -> time_of_day | None:
@@ -600,7 +599,7 @@ def load_config(path: Path) -> Config:
         poll_timeout_seconds=int(intake.get("poll_timeout_seconds", 30)),
         private_keywords=tuple(str(k) for k in intake.get("private_keywords", private_keywords_of_all(locale))),
         host=host,
-        processing=_processing(raw.get("processing"), code, name),
+        processing=_processing(raw.get("processing")),
         instance=name,
         quiet_hours=(quiet[0], quiet[1]),
         reminders_for_others=for_others,
@@ -704,6 +703,10 @@ def read_token(cfg: Config) -> str:
     return _read_secret(cfg.token_file, "token file")
 
 
+class SameBot(ConfigError):
+    """The service bot was given the family bot's token."""
+
+
 def read_service_token(cfg: Config) -> str:
     """Read the service bot token from its 0600 file. Errors never include the token."""
     if cfg.service_token_file is None:
@@ -713,7 +716,7 @@ def read_service_token(cfg: Config) -> str:
     token = _read_secret(cfg.service_token_file, "service bot token file")
     if bot_id(token) == bot_id(read_token(cfg)):
         # Two pollers on one bot would each take updates meant for the other: family files would go missing.
-        raise ConfigError("the service bot token belongs to the family bot; the service bot needs a bot of its own")
+        raise SameBot("the service bot token belongs to the family bot; the service bot needs a bot of its own")
     return token
 
 

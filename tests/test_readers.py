@@ -41,7 +41,7 @@ TERMS = (
 def setup(request, tmp_path):
     if request.param == "sandbox" and not sandbox_available():
         pytest.skip("sandbox-exec exists on macOS only")
-    processing = processing_config(tmp_path, "rus+eng")
+    processing = processing_config(tmp_path)
     runner = PlainRunner() if request.param == "plain" else Sandbox(hidden=(tmp_path / "home",))
     return processing, runner, tmp_path
 
@@ -215,7 +215,7 @@ def test_an_image_whose_size_cannot_be_read_is_not_read(setup):
 
 
 def test_what_each_kind_of_original_lacks_to_be_read_is_named(tmp_path):
-    processing = processing_config(tmp_path, "rus+eng")
+    processing = processing_config(tmp_path)
     assert Readers(processing, PlainRunner()).unavailable() == {}
     broken = dataclasses.replace(processing, whisper=tmp_path / "nowhere" / "whisper-cli", whisper_model=None)
     assert Readers(broken, PlainRunner()).unavailable() == {
@@ -230,7 +230,7 @@ def test_what_each_kind_of_original_lacks_to_be_read_is_named(tmp_path):
 
 def test_without_pillow_cores_renderer_of_pages_is_named_unavailable(tmp_path, monkeypatch):
     """Core's renderer draws photos and pages for the model, and the PDFs of drafts."""
-    processing = processing_config(tmp_path, "rus+eng")
+    processing = processing_config(tmp_path)
     monkeypatch.setattr(readers_module, "_has_pillow", lambda: False)
     assert Readers(processing, PlainRunner()).unavailable() == {
         "pdf": ["pillow"],
@@ -242,13 +242,13 @@ def test_without_pillow_cores_renderer_of_pages_is_named_unavailable(tmp_path, m
 def test_a_programs_version_is_read_from_where_homebrew_put_it(tmp_path):
     """A text names the program, the model and the version that read it (spec 5.4): Homebrew keeps each version in a
     folder of its own, and its link in bin/ points there."""
-    cellar = tmp_path / "Cellar" / "tesseract" / "5.5.3" / "bin"
+    cellar = tmp_path / "Cellar" / "ffmpeg" / "8.0.1" / "bin"
     cellar.mkdir(parents=True)
-    (cellar / "tesseract").write_text("")
+    (cellar / "ffmpeg").write_text("")
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "tesseract").symlink_to(cellar / "tesseract")
-    assert program_version(tmp_path / "bin" / "tesseract") == "5.5.3"
-    assert program_version(tmp_path / "elsewhere" / "tesseract") is None
+    (tmp_path / "bin" / "ffmpeg").symlink_to(cellar / "ffmpeg")
+    assert program_version(tmp_path / "bin" / "ffmpeg") == "8.0.1"
+    assert program_version(tmp_path / "elsewhere" / "ffmpeg") is None
 
 
 def test_a_word_document_is_read_through_textutil(setup):
@@ -482,7 +482,7 @@ def test_an_overview_composes_pictures_already_drawn(setup):
     assert data[:3] == b"\xff\xd8\xff"
 
 
-def test_read_by_the_model_a_scan_has_no_ocr_and_names_its_scanned_pages(setup):
+def test_read_by_the_model_a_scan_has_no_text_and_names_its_scanned_pages(setup):
     processing, runner, tmp_path = setup
     source = tmp_path / "incoming" / "scan.pdf"
     source.parent.mkdir(exist_ok=True)
@@ -492,10 +492,9 @@ def test_read_by_the_model_a_scan_has_no_ocr_and_names_its_scanned_pages(setup):
     pages = asyncio.run(Readers(processing, runner).read("pdf", source, job))
     assert pages.texts == ["", ""]
     assert pages.scan_pages == (1, 2)
-    assert not (job / "ocrmypdf.args").exists()
 
 
-def test_read_by_the_model_a_photo_gets_its_picture_drawn_not_ocr(setup):
+def test_read_by_the_model_a_photo_gets_its_picture_drawn(setup):
     processing, runner, tmp_path = setup
     source = tmp_path / "incoming" / "photo.jpg"
     source.parent.mkdir(exist_ok=True)
@@ -504,20 +503,13 @@ def test_read_by_the_model_a_photo_gets_its_picture_drawn_not_ocr(setup):
     job.mkdir(parents=True)
     pages = asyncio.run(Readers(processing, runner).read("image", source, job))
     assert pages.texts == [""]
-    assert not (job / "tesseract.args").exists()
     drawn = pages.pictures[1]
     assert drawn.parent == job
     with Image.open(drawn) as image:
         assert max(image.size) == 1568
 
 
-def test_read_by_the_model_nothing_of_ocr_is_needed(setup):
+def test_a_scan_needs_the_program_that_draws_its_pages(setup):
     processing, runner, _ = setup
-    gone = dataclasses.replace(
-        processing, tesseract=processing.tesseract.with_name("gone"), ocrmypdf=processing.ocrmypdf.with_name("gone")
-    )
-    needs = Readers(gone, runner).unavailable()
-    assert "pdf" not in needs
-    assert "image" not in needs
     missing_ppm = dataclasses.replace(processing, pdftoppm=processing.pdftoppm.with_name("gone"))
     assert Readers(missing_ppm, runner).unavailable()["pdf"] == ["gone"]

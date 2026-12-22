@@ -16,7 +16,8 @@ from typing import Literal
 PROGRAMS_HOME = Path.home() / "Library" / "Application Support" / "Klepa"
 Part = Literal["core", "watchdog", "gateway", "botapi", "upgrade"]
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
-# A legacy install keeps its programs right in PROGRAMS_HOME: an instance named like one of them would share it.
+# A legacy install keeps its programs right in PROGRAMS_HOME: an instance named like one of them would share it. Nothing
+# makes a `tessdata` any more, but an install from before stage 2c-2 may still have one there.
 RESERVED = frozenset({"openclaw", "botapi", "tessdata", "python", "venv", "models", "uv", "klepa"})
 
 
@@ -43,7 +44,7 @@ def command(name: str | None) -> str:
 
 
 def program_root(name: str | None) -> Path:
-    """Where an install keeps its programs (Python, venv, OpenClaw, the Bot API server, tesseract's data)."""
+    """Where an install keeps its programs (Python, venv, OpenClaw, the Bot API server)."""
     return PROGRAMS_HOME if name is None else PROGRAMS_HOME / name
 
 

@@ -20,7 +20,7 @@ flowchart LR
         PR["[processing]"]
         ME["[[members]]"]
     end
-    TOP --> L["texts, month folders, the gateway's place-free zone,<br>defaults: private keywords, shared folder, OCR languages"]
+    TOP --> L["texts, month folders, the gateway's place-free zone,<br>defaults: private keywords, shared folder"]
     PA --> DATA[data and documents folders]
     TE --> GK[the family bot and its Bot API server]
     ME --> GK
@@ -125,7 +125,7 @@ Optional. Without it Core runs without a service bot, and alerts are only logged
 | Key | Required | Meaning |
 |---|---|---|
 | `in_family` | no | `true`: one bot, as above. It takes no other key. |
-| `token_file` | yes, with two bots | Absolute path to a file that holds only the service bot's token, mode 0600. It must differ from `telegram.token_file`. A missing or unreadable token turns the service bot off; Core keeps running. |
+| `token_file` | yes, with two bots | Absolute path to a file that holds only the service bot's token, mode 0600. It must differ from `telegram.token_file`. A missing or unreadable token turns the service bot off; Core keeps running, and the family bot tells the owner. |
 | `api_root` | no | Defaults to `telegram.api_root`. |
 
 ## `[host]`
@@ -164,13 +164,11 @@ Optional, macOS only. With it, Core reads what people send, in a sandbox: voice 
 | `pdftoppm` | beside `pdftotext` | Poppler's: draws a PDF's page for the model to look at (stage 2c-2). |
 | `pdfseparate` | beside `pdftotext` | Poppler's: copies a PDF's pages out one by one, for a cut (#126). |
 | `pdfunite` | beside `pdftotext` | Poppler's: joins the copied pages into the cut's PDF (#126). |
-| `tesseract` | — | Unused since stage 2c-2 (no OCR: the model reads photos); accepted and ignored. |
-| `ocrmypdf` | — | Unused since stage 2c-2 (the model reads scanned pages); accepted and ignored. |
-| `tessdata` | — | Unused since stage 2c-2; accepted and ignored. |
-| `ocr_languages` | — | Unused since stage 2c-2; accepted (still checked for its form) and ignored. |
 | `textutil` | `/usr/bin/textutil` | macOS's: Word, RTF, OpenDocument text and HTML as text. |
 
-The sandbox lets a reader read, of the home folder and the other hidden folders, only its job, the programs and the speech model themselves, `tessdata`, and Core's interpreter and environment. Core reads nothing, and says so, when one of these is the home folder or holds Core's data or documents folder, which it would open, or when the speech model or `tessdata` is inside Core's data or documents folder, which the readers never see. So keep the programs outside the home folder (Homebrew's are) or in the engine's environment, and the model and the languages outside Core's folders. Whatever is missing, Core says once through the service bot; the originals it would read wait and are read after a start that has it.
+The model reads photos and scanned pages, so there is no OCR to set up. A config that still has `ocr_languages`, `tesseract`, `ocrmypdf` or `tessdata` here loads as before: Core logs one line at its start that they do nothing. An upgrade does not remove a `tessdata` folder left in the program folder; it can be deleted.
+
+The sandbox lets a reader read, of the home folder and the other hidden folders, only its job, the programs and the speech model themselves, and Core's interpreter and environment. Core reads nothing, and says so, when one of these is the home folder or holds Core's data or documents folder, which it would open, or when the speech model is inside Core's data or documents folder, which the readers never see. So keep the programs outside the home folder (Homebrew's are) or in the engine's environment, and the model outside Core's folders. Whatever is missing, Core says once through the service bot; the originals it would read wait and are read after a start that has it.
 
 ## `[[members]]`
 

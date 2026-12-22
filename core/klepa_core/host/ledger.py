@@ -37,6 +37,28 @@ SINCE = (
 )
 
 
+def after_pause(conn: sqlite3.Connection, since: float, now: float) -> None:
+    """#345: the time of the owner's pause is not the person's. A turn with no answer that was within its ten minutes
+    when the pause began is started once more after Resume, unless its run still lives (the file loop and the replay see
+    to that): a batch has what was left of its ten minutes, a text ten from Resume. A text with no run is not touched
+    here: OpenClaw may still hold it."""
+    took_no_answer = (
+        "answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
+        "AND replayed_at IS NULL"
+    )
+    conn.execute(
+        f"UPDATE host_update SET issued_at = issued_at + ? WHERE issued_at > ? AND host_message_id IN "
+        f"(SELECT id FROM host_message WHERE kind = 'attachment' AND {took_no_answer})",
+        (now - since, since - MISS_SECONDS),
+    )
+    conn.execute(
+        f"UPDATE host_message SET spooled_at = ? WHERE kind = 'text' AND {took_no_answer} "
+        "AND MAX(created_at, COALESCE(spooled_at, 0)) > ? "
+        "AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id)",
+        (now, since - MISS_SECONDS),
+    )
+
+
 class Ledger:
     def __init__(
         self,

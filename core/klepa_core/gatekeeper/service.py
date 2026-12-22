@@ -107,9 +107,12 @@ class Gatekeeper:
         self._service_failed = asyncio.Event()
 
     async def process_pending(self) -> None:
-        """Finish journaled updates left 'new' by a crash or a failed attempt."""
+        """Finish journaled updates left 'new' by a crash or a failed attempt. A file taken at dispatch is
+        process_taken's: a large one would hold the first dispatches after a start (#346)."""
         now = time.monotonic()
         for update_id, update in self.journal.pending():
+            if taken_at_dispatch(update):
+                continue
             if self.batcher.has_update(update_id) or self._retry_at.get(update_id, 0.0) > now:
                 continue
             if self.journal.state(update_id) != "new":  # the other loop took it meanwhile
@@ -459,7 +462,13 @@ class Gatekeeper:
         assert c.chat_id is not None
         source = None if self.channel_files is None else self.channel_files / att.file_id.removeprefix(CHANNEL_FILE)
         if source is None or not source.is_file() or source.is_symlink():
-            self._give_up(update_id, c, "channel_file_missing")
+            assert c.message_id is not None
+            if self.store.by_ingest_key(ingest_key(c.chat_id, c.message_id)) is None:
+                self._give_up(update_id, c, "channel_file_missing")
+                return
+            # the store has it: Core stopped before its batch closed (#559), and the store gives its record back
+            self.batcher.hold(c.chat_id)
+            await self._keep(update_id, c, space_id, b"", None)
             return
         if source.stat().st_size > LOCAL_MAX_BYTES:
             source.unlink()

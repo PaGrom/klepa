@@ -59,7 +59,7 @@ def texts(conn, record_id):
         ("file", "image/png", "receipt.png", "image"),
         ("file", "text/plain", "notes.txt", "text"),
         ("file", None, "list.md", "text"),
-        ("file", "image/heic", "photo.heic", "image"),  # ffmpeg turns it into a PNG for tesseract
+        ("file", "image/heic", "photo.heic", "image"),  # ffmpeg turns it into a PNG
         ("file", None, "IMG_0042.HEIF", "image"),
         ("file", "application/zip", "a.zip", "archive"),  # part c of #137: its contents listed
         ("file", "application/octet-stream", "a.7z", None),
@@ -327,12 +327,12 @@ def test_a_reader_the_watchdog_stopped_fails_its_job_with_the_limit(setup, monke
     jobs.add("ev-flood", "pdf")
 
     async def flood(kind, source, job):
-        raise ProcessingStopped("ocrmypdf wrote more than 2048 MB or 10000 files")
+        raise ProcessingStopped("ffmpeg wrote more than 2048 MB or 10000 files")
 
     monkeypatch.setattr(worker.readers, "read", flood)
     asyncio.run(worker.run_once())
     job = conn.execute("SELECT state, error FROM job").fetchone()
-    assert tuple(job) == ("failed", "ocrmypdf wrote more than 2048 MB or 10000 files")
+    assert tuple(job) == ("failed", "ffmpeg wrote more than 2048 MB or 10000 files")
 
 
 def test_a_program_gone_since_start_puts_the_job_back_and_its_kind_waits(setup):

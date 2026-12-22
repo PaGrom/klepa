@@ -93,7 +93,8 @@ flowchart TD
   Status button come to a "System" tab in the owner's chat with the family bot: no second token, no code. Only the
   owner's chat gets tabs ("Klepa" and "System"); every other member's chat stays a plain chat. Its price:
   a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot
-  from @BotFather carries them, and the owner connects its chat with a code.
+  from @BotFather carries them, and the owner connects its chat with a code; each bot tells the owner when the other
+  one fails.
 - Channel mode only (#442, #536). OpenClaw talks to Telegram for the family bot, on Klepa's own Telegram Bot API
   server: the config's `[host]` says `mode = "channel"` and `[telegram]` says `bot_api = "local"`. Setup always writes
   both, since channel mode needs the own server in the same file. A config without them is refused with what to set.
