@@ -333,7 +333,7 @@ def test_only_daily_jobs_already_due_today_count_as_done(scene):
     assert runs["full_path"] == day.isoformat()  # due at 01:00: may have run since the snapshot
 
 
-def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
+def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True, **extra):
     folder = cfg.documents_dir / "Shared" / "2026" / "11"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{record_id}.pdf").write_bytes(data)
@@ -354,12 +354,41 @@ def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
         "authenticated_subject": "owner",
         "caption": None,
         "tags": [],
-    }
+    } | extra
     if signed:
         cards.write_card(folder, card, KEY)
     else:
         (folder / cards.card_file_name(record_id)).write_text(json.dumps(card))
     return folder
+
+
+def test_a_record_brought_back_from_its_card_is_found_by_its_name(scene):
+    """#473: before it is read again."""
+    from klepa_core.search import find
+
+    folder = snapshot(scene)
+    place_card(scene.cfg, "ev9", original_name="insurance policy.pdf", caption="for the car")
+    conn, _ = restore(scene, folder)
+    for word in ("insurance", "car"):
+        assert [hit.evidence_id for hit in find(conn, ("shared",), ("stored",), [word], 5)] == ["ev9"]
+    assert conn.execute("SELECT COUNT(*) FROM evidence_fts WHERE evidence_id = 'ev9'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("sources", "state"), [(("a", "b"), "done"), (("a",), "queued"), (("a", "x"), "queued")])
+def test_a_group_whose_document_came_back_is_not_arranged_again(scene, sources, state):
+    """#421: the snapshot has the imported group queued; its PDF was made after it."""
+    from klepa_core.host import arrange
+    from test_arrange import vault_photo
+
+    vault_photo(scene.conn, "a", 1000)
+    vault_photo(scene.conn, "b", 1001)
+    vault_photo(scene.conn, "c", 2000)
+    vault_photo(scene.conn, "d", 2001)
+    arrange.group(scene.conn, lambda: T0)
+    folder = snapshot(scene)
+    place_card(scene.cfg, "pdf", channel="core", derived_from=list(sources))
+    conn, _ = restore(scene, folder)
+    assert [row[0] for row in conn.execute("SELECT state FROM import_group ORDER BY id")] == [state, "queued"]
 
 
 def test_a_record_with_a_hidden_fact_is_not_extracted_again(scene):

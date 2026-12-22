@@ -655,9 +655,9 @@ class Reader:
     def _issue_arrange(self) -> bool:
         """An imported group whose photos are read (#412), on its space's reader: True when one was issued."""
         row = arrange.next_ready(self.conn, self.clock())
-        if row is None:
+        if row is None or not arrange.settle_space(self.conn, int(row["id"]), self.clock()):
             return False
-        space = str(row["space_id"])
+        space = str(self.conn.execute("SELECT space_id FROM import_group WHERE id = ?", (row["id"],)).fetchone()[0])
         peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
         if peer is None:
             self.conn.execute(
