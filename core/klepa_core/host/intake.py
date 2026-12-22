@@ -230,7 +230,8 @@ class ChannelIntake:
             if row is None or row["joined_to"] is not None:  # joined to a file turn: that turn answers it (I2)
                 return True
             # paused, a restore's forget waits (1b-7a), or the talk begins anew (#627): no turn; the replay answers it
-            # once the hold ends (spec §7). Or its sender's file of that chat and topic is still read: its words go with the file's turn (#342)
+            # once the hold ends (spec §7). Or its sender's file of that chat and topic is still read: its words go with
+            # the file's turn (#342)
             if self.holding() or self.queue.held(chat) or self.waits_for_files(row):
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
