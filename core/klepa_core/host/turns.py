@@ -399,6 +399,20 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
 
+    def message_of(self, run_id: str) -> int | None:
+        """The message a run is registered on."""
+        row = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None or row[0] is None else int(row[0])
+
+    def blocked(self, run_id: str) -> tuple[str, int] | None:
+        """A run refused at its start is over, and never reached the model: its message's kind and id, as `replied`."""
+        self.ended(run_id)
+        row = self.conn.execute(
+            "SELECT m.kind, m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id=?",
+            (run_id,),
+        ).fetchone()
+        return None if row is None else (str(row["kind"]), int(row["id"]))
+
     def settled(self, chat_id: int, message_id: int) -> bool:
         """The person's message has its answer, or they were told it was lost."""
         row = self.conn.execute(

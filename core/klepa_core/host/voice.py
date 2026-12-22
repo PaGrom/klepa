@@ -38,7 +38,7 @@ class ReminderVoice:
         conn: sqlite3.Connection,
         queue: HostQueue,
         reminders: Reminders,
-        launch: Callable[[int], Awaitable[bool]],
+        launch: Callable[[int], Awaitable[bool | None]],
         delete_session: Callable[[str], Awaitable[bool]],
         running: Callable[[], bool],
         events: EventLog,

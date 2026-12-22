@@ -33,11 +33,12 @@ from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
+from .jobs import JOB_SECONDS  # a job's end is reported, so its time only catches a lost end (#427)
 from .ledger import LOOKBACK_SECONDS
 from .queue import HostQueue
+from .turns import JOB_PREFIX
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
-JOB_SECONDS = 900.0  # a job's end is reported, so its time only catches a lost end (#427)
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 LAUNCH_ALERT_AFTER = 3  # launches in a row the gateway refused, before the owner hears of it
@@ -51,7 +52,8 @@ PERSON_PAUSE_SECONDS = 60.0  # after a person's turn met a busy provider
 TICK_SECONDS = 1.0
 BACKFILL_SECONDS = 5.0  # how often the reader looks for what to read
 BUSY = ("rate_limit", "provider", "timeout")
-NOT_COUNTED = (*BUSY, "auth")  # the model was never reached: a back-off, no attempt (#94 M1)
+BLOCKED = "blocked"  # Core or the plugin refused the job's turn
+NOT_COUNTED = (*BUSY, "auth", BLOCKED)  # the model was never reached: a back-off, no attempt (#94 M1)
 READABLE = ("stored", "processing", "processed", "failed")  # a record in another state is never read (#94 M3)
 NO_READER = "no_reader"  # a reading cancelled because no reader peer serves its space (#94 M8)
 
@@ -70,7 +72,8 @@ class Gate(Protocol):
 
 
 Reset = Callable[[int], Awaitable[bool]]
-Launch = Callable[[int], Awaitable[bool]]  # start a unit's job by its message id; False if not started
+# start a unit's job by its message id: False when the gateway did not take it, None when it was not asked
+Launch = Callable[[int], Awaitable[bool | None]]
 
 
 @dataclass
@@ -81,7 +84,6 @@ class _Current:
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
     kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a) or "nudge" (2b)
-    launched: bool = False  # Core started its job through the gateway's agent RPC (1b-4)
 
     @property
     def table(self) -> str:
@@ -245,10 +247,12 @@ class Reader:
     def is_reading(self, host_message_id: int | None) -> bool:
         return self.current is not None and host_message_id == self.current.message_id
 
-    def current_kind(self, peer: int | None) -> str | None:
+    def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
-        or None."""
+        or None; None too for a job of an earlier unit, by its message, when that is known (#338)."""
         if self.current is None or peer != self.current.peer:
+            return None
+        if host_message_id is not None and host_message_id != self.current.message_id:
             return None
         return self.current.kind
 
@@ -285,18 +289,25 @@ class Reader:
         if self._may_issue():
             self._issue()
         current = self.current
-        if current is not None and not current.launched:
-            current.launched = True
-            if await self.launch(current.message_id):
+        if current is not None:
+            launched = await self.launch(current.message_id)
+            if launched:
                 self._launch_failures = 0
             elif not self._job_ran(current):  # a job that ran though its CLI call failed is settled by what it did
-                self._launch_failed()
+                if launched is False:  # the gateway's refusal, not Core's own reason
+                    self._launch_failed()
                 self._not_started(current)
 
     def _job_ran(self, current: _Current) -> bool:
-        """The gateway ran the unit's job though its launch failed (no answer came in time): its reply came, or
-        its tools ended the unit (1b-4 review I1)."""
+        """The gateway ran the unit's job though its launch failed (no answer came in time): its reply came, its tools
+        ended the unit (1b-4 review I1), or its prompt was built, and its end is still to come (#338)."""
         if current.reply is not None:
+            return True
+        run = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE run_id = ? AND prompt_built_at IS NOT NULL",
+            (f"{JOB_PREFIX}{current.message_id}",),
+        ).fetchone()
+        if run is not None:
             return True
         row = self.conn.execute(
             f"SELECT state FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
@@ -313,20 +324,21 @@ class Reader:
 
     def _not_started(self, current: _Current) -> None:
         """The gateway did not take the unit's job. A turn the gateway never started, counted apart and
-        backed off; a week and a nudge have their one chance (Core's template goes)."""
+        backed off; a week and a nudge have their one chance (Core's template goes). While the gateway refuses every
+        job, none of it counts against a unit: a long outage must not cost a document its facts (#338)."""
         if current.kind in ONE_CHANCE:
             self._end(current, "failed")
             return
         row = self.conn.execute(
             f"SELECT uncounted FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
         ).fetchone()
-        uncounted = (0 if row is None else int(row[0])) + 1
+        uncounted = (0 if row is None else int(row[0])) + (0 if self._launch_failures > 1 else 1)
         if uncounted >= UNCOUNTED_ATTEMPTS:
             self._end(current, "failed", uncounted=uncounted)
             if current.kind == "reading" and self.alerts is not None:
                 self.alerts.raise_("reading_stuck")
             return
-        backoff = BACKOFF_SECONDS[min(uncounted, len(BACKOFF_SECONDS)) - 1]
+        backoff = BACKOFF_SECONDS[min(max(uncounted, 1), len(BACKOFF_SECONDS)) - 1]
         self._end(current, "queued", uncounted=uncounted, not_before=self.clock() + backoff)
 
     def _settle(self) -> None:

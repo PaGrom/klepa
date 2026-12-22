@@ -19,10 +19,14 @@ from .turns import JOB_PREFIX, TurnRegistry, job_key
 log = logging.getLogger(__name__)
 
 Rpc = Callable[[dict[str, object]], Awaitable[object]]
+JOB_SECONDS = (
+    900.0  # a job's longest run: the gateway ends it then (its own default is two days), and Core gives up on it
+)
 
 
 class JobLauncher:
-    """The reader's launch: True once the gateway took the unit's job."""
+    """The reader's launch: True once the gateway took the unit's job, False when it refused it, None when Core did not
+    ask: no gateway runs, or the unit is gone."""
 
     def __init__(
         self,
@@ -41,17 +45,18 @@ class JobLauncher:
         self.events = events
         self.key = key
 
-    async def __call__(self, host_message_id: int) -> bool:
+    async def __call__(self, host_message_id: int) -> bool | None:
         boot = self.boot()
         text = self.queue.background_text(host_message_id)
         if boot is None or not text:  # no gateway boot to register it on, or no unit: never started
-            return False
+            return None
         run_id = f"{JOB_PREFIX}{host_message_id}"
         self.turns.preregister(run_id, boot, host_message_id)  # before the call: its hooks may come before the answer
         params: dict[str, object] = {
             "message": text,
             "sessionKey": self.key(host_message_id),
             "deliver": False,
+            "timeout": int(JOB_SECONDS),
             "idempotencyKey": run_id,
         }
         try:

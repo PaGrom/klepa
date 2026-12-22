@@ -1,12 +1,15 @@
 """#93, #766: Core begins people's conversations in the gateway anew itself: a session that is there is reset, one that
 is not is left alone, and only one a gateway call created may be deleted."""
 
+import threading
+import time
+
 import pytest
 
 from klepa_core.host import sessions as module
 from klepa_core.host.gatewaycall import GatewayCallError
 from klepa_core.host.reference import HostLayout
-from klepa_core.host.sessions import begin_anew, gateway_made, gateway_made_keys, reset
+from klepa_core.host.sessions import begin_anew, delete_one, gateway_made, gateway_made_keys, reset
 
 KEY = "agent:main:telegram:direct:42"
 TOPIC = f"{KEY}:thread:42:777"
@@ -234,6 +237,28 @@ def test_an_archive_an_earlier_delete_left_is_swept_after_the_next_one(tmp_path)
     done, layout, _ = deleted(tmp_path, archived)
     assert done is True
     assert [path.name for path in (layout.host_dir / "state").rglob("*.*")] == ["now.jsonl"]
+
+
+def test_a_sweep_waits_for_another_threads_delete(tmp_path):
+    """#555: the gateway renames the transcript to its archive and then opens it; another thread's sweep took it."""
+    layout, folder = setup(tmp_path)
+    archive = folder / "a.jsonl.deleted.1"
+    renamed, found = threading.Event(), []
+
+    def slow(method, params, seconds):
+        archive.write_text("x")
+        renamed.set()
+        time.sleep(0.2)
+        found.append(archive.exists())
+        return {"ok": True}
+
+    other = threading.Thread(target=delete_one, args=(slow, layout, "agent:main:klepa-job:7"))
+    other.start()
+    assert renamed.wait(5)
+    assert delete_one(Gateway(), layout, "agent:main:klepa-job:8") is True  # its own sweep, meanwhile
+    other.join()
+    assert found == [True]
+    assert not archive.exists()
 
 
 # ---- people's sessions, weekly at night ---------------------------------------------------------------------------

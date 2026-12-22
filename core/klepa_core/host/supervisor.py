@@ -312,6 +312,7 @@ class Supervisor:
         # adapter knows them by these keys. Set by the app.
         self.agent_probe: Callable[[str, float], Awaitable[Mapping[str, Any] | None]] | None = None
         self.forget_session: Callable[[str], Awaitable[object]] | None = None
+        self._forgets: set[asyncio.Task[Any]] = set()
         self.probe_key: str | None = None
         self.model_probe_key: str | None = None
         # #494: the agent the model probe runs on: a member's, whose sign-in is inherited from main
@@ -594,13 +595,17 @@ class Supervisor:
                 if not await self._close_channel():
                     self._stop_reason = "channel_stop_unconfirmed"
                     return
-                if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
-                    return
                 self._channel_losses.append(now)
                 while now - self._channel_losses[0] > CHANNEL_LOSS_WINDOW_SECONDS:
                     self._channel_losses.popleft()
-                if len(self._channel_losses) >= CHANNEL_LOSSES:
+                again = len(self._channel_losses) >= CHANNEL_LOSSES
+                if again:
                     self._channel_losses.clear()
+                if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
+                    if again and self.alerts is not None:  # but Resume comes through it: the owner hears (#323)
+                        self.alerts.raise_("host_failed", reason="channel_lost")
+                    return
+                if again:
                     self._stop_reason = "channel_lost"
                     return
                 self.gated_boot = None
@@ -769,6 +774,7 @@ class Supervisor:
         except GatewayUnknown:  # the next readable answer is a process the gate has not seen: it runs once more
             self.gated_process = None
         self.gated_boot = boot
+        self._channel_failures, self._channel_retry_at = 0, float("-inf")  # an earlier gateway's failed starts (#280)
         self._set(GatewayState.RUNNING, None)
 
     async def _hooks_answer(self, boot: str | None) -> bool:
@@ -881,8 +887,9 @@ class Supervisor:
         key = self.probe_key if kind == "probe" else self.model_probe_key
         run.cancel()
         if key is not None and self.forget_session is not None:  # the probe's session is no history of anyone
-            forget = self.forget_session
-            asyncio.get_running_loop().create_task(_quietly(forget(key)))
+            task = asyncio.get_running_loop().create_task(_quietly(self.forget_session(key)))
+            self._forgets.add(task)  # the loop holds a task only weakly
+            task.add_done_callback(self._forgets.discard)
         if kind == "probe":
             self.probe_id, self.probe_key = None, None
         else:

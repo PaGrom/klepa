@@ -51,6 +51,7 @@ def test_a_launch_registers_the_job_and_calls_the_agent_rpc_on_its_own_session(u
             "message": queue.background_text(message),
             "sessionKey": job_key(message),
             "deliver": False,  # a job's reply reaches nobody
+            "timeout": 900,  # seconds: the gateway's own limit is two days
             "idempotencyKey": f"job-{message}",
         }
     ]
@@ -91,7 +92,7 @@ def test_no_launch_without_a_gateway_boot_or_a_units_text(unit, case):
         calls.append(params)
 
     run = launcher(unit, rpc, boot=None if case == "no_boot" else "boot-1")
-    assert asyncio.run(run(message if case == "no_boot" else message + 100)) is False
+    assert asyncio.run(run(message if case == "no_boot" else message + 100)) is None
     assert calls == []
     assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
 
@@ -105,7 +106,7 @@ def test_no_launch_of_an_empty_units_text(unit, monkeypatch):
         calls.append(params)
 
     monkeypatch.setattr(queue, "background_text", lambda host_message_id: "")
-    assert asyncio.run(launcher(unit, rpc)(message)) is False
+    assert asyncio.run(launcher(unit, rpc)(message)) is None
     assert calls == []
 
 

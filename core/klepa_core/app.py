@@ -793,7 +793,8 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
 
 def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
     """Before a reader peer's next unit, every background job's session is deleted with its
-    transcript. Only one unit runs at a time, so each is over."""
+    transcript. Only one unit runs at a time, so each is over, or Core gave up on it: a delete stops a run first, and
+    fails when it does not stop, so the next unit waits."""
     assert cfg.host is not None
     layout = reference.layout_of(cfg)
 

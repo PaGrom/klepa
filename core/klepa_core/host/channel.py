@@ -27,6 +27,7 @@ from . import gatewaycall
 CHANNEL = "telegram"
 STOP_WAIT_SECONDS = 10.0  # how long a stopped channel may take to say so before the gateway is stopped instead
 STATUS_EVERY_SECONDS = 0.5
+CALL_SECONDS = 15.0  # one call while closing: each starts Node, which takes seconds on a busy Mac
 
 Rpc = Callable[[str, dict[str, object]], Awaitable[Mapping[str, object]]]
 
@@ -53,6 +54,7 @@ class ChannelGate:
         mono: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
         stop_wait: float = STOP_WAIT_SECONDS,
+        call_seconds: float = CALL_SECONDS,
     ) -> None:
         self.token_source = token_source
         self.token_file = token_file
@@ -61,6 +63,7 @@ class ChannelGate:
         self.mono = mono
         self.sleep = sleep
         self.stop_wait = stop_wait
+        self.call_seconds = call_seconds
         self.is_open = False
         # #322: the channel is closed for sure (a confirmed stop, or no gateway): Core may peek at the updates. A peek
         # holds the lock while it asks Telegram, and `open` takes it first, so the two never overlap.
@@ -91,21 +94,27 @@ class ChannelGate:
 
     async def running(self) -> bool | None:
         """Whether the channel runs now; None when the gateway does not answer."""
+        return await self._running(None)
+
+    async def _running(self, within: float | None) -> bool | None:
         try:
-            return channel_running(await self.rpc("channels.status", {"channel": CHANNEL}))
+            async with asyncio.timeout(within):
+                return channel_running(await self.rpc("channels.status", {"channel": CHANNEL}))
         except Exception:
             return None
 
     async def close(self) -> bool:
-        """Take the token away and stop the channel. True once `channels.status` shows it stopped within the wait."""
+        """Take the token away and stop the channel. True once `channels.status` shows it stopped within the wait. Each
+        call has a bound of its own, so a gateway that hangs is stopped in half a minute, not in two (#280)."""
         self.scrub()
         self.is_open = False
         self.quiet = False
-        with contextlib.suppress(Exception):  # the status below decides
-            await self.rpc("channels.stop", {"channel": CHANNEL})
         deadline = self.mono() + self.stop_wait
+        with contextlib.suppress(Exception):  # the status below decides
+            async with asyncio.timeout(self.call_seconds):
+                await self.rpc("channels.stop", {"channel": CHANNEL})
         while True:
-            if await self.running() is False:
+            if await self._running(self.call_seconds) is False:
                 self.quiet = True
                 self.events.log("channel_closed", None)
                 return True

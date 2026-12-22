@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime
@@ -127,9 +128,19 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
     return answer.get("ok", True) is not False
 
 
+# Core deletes from several threads (a forget, the jobs' sessions, a reminder's words). The gateway renames a transcript
+# to its archive and then opens that: a sweep in between would remove it, and the delete would fail (#555)
+_ONE_AT_A_TIME = threading.Lock()
+
+
 def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
     `session`: its id, so that one made anew meanwhile stays."""
+    with _ONE_AT_A_TIME:
+        return _delete_now(call, layout, key, session)
+
+
+def _delete_now(call: Call, layout: HostLayout, key: str, session: object) -> bool:
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
     deleted = call("sessions.delete", {"key": key, "deleteTranscript": True} | expected, CALL_SECONDS)
     if deleted.get("ok", True) is False:
@@ -147,9 +158,10 @@ def _sweep(layout: HostLayout) -> None:
     """A delete cut short after the gateway's own (a timeout, a crash) left an archive no later delete names: Core is
     the only one that deletes sessions in its gateway, so every .deleted. archive is swept."""
     state = (layout.host_dir / "state").resolve()
-    for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
-        if path.resolve().is_relative_to(state) and not path.is_symlink():
-            path.unlink(missing_ok=True)
+    with _ONE_AT_A_TIME:
+        for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
+            if path.resolve().is_relative_to(state) and not path.is_symlink():
+                path.unlink(missing_ok=True)
 
 
 def delete_one(call: Call, layout: HostLayout, key: str) -> bool:
