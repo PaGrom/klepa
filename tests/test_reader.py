@@ -1037,6 +1037,46 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
     assert extractions(conn)[0] == ("d1", "running")
 
 
+def waiting_file(conn, at):
+    """A person's file whose answer is still to come, sent at `at`."""
+    conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (1, 'attachment', ?, 12, ?, 1, ?)",
+        (OWNER, OWNER, at),
+    )
+
+
+@pytest.mark.parametrize("why", ["told lost", "a day old"])
+def test_a_file_nobody_will_answer_holds_up_no_later_facts(worker, why):
+    """It is never answered, so it counted as waiting for ever: no document's facts were found again. One is told lost;
+    one whose turn died before the Mac slept for more than a day is not even that."""
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    waiting_file(conn, clock())
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]  # people first: its answer is still to come
+    if why == "told lost":
+        conn.execute("UPDATE host_message SET missed_at = ? WHERE kind = 'attachment'", (clock(),))
+    else:
+        clock.advance(86_401)
+    asyncio.run(reader.step())
+    assert extractions(conn)[0] == ("d1", "running")
+
+
+def test_an_old_file_whose_turn_just_started_is_waited_for(worker):
+    """After a pause of days: it was kept all along, and its answer is on its way now."""
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    waiting_file(conn, clock() - 2 * 86_400)
+    conn.execute(
+        "INSERT INTO host_update(update_id, host_message_id, issued_at) "
+        "SELECT 1, id, ? FROM host_message WHERE kind = 'attachment'",
+        (clock() - 60,),
+    )
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+
+
 def _extraction_run(conn, clock):
     conn.execute(
         "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
