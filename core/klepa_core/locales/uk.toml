@@ -157,6 +157,10 @@ paid = { one = ", {n} з них уже сплачений{month}", few = ", {n} 
 dates = { one = "{n} дату", few = "{n} дати", many = "{n} дат" }
 birthdays = { one = "{n} день народження", few = "{n} дні народження", many = "{n} днів народження" }
 
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["народжен"]
+
 [progress]
 reading = "📄 розбираю: {done} з {total} {of_units}…"
 read = "📄 розібрала {total} {units}"

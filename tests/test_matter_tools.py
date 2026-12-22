@@ -288,6 +288,7 @@ def test_matters_shows_what_the_catchup_added(box):  # noqa: F811
     catchup_told(box, [(tax, "added")], ago=40)
     catchup_told(box, [(tax, "period")], ago=1)
     catchup_told(box, [(gas, "added"), (gas, "closed"), (gone, "added"), (theirs, "added")])
+    kept.set_state(box[0].conn, gas, "done", 1)
     kept.set_state(box[0].conn, gone, "cancelled", 1)
     answer = call(box, "matters", {"added": True})
     assert set(answer) == {"from_documents"}  # that list alone
@@ -297,6 +298,22 @@ def test_matters_shows_what_the_catchup_added(box):  # noqa: F811
     assert str(latest["told"]) != str(before["told"])
     mine = call(box, "matters", {"added": True}, run_id="run-2")["from_documents"]
     assert [item["text"] for item in mine[0]["items"]] == ["the member's own"]
+
+
+def test_matters_says_a_payment_was_undone_since(box):  # noqa: F811
+    from klepa_core import matters as kept
+
+    owner(box)
+    tax, fine = kept_item(box, "tax"), kept_item(box, "fine")
+    kept.set_state(box[0].conn, fine, "done", 1)
+    catchup_told(box, [(tax, "closed"), (fine, "closed")])
+    box[0].conn.execute(
+        "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at) "
+        "VALUES ('owner', 'fresh', '[1]', 'filed:owner:1-1', 'sent', ?)",
+        (box[0].clock(),),
+    )
+    [told] = call(box, "matters", {"added": True})["from_documents"]  # a fresh notice is no catch-up
+    assert [item["did"] for item in told["items"]] == [["marked paid, undone since"], ["marked paid"]]
 
 
 def test_matters_with_nothing_added_lately_says_so(box):  # noqa: F811

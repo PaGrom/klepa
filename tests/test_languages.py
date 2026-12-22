@@ -227,6 +227,16 @@ def test_the_catchups_counts_take_the_form_of_their_number(code, expected):
         assert (words.count("dates", n), words.count("birthdays", n)) == (dates, birthdays)
 
 
+def test_a_birthday_is_told_by_its_words_and_christmas_is_none():
+    from klepa_core.locale import birth_words
+
+    def named(text):
+        return any(word in text for word in birth_words())
+
+    assert all(map(named, ("день рождения ани", "день народження олі", "anin rođendan", "ann's birthday")))
+    assert not any(map(named, ("рождество", "техосмотр", "різдво", "slava")))
+
+
 def test_a_date_in_russian_words_is_backed_by_its_day_and_year(core_db):
     """Stage 3a: a date the quote writes with the month's name still backs its fact."""
     from helpers import Clock

@@ -140,6 +140,19 @@ _SHOWN = (
 )
 
 
+def still_closed(conn: sqlite3.Connection, effect: sqlite3.Row) -> bool:
+    """Whether what a filing closed is closed yet: its period, or the one-off itself; nobody undid it since."""
+    if effect["row_id"] is not None:
+        row = conn.execute("SELECT state FROM due_period WHERE id = ?", (effect["row_id"],)).fetchone()
+    else:
+        row = conn.execute(  # a repeat's day with no period is taken as it was told
+            "SELECT CASE WHEN rule IS NULL OR rule LIKE '%\"once\"%' THEN state ELSE 'done' END AS state FROM item "
+            "WHERE id = ?",
+            (effect["item_id"],),
+        ).fetchone()
+    return row is not None and row["state"] == "done"
+
+
 def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     from .matters import item_visible
 

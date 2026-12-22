@@ -67,6 +67,8 @@ def effect(scene, filing, kind, item, row=None, line=None):
         "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (filing, kind, item, row, line, NOW - 250),
     )
+    if kind == "closed" and row is not None:  # as `done` leaves it
+        scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (row,))
 
 
 def question(scene, filing, item, row, person="owner", text="Paid 3 202: is it January?"):
@@ -464,12 +466,17 @@ def test_the_catchup_tells_the_owner_once_in_counts(scene):
 def test_the_catchup_counts_the_documents_since_its_last_message(scene):
     silent(scene, "added", dated(scene, "passport"))
     assert told(scene) == ["Added: passport"]
-    scene.conn.execute("DELETE FROM outbound")
     scene.clock.now = NOW + 3600
+    own, own_row = bill(scene, "the member's phone", space="personal:member", creator="member")
+    effect(scene, filed(scene, "member", private=True, fresh=False, ended=NOW + 1000), "added", own, own_row)
+    filed(scene, "owner", fresh=False, ended=NOW + 1000)
+    assert not scene.notices.catchup_done()  # nothing of the owner's: no message, so the count goes on
+    scene.clock.now = NOW + 7200
     for name in ("visa", "licence", "policy"):
-        silent(scene, "added", dated(scene, name), ended=NOW + 1800)
-    assert told(scene) == [
-        "I went through the old documents: 3.",
+        silent(scene, "added", dated(scene, name), ended=NOW + 5000)
+    assert scene.notices.catchup_done()
+    assert messages(scene)[1][1].splitlines() == [
+        "I went through the old documents: 4.",
         'I added 3 dates. Say "show what you added" if you want to check.',
     ]
 
@@ -526,11 +533,133 @@ def test_a_lone_paid_bill_among_other_things(scene):
     item, row = bill(scene, "gas")
     label(scene, row, "January", state="done")
     silent(scene, "closed", item, row)
-    for name in ("Ann", "Bob", "Cat"):
+    for name in ("Ann's birthday", "Bob's birthday", "Cat's birth date"):
         silent(scene, "added", birthday(scene, name))
     lines = told(scene)
     assert lines[0].endswith("I will remind of 1 bill, paid for January already.")
     assert lines[1].startswith("I also added 3 birthdays.")
+
+
+def own_bill(scene, name, *, reminder=True, until=None):
+    """A repeating payment a person made, with a reminder of its own and no nudge."""
+    item, row = bill(scene, name)
+    matters.update_item(scene.conn, item, NOW, nudge=0, end_date=until)
+    if reminder:
+        scene.notices.reminders.create(
+            creator="owner", recipients=["owner"], text=f"pay {name}", rule=Rule("monthly", day=20),
+            start=date(2027, 1, 20), at=time(10), exact=False, night_ok=False, private=False, run_id=None, item=item,
+        )  # fmt: skip
+    return item, row
+
+
+def test_a_period_of_a_bill_with_its_own_reminder_is_told(scene):
+    """The review's I1: a bill a person set, given this month's period by a document."""
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}")
+        label(scene, row, "January", due="2027-01-14" if n else "2027-01-20")
+        silent(scene, "period", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 3 bills.",
+        "Waiting to be paid: rent 1, January; rent 2, January.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_bill_nothing_reminds_of_is_not_promised(scene):
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", reminder=False)
+        label(scene, row, "January", due="2027-01-20" if n else "2027-01-14")
+        silent(scene, "period", item, row)
+    assert told(scene)[:2] == ["I went through the old documents: 3.", "Waiting to be paid: rent 0, January."]
+
+
+def test_a_last_instalment_unpaid_after_its_end_is_still_a_bill(scene):
+    """The review's I2: the morning's message goes on until it is paid, so this one says so too."""
+    for n in range(4):
+        item, row = bill(scene, f"loan {n}")
+        matters.update_item(scene.conn, item, NOW, end_date="2027-01-05")
+        label(scene, row, "January", due="2027-01-05", state="done" if n == 3 else "open")
+        scene.conn.execute("UPDATE due_period SET cycle = due_on WHERE id = ?", (row,))
+        silent(scene, "added", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 4. I will remind of 3 bills.",
+        "Waiting to be paid: loan 0, January; loan 1, January; loan 2, January.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_members_receipts_for_household_bills_count(scene):
+    """The review's I3: never "0 documents"."""
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "January", state="done")
+        effect(scene, filed(scene, "member", private=True, fresh=False), "closed", item, row)
+    assert told(scene)[0].startswith("I went through the old documents: 3.")
+
+
+def test_what_is_in_a_thing_closed_since_is_left_out(scene):
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}") if n else (dated(scene, "visa"), None)
+        thing = matters.new_matter(scene.conn, space_id="shared", title=f"t{n}", notes="", created_by="owner", now=NOW)
+        matters.update_item(scene.conn, item, NOW, matter_id=thing)
+        matters.update_matter(scene.conn, thing, title=f"t{n}", notes=None, state="closed", now=NOW)
+        silent(scene, "added", item, row)
+    assert told(scene) == []
+
+
+def test_only_a_birthday_is_called_one(scene):
+    """The review's M2: by its words, in any language Core knows, on a yearly event; another yearly day is a date."""
+    for name in ("Ann's birthday", "car inspection", "wedding day"):
+        silent(scene, "added", birthday(scene, name))
+    silent(scene, "added", dated(scene, "birth certificate"))
+    assert told(scene)[1].startswith("I added 3 dates and 1 birthday.")
+
+
+def test_a_bill_that_waits_is_not_called_paid(scene):
+    """The review's M3: two periods of one month; and one month of two years is not one."""
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, f"January {2025 + n}" if n < 2 else "January", state="done")
+        silent(scene, "closed", item, row)
+    periods.add_row(scene.conn, item, date(2027, 1, 12), date(2027, 1, 12), "January 2027", "filing", NOW)
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills, 2 of them are paid already.")
+    assert lines[1] == "Waiting to be paid: bill 2, January 2027."
+
+
+def test_a_payment_undone_since_is_not_told(scene):
+    """In counts, and in a small one's own lines."""
+    for n in range(4):
+        item, row = bill(scene, f"bill {n}")
+        silent(scene, "closed", item, row)
+        label(scene, row, "January", due="2027-01-20", state="done" if n else "open")
+    assert told(scene)[0].endswith("I will remind of 3 bills, all paid for January already.")
+
+
+def test_a_small_catchup_leaves_out_a_payment_undone_since(scene):
+    item, row = bill(scene, "gas")
+    silent(scene, "closed", item, row, said="Marked the gas bill paid.")
+    label(scene, row, "January")  # open again
+    assert told(scene) == []
+
+
+def test_an_unreadable_rule_stops_no_message(scene):
+    """The review's M5: it would fail again every half a minute."""
+    for n in range(3):
+        item = dated(scene, f"thing {n}")
+        silent(scene, "added", item)
+    matters.update_item(scene.conn, item, NOW, rule="{}")
+    assert told(scene)[1].startswith("I added 3 dates.")
+
+
+def test_a_very_long_name_is_cut_and_the_message_stays_whole(scene):
+    for n in range(6):
+        item, row = bill(scene, f"{n} " + "x" * 900)
+        label(scene, row, "January")
+        silent(scene, "added", item, row)
+    lines = told(scene)
+    assert lines[1].count("…, January; ") == 5
+    assert lines[2] == 'Say "show what you added" if you want to check.'
 
 
 def test_a_closed_one_off_is_named(scene):

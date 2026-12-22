@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .. import matters, periods
 from ..db import transaction
+from ..filing import still_closed
 from ..recurrence import (
     DEFAULT_TIME,
     FLEXIBLE,
@@ -409,13 +410,16 @@ def _from_documents(box: ToolBox, caller: Caller) -> dict[str, Any]:
         (box.clock() - ADDED_DAYS * 86400,),
     ).fetchall():
         did: dict[int, list[str]] = {}
-        for item, kind in box.conn.execute(
-            "SELECT item_id, kind FROM filing_effect WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        for effect in box.conn.execute(
+            "SELECT * FROM filing_effect WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
             (notice["effects"],),
-        ):
-            words = did.setdefault(int(item), [])
-            if kind in _DID and _DID[kind] not in words:
-                words.append(_DID[kind])
+        ).fetchall():
+            word = _DID[effect["kind"]]
+            if effect["kind"] == "closed" and not still_closed(box.conn, effect):
+                word += ", undone since"
+            words = did.setdefault(int(effect["item_id"]), [])
+            if word not in words:
+                words.append(word)
         rows = [box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone() for item in did]
         seen = [r for r in rows if r["state"] != "cancelled" and matters.item_visible(box.conn, caller.person_id, r)]
         if not seen:

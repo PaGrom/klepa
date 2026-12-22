@@ -431,6 +431,7 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -492,6 +493,12 @@ def month_words() -> dict[str, int]:
 def common_words() -> frozenset[str]:
     """#653: every locale's words that name no thing (as `month_words`: a family speaks more than one language)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).common)
+
+
+@functools.cache
+def birth_words() -> frozenset[str]:
+    """#680: every locale's beginnings of words that call a day a birthday (as `month_words`)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).birth)
 
 
 def load_locale(code: str, directory: Path | None = None) -> Locale:
@@ -569,6 +576,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         for category in PLURAL_RULES[rule][0]:
             if not is_text(forms.get(category)):
                 raise fail(f"progress.{unit} needs {category}")
+    birth = (raw.get("birthday") or {}).get("words") or []  # as common: a locale without them leaves it to the others'
+    if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
+        raise fail("birthday.words must be a list of lower-case words")
     counts = raw.get("counts") or {}
     for key, fields in COUNT_FIELDS.items():
         forms = counts.get(key)
@@ -606,5 +616,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        birth=tuple(birth),
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

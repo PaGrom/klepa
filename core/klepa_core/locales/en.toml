@@ -157,6 +157,10 @@ paid = { one = ", {n} of them is paid{month} already", other = ", {n} of them ar
 dates = { one = "{n} date", other = "{n} dates" }
 birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["birth"]
+
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"
 read = "📄 read {total} {units}"

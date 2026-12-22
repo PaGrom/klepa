@@ -157,6 +157,10 @@ paid = { one = ", {n} od njih je već plaćen{month}", few = ", {n} od njih su v
 dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
 birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
 
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["rođen", "rodjen", "рођен"]
+
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
 read = "📄 pročitala sam {total} {units}"
