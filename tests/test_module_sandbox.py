@@ -228,10 +228,13 @@ def test_a_folder_that_became_a_link_is_no_folder_of_a_module(tmp_path):
         module_profile(PYTHON, tmp_path / "bundle", tmp_path / "1", [])
 
 
-async def test_its_environment_does_not_touch_what_starts_it(tmp_path):
-    """The launcher runs before the sandbox does: a library named here would be loaded outside it."""
-    async with running(tmp_path, env={"DYLD_INSERT_LIBRARIES": "/nowhere.dylib", "MODE": "a"}) as module:
-        assert "MODE" in (await module.ask("env"))[1]
+@pytest.mark.parametrize("name", ["DYLD_INSERT_LIBRARIES", "MallocLogFile", "__XPC_DYLD_INSERT_LIBRARIES"])
+async def test_its_environment_does_not_touch_what_starts_it(tmp_path, name):
+    """sandbox-exec has it before the sandbox stands: a library named here would be loaded outside it on a Mac without
+    System Integrity Protection, as CI's are, and a log written."""
+    with pytest.raises(ValueError, match=name):
+        async with running(tmp_path, env={name: "/nowhere", "MODE": "a"}):
+            pass
 
 
 async def test_a_module_starts_no_process(tmp_path):

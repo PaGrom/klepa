@@ -44,7 +44,7 @@ At most 200 files and 5 MiB, plain files and folders only: a link is refused. `.
 ```
 
 - `command` is always `python3`, and it is Core's own Python (3.13), started with `-I -B`: isolated from the user's packages, writing no bytecode.
-- `args`, `env` and `cwd` may hold `${PLUGIN_ROOT}`, the module's folder, read only, and `${PLUGIN_DATA}`, the person's own folder for it. `cwd` is inside one of the two.
+- `args`, `env` and `cwd` may hold `${PLUGIN_ROOT}`, the module's folder, read only, and `${PLUGIN_DATA}`, the person's own folder for it. `cwd` is inside one of the two. The names in `env` are in capitals, and none begins with `DYLD_`.
 
 **The server** answers `initialize`, `tools/list` and `tools/call`, one JSON-RPC message a line, in UTF-8, at most 1 MiB a line. Only text parts of a result are used. Klepa makes one call at a time, and offers no sampling, prompts, resources or roots: a request of the server's is declined. What it writes on stderr goes nowhere.
 

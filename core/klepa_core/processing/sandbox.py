@@ -18,6 +18,7 @@ import contextlib
 import errno
 import functools
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -78,6 +79,9 @@ _LIMITS = (
 # A module's open files (#635): one it has deleted and still writes is seen by no look at its folder, so they are few,
 # and none is larger than its folder may be.
 MODULE_OPEN_FILES = 256
+# sandbox-exec gets a module's variables before the sandbox stands. The loader's (DYLD_) would bring a library into it
+# where System Integrity Protection is off; those of macOS's own libraries, as MallocLogFile, are not all capitals.
+MODULE_ENV = re.compile(r"(?!DYLD_)[A-Z][A-Z0-9_]*")
 MODULE_FILE_BYTES = 100 << 20
 
 
@@ -353,6 +357,8 @@ async def start_module(
 ) -> asyncio.subprocess.Process:
     """A program that stays open and talks over its stdin and stdout. What it says on stderr is outside text nobody
     asked for, and goes nowhere. `limit` is the longest line Core reads of it."""
+    if refused := sorted(name for name in env if not MODULE_ENV.fullmatch(name)):
+        raise ValueError(f"a module may not have the variables {', '.join(refused)}")
     return await asyncio.create_subprocess_exec(
         *_limited(MODULE_FILE_BYTES, profile, argv, open_files=MODULE_OPEN_FILES),
         cwd=cwd,

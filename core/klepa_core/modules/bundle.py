@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..processing.sandbox import MODULE_ENV
 from .schema import NAME, SchemaRefused, check_schema, plain
 
 MODULE_API = (1, 0)
@@ -33,7 +34,6 @@ NEED_RANGE = re.compile(r">=(\d{1,6}(?:\.\d{1,6}){0,2})(?:,<(\d{1,6}(?:\.\d{1,6}
 ENDLESS = (10**6, 0, 0)  # above every version
 # a name of the public DNS: its last label starts with a letter, so no address and no bare name passes
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
-ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool", "needs"}
 LATER = ("feed", "wake", "prompt", "limits")  # the spec has them, this Core does not
@@ -223,9 +223,9 @@ def _server(mcp: Any) -> dict[str, Any]:
         raise BundleRefused("mcp.json: args must be a list of texts and name the server's file")
     env = server.get("env", {})
     if not isinstance(env, dict) or not all(
-        ENV_NAME.fullmatch(name) and isinstance(value, str) and "\0" not in value for name, value in env.items()
+        MODULE_ENV.fullmatch(name) and isinstance(value, str) and "\0" not in value for name, value in env.items()
     ):
-        raise BundleRefused("mcp.json: env must be names and texts")
+        raise BundleRefused("mcp.json: env must be texts by names in capitals, none beginning with DYLD_")
     first, *rest = str(server.get("cwd", "${PLUGIN_ROOT}")).split("/")
     if first not in ("${PLUGIN_ROOT}", "${PLUGIN_DATA}") or any(
         part in ("", ".", "..") or "$" in part for part in rest

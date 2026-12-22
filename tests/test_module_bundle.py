@@ -110,6 +110,8 @@ def test_a_connect_method_of_none_is_taken(tmp_path):
         ({"args": ["a\0b"]}, "args"),
         ({"args": "server.py"}, "args"),
         ({"env": {"A=B": "c"}}, "env"),
+        ({"env": {"DYLD_INSERT_LIBRARIES": "${PLUGIN_ROOT}/x.dylib"}}, "env"),
+        ({"env": {"MallocLogFile": "/private/tmp/x"}}, "env"),
         ({"env": {"A": 1}}, "env"),
         ({"headers": {}}, "headers"),
     ],
