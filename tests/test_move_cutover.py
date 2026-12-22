@@ -230,6 +230,31 @@ def test_the_report_reaches_the_system_tab_once(world):
     assert "SECRET" not in text
 
 
+def test_the_report_carries_what_was_imported(world, capsys):
+    """#457: only the Terminal said it, so later nobody could tell whether the import was complete."""
+    from pathlib import Path
+
+    from klepa_core import importer, vault
+
+    lost = [vault.Problem(Path("a.pdf"), "unreadable"), vault.Problem(Path("b.pdf"), "unreadable")]
+    found = importer.Report(
+        originals_new=3, originals_known=40, originals_same=200, notes_new=5, notes_changed=6, notes_same=70,
+        problems=lost,
+    )  # fmt: skip
+    world.deps.import_vault = lambda cfg, root: found
+    assert world.run() == 0
+    [(payload,)] = world.rows("SELECT payload FROM outbound WHERE idempotency_key LIKE 'move_report:%'")
+    line = "Documents: 243, 3 of them new. Notes: 81, 11 of them new or changed. Not imported: 2."
+    assert line in json.loads(payload)["text"].splitlines()
+    assert "originals 3 new, 240 known; notes 5 new, 6 changed" in capsys.readouterr().out
+
+
+def test_a_move_begun_by_an_older_version_reports_without_the_counts(world):
+    assert world.run() == 0  # this stand's import gives no report
+    [(payload,)] = world.rows("SELECT payload FROM outbound WHERE idempotency_key LIKE 'move_report:%'")
+    assert "Documents: ?" in json.loads(payload)["text"]
+
+
 def answers_after_the_wait(world):
     old = OldKlepa.open(world.old_root)
 
@@ -271,7 +296,8 @@ def test_back_whose_leave_fails_says_to_run_back_again(world, capsys):
     world.deps.botapi_leave = lambda cfg: 1
     cutover.back(load_config(world.config_path), world.deps)
     said = capsys.readouterr().out
-    assert "run move --back again" in said
+    assert "to try again:\n" in said
+    assert " move --back --config " in said
     assert "botapi leave again" not in said
 
 

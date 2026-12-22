@@ -31,6 +31,7 @@ from ..recurrence import (
     smallest_gap,
 )
 from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, item_end, past_end
+from . import tools
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 
@@ -1552,3 +1553,4 @@ SAY_FILED_TOOL = Tool(
 MATTER_TOOLS: tuple[Tool, ...] = (
     MATTERS_TOOL, MATTER_TOOL, PLAN_TOOL, DONE_TOOL, DROP_TOOL, ASK_PAYMENT_TOOL, SAY_FILED_TOOL,
 )  # fmt: skip
+tools.TOOLS = (*tools.TOOLS, *MATTER_TOOLS)  # here, not in tools.py: either module may be imported first (#286)
