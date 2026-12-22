@@ -417,6 +417,18 @@ def test_the_next_ticket_of_the_same_way_takes_no_place_of_the_first_ones(fb):
     assert len(told(fb, filing_run(conn, "t1"), "- fact:")) == 1
 
 
+def test_every_traveller_of_one_ticket_stays_a_fact(fb):
+    """With a field ("name") the second took the first one's place: a member with a guest looked like guests alone."""
+    conn = fb[0].conn
+    captioned(conn, "t1", None)
+    read_as(conn, "t1", "Passengers: Mira Testova, Oleg Testov")
+    turn(fb, OWNER, "run-1", "look at the ticket", 10)
+    for name in ("Mira Testova", "Oleg Testov"):
+        call(fb, "remember", {"about": "ticket QX7RTZ of 2026-12-28", "about_type": "document", "record": "t1",
+                              "page": 1, "statement": f"{name} travels", "quote": name})  # fmt: skip
+    assert len(told(fb, filing_run(conn, "t1"), "- fact:")) == 2
+
+
 def test_both_ends_of_every_leg_stay_facts_of_their_own(fb):
     """As the extractor is told to name them. A fact's field knows no digits: "arrival" twice, or by the flight's
     number, was one field, and the way back took the place of the way here."""
