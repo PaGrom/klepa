@@ -28,6 +28,7 @@ TEXT_KEYS = (
     "big_file_downloading",
     "failed",
     "hold",
+    "closed_channel",  # #557: written to while OpenClaw's channel is closed
     "turn_failed",
     "turn_failed_owner",
     "spooled",

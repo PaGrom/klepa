@@ -7,8 +7,9 @@ Core takes only the owner's presses and texts in the System tab, through the cha
 handed them over. The intake journals each under the id the plugin's delivery would give it, so OpenClaw's later
 delivery of the same update changes nothing.
 
-A person who wrote and has waited for two minutes hears once that Klepa is not here now (#557): what they wrote stays
-at Telegram for OpenClaw, and so do its answer and its order. Telegram keeps it for a day.
+A person of the family who wrote, and has waited for two minutes of a channel closed that long, hears once that Klepa
+is not here now (#557): what they wrote stays at Telegram for OpenClaw, and so do its answer and its order. Telegram
+keeps it for a day.
 
 A peek runs only while the gate has confirmed the channel closed, and under the gate's lock, which the gate's `open`
 takes before it writes the token: the channel never opens while a peek asks Telegram, and two pollers never share the
@@ -25,7 +26,7 @@ from collections.abc import Callable, Collection
 from typing import Any, Protocol
 
 from ..topics import SERVICE, topic_purpose
-from .intake import ChannelIntake, press_update_id, synthetic_update_id
+from .intake import OWN_FILE, ChannelIntake, press_update_id, synthetic_update_id
 
 PEEK_EVERY_SECONDS = 3.0
 WAITED_SECONDS = 120  # a shorter stop is not worth a word to the person
@@ -62,8 +63,9 @@ class ServicePeek:
         *,
         every: float = PEEK_EVERY_SECONDS,
         members: Collection[int] = (),
-        tell: Callable[[int, int], bool] | None = None,
+        tell: Callable[[int, int, int, int | None], bool] | None = None,
         clock: Callable[[], float] = time.time,
+        mono: Callable[[], float] = time.monotonic,
     ) -> None:
         self.gate = gate
         self.api = api
@@ -73,8 +75,9 @@ class ServicePeek:
         self.events = events
         self.every = every
         self.members = members
-        self.tell = tell  # a member's chat, and when the newest message that waits in it was sent
-        self.clock = clock
+        self.tell = tell  # a member's chat, and its newest message that waits: when it was sent, its id and its tab
+        self.clock, self.mono = clock, mono
+        self.closed_at: float | None = None  # when the channel was first seen closed, by `mono`
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -84,7 +87,12 @@ class ServicePeek:
 
     async def tick(self) -> int:
         """Peek once, if the channel is closed for sure; how many of the owner's System-tab updates were taken."""
-        if self.gate.is_open or not self.gate.quiet:
+        if self.gate.is_open:
+            self.closed_at = None
+            return 0
+        if self.closed_at is None:
+            self.closed_at = self.mono()
+        if not self.gate.quiet:
             return 0
         async with self.gate.lock:
             if self.gate.is_open or not self.gate.quiet:
@@ -106,39 +114,43 @@ class ServicePeek:
         return taken
 
     def _tell_waiting(self, updates: list[dict[str, Any]]) -> None:
-        if self.tell is None:
+        """Only once the channel itself has been closed that long, by a clock that stands still while the Mac sleeps:
+        what came in the night is answered a moment after the start, and needs no word before it."""
+        if self.tell is None or self.closed_at is None or self.mono() - self.closed_at < WAITED_SECONDS:
             return
-        newest: dict[int, int] = {}
+        newest: dict[int, dict[str, Any]] = {}
         for update in updates:
             message = update.get("message") if isinstance(update, dict) else None
-            waiting = self._waits(update, message) if isinstance(message, dict) else None
-            if waiting is not None:
-                chat, date = waiting
-                newest[chat] = max(newest.get(chat, 0), date)
-        told = sum(self.tell(chat, date) for chat, date in newest.items())
+            if isinstance(message, dict) and self._waits(update, message):
+                newest[message["chat"]["id"]] = message
+        told = 0
+        for chat, message in newest.items():
+            thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
+            try:
+                told += self.tell(chat, message["date"], message["message_id"], thread)
+            except Exception as exc:  # the next tick tries again
+                self.events.log("closed_channel_failed", {"error": type(exc).__name__})
         if told:
             self.events.log("closed_channel_told", {"chats": told})
 
-    def _waits(self, update: dict[str, Any], message: dict[str, Any]) -> tuple[int, int] | None:
-        """A member's own message in their own chat that nobody has taken for two minutes: its chat and its time. The
-        System tab is Core's; one in the journal reached OpenClaw, whose next poll would have confirmed it."""
+    def _waits(self, update: dict[str, Any], message: dict[str, Any]) -> bool:
+        """A member's own words or file in their own chat that nobody has taken for two minutes. The System tab is
+        Core's; a pin or a new tab is nothing to answer; one in the journal reached OpenClaw, whose next poll would
+        have confirmed it."""
         chat, sender = (message.get("chat") or {}).get("id"), (message.get("from") or {}).get("id")
         date, message_id, update_id = message.get("date"), message.get("message_id"), update.get("update_id")
-        if (
-            not isinstance(chat, int)
-            or chat not in self.members
-            or sender != chat
-            or self._system_tab(message, sender) is not None
-        ):
-            return None
+        if not isinstance(chat, int) or chat not in self.members or sender != chat:
+            return False
+        if self._system_tab(message, sender) is not None or not any(message.get(kind) for kind in ("text", *OWN_FILE)):
+            return False
         if not isinstance(date, int) or not isinstance(message_id, int) or not isinstance(update_id, int):
-            return None
-        if self.clock() - date < WAITED_SECONDS:
-            return None
+            return False
         journal = self.intake.journal
-        if journal.get(update_id) is not None or journal.get(synthetic_update_id(chat, message_id)) is not None:
-            return None
-        return chat, date
+        return (
+            self.clock() - date >= WAITED_SECONDS
+            and journal.get(update_id) is None
+            and journal.get(synthetic_update_id(chat, message_id)) is None
+        )
 
     async def _take(self, update: dict[str, Any]) -> bool:
         callback = update.get("callback_query")

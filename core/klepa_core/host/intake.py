@@ -80,7 +80,7 @@ def thread_of_session(session_key: object, chat: int) -> int | None:
 
 
 # a Telegram message's own file, one at most (an album is one message per part)
-_OWN_FILE = ("photo", "document", "voice", "audio", "video", "video_note", "animation", "sticker")
+OWN_FILE = ("photo", "document", "voice", "audio", "video", "video_note", "animation", "sticker")
 # the media kind OpenClaw gives each, where one is sure; a document may be any
 _OWN_KIND = {"photo": "image", "voice": "audio", "audio": "audio", "video": "video", "video_note": "video"}
 # what a text Core takes from its quote's files keeps of the raw message: its chain, and whether it was forwarded
@@ -159,7 +159,7 @@ class ChannelIntake:
             # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
             # sees. The raw message says what is its own: one file, or none. Another message's copy is removed, so
             # OpenClaw stages nothing of it for the model, and nothing is stored twice
-            sent = next((key for key in _OWN_FILE if key in raw), None)
+            sent = next((key for key in OWN_FILE if key in raw), None)
             # the first is its own only if OpenClaw saved it: not too large, and of its kind (review I2)
             own = files[:1] if sent is not None and _oversize(raw) is None and _fits(sent, files[0]) else []
             if len(own) < len(files):

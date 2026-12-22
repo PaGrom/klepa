@@ -483,7 +483,7 @@ def _service_peek(
         return None
     owner = next(member.telegram_id for member in cfg.members if member.role == "owner")
     queue = host.adapter.intake.queue
-    tell = functools.partial(queue.closed_reply, outbox, cfg.locale.text("hold"))
+    tell = functools.partial(queue.closed_reply, outbox, cfg.locale.text("closed_channel"))
     return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events,
                        members={member.telegram_id for member in cfg.members}, tell=tell)  # fmt: skip
 
