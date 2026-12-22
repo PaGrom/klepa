@@ -2688,6 +2688,75 @@ sequenceDiagram
 
 What this does not stop is in the [security model](#security-model).
 
+## Modules
+
+Code: `klepa_core/modules/`, the tool `module` in `klepa_core/host/tools.py`, `_offer_search` and `_own_turn` in `klepa_core/host/adapter.py`, `withoutOutside` and `unmaskArgs` in the adapter plugin, `module_profile` in `klepa_core/processing/sandbox.py` (#635). For who writes one: [Writing a module](modules.md). The commands: [configuration](configuration.md#commands).
+
+A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. One comes with Klepa: `weather`, from Open-Meteo.com.
+
+```mermaid
+flowchart LR
+    OW[owner at the Mac] -->|klepa module install| RQ[("modules/_requests/")]
+    subgraph core[Core]
+        DK["desk<br>checks, card, press"]
+        ST[("store<br>module, module_person,<br>module_call; files")]
+        HB["hub<br>who may call, limits,<br>starts and ends processes"]
+        TL[tool klepa__module]
+        P1["egress listener<br>its hosts only"]
+    end
+    RQ --> DK
+    DK <-->|card and buttons| SB[owner's service chat]
+    DK --> ST
+    ST --> HB
+    M[model] -->|signed call| TL --> HB
+    subgraph box["sandbox-exec: one process for each module and person"]
+        MP["the module's MCP server<br>Core's Python"]
+    end
+    HB <-->|stdin, stdout| MP
+    MP -->|HTTPS_PROXY| P1 --> NET[the hosts of its manifest]
+    MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
+```
+
+**One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant M as Model
+    participant A as Adapter plugin
+    participant H as Core: hub
+    participant S as Module (sandbox)
+    participant W as Its service
+    P->>M: will it rain tomorrow?
+    M->>A: klepa__module {weather_forecast, {"place": "Porto"}}
+    A->>H: signed, stand-ins turned back into names
+    H->>H: the person's own turn? their module? the arguments fit?<br>a query tool: nothing that names the family?
+    alt no
+        H-->>M: why, in one line
+    else yes
+        opt no process yet
+            H->>S: start: the files' hash and the tools are as approved
+        end
+        H->>S: tools/call
+        S->>W: through its own egress listener
+        W-->>S: answer
+        S-->>H: text
+        H-->>M: "Text from outside…" and at most 12,000 characters
+        M->>P: the answer
+    end
+    A->>A: the session keeps "[klepa module] weather_forecast" in place of the text
+```
+
+- **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card with its hosts, its tools and every word the model will be told. The buttons carry a hash of all the card showed, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
+- **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
+- **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
+- **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
+- **What is kept.** The model reads a result once. The session stores a stub, so no outside text stays in it, in its memory or in its files. `core.db` keeps each call for 30 days (`module_call`, schema 52): which tool, how it ended and how much it returned, and a `query` tool's arguments; the text never.
+- **Limits.** A call has 20 seconds with its start, a turn 45,000 bytes of outside text, searches included. A process is ended after 5 idle minutes or over 512 MB. Its folder is emptied over 100 MB or 10,000 files, and the owner told (`module_data_emptied`). Core ends all of them when it stops, and at its start those that a killed Core left.
+- **After a restore** the snapshot has the rows and not the files: such modules are named to the owner (`module_missing`), who installs them again.
+
+What a module could still do is in the [security model](#security-model).
+
 ## Memory
 
 Code: `klepa_core/knowledge.py`, `klepa_core/host/messages.py`, the memory tools in `klepa_core/host/tools.py`; design `2026-12-02-klepa-stage3-knowledge-design.md` (the owner's answers of 2026-12-02). Stage 3a: Klepa remembers and learns by herself from new messages and files; 3b reads the stored archive for facts, 3c brings over what the old Klepa knew.
@@ -3425,6 +3494,9 @@ flowchart LR
     EP -->|"host.egress_allow only (api.anthropic.com:443)"| API[model provider]
     EP -->|"with web search on: a query Core let go"| BR[Brave Search]
     EP -.->|anything else: refused| NET[internet]
+    T -->|"a person's own turn, their module"| MD["module in sandbox-exec<br>its own folder only"]
+    MD -->|its own listener| MH[the hosts of its manifest]
+    MD -->|"text, marked, once"| MO
     MO -->|its answer| PG["the plugin: only an admitted run's text,<br>links inactive, no record ids"]
     PG --> TG[member's own chat]
     MO -.->|no message tool,<br>no files, no other chat| X[cancelled by the plugin]
@@ -3446,6 +3518,12 @@ flowchart LR
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
 - **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
+- **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest, never Telegram's or the model's. What stays:
+  - its author and its hosts get what it sends, and one address may serve many accounts;
+  - a `query` can say something private in plain words, as a web search can;
+  - its text may try to instruct the model, which is told that it is data and whose tools act for that person alone;
+  - it can learn that a path exists, with its size and times, and the numbers of the processes that run;
+  - until Core ends its process it can fill up to about 25 GB with files it has deleted and keeps open, which no look at its folder sees.
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
 - **Per-call signatures.** Every call of a Core tool is signed by the adapter for exactly its parameters, its run and its call, and the model never sees the key (see [Core's tools](#cores-tools)).
 - **The model's replies.** They leave as text only, with every address inactive; the adapter drops media before OpenClaw would fetch them, and Core sends files itself.
@@ -3676,6 +3754,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback: on a document, a pack on request, a yearly summary, names by a pattern (**done**). Auto-run without a press waits. |
 | 6 | The move from the old Klepa: its reminders, habits, facts and archive, in one evening, with a way back for a week. **Done.** |
+| Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, `weather`: **done**. Next: linking an account and mail; then a proactive look twice a day, spreadsheets, a catalog. |
 | 7 | Maintenance agent. |
 | 8 | Setup and settings dialog for other families. |
 | 9 | Metrics (Prometheus, Grafana). |

@@ -36,6 +36,10 @@ jobs:
   tests:
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      # uv's own Python, as in every install: a module's sandbox opens the folder of that one, and the runner's Python
+      # of macOS starts another program inside itself, which no module may (#635).
+      UV_PYTHON_PREFERENCE: only-managed
     strategy:
       fail-fast: false
       matrix:
