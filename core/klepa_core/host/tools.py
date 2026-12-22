@@ -8,12 +8,14 @@ the turn answers. A signature copied from the model's history is useless: it fit
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
 import re
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -25,6 +27,7 @@ from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
+from ..locale import common_words
 from ..merge import reindex, resolve
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
@@ -187,6 +190,9 @@ class Tool:
     run: Callable[[ToolBox, Caller, dict[str, Any]], Any]
     # a call that takes something off a list (the owner, 2026-12-04): one a turn, the rest one by one with the person
     removes: Callable[[Mapping[str, Any]], bool] | None = None
+    # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
+    # with its list as it stands: a word that many of it share is a kind of thing, no name
+    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str]] | None] | None = None
 
     def spec(self) -> dict[str, Any]:
         schema = {
@@ -359,7 +365,7 @@ class ToolBox:
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
                 return json.loads(done[0])
         removing = tool.removes is not None and tool.removes(checked)
-        if removing and self._removed(caller.run_id):
+        if removing and self._removed(caller.run_id) and not self._named(tool, caller, checked):
             raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
         result = tool.run(self, caller, checked)
         if once is not None and isinstance(result, dict):
@@ -446,9 +452,25 @@ class ToolBox:
         arguments = json.dumps(checked, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
         return caller.row_id, name, hashlib.sha256(arguments.encode("utf-8")).hexdigest()
 
-    def _removed(self, run_id: str) -> bool:
-        row = self.conn.execute("SELECT 1 FROM host_tool_call WHERE run_id = ? AND removed = 1", (run_id,)).fetchone()
-        return row is not None
+    def _removed(self, run_id: str) -> int:
+        return int(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND removed = 1", (run_id,)
+            ).fetchone()[0]
+        )
+
+    def _named(self, tool: Tool, caller: Caller, params: dict[str, Any]) -> bool:
+        """A removal after the turn's first: the person's own message (not a forwarded one, not a file) holds a word of
+        what goes, one that few on its list hold, and few have gone yet."""
+        found = None if tool.named is None else tool.named(self, caller, params)
+        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
+            return False
+        what, listed = found
+        try:
+            said = _own_message(self, caller, {}).text
+        except ToolRefused:
+            return False
+        return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
         return int(
@@ -837,6 +859,8 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("no such record")
     total = _pages_of(box, row)
     if total is None:
+        if row["state"] == "failed":  # no reading of it comes any more (#470)
+            raise ToolRefused("its pages could not be counted: the PDF could not be read. The whole of it can be sent")
         raise ToolRefused("its pages are not counted yet: try again once it is read")
     try:
         pages = parse_pages(params["pages"], total)
@@ -852,7 +876,10 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if document is None:
         raise ToolRefused("the cut has no file to send")
     box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
-    return {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    if result.existing and params.get("title"):
+        answer["note"] = "these pages were cut before: that PDF was sent, under the name it has, not the new title"
+    return answer
 
 
 def _make_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -957,9 +984,50 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+NAMED_REMOVALS = 5  # in one message, all told: a list is not emptied by one word its items share
+
+
+def _plain(text: str) -> list[str]:
+    """The words of a text, without accents."""
+    apart = unicodedata.normalize("NFD", text)
+    return re.findall(r"\w+", "".join(ch for ch in apart if not unicodedata.combining(ch)))
+
+
+def _beginning(word: str) -> str:
+    """What a word's other forms share: all but its last two letters, four at least."""
+    return word[: max(4, len(word) - 2)]
+
+
+@functools.cache
+def _common() -> tuple[frozenset[str], tuple[str, ...]]:
+    """The words that name nothing, and the beginnings of the long ones, whose other forms name nothing either."""
+    words = frozenset(word for entry in common_words() for word in _plain(entry))
+    return words, tuple({_beginning(word) for word in words if len(word) >= 7})
+
+
+def names(said: str, what: str) -> set[str]:
+    """The words of `what` that name it in what was said: one of five letters or more in any of its forms, one of four
+    as it is, a shorter one only as an acronym. Glue, days, and what every item is about ("reminder", "bill": the
+    locales' `common`) name nothing, so "cancel all I have" names no item (the review of #655)."""
+    words, beginnings = _common()
+    spoken = {word.casefold() for word in _plain(said)}
+    shouted = what.upper() == what  # all in capitals: no word of it stands out as an acronym
+    found = set()
+    for original in _plain(what):
+        word = original.casefold()
+        if word.isdigit() or word in words or (len(word) >= 7 and word.startswith(beginnings)):
+            continue
+        if len(word) >= 5:
+            if any(other.startswith(_beginning(word)) for other in spoken):
+                found.add(word)
+        elif word in spoken and (len(word) == 4 or (len(word) >= 2 and original.isupper() and not shouted)):
+            found.add(word)
+    return found
+
+
 ONE_AT_A_TIME = (
-    "One removal per message of the person's (the owner's rule): name the next one and ask, with offer_answers "
-    "(e.g. Cancel / Keep); their answer is a new message and allows the next"
+    "One removal per message of the person's, but for what their own words name (the owner's rule): name the next one "
+    "and ask, with offer_answers (e.g. Cancel / Keep); their answer is a new message and allows the next"
 )
 
 

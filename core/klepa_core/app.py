@@ -25,7 +25,7 @@ from . import botapi, db, filing, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
-from .config import NO_HOST, Config, ConfigError, read_service_token, read_token, set_model
+from .config import NO_HOST, Config, ConfigError, SameBot, read_service_token, read_token, set_model
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -46,7 +46,7 @@ from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_update
+from .host.ingress import IngressWatch, read_album, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -66,6 +66,7 @@ from .host.supervisor import Expectations, GatewayControl, GatewayState, Gateway
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .host.voice import ReminderVoice
+from .host.websearch import WebSearches
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
@@ -80,7 +81,7 @@ from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
-from .servicebot import ServiceBot
+from .servicebot import ServiceBot, tell_dead
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
@@ -147,6 +148,17 @@ def _stopped_unexpectedly(conn: sqlite3.Connection) -> bool:
         "SELECT kind FROM event_log WHERE kind IN ('core_started', 'core_stopped') ORDER BY id DESC LIMIT 1"
     ).fetchone()
     return row is not None and row["kind"] == "core_started"
+
+
+def _no_token_why(cfg: Config) -> str:
+    """Why the service bot has no token of its own, for `tell_dead`."""
+    try:
+        read_service_token(cfg)
+    except SameBot:
+        return "same"
+    except ConfigError:
+        pass
+    return "unread"
 
 
 def _service_token(cfg: Config, events: EventLog) -> str | None:
@@ -406,6 +418,7 @@ async def _restore_hold(
             cfg, service_api, conn, service_outbox, health, events, probe=functools.partial(check_documents, documents)
         )
         bot.on_restore_done = leave
+        bot.family = None if cfg.service_in_family else outbox
         names = {member.person_id: member.name for member in cfg.members}
         sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
         side_loops += _service_loops(cfg, bot, service_outbox)
@@ -458,6 +471,16 @@ def _raw_updates(cfg: Config) -> Callable[[int], Coroutine[Any, Any, dict[str, A
         return await asyncio.to_thread(read_update, db_path, update_id)
 
     return updates
+
+
+def _raw_album(cfg: Config) -> Callable[[int, str], Coroutine[Any, Any, list[dict[str, Any]]]]:
+    """The raw messages of an album's parts OpenClaw still keeps, read off the loop."""
+    db_path = _openclaw_db(cfg)
+
+    async def album(chat: int, group: str) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(read_album, db_path, chat, group)
+
+    return album
 
 
 def _ingress_watch(
@@ -547,6 +570,7 @@ def _host(
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, indexes=indexes)
     _memory_search(cfg, alerts)
+    _web_search(cfg, alerts)
     supervisor = Supervisor(
         conn,
         queue,
@@ -590,7 +614,9 @@ def _host(
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
     # #494 part C: each member's own memory after Core's instruction
     adapter.memory_part = lambda agent: memorypart.memory_part(reference.agent_workspace(layout, agent))
-    egress = EgressProxy(cfg.host.proxy_port, cfg.host.egress_allow, events, alerts=alerts)
+    adapter.searches = WebSearches(conn, events, zone=ZoneInfo(cfg.timezone))  # #63
+    adapter.searchers = frozenset(cfg.searchers)
+    egress = EgressProxy(cfg.host.proxy_port, cfg.gateway_egress, events, alerts=alerts)
     loops: list[tuple[str, Loop]] = [
         ("adapter", adapter.serve_forever),
         ("egress", egress.serve_forever),
@@ -859,6 +885,12 @@ def _memory_search(cfg: Config, alerts: Any) -> bool:
     return False
 
 
+def _web_search(cfg: Config, alerts: Any) -> None:
+    """#63: people are named for web search and there is no key: Core runs without it, and the owner is told."""
+    if cfg.web_search and not cfg.searchers:
+        alerts.raise_("web_search_no_key", command=cfg.locale.command, config=str(cfg.locale.config_path))
+
+
 def _gateway(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> tuple[Expectations, GatewayControl]:
     """Core's own gateway under launchd, held to the reference table (spec 4.6, 7.1). `indexes`: the members' stand-in
     indexes Core just stored, for their agents (#494); else the ones stored before, read without writing."""
@@ -1079,8 +1111,9 @@ RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessi
 
 
 async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, day: str) -> None:
-    """#392: the day's removal of voice notes' audio past `[retention] voice_days`."""
+    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63)."""
     events = store.events
+    WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
         voice_days=cfg.retention.voice_days, events=events, now=time.time(),
@@ -1179,6 +1212,8 @@ async def run_service(
                         service_api = BotApi(session, cfg.service_api_root, service_token)
                         service_outbox = Outbox(conn, service_api, events, bot="service")
                     service_outbox.recover()
+                elif cfg.service_token_file is not None and not cfg.service_in_family:
+                    tell_dead(cfg, outbox, events, _no_token_why(cfg), time.time())  # #228
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
                 topics = await _topics(cfg, journal, api, alerts, events)
@@ -1207,6 +1242,7 @@ async def run_service(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
                     service_bot.on_upgrade = _start_upgrade(cfg)
+                    service_bot.family = None if cfg.service_in_family else outbox  # #228
                     # one-bot mode: OpenClaw answers each press's callback (#319); in a restore hold Core does
                     service_bot.channel = cfg.service_in_family
                 model_pick = ModelPick(cfg, stop)
@@ -1253,6 +1289,7 @@ async def run_service(
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
+                    host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes

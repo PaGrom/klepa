@@ -109,6 +109,14 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8", "replace")
 
 
+class TooLarge(Exception):
+    """What a reader wrote is over the size its caller takes."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__(f"{size} bytes")
+        self.size = size
+
+
 @contextlib.contextmanager
 def _output(path: Path) -> Iterator[BinaryIO]:
     """What a reader wrote, never through a link and never a pipe (final review, C1)."""
@@ -399,10 +407,12 @@ class Readers:
             raise ReaderFailed(f"{output.name} is no picture of its size")
         return data
 
-    async def cut(self, original: Path, pages: Sequence[int], folder: Path, *, deadline: float | None = None) -> bytes:
+    async def cut(
+        self, original: Path, pages: Sequence[int], folder: Path, *, max_bytes: int, deadline: float | None = None
+    ) -> bytes:
         """#126: a PDF of `pages` of the PDF `original`, in that order, copied without drawing them (poppler's
         pdfseparate and pdfunite), in `folder`, which the caller made for this call. A copy of the original goes into
-        the folder first: the sandbox never reads Core's data folder."""
+        the folder first: the sandbox never reads Core's data folder. One over `max_bytes` is never read (TooLarge)."""
         copy = folder / "input.pdf"
         await asyncio.to_thread(shutil.copyfile, original, copy)  # a long PDF: off the event loop
         parts = []
@@ -417,6 +427,9 @@ class Readers:
         else:
             await self._step([self.processing.pdfunite, *parts, output], folder, 120, deadline=deadline)
         with _output(output) as file:
+            size = os.fstat(file.fileno()).st_size
+            if size > max_bytes:
+                raise TooLarge(size)
             return file.read()
 
     async def picture(

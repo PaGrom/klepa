@@ -166,9 +166,10 @@ def test_a_written_nudge_goes_with_a_button_per_bill(scene):
     written(scene)
     assert scene.nudges.send_pending() == 1
     [(chat, text, labels)] = messages(scene)
-    assert (chat, text) == (OWNER, "Pay electricity and water today")
+    assert chat == OWNER
+    assert text.splitlines() == ["Pay electricity and water today", "", "1. pay electricity", "2. pay water"]
     paid = scene.locale.text("nudge_paid_button")
-    assert labels == [paid.format(text="pay electricity"), paid.format(text="pay water")]
+    assert labels == [paid.format(text=1), paid.format(text=2)]
     expires = {
         r[0] for r in scene.conn.execute("SELECT expires_at FROM button_action WHERE action LIKE 'nudge_paid:%'")
     }
@@ -210,6 +211,13 @@ def test_bills_with_long_names_are_numbered_once_in_cores_own_text(scene):
     assert text.splitlines() == [scene.locale.text("nudge_header"), f"1. {long}", f"2. {water}"]
 
 
+def test_a_button_says_the_bill_is_paid_and_never_what_to_do(scene):
+    """The owner, 2026-12-22: "✅ Pay the tax" under the morning's message read as if a press paid."""
+    _, labels = long_bills(scene, "pay water")
+    assert labels == [scene.locale.text("nudge_paid_alone")]
+    assert "pay water" not in labels[0]
+
+
 def test_a_nudge_not_written_in_ten_minutes_goes_as_its_template(scene):
     two_bills(scene)
     assert scene.nudges.send_pending() == 0  # the turn has its ten minutes
@@ -248,7 +256,7 @@ def test_a_line_paid_before_sending_is_left_out(scene):
     scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id IN (?, ?)", (december, january))
     scene.nudges.send_pending()
     [(_, text, labels)] = messages(scene)
-    assert labels == [scene.locale.text("nudge_paid_button").format(text="pay water")]
+    assert labels == [scene.locale.text("nudge_paid_alone")]
     assert "electricity" not in text  # the written text named it: Core's template goes instead
 
 
@@ -270,8 +278,8 @@ def test_yesterdays_unsent_nudge_is_dropped(scene):
     assert messages(scene) == []
 
 
-def pressed(scene, label_text):
-    paid = scene.locale.text("nudge_paid_button").format(text=label_text)
+def pressed(scene, number):
+    paid = scene.locale.text("nudge_paid_button").format(text=number)
     payload = json.loads(scene.conn.execute("SELECT payload FROM outbound WHERE method = 'sendMessage'").fetchone()[0])
     token = next(b["callback_data"] for line in payload["reply_markup"]["inline_keyboard"] for b in line
                  if b["text"] == paid)  # fmt: skip
@@ -283,7 +291,7 @@ def test_a_press_closes_exactly_its_lines_rows(scene):
     written(scene)
     scene.nudges.send_pending()
     confirm(scene)
-    assert scene.nudges.pressed(pressed(scene, "pay electricity"), "owner") is True
+    assert scene.nudges.pressed(pressed(scene, 1), "owner") is True
     states = dict(scene.conn.execute("SELECT id, state FROM due_period").fetchall())
     assert (states[december], states[january]) == ("done", "done")
     assert [r for r in states.values() if r == "open"] == ["open"]  # water's stays
@@ -297,7 +305,7 @@ def test_a_second_press_closes_nothing(scene):
     written(scene)
     scene.nudges.send_pending()
     confirm(scene)
-    button = pressed(scene, "pay electricity")
+    button = pressed(scene, 1)
     assert scene.nudges.pressed(button, "owner") is True
     again = scene.conn.execute("SELECT * FROM button_action WHERE id = ?", (button["id"],)).fetchone()
     assert scene.nudges.pressed(again, "owner") is False
@@ -309,7 +317,7 @@ def test_another_persons_press_closes_nothing(scene):
     written(scene)
     scene.nudges.send_pending()
     confirm(scene)
-    assert scene.nudges.pressed(pressed(scene, "pay electricity"), "member") is False
+    assert scene.nudges.pressed(pressed(scene, 1), "member") is False
     assert scene.conn.execute("SELECT COUNT(*) FROM item_done").fetchone()[0] == 0
 
 
@@ -320,7 +328,7 @@ def test_a_line_paid_another_way_is_marked(scene):
     confirm(scene)
     scene.conn.execute("UPDATE due_period SET state = 'done' WHERE id IN (?, ?)", (december, january))
     assert scene.nudges.settle_lines() == 1
-    button = pressed(scene, "pay electricity")
+    button = pressed(scene, 1)
     assert button["used_at"] is not None
     assert scene.conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0]
     assert scene.nudges.settle_lines() == 0
@@ -342,7 +350,7 @@ def test_a_cancelled_bills_button_greys_with_no_tick(scene):
     matters.set_state(scene.conn, electricity, "cancelled", NOW)
     assert scene.nudges.settle_lines() == 1
     [button] = [each for each in last_keyboard(scene) if "disabled" in each]
-    assert "pay electricity" in button["text"]
+    assert button["text"].endswith("1")  # electricity, the first of the two
     assert "style" not in button
 
 
@@ -419,7 +427,7 @@ def test_a_bill_no_longer_kept_after_queueing_is_left_out(scene, how):
         scene.conn.execute("UPDATE item SET end_date = '2026-12-01' WHERE id = ?", (electricity,))
     scene.nudges.send_pending()
     [(_, _, labels)] = messages(scene)
-    assert labels == [scene.locale.text("nudge_paid_button").format(text="pay water")]
+    assert labels == [scene.locale.text("nudge_paid_alone")]
 
 
 def test_a_partly_paid_bill_gives_way_to_the_template(scene):
