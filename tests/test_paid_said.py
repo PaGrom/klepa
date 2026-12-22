@@ -192,7 +192,7 @@ def test_a_one_off_invoice_that_is_done_is_said_to_be_done(scene):
     for given in (recalled(scene), call(scene, "get", {"id": "bill"}), call(scene, "week", {})):
         assert given["done"] == done
         assert "paid" not in given
-    assert "never that it is still to" in recall_say(scene)
+    assert "say so of that thing and that day" in recall_say(scene)
     call(scene, "done", {"id": f"i{item}", "undo": True})
     assert "done" not in recalled(scene)
 
@@ -246,21 +246,163 @@ def test_a_dropped_thing_or_an_event_is_not_called_done(scene, state):
     assert "done" not in call(scene, "get", {"id": "bill"})
 
 
-def test_a_bill_filed_without_its_period_stands_for_its_first(scene):
-    """A filing names the period only when the model gives one."""
+def test_a_bill_filed_without_its_period_is_known_by_the_papers_own_day(scene):
+    """A filing names the period only when the model gives one, and an old one is not kept."""
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    store(conn, "old", "owner", "december.pdf")
+    fact(conn)
+    fact(conn, "old", key="k0", day="2026-12-16")
+    fact(conn, "old", key="k1a", kind="amount", day="120 EUR")
+    item, first = bill(conn)
+    filed(conn, "bill", (item, None))
+    filed(conn, "old", (item, None))
+    pay(scene, item, first)
+    assert call(scene, "get", {"id": "bill"})["paid"] == PAID
+    assert "paid" not in call(scene, "get", {"id": "old"})  # December may never have been paid
+    assert [each.get("paid") for each in call(scene, "recall", {"about": "heating"})["items"]] == [None, None, PAID]
+
+
+def test_a_one_off_whose_reminder_only_came_is_not_called_done(scene):
+    """Its item is over with its last reminder (matters.came_last), with no mark: nobody did it."""
     conn = scene[0].conn
     store(conn, "bill", "owner", "heating.pdf")
     fact(conn)
-    fact(conn, key="k2", day="2027-02-16")
-    item, first = bill(conn)
-    filed(conn, "bill", (item, None))
-    second = conn.execute("SELECT id FROM due_period WHERE item_id = ? AND due_on = '2027-02-16'", (item,)).fetchone()
+    item = one_off(conn)
+    first, row = bill(conn)
+    filed(conn, "bill", (item, None), (first, row))
+    pay(scene, first, row)
+    matters.set_state(conn, item, "done", NOW)
+    assert "done" not in call(scene, "week", {})
+    for given in (recalled(scene), call(scene, "get", {"id": "bill"})):
+        assert not {"done", "paid"} & set(given)  # and its paper is not settled by the other one
+
+
+def test_a_one_off_done_and_then_moved_is_not_done_on_its_new_day(scene):
+    conn = scene[0].conn
+    item = one_off(conn)
+    call(scene, "done", {"id": f"i{item}"})
+    matters.update_item(conn, item, NOW, on_date="2027-01-17")
+    assert "done" not in call(scene, "week", {})
+
+
+def test_a_later_period_that_is_due_is_said_beside_the_paid_one(scene):
+    """The paper of a repeating payment: its first period is paid, and the next one is late."""
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn, day="2026-12-14")
+    item, first = bill(conn, day="2026-12-14")
+    late = periods.add_row(conn, item, date(2027, 1, 14), date(2027, 1, 14), None, "rule", NOW)
+    filed(conn, "bill", (item, first))
     pay(scene, item, first)
-    assert call(scene, "get", {"id": "bill"})["paid"] == PAID  # the next month's period is not this paper's
-    assert [each.get("paid") for each in call(scene, "recall", {"about": "heating"})["items"]] == [None, PAID]
-    pay(scene, item, int(second[0]))
-    days = [each["paid"][0]["due_on"] for each in call(scene, "recall", {"about": "heating"})["items"]]
-    assert days == ["2027-02-16", "2027-01-16"]
+    late_one = [{"text": "heating", "due_on": "2027-01-14"}]
+    for given in (recalled(scene), call(scene, "get", {"id": "bill"})):
+        assert [each["due_on"] for each in given["paid"]] == ["2026-12-14"]
+        assert given["open"] == late_one  # never February's, which is not due yet
+    pay(scene, item, late)
+    assert "open" not in recalled(scene)
+    assert "still to pay" in recall_say(scene)
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_paper_only_linked_to_the_thing_it_is_about_counts_by_its_day(scene, marked):
+    """A filing adds nothing an item covers already: it links the record to the item's thing (#729's own case)."""
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn)
+    matter = matters.new_matter(conn, space_id="shared", title="Flat", notes="", created_by="owner", now=NOW)
+    conn.execute(
+        "INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (?, 'bill', 'owner', ?)",
+        (matter, NOW),
+    )
+    item, row = bill(conn) if marked else (one_off(conn, "heating"), None)
+    other = one_off(conn, "call the plumber", day="2027-01-18")
+    for each in (item, other):
+        matters.update_item(conn, each, NOW, matter_id=matter)
+    call(scene, "done", {"id": f"i{other}"})
+    assert not {"done", "paid"} & set(recalled(scene))
+    call(scene, "done", {"id": f"i{item}"} | ({"row": f"p{row}"} if marked else {}))
+    word = "paid" if marked else "done"
+    for given in (recalled(scene), call(scene, "get", {"id": "bill"})):
+        assert given[word] == [{"text": "heating", "due_on": "2027-01-16", f"{word}_on": "2027-01-15"}]
+
+
+def test_a_period_moved_by_a_later_paper_is_still_the_first_papers(scene):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn)
+    item, row = bill(conn)
+    filed(conn, "bill", (item, row))
+    conn.execute("UPDATE due_period SET due_on = '2027-01-19', label = 'January [x]' WHERE id = ?", (row,))
+    pay(scene, item, row)
+    [paid] = recalled(scene)["paid"]
+    assert (paid["due_on"], paid["text"].startswith("heating (January")) == ("2027-01-19", True)
+
+
+def test_each_paid_period_has_the_day_it_was_paid_itself(scene):
+    conn = scene[0].conn
+    item, first = bill(conn, day="2027-01-11")
+    second = periods.add_row(conn, item, date(2027, 1, 16), date(2027, 1, 16), None, "rule", NOW)
+    other, only = bill(conn, "water", day="2027-01-12")
+    for each, row in ((item, first), (item, second), (other, only)):
+        pay(scene, each, row)
+    conn.execute("UPDATE item_done SET done_at = ? WHERE occurrence = '2027-01-12'", (NOW - 86400,))
+    assert [each["paid_on"] for each in periods.settled_between(
+        conn, "owner", date(2027, 1, 12), date(2027, 1, 12), ZONE)["paid"]] == ["2027-01-14"]  # fmt: skip
+
+
+def test_the_week_leaves_out_what_the_summaries_do(scene):
+    """A thing kept out of the summaries, and one that comes several times a week."""
+    conn = scene[0].conn
+    hidden = one_off(conn, "hidden")
+    matters.update_item(conn, hidden, NOW, in_summary=0)
+    call(scene, "done", {"id": f"i{hidden}"})
+    pills = matters.new_item(conn, space_id="shared", created_by="owner", text="pills", on_date=date(2027, 1, 11),
+                             rule=Rule("daily"), todo=True, kind="due", now=NOW)  # fmt: skip
+    for day in (13, 14, 15):
+        row = periods.add_row(conn, pills, date(2027, 1, day), date(2027, 1, day), None, "rule", NOW)
+        call(scene, "done", {"id": f"i{pills}", "row": f"p{row}"})
+    assert "done" not in call(scene, "week", {})
+
+
+def test_a_span_done_before_its_end_is_named_in_every_week_it_touches(scene):
+    conn = scene[0].conn
+    item = one_off(conn, "renew the pass", day="2027-01-12")
+    matters.update_item(conn, item, NOW, end_date="2027-01-20")
+    call(scene, "done", {"id": f"i{item}"})
+    assert call(scene, "week", {})["done"] == [
+        {"text": "renew the pass", "due_on": "2027-01-20", "done_on": "2027-01-15"}
+    ]
+
+
+def test_an_older_version_of_a_fact_does_not_count(scene):
+    """The day changed after it was paid: the new day is not paid."""
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn)
+    conn.execute("UPDATE fact SET superseded_by = 99")
+    conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, source_evidence_id, "
+        "source_page, quote, status, derived_under_external, created_by, created_at) "
+        "SELECT key, 2, space_id, statement, "
+        "field_kind, '2027-01-26', source_kind, source_evidence_id, source_page, quote, status, 1, created_by, "
+        "created_at FROM fact"
+    )
+    item, row = bill(conn)
+    filed(conn, "bill", (item, row))
+    pay(scene, item, row)
+    assert "paid" not in recalled(scene)
+
+
+def test_one_broken_item_stops_no_answer(scene):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn)
+    conn.execute("UPDATE item SET rule = 'broken' WHERE id = ?", (one_off(conn),))
+    assert recalled(scene)["statement"]
+    assert call(scene, "get", {"id": "bill"})["id"] == "bill"
+    assert call(scene, "search", {"query": "heating"})["facts"]
+    assert "items" in call(scene, "week", {})
 
 
 def test_the_model_is_told_that_what_is_paid_wins_and_only_then(scene):
@@ -272,4 +414,4 @@ def test_the_model_is_told_that_what_is_paid_wins_and_only_then(scene):
     asked = [("recall", {"about": "heating"}), ("search", {"query": "heating"}), ("get", {"id": "bill"})]
     assert not any("say" in call(scene, tool, params) for tool, params in asked)
     pay(scene, item, row)
-    assert all("never that it is still to" in call(scene, tool, params)["say"] for tool, params in asked)
+    assert all("say so of that thing and that day" in call(scene, tool, params)["say"] for tool, params in asked)

@@ -1284,20 +1284,25 @@ def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 # #729: the bill was paid, and an answer from the document's text still called its day "the last day to pay"
 SAID_SETTLED = (
-    "paid and done list what is paid or done already, each with its day: say so of it, never that it is still to pay "
-    "or do, whatever a deadline in a fact or a document says"
+    "paid and done list what is paid or done already: say so of that thing and that day, whatever a deadline in a fact "
+    "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
+    "do"
 )
 
 
 def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     if item["kind"] == "fact" and box.knowledge is not None:
-        item |= settled_of_fact(box.conn, caller.person_id, item["id"].partition(":")[2], box.knowledge.zone)
+        zone = box.knowledge.zone
+        key, today = item["id"].partition(":")[2], datetime.fromtimestamp(box.clock(), zone).date()
+        item |= settled_of_fact(box.conn, caller.person_id, key, today, zone)
 
 
 def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     """For a person's own turn only: a background reading takes the document as it is."""
     if box.knowledge is not None and caller.reading is None and caller.extraction is None:
-        item |= settled_of_record(box.conn, caller.person_id, item["id"], box.knowledge.zone)
+        zone = box.knowledge.zone
+        today = datetime.fromtimestamp(box.clock(), zone).date()
+        item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
 
 
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
