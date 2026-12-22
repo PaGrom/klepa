@@ -55,8 +55,13 @@ from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
+from klepa_core.host.supervisor import HostTiming
 
 log = logging.getLogger(__name__)
+# Core's limits for a start are a family's: one gateway on a Mac that is not at work. The suite starts several beside
+# other tests, and a healthy one took over 60 s to its first heartbeat, and to its probe (#359). The limits themselves
+# are tested in test_supervisor.py
+PATIENT = HostTiming(first_heartbeat=200.0, probe=150.0)
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 STUB = "STUB: "
@@ -235,7 +240,9 @@ async def _live_stand(
         await turn.aclose()
         raise
     stop = asyncio.Event()
-    core = asyncio.create_task(run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0))
+    core = asyncio.create_task(
+        run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=PATIENT)
+    )
     current = Live(cfg, fake_tg, service_tg, core, stop, label)
 
     async def started():
@@ -419,7 +426,9 @@ async def test_core_restarts_while_its_gateway_runs(stand_args):
         seen = len(live.states())
         live.stop = asyncio.Event()
         live.core = asyncio.create_task(
-            run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0)
+            run_service(
+                live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=PATIENT
+            )
         )
         loop = asyncio.get_running_loop()
         started = loop.time()
