@@ -119,10 +119,10 @@ def ensure_rows(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: floa
 
 def ensure_rows_in(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: float, horizon: int) -> int:
     """Rows for every cycle due within `horizon` days, up to its last day, of every open repeating `due` item that is
-    not over (not in a closed thing, nor past its end but for a bill's last paper, #760), each cycle's row made once (R5.3; a filing's row stands for its
-    cycle wherever its due day moved, #593.6); an open row ahead of an item no longer so goes (`dropped`, and comes
-    back with it); for an item not nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How
-    many rows were made. In the caller's transaction (#593.3)."""
+    not over (not in a closed thing, nor past its end but for a bill's last paper, #760), each cycle's row made once
+    (R5.3; a filing's row stands for its cycle wherever its due day moved, #593.6); an open row ahead of an item no
+    longer so goes (`dropped`, and comes back with it); for an item not nudged, an open row older than its latest cycle
+    by today lapses (#255, R5.1). How many rows were made. In the caller's transaction (#593.3)."""
     made = 0
     _judge_all(conn, today, zone)
     _settle(conn, today, now)
