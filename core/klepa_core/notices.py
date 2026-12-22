@@ -373,25 +373,32 @@ class Notices:
 
     def _catchup_text(self, effects: list[sqlite3.Row]) -> str:
         """The catch-up in counts (#680): the bills it touched that are reminded of, how many of them are paid, which
-        periods wait today, what else it added, and what it closed that nothing reminds of, by name. Empty when
+        periods wait today, which bills nothing reminds of, what it closed for good, and what else it added. A bill
+        is known by its nudge or a period a document gave it, never by its text: `due` is a check-up too. Empty when
         nothing is left of it."""
         did: dict[int, set[str]] = {}
+        given: dict[int, sqlite3.Row] = {}  # the period a filing named last, one not paid before a paid one
         paid: dict[int, list[sqlite3.Row]] = {}  # the periods it closed
         for row in effects:
             if row["kind"] == "closed" and not still_closed(self.conn, row):
                 continue
             item = int(row["item_id"])
             did.setdefault(item, set()).add(str(row["kind"]))
-            if row["kind"] == "closed" and row["row_id"] is not None:
-                paid.setdefault(item, []).append(
-                    self.conn.execute("SELECT * FROM due_period WHERE id = ?", (row["row_id"],)).fetchone()
-                )
+            if row["row_id"] is not None:
+                period = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (row["row_id"],)).fetchone()
+                if item not in given or period["state"] != "done":
+                    given[item] = period
+                if row["kind"] == "closed":
+                    paid.setdefault(item, []).append(period)
         today = datetime.fromtimestamp(self.clock(), self.reminders.zone).date().isoformat()
-        waiting = self._waiting(did, today)
-        waits = {int(row["item_id"]) for row in waiting}
+        waiting = self._waiting(did, given, today)
+        waits: dict[int, list[sqlite3.Row]] = {}
+        for row in waiting:
+            waits.setdefault(int(row["item_id"]), []).append(row)
         bills: list[int] = []
         dates = birthdays = 0
         closed: list[str] = []
+        alone: list[str] = []  # bills nothing reminds of
         for item, kinds in did.items():
             row = self.conn.execute(
                 "SELECT i.*, COALESCE(m.state, 'open') AS thing FROM item i LEFT JOIN matter m ON m.id = i.matter_id "
@@ -399,19 +406,25 @@ class Notices:
                 (item,),
             ).fetchone()
             live = row["state"] == "open" and row["thing"] == "open"
-            bill = bool(row["nudge"]) or (row["kind"] == "due" and ("period" in kinds or item in paid))
+            bill = bool(row["nudge"]) or item in given
             over = row["end_date"] is not None and row["end_date"] < today
             if live and bill and self._reminds(row) and (item in waits or not over):
                 bills.append(item)
                 continue
             if "closed" in kinds:
                 closed.append(str(row["text"]))
-            if live and not row["nudge"] and kinds & {"added", "period"}:
+            if live and bill and item not in waits:
+                period = given.get(item)
+                if period is not None and period["state"] != "done":
+                    alone.append(self._period_named(row["text"], period))
+                elif period is None and "closed" not in kinds:
+                    alone.append(self._short(row["text"]))
+            if live and "added" in kinds and not bill:
                 if self._birthday(row):
                     birthdays += 1
                 else:
                     dates += 1
-        if not (bills or waiting or dates or birthdays or closed):
+        if not (bills or waiting or alone or dates or birthdays or closed):
             return ""
         text = self.locale.text
         first = text("catchup_header").format(n=self._gone_through({int(row["filing_id"]) for row in effects}))
@@ -419,14 +432,10 @@ class Notices:
             first += f" {self.locale.count('bills', len(bills))}{self._paid(bills, paid, waits)}."
         lines = [first]
         if waiting:
-            named = [
-                text("catchup_period").format(
-                    text=self._short(row["text"]),
-                    period=row["label"] or f"{date.fromisoformat(str(row['due_on'])):%d.%m}",
-                )
-                for row in waiting
-            ]
+            named = [self._period_named(row["text"], row) for row in waiting]
             lines.append(text("catchup_waiting").format(items=self._named(named)))
+        if alone:
+            lines.append(text("catchup_alone").format(items=self._named(alone)))
         if closed:
             lines.append(text("catchup_closed").format(items=self._named([self._short(name) for name in closed])))
         added = [self.locale.count(key, n) for key, n in (("dates", dates), ("birthdays", birthdays)) if n]
@@ -440,20 +449,26 @@ class Notices:
         name = str(name)
         return name if len(name) <= NAME_CHARS else name[: NAME_CHARS - 1].rstrip() + "…"
 
+    def _period_named(self, name: object, period: sqlite3.Row) -> str:
+        """A bill and its period, by the period's label or its day."""
+        when = period["label"] or f"{date.fromisoformat(str(period['due_on'])):%d.%m}"
+        return str(self.locale.text("catchup_period").format(text=self._short(name), period=when))
+
     def _named(self, names: list[str]) -> str:
         """At most five by name, then "and N more"."""
         more = [self.locale.text("filed_more").format(n=len(names) - NAMED)] if len(names) > NAMED else []
         return "; ".join([*names[:NAMED], *more])
 
-    def _waiting(self, items: Collection[int], today: str) -> list[sqlite3.Row]:
-        """These items' open periods whose day has come, the oldest first: as the morning's message has them
-        (`nudges.KEPT`), those of a bill with reminders of its own too."""
+    def _waiting(self, items: Collection[int], given: Collection[int], today: str) -> list[sqlite3.Row]:
+        """The open periods of the bills among these items whose day has come, the oldest first: as the morning's
+        message has them (`nudges.KEPT`), those of a bill not nudged, which a document gave a period, too."""
         return self.conn.execute(
             "SELECT r.*, i.text FROM due_period r JOIN item i ON i.id = r.item_id "
             "LEFT JOIN matter m ON m.id = i.matter_id WHERE r.state = 'open' AND i.state = 'open' AND i.kind = 'due' "
+            "AND (i.nudge = 1 OR i.id IN (SELECT value FROM json_each(?))) "
             "AND (i.end_date IS NULL OR r.due_on <= i.end_date) AND COALESCE(m.state, 'open') = 'open' "
             "AND r.due_on <= ? AND i.id IN (SELECT value FROM json_each(?)) ORDER BY r.due_on, r.item_id, r.cycle",
-            (today, json.dumps(list(items))),
+            (json.dumps(list(given)), today, json.dumps(list(items))),
         ).fetchall()
 
     def _reminds(self, item: sqlite3.Row) -> bool:
@@ -467,16 +482,21 @@ class Notices:
         yearly = item["kind"] == "event" and '"yearly"' in str(item["rule"])
         return yearly and any(word in str(item["text"]).lower() for word in birth_words())
 
-    def _paid(self, bills: list[int], paid: Mapping[int, list[sqlite3.Row]], waits: Collection[int]) -> str:
-        """How many of the bills it saw paid, none of them one that waits for another period; for a month, when each
-        paid period's label names that one."""
-        done = [item for item in bills if item in paid and item not in waits]
+    def _paid(
+        self, bills: list[int], paid: Mapping[int, list[sqlite3.Row]], waits: Mapping[int, list[sqlite3.Row]]
+    ) -> str:
+        """How many of the bills it saw paid; for a month, when each paid period's label names that one. A bill that
+        waits for another period is among them only when that month is named and what waits names another."""
+        month = self._one_month([row for item in bills for row in paid.get(item, [])])
+        done = [
+            item
+            for item in bills
+            if item in paid
+            and all(month is not None and self._month(row["label"]) not in (None, month) for row in waits.get(item, []))
+        ]
         if not done:
             return ""
-        labels = [str(row["label"] or "").lower() for item in done for row in paid[item]]
-        months = {self._month(label) for label in labels}
-        years = {year for label in labels for year in re.findall(r"\d{4}", label)}  # one with no year fits any
-        month = months.pop() if len(months) == 1 and len(years) <= 1 else None
+        month = self._one_month([row for item in done for row in paid[item]])
         named = ""
         if month is not None:
             names = [name.strip() for name in self.locale.text("month_names").split(",")]
@@ -485,9 +505,16 @@ class Notices:
             return self.locale.text("catchup_paid_one" if len(done) == 1 else "catchup_paid_all").format(month=named)
         return self.locale.count("paid", len(done), month=named)
 
-    def _month(self, label: str) -> int | None:
+    def _one_month(self, rows: list[sqlite3.Row]) -> int | None:
+        """The one month all these periods' labels name, of one year (a label with no year fits any)."""
+        months = {self._month(row["label"]) for row in rows}
+        years = {year for row in rows for year in re.findall(r"\d{4}", str(row["label"] or ""))}
+        return months.pop() if len(months) == 1 and len(years) <= 1 else None
+
+    def _month(self, label: object) -> int | None:
         """The month a period's label names, when it names one."""
-        found = {month_words()[word] for word in re.findall(r"[^\W\d_]+", label) if word in month_words()}
+        words = re.findall(r"[^\W\d_]+", str(label or "").lower())
+        found = {month_words()[word] for word in words if word in month_words()}
         return found.pop() if len(found) == 1 else None
 
     # ---- presses -----------------------------------------------------------------------------------------------------

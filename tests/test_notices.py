@@ -570,7 +570,62 @@ def test_a_bill_nothing_reminds_of_is_not_promised(scene):
         item, row = own_bill(scene, f"rent {n}", reminder=False)
         label(scene, row, "January", due="2027-01-20" if n else "2027-01-14")
         silent(scene, "period", item, row)
-    assert told(scene)[:2] == ["I went through the old documents: 3.", "Waiting to be paid: rent 0, January."]
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        "Waiting to be paid: rent 0, January.",
+        "No reminder is set for: rent 1, January; rent 2, January.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_task_that_repeats_is_no_payment(scene):
+    """The re-review's R1: a repeating to-do has days too, and nobody pays for it."""
+    for name in ("the dog's pill", "water the plants", "send the meter reading"):
+        item, row = own_bill(scene, name)
+        label(scene, row, None, due="2027-01-15")
+        silent(scene, "added", item)
+    assert told(scene)[1:] == ['I added 3 dates. Say "show what you added" if you want to check.']
+
+
+@pytest.mark.parametrize(("kind", "state"), [("added", "open"), ("period", "open"), ("period", "dropped")])
+def test_a_final_bill_after_the_contracts_end_is_named(scene, kind, state):
+    """The re-review's R2: the morning's message never comes for it, so this one says so."""
+    for n in range(3):
+        item, row = bill(scene, f"gas {n}")
+        matters.update_item(scene.conn, item, NOW, end_date="2026-12-31")
+        silent(scene, kind, item, row)
+    scene.conn.execute("UPDATE due_period SET label = 'final bill', state = ?", (state,))
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        "No reminder is set for: gas 0, final bill; gas 1, final bill; gas 2, final bill.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+@pytest.mark.parametrize("kinds", [("closed", "period"), ("period", "closed")])
+def test_a_bill_nothing_reminds_of_is_told_paid_and_with_its_new_period(scene, kinds):
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", reminder=False)
+        label(scene, row, "January", state="done")
+        new = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), "February", "filing", NOW)
+        for kind in kinds:
+            silent(scene, kind, item, row if kind == "closed" else new)
+    assert told(scene)[1:3] == [
+        "No reminder is set for: rent 0, February; rent 1, February; rent 2, February.",
+        "Marked paid: rent 0; rent 1; rent 2.",
+    ]
+
+
+def test_a_month_paid_is_told_while_the_next_one_waits(scene):
+    """The re-review's R3: a document that shows the last payment and the new bill."""
+    for n in range(3):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "December", due="2026-12-20", state="done")
+        silent(scene, "closed", item, row)
+        periods.add_row(scene.conn, item, date(2027, 1, 12), date(2027, 1, 12), "January", "filing", NOW)
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills, all paid for December already.")
+    assert lines[1] == "Waiting to be paid: bill 0, January; bill 1, January; bill 2, January."
 
 
 def test_a_last_instalment_unpaid_after_its_end_is_still_a_bill(scene):
