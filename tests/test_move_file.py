@@ -264,9 +264,9 @@ def test_a_number_grouped_another_way_passes_and_a_lost_point_does_not():
 
 WRONG = (
     None, True, False, 0, 1, -1, 1.5, 10**12, 20261220, "", " ", "x", "7", "2026-12-20", "25:00",
-    "2026-12-20T10:30:00+01:00", "line\nline", "y" * 5000, "\ud800", [], ["x"], [1], [None], [["owner"]], ["owner", "owner"],
-    {}, {"a": 1}, {"kind": "once"}, {"kind": "weekly", "weekdays": ["x"]}, "owner", "member", "reminder", "skip", "gone", "shared",
-    "USER.md", "Our car is blue.",
+    "2026-12-20T10:30:00+01:00", "line\nline", "y" * 5000, "\ud800", [], ["x"], [1], [None], [["owner"]],
+    ["owner", "owner"], {}, {"a": 1}, {"kind": "once"}, {"kind": "weekly", "weekdays": ["x"]}, "owner", "member",
+    "reminder", "skip", "gone", "shared", "USER.md", "Our car is blue.",
 )  # fmt: skip
 
 
