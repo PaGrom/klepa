@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -180,6 +181,37 @@ def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str | tuple[str
     return True
 
 
+# What OpenClaw's Doctor leaves when it migrates a state (`runtime.migrate_state`), under the gateway's folder: the
+# databases as they were, conversations among them.
+OLD_COPIES = (
+    "state.update-captures/doctor-*",
+    "state/agents/*/agent/*.pre-startup-migration-*.bak",
+    "state/state/*.pre-startup-migration-*.bak",
+)
+
+
+def drop_old_copies(layout: HostLayout, now: float) -> int:
+    """#647: OpenClaw keeps those copies for good: its own cleanup waits for an update by its own updater, which Core
+    replaces. A conversation lives a week in the gateway, so a copy goes a week after it was made, once the state is
+    migrated for the pinned version (until then it is the way back). How many went."""
+    if not rt.state_ready(layout):
+        return 0
+    dropped = 0
+    for pattern in OLD_COPIES:
+        for path in sorted(layout.host_dir.glob(pattern)):
+            if path.is_symlink():
+                continue
+            found = path.stat()
+            if now - max(found.st_mtime, found.st_ctime) < KEEP_SECONDS - SLACK_SECONDS:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            dropped += 1
+    return dropped
+
+
 class SessionPruner:
     """People's sessions, forgotten in the gateway once a week at night: the model forgets the last few turns, and
     everything stays findable through Core. `members`: each person's Telegram id and session key."""
@@ -193,9 +225,11 @@ class SessionPruner:
         events: EventLog,
         *,
         ready: Callable[[], bool] = lambda: True,
+        copies: Callable[[float], int] = lambda now: 0,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.tz = ZoneInfo(timezone)
+        self.copies = copies
         self.events = events
         self.ready = ready
         self.conn = conn
@@ -223,6 +257,17 @@ class SessionPruner:
                 )
             else:
                 self.events.log("session_forget_failed", {"person": person})
+        await self._drop_copies()
+
+    async def _drop_copies(self) -> None:
+        """OpenClaw's copies of an older state, a week old (#647); a failure waits for the next night."""
+        try:
+            dropped = await asyncio.to_thread(self.copies, self.clock())
+        except OSError as exc:
+            self.events.log("old_copies_failed", {"error": type(exc).__name__})
+            return
+        if dropped:
+            self.events.log("old_copies_dropped", {"copies": dropped})
 
     def _live(self, telegram_id: int) -> bool:
         return (

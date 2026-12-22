@@ -300,6 +300,91 @@ def test_the_nightly_forget_covers_each_members_chat(core_db, monkeypatch):
     assert "forget_sessions" not in {job.name for job in _daily_jobs(cfg, backups, None, None, conn)}
 
 
+# ---- OpenClaw's own copies of an older state (#647) ------------------------------------------------------------------
+CAPTURE = "state.update-captures/doctor-1"
+BACKUPS = (
+    "state/agents/main/agent/openclaw-agent.sqlite.pre-startup-migration-1.bak",
+    "state/state/openclaw.sqlite.pre-startup-migration-1.bak",
+)
+
+
+def old_copies(tmp_path, *, version=rt.OPENCLAW_VERSION):
+    """A state migrated by OpenClaw's Doctor, with the capture and the backups it leaves, and what must stay."""
+    _, layout, _ = setup(tmp_path)
+    capture = layout.host_dir / CAPTURE / "payload" / "0"
+    others = ("state/agents/main/agent/openclaw-agent.sqlite", "state/state/openclaw.sqlite", "state/state/mine.bak",
+              "state.update-captures/.openclaw-private-update-capture")  # fmt: skip
+    for path in (capture, *(layout.host_dir / name for name in (*BACKUPS, *others))):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"conversations")
+    (layout.host_dir / rt.STATE_VERSION).write_text(f"{version}\n")
+    return layout, [layout.host_dir / name for name in (CAPTURE, *BACKUPS)], [layout.host_dir / name for name in others]
+
+
+def test_openclaws_copies_of_an_old_state_go_after_a_week_and_nothing_else(tmp_path):
+    """#647: a conversation lives a week in the gateway (the owner, 2026-12-02), in the copies too."""
+    import time
+
+    from klepa_core.host.sessions import drop_old_copies
+
+    layout, copies, others = old_copies(tmp_path)
+    assert drop_old_copies(layout, time.time() + 6 * DAY) == 0
+    assert all(path.exists() for path in copies)
+    assert drop_old_copies(layout, time.time() + 7 * DAY) == 3
+    assert not any(path.exists() for path in copies)
+    assert all(path.exists() for path in others)
+    assert drop_old_copies(layout, time.time() + 7 * DAY) == 0
+
+
+def test_a_state_not_yet_made_ready_keeps_its_copies(tmp_path):
+    """The migration did not end: the copies are the way back."""
+    import time
+
+    from klepa_core.host.sessions import drop_old_copies
+
+    layout, copies, _ = old_copies(tmp_path, version="2026.1.1")
+    assert drop_old_copies(layout, time.time() + 30 * DAY) == 0
+    assert all(path.exists() for path in copies)
+
+
+def test_a_link_among_the_copies_is_not_followed(tmp_path):
+    import time
+
+    from klepa_core.host.sessions import drop_old_copies
+
+    layout, _, _ = old_copies(tmp_path)
+    outside = tmp_path / "family"
+    outside.mkdir()
+    (outside / "photo.jpg").write_bytes(b"photo")
+    (layout.host_dir / "state.update-captures" / "doctor-2").symlink_to(outside)
+    (layout.host_dir / "state" / "state" / "x.pre-startup-migration-2.bak").symlink_to(outside / "photo.jpg")
+    drop_old_copies(layout, time.time() + 30 * DAY)
+    assert (outside / "photo.jpg").exists()
+
+
+def test_the_nightly_forget_drops_the_old_copies_too(core_db):
+    import asyncio
+
+    from helpers import Clock
+
+    _, conn, _ = core_db
+    kinds = lambda: [row[0] for row in conn.execute("SELECT kind FROM event_log ORDER BY id")]  # noqa: E731
+    asked = []
+    for hour, ready in ((AFTERNOON, True), (NIGHT, False), (NIGHT, True)):
+        job = pruner(conn, Forgets(), Clock(hour), ready=lambda ready=ready: ready)
+        job.copies = lambda now: asked.append(now) or 2
+        asyncio.run(job.run("2026-12-02"))
+    assert asked == [NIGHT]
+    assert "old_copies_dropped" in kinds()
+
+    def fails(now):
+        raise PermissionError
+
+    job.copies = fails
+    asyncio.run(job.run("2026-12-03"))  # a failure is logged and ends nothing
+    assert "old_copies_failed" in kinds()
+
+
 # ---- after a restore (stage 4c part 4B follow-up) -------------------------------------------------------------------
 def after_restore(conn, forgets, clock, *, ready=lambda: True):
     from klepa_core.events import EventLog
